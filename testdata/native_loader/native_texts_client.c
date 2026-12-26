@@ -299,3 +299,69 @@ static void identifiers(void)
 	note(" %d", RtlOwnerAcesPresent(NULL));
 	note("\n");
 }
+
+static void lists(void)
+{
+	NATIVE(void *, RtlInterlockedPushListSListEx, SLIST_HEADER *, SLIST_ENTRY *, SLIST_ENTRY *, ULONG)
+	NATIVE(ULONG, RtlGetCriticalSectionRecursionCount, CRITICAL_SECTION *)
+	NATIVE(void, RtlConvertSRWLockExclusiveToShared, SRWLOCK *)
+	NATIVE(void, RtlAcquireReleaseSRWLockExclusive, SRWLOCK *)
+	NATIVE(ULONG, RtlMultipleAllocateHeap, HANDLE, ULONG, SIZE_T, ULONG, void **)
+	NATIVE(ULONG, RtlMultipleFreeHeap, HANDLE, ULONG, ULONG, void **)
+	NATIVE(ULONG, RtlGetSuiteMask, void)
+	NATIVE(ULONG, RtlGetActiveConsoleId, void)
+	NATIVE(BOOLEAN, RtlAreLongPathsEnabled, void)
+	NATIVE(BOOLEAN, RtlIsStateSeparationEnabled, void)
+	static SLIST_HEADER head __attribute__((aligned(16)));
+	static SLIST_ENTRY entries[8] __attribute__((aligned(16)));
+	InitializeSListHead(&head);
+	InterlockedPushEntrySList(&head, &entries[6]);
+	entries[0].Next = &entries[1];
+	entries[1].Next = &entries[2];
+	void *before = RtlInterlockedPushListSListEx(&head, &entries[0], &entries[2], 3);
+	note("pushed %d", before == &entries[6]);
+	note(" depth %d", QueryDepthSList(&head));
+	int order = 0;
+	for (SLIST_ENTRY *entry; (entry = InterlockedPopEntrySList(&head));)
+		order = order * 10 + (int)(entry - entries);
+	note(" order %d", order);
+	before = RtlInterlockedPushListSListEx(&head, &entries[3], &entries[3], 1);
+	note(" %d", before != NULL);
+	note(" %d", QueryDepthSList(&head));
+	note("\n");
+	CRITICAL_SECTION section;
+	InitializeCriticalSection(&section);
+	note("count %d", (int)RtlGetCriticalSectionRecursionCount(&section));
+	EnterCriticalSection(&section);
+	EnterCriticalSection(&section);
+	note(" %d\n", (int)RtlGetCriticalSectionRecursionCount(&section));
+	SRWLOCK lock = SRWLOCK_INIT;
+	AcquireSRWLockExclusive(&lock);
+	RtlConvertSRWLockExclusiveToShared(&lock);
+	const BOOLEAN shared = TryAcquireSRWLockShared(&lock), exclusive = TryAcquireSRWLockExclusive(&lock);
+	ReleaseSRWLockShared(&lock);
+	ReleaseSRWLockShared(&lock);
+	RtlAcquireReleaseSRWLockExclusive(&lock);
+	note("lock %d", shared);
+	note(" %d", exclusive);
+	note(" %d", TryAcquireSRWLockExclusive(&lock));
+	note("\n");
+	void *blocks[5] = {0};
+	const ULONG made = RtlMultipleAllocateHeap(GetProcessHeap(), HEAP_ZERO_MEMORY, 40, 5, blocks);
+	int right = 0;
+	for (int at = 0; at < 5; ++at)
+		right += blocks[at] && HeapSize(GetProcessHeap(), 0, blocks[at]) == 40 && !*(int *)blocks[at];
+	const ULONG freed = RtlMultipleFreeHeap(GetProcessHeap(), 0, 5, blocks);
+	note("blocks %d %d %d\n", (int)made, right, (int)freed);
+	OSVERSIONINFOEXW version = {sizeof version};
+	GetVersionExW((OSVERSIONINFOW *)&version);
+	note("suite %d", (RtlGetSuiteMask() & 0xffff) == version.wSuiteMask);
+	note(" console %d", RtlGetActiveConsoleId() == WTSGetActiveConsoleSessionId());
+	note("\n");
+	note("paths %d apart %d\n", RtlAreLongPathsEnabled(), RtlIsStateSeparationEnabled());
+}
+
+typedef struct frame {
+	struct frame *previous;
+	void *context;
+} frame;
