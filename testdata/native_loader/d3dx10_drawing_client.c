@@ -435,3 +435,78 @@ static void pictures(void)
 	}
 	draw_all("bright and deep", 0, pieces, 4);
 }
+
+static void counts(void)
+{
+	static const UINT sizes[] = {0, 1, 3, 4096, 4097, 100000};
+	static sprite_piece many[5000];
+	for (int index = 0; index < ARRAYSIZE(many); ++index)
+		many[index] = piece_at(-0.875f + index % 8 * 0.25f, -0.875f + index / 8 % 8 * 0.25f, 0.25f, 0.25f, index & 1 ? other : plain);
+	for (int size = 0; size < ARRAYSIZE(sizes); ++size) {
+		ID3DX10Sprite *sprite = NULL;
+		const ULONG before = references(device);
+		HRESULT result = D3DX10CreateSprite(device, sizes[size], &sprite);
+		note("sprite of %d", sizes[size]);
+		note(": %x", result);
+		note(" %d", references(device) > before);
+		note("\n");
+		if (FAILED(result))
+			continue;
+		static const UINT all[] = {1, 3, 4, 64, 4096, 5000};
+		for (int count = 0; count < ARRAYSIZE(all); ++count) {
+			start();
+			const ULONG held = references(plain);
+			result = CALL(sprite, Begin, count & 1 ? SPRITE_ADDREF_TEXTURES : 0);
+			result = CALL(sprite, DrawSpritesBuffered, many, all[count]);
+			note("%d", all[count]);
+			note(": buffered %x", result);
+			note(" held %d", (int)(references(plain) - held));
+			result = CALL(sprite, DrawSpritesBuffered, many, 1);
+			note(" more %x", result);
+			result = CALL(sprite, Flush);
+			note(" flush %x", result);
+			note(" held %d", (int)(references(plain) - held));
+			result = CALL(sprite, DrawSpritesImmediate, many, all[count], 0, 0);
+			note(" at once %x", result);
+			result = CALL(sprite, End);
+			note(" end %x\n", result);
+		}
+		show_canvas("canvas");
+		CALL(sprite, Begin, SPRITE_ADDREF_TEXTURES);
+		CALL(sprite, DrawSpritesBuffered, many, 1);
+		note("left %d\n", CALL(sprite, Release));
+	}
+	note("device left as it was %d\n", references(plain));
+}
+
+/* ---- effects ---- */
+
+static const char source[] =
+	"float4 tint; Texture2D picture; SamplerState smooth { Filter = MIN_MAG_MIP_LINEAR; };\n"
+	"float4 vs(float4 at : POSITION) : SV_Position { return at; }\n"
+	"float4 ps(float4 at : SV_Position) : SV_Target { return tint * SCALE; }\n"
+	"technique10 one { pass first { SetVertexShader(CompileShader(vs_4_0, vs())); SetGeometryShader(NULL); SetPixelShader(CompileShader(ps_4_0, ps())); } }\n";
+static const char shared_source[] = "shared cbuffer common { float4 tint; };";
+static const char wrong_source[] = "float4 tint = ; technique10 one { }";
+static const D3D_SHADER_MACRO scale[] = {{"SCALE", "2"}, {NULL, NULL}};
+
+#define UNTOUCHED ((void *)(ULONG_PTR)0x1234)
+
+static void show_effect(const char *what, HRESULT result, ID3D10Effect *effect, ID3D10Blob *errors, HRESULT also)
+{
+	note("%s: %x %x effect %s errors %s", what, result, also, effect == UNTOUCHED ? "same" : effect ? "made" : "none", errors == UNTOUCHED ? "same" : errors ? "told" : "none");
+	if (effect && effect != UNTOUCHED) {
+		D3D10_EFFECT_DESC desc;
+		CALL(effect, GetDesc, &desc);
+		note(" valid %d", CALL(effect, IsValid));
+		note(" child %d", desc.IsChildEffect);
+		note(" buffers %d", desc.ConstantBuffers);
+		note(" shared %d", desc.SharedConstantBuffers);
+		note(" variables %d", desc.GlobalVariables);
+		note(" techniques %d", desc.Techniques);
+		note(" left %d", CALL(effect, Release));
+	}
+	if (errors && errors != UNTOUCHED)
+		CALL(errors, Release);
+	note("\n");
+}
