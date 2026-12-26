@@ -177,3 +177,100 @@ static IMemInputPinVtbl memory_table = {memory_query, memory_count, memory_count
 static IMemInputPin sink_memory = {&memory_table};
 
 /* ---- types ---- */
+
+static void tell_type(const AM_MEDIA_TYPE *type)
+{
+	note(" %08x %08x", (UINT)type->majortype.Data1, (UINT)type->subtype.Data1);
+	note(" fixed %d compressed %d size %d", type->bFixedSizeSamples, type->bTemporalCompression, (int)type->lSampleSize);
+	note(" format %08x %d", (UINT)type->formattype.Data1, (int)type->cbFormat);
+	if (IsEqualGUID(&type->formattype, &FORMAT_WaveFormatEx) && type->pbFormat) {
+		const WAVEFORMATEX *const wave = (const WAVEFORMATEX *)type->pbFormat;
+		note(" wave %x %d %d", wave->wFormatTag, wave->nChannels, (int)wave->nSamplesPerSec);
+		note(" %d %d %d", (int)wave->nAvgBytesPerSec, wave->nBlockAlign, wave->wBitsPerSample);
+	} else if (IsEqualGUID(&type->formattype, &FORMAT_VideoInfo) && type->pbFormat) {
+		const VIDEOINFOHEADER *const video = (const VIDEOINFOHEADER *)type->pbFormat;
+		const BITMAPINFOHEADER *const picture = &video->bmiHeader;
+		note(" from %d %d %d %d", (int)video->rcSource.left, (int)video->rcSource.top, (int)video->rcSource.right, (int)video->rcSource.bottom);
+		note(" to %d %d %d %d", (int)video->rcTarget.left, (int)video->rcTarget.top, (int)video->rcTarget.right, (int)video->rcTarget.bottom);
+		note(" rate %d %d %d", (int)video->dwBitRate, (int)video->dwBitErrorRate, (int)video->AvgTimePerFrame);
+		note(" picture %d %d %d", (int)picture->biSize, (int)picture->biWidth, (int)picture->biHeight);
+		note(" %d %d %x", picture->biPlanes, picture->biBitCount, (UINT)picture->biCompression);
+		note(" %d %d %d", (int)picture->biSizeImage, (int)picture->biClrUsed, (int)picture->biClrImportant);
+		if (type->cbFormat > sizeof *video)
+			note(" rest %08x", sum_of(type->pbFormat + sizeof *video, type->cbFormat - sizeof *video));
+	}
+	note("\n");
+}
+
+static void free_type(AM_MEDIA_TYPE *type)
+{
+	if (type->pbFormat)
+		CoTaskMemFree(type->pbFormat);
+	if (type->pUnk)
+		IUnknown_Release(type->pUnk);
+	CoTaskMemFree(type);
+}
+
+static AM_MEDIA_TYPE *type_at(IPin *pin, int index)
+{
+	IEnumMediaTypes *types = NULL;
+	AM_MEDIA_TYPE *found = NULL;
+	if (FAILED(IPin_EnumMediaTypes(pin, &types)) || !types)
+		return NULL;
+	if (index)
+		IEnumMediaTypes_Skip(types, index);
+	if (IEnumMediaTypes_Next(types, 1, &found, NULL) != S_OK)
+		found = NULL;
+	IEnumMediaTypes_Release(types);
+	return found;
+}
+
+static void tell_types(IPin *pin, const char *name)
+{
+	IEnumMediaTypes *types = NULL;
+	const HRESULT status = IPin_EnumMediaTypes(pin, &types);
+	note(" %s types %x", name, (UINT)status);
+	if (SUCCEEDED(status) && types) {
+		AM_MEDIA_TYPE *found;
+		ULONG given = 9;
+		note(" first %x", (UINT)IEnumMediaTypes_Next(types, 1, &found, &given));
+		note(" %d", (int)given);
+		if (given == 1)
+			free_type(found);
+		IEnumMediaTypes_Release(types);
+	}
+	note("\n");
+	for (int at = 0; at < 40; ++at) {
+		AM_MEDIA_TYPE *const type = type_at(pin, at);
+		if (!type)
+			break;
+		note(" %s %d:", name, at);
+		tell_type(type);
+		free_type(type);
+	}
+}
+
+/* ---- the filter as it is made ---- */
+
+static const struct {
+	const char *name;
+	const GUID *id;
+} faces[] = {
+	{"base", &IID_IBaseFilter}, {"bag", &IID_IPersistPropertyBag}, {"stream", &IID_IPersistStream}, {"flags", &IID_IAMFilterMiscFlags},
+	{"seeking", &IID_IMediaSeeking}, {"position", &IID_IMediaPosition}, {"quality", &IID_IQualityControl}, {"memory", &IID_IMemInputPin},
+	{"pin", &IID_IPin}, {"reader", &IID_IAsyncReader}, {"properties", &IID_IKsPropertySet}, {"pages", &IID_ISpecifyPropertyPages},
+	{"config", &IID_IAMStreamConfig}, {"compression", &IID_IAMVideoCompression}, {"dialogs", &IID_IAMVfwCompressDialogs}, {"dispatch", &IID_IDispatch}
+};
+
+static void tell_faces(IUnknown *object, const char *name)
+{
+	note(" %s has", name);
+	for (int at = 0; at < ARRAYSIZE(faces); ++at) {
+		IUnknown *found = NULL;
+		if (SUCCEEDED(IUnknown_QueryInterface(object, faces[at].id, (void **)&found)) && found) {
+			note(" %s", faces[at].name);
+			IUnknown_Release(found);
+		}
+	}
+	note("\n");
+}
