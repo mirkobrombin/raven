@@ -1,0 +1,1 @@
+zz_sheets -DDIRECT3D=10 -DSHOW_LINES -ld3dx10_43 -lgdi32 -ldxguid
