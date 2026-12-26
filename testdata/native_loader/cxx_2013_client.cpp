@@ -1010,7 +1010,15 @@ extern "C" void cxx_2013_entry()
 	GetTempPathW(MAX_PATH, path);
 	folder = std::wstring(path) + L"cxx2013-" + std::to_wstring(GetCurrentProcessId());
 	CreateDirectoryW(folder.c_str(), nullptr);
+#if RAVEN_CXX_VERSION == 100
+	void (*const parts[])() = {numbers_written, numbers_read, conversions, streams, facets, files, only_2010};
+#elif RAVEN_CXX_VERSION <= 90
+	void (*const parts[])() = {numbers_written, numbers_read, conversions, streams, facets, files, states};
+#elif RAVEN_CXX_VERSION == 110
+	void (*const parts[])() = {numbers_written, numbers_read, conversions, streams, facets, files, directories, errors, threads, only_2012};
+#else
 	void (*const parts[])() = {numbers_written, numbers_read, conversions, streams, facets, files, directories, errors, threads};
+#endif
 	for (const auto part : parts)
 		part();
 	DeleteFileW((folder + L"\\text.txt").c_str());
@@ -1020,6 +1028,6 @@ extern "C" void cxx_2013_entry()
 		put("FAIL %u lines of %u\r\n", lines, static_cast<unsigned>(_countof(expected) - 1));
 	}
 	if (comparing && !different)
-		put("C++ library of 2013: checks passed\r\n");
+		put("C++ library of %d: checks passed\r\n", RAVEN_CXX_VERSION == 80 ? 2005 : RAVEN_CXX_VERSION == 90 ? 2008 : RAVEN_CXX_VERSION == 100 ? 2010 : RAVEN_CXX_VERSION == 110 ? 2012 : 2013);
 	ExitProcess(different != 0);
 }
