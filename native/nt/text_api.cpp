@@ -702,31 +702,33 @@ void register_text_api(ApiRegistry &registry, KernelContext &context)
 		}
 		const auto source = counted_wide(call, call[2], call.i32(3)), value = counted_wide(call, call[4], call.i32(5));
 		const uint32_t compare = flags & ~0xf00000U;
-		const auto matches = [&](size_t at) { return collate(source.substr(at, value.size()), value, compare) == 0; };
-		int64_t index = -1;
-		if (value.size() <= source.size()) {
-			const size_t last = source.size() - value.size();
-			if (flags & 0x100000U)
-				index = matches(0) ? 0 : -1;
-			else if (flags & 0x200000U)
-				index = matches(last) ? int64_t(last) : -1;
-			else if (flags & 0x800000U) {
-				for (size_t at = last + 1; at-- > 0 && index < 0;)
-					if (matches(at))
-						index = int64_t(at);
-			} else {
-				for (size_t at = 0; at <= last && index < 0; ++at)
-					if (matches(at))
-						index = int64_t(at);
-			}
+		if (!sorting_flags_agree(compare)) {
+			call.fail(1004, uint64_t(int64_t(-1)));
+			return;
 		}
-		if (index >= 0 && found_at)
-			call.store<uint32_t>(found_at, uint32_t(value.size()));
+		const SortedValue wanted(value, compare, language);
+		const auto length_at = [&](size_t at) { return wanted.beginning(std::u16string_view(source).substr(at)); };
+		std::optional<size_t> length;
+		size_t index = 0;
+		if (flags & 0x100000U) {
+			length = length_at(0);
+		} else if (flags & (0x200000U | 0x800000U)) {
+			for (index = source.size() + 1; !length && index-- > 0;)
+				if (length = length_at(index); length && flags & 0x200000U && index + *length != source.size())
+					length.reset();
+			if (length)
+				index = std::min(index, source.size());
+		} else {
+			while (index <= source.size() && !(length = length_at(index)))
+				++index;
+		}
+		if (length && call[6])
+			call.store<uint32_t>(call[6], uint32_t(*length));
 		call.set_last_error(0);
-		call.ret(uint64_t(index));
+		call.ret(length ? uint64_t(index) : uint64_t(int64_t(-1)));
 	};
-	registry.add("FindNLSString", 7, [find_string](ApiCall &call) { find_string(call, call.u32(1), 2, 4, call[6]); });
-	registry.add("FindNLSStringEx", 10, [find_string](ApiCall &call) { find_string(call, call.u32(1), 2, 4, call[6]); });
+	registry.add("FindNLSString", 7, [find_string](ApiCall &call) { find_string(call, call.u32(1), language_of(call.u32(0))); });
+	registry.add("FindNLSStringEx", 10, [find_string](ApiCall &call) { find_string(call, call.u32(1), language_named(call, call[0])); });
 	// Code unit by code unit, optionally after upper-casing both, as file systems and the registry compare names.
 	registry.add("CompareStringOrdinal", 5, [](ApiCall &call) {
 		if (!call[0] || !call[2]) {
@@ -771,8 +773,9 @@ void register_text_api(ApiRegistry &registry, KernelContext &context)
 	});
 	// LCMAP_LOWERCASE and LCMAP_UPPERCASE.
 	const auto map_case = [](uint32_t flags, std::u16string text) {
-		if (flags & 0x100) for (auto &character : text) character = fold_case(character);
-		else if (flags & 0x200) for (auto &character : text) character = upper_case(character);
+		const bool linguistic = flags & 0x1000000;
+		if (flags & 0x100) for (auto &character : text) character = windows_lower(character, linguistic);
+		else if (flags & 0x200) for (auto &character : text) character = windows_upper(character, linguistic);
 		return text;
 	};
 	// What LCMapString answers: a source given with its length maps to that many units and no more, one ended by a zero (length -1)
@@ -790,12 +793,20 @@ void register_text_api(ApiRegistry &registry, KernelContext &context)
 		call.write(destination, bytes);
 		call.ret(units);
 	};
-	const auto map_wide = [map_case, deliver](ApiCall &call, size_t source_at) {
+	// LCMAP_SORTKEY answers with the key's bytes rather than text.
+	const auto map_key = [deliver](ApiCall &call, std::u16string_view text, SortingLanguage language) {
+		if (!sorting_flags_agree(call.u32(1))) {
+			call.fail(1004);
+			return;
+		}
+		const auto key = sort_key(text, call.u32(1), language);
+		deliver(call, key, key.size(), call[4], call.i32(5));
+	};
+	const auto map_wide = [map_case, map_key, deliver](ApiCall &call, bool named) {
+		constexpr size_t source_at = 2;
 		const int32_t length = call.i32(source_at + 1);
-		// LCMAP_SORTKEY answers with the key's bytes rather than text.
 		if (call.u32(1) & 0x400) {
-			const auto key = sort_key(counted_wide(call, call[source_at], length), call.u32(1));
-			deliver(call, key, key.size(), call[source_at + 2], call.i32(source_at + 3));
+			map_key(call, counted_wide(call, call[source_at], length), named ? language_named(call, call[0]) : language_of(call.u32(0)));
 			return;
 		}
 		auto text = map_case(call.u32(1), counted_wide(call, call[source_at], length));
@@ -803,8 +814,8 @@ void register_text_api(ApiRegistry &registry, KernelContext &context)
 			text.push_back(u'\0');
 		deliver(call, {reinterpret_cast<const uint8_t *>(text.data()), text.size() * 2}, text.size(), call[source_at + 2], call.i32(source_at + 3));
 	};
-	registry.add("LCMapStringW", 6, [map_wide](ApiCall &call) { map_wide(call, 2); });
-	registry.add("LCMapStringEx", 9, [map_wide](ApiCall &call) { map_wide(call, 2); });
+	registry.add("LCMapStringW", 6, [map_wide](ApiCall &call) { map_wide(call, false); });
+	registry.add("LCMapStringEx", 9, [map_wide](ApiCall &call) { map_wide(call, true); });
 	// The forms are their numbers in NORM_FORM: C 1, D 2, KC 5, KD 6.
 	const auto normalized = [](ApiCall &call, uint32_t form, int32_t length) -> std::optional<std::u16string> {
 		if (form != 1 && form != 2 && form != 5 && form != 6) {
@@ -904,12 +915,11 @@ void register_text_api(ApiRegistry &registry, KernelContext &context)
 	};
 	registry.add("IdnToAscii", 5, [convert_name](ApiCall &call) { convert_name(call, idn_to_ascii); });
 	registry.add("IdnToUnicode", 5, [convert_name](ApiCall &call) { convert_name(call, idn_to_unicode); });
-	registry.add("LCMapStringA", 6, [&, map_case, deliver, ansi_page](ApiCall &call) {
+	registry.add("LCMapStringA", 6, [&, map_case, map_key, deliver, ansi_page](ApiCall &call) {
 		const int32_t length = call.i32(3);
 		const auto page = ansi_page(0);
 		if (call.u32(1) & 0x400) {
-			const auto key = sort_key(decode_ansi(counted_narrow(call, call[2], length), page), call.u32(1));
-			deliver(call, key, key.size(), call[4], call.i32(5));
+			map_key(call, decode_ansi(counted_narrow(call, call[2], length), page), language_of(call.u32(0)));
 			return;
 		}
 		auto result = encode_ansi(map_case(call.u32(1), decode_ansi(counted_narrow(call, call[2], length), page)), page);
@@ -919,8 +929,6 @@ void register_text_api(ApiRegistry &registry, KernelContext &context)
 	});
 	// The character classes of a text for CT_CTYPE1, CT_CTYPE2 and CT_CTYPE3.
 	const auto classify = [](uint32_t kind, const std::u16string &text) {
-		static const bool unicode = std::setlocale(LC_CTYPE, "C.UTF-8") != nullptr;
-		(void)unicode;
 		std::vector<uint8_t> bytes(text.size() * 2);
 		for (size_t at = 0; at < text.size(); ++at) {
 			const wint_t c = text[at];
