@@ -220,3 +220,90 @@ static void skipped_levels(void)
 				note("\n");
 			}
 }
+
+/* Cubes whose faces are not square. */
+static void odd_cubes(void)
+{
+	static const UINT table[][3] = {{4, 2, 1}, {2, 4, 1}, {4, 2, 3}, {5, 3, 0}};
+	for (int at = 0; at < ARRAYSIZE(table); ++at)
+		for (int way = 0; way < 3; ++way) {
+			static const DWORD ways[] = {D3DX_FILTER_NONE, D3DX_FILTER_POINT, D3DX_DEFAULT};
+			const UINT size = make_file(table[at][0], table[at][1], 0, table[at][2], 32, 0, DDS_CUBE | DDS_FACES);
+			IDirect3DCubeTexture9 *texture = NULL;
+			D3DXIMAGE_INFO info;
+			memset(&info, 0, sizeof info);
+			const HRESULT status = D3DXCreateCubeTextureFromFileInMemoryEx(device, &file, size, way ? D3DX_DEFAULT_NONPOW2 : D3DX_DEFAULT, way ? 0 : 1, 0, 0, D3DPOOL_SYSTEMMEM, ways[way], D3DX_DEFAULT, 0, &info, NULL, &texture);
+			note("odd cube %d %d: %x", at, way, (UINT)status);
+			note_info(&info);
+			if (SUCCEEDED(status)) {
+				note_texture((IDirect3DBaseTexture9 *)texture, TRUE);
+				IDirect3DCubeTexture9_Release(texture);
+			}
+			note("\n");
+		}
+	for (DWORD faces = 0; faces < 7; ++faces) {
+		const UINT size = make_file(4, 4, 0, 1, 32, 0, DDS_CUBE | (DDS_FACES & ~(0x400u << faces)));
+		IDirect3DCubeTexture9 *cube = NULL;
+		IDirect3DTexture9 *flat = NULL;
+		D3DXIMAGE_INFO info;
+		memset(&info, 0, sizeof info);
+		note("faces %d", faces);
+		note(": %x", (UINT)D3DXGetImageInfoFromFileInMemory(&file, size, &info));
+		note_info(&info);
+		note(" cube %x", (UINT)D3DXCreateCubeTextureFromFileInMemory(device, &file, size, &cube));
+		note(" flat %x\n", (UINT)D3DXCreateTextureFromFileInMemory(device, &file, size, &flat));
+		if (cube)
+			IDirect3DCubeTexture9_Release(cube);
+		if (flat)
+			IDirect3DTexture9_Release(flat);
+	}
+}
+
+/* The filter used when none is told, and the levels of textures the program cannot reach. */
+static void own_levels(void)
+{
+	static const UINT table[][2] = {{8, 8}, {6, 6}, {8, 5}, {3, 1}, {16, 2}};
+	static const DWORD ways[] = {D3DX_DEFAULT, D3DX_FILTER_BOX, D3DX_FILTER_TRIANGLE, D3DX_FILTER_LINEAR, D3DX_FILTER_POINT, D3DX_FILTER_NONE};
+	for (int at = 0; at < ARRAYSIZE(table); ++at)
+		for (int way = 0; way < ARRAYSIZE(ways); ++way) {
+			IDirect3DTexture9 *texture = NULL;
+			D3DLOCKED_RECT locked;
+			IDirect3DDevice9_CreateTexture(device, table[at][0], table[at][1], 0, 0, D3DFMT_A8R8G8B8, D3DPOOL_SCRATCH, &texture, NULL);
+			for (UINT level = 0; level < IDirect3DTexture9_GetLevelCount(texture); ++level) {
+				IDirect3DTexture9_LockRect(texture, level, &locked, NULL, 0);
+				for (UINT y = 0; y < max(table[at][1] >> level, 1); ++y)
+					for (UINT x = 0; x < max(table[at][0] >> level, 1); ++x)
+						((DWORD *)((BYTE *)locked.pBits + y * locked.Pitch))[x] = level ? 0 : (x * 0x1f1d2b + y * 0x2b0711 + 0x40000000) ^ (x & y & 1 ? 0xffffff : 0);
+				IDirect3DTexture9_UnlockRect(texture, level);
+			}
+			note("levels %d", at);
+			note(" %x", ways[way]);
+			note(": %x", (UINT)D3DXFilterTexture((IDirect3DBaseTexture9 *)texture, NULL, 0, ways[way]));
+			note_texture((IDirect3DBaseTexture9 *)texture, TRUE);
+			IDirect3DTexture9_LockRect(texture, 1, &locked, NULL, D3DLOCK_READONLY);
+			note(" first %x\n", *(DWORD *)locked.pBits);
+			IDirect3DTexture9_UnlockRect(texture, 1);
+			IDirect3DTexture9_Release(texture);
+		}
+	static const struct { DWORD usage; D3DFORMAT format; } far_ones[] = {{0, D3DFMT_A8R8G8B8}, {D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8}, {D3DUSAGE_DYNAMIC, D3DFMT_X8R8G8B8}, {0, D3DFMT_R5G6B5}, {0, D3DFMT_DXT1}};
+	for (int at = 0; at < ARRAYSIZE(far_ones); ++at) {
+		IDirect3DTexture9 *texture = NULL;
+		note("far %d", at);
+		note(" %x", (UINT)IDirect3DDevice9_CreateTexture(device, 16, 16, 0, far_ones[at].usage, far_ones[at].format, D3DPOOL_DEFAULT, &texture, NULL));
+		for (int way = 0; way < ARRAYSIZE(ways); ++way)
+			note(" %x", (UINT)D3DXFilterTexture((IDirect3DBaseTexture9 *)texture, NULL, 0, ways[way]));
+		note("\n");
+		IDirect3DTexture9_Release(texture);
+	}
+}
+
+static void WINAPI tell_place(D3DXVECTOR4 *out, const D3DXVECTOR3 *place, const D3DXVECTOR3 *texel, void *own)
+{
+	const int *const kind = own;
+	*out = *kind == 0 ? (D3DXVECTOR4){place->x * 0.5f + 0.5f, place->y * 0.5f + 0.5f, place->z * 0.5f + 0.5f, 1} : (D3DXVECTOR4){texel->x, texel->y, texel->z, 1};
+}
+static void WINAPI tell_flat(D3DXVECTOR4 *out, const D3DXVECTOR2 *place, const D3DXVECTOR2 *texel, void *own)
+{
+	(void)own;
+	*out = (D3DXVECTOR4){place->x, place->y, texel->x, texel->y};
+}
