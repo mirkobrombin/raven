@@ -80,3 +80,70 @@ static void to_ticket(const char *what, DEVMODEW *mode, EPrintTicketScope scope,
 		show_stream(what, stream);
 	IStream_Release(stream);
 }
+
+static void from_ticket(const char *what, const char *ticket, EPrintTicketScope scope)
+{
+	IStream *const stream = stream_of(ticket);
+	DEVMODEW *mode = NULL;
+	ULONG size = 0;
+	BSTR message = NULL;
+	const HRESULT error = PTConvertPrintTicketToDevMode(provider, stream, kPrinterDefaultDevmode, scope, &size, &mode, &message);
+	note("%s from ticket:", what);
+	show_error(error, message);
+	if (mode) {
+		note(" whole %d", size == mode->dmSize + mode->dmDriverExtra);
+		show_mode(mode);
+		note(" released %lx\n", PTReleaseMemory(mode));
+	}
+	IStream_Release(stream);
+}
+
+#define HEAD "<?xml version=\"1.0\" encoding=\"UTF-8\"?><psf:PrintTicket xmlns:psf=\"http://schemas.microsoft.com/windows/2003/08/printing/printschemaframework\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xmlns:xsd=\"http://www.w3.org/2001/XMLSchema\" xmlns:psk=\"http://schemas.microsoft.com/windows/2003/08/printing/printschemakeywords\" version=\"1\">"
+#define OPTION(feature, option) "<psf:Feature name=\"psk:" feature "\"><psf:Option name=\"psk:" option "\"/></psf:Feature>"
+#define END "</psf:PrintTicket>"
+
+static const char landscape[] = HEAD OPTION("PageOrientation", "Landscape") END, small[] = HEAD OPTION("PageMediaSize", "ISOA5") OPTION("PageOutputColor", "Monochrome") END,
+	copies[] = HEAD "<psf:ParameterInit name=\"psk:JobCopiesAllDocuments\"><psf:Value xsi:type=\"xsd:integer\">3</psf:Value></psf:ParameterInit>" OPTION("DocumentCollate", "Uncollated") END,
+	unknown[] = HEAD OPTION("PageOrientation", "Upwards") END, nothing[] = HEAD END, broken[] = "<psf:PrintTicket>", other[] = "<a/>";
+
+static void merge(const char *what, const char *base, const char *delta, EPrintTicketScope scope, BOOL show)
+{
+	IStream *const first = stream_of(base), *const second = delta ? stream_of(delta) : NULL, *const out = stream_of(NULL);
+	BSTR message = NULL;
+	const HRESULT error = PTMergeAndValidatePrintTicket(provider, first, second, scope, out, &message);
+	note("merged %s:", what);
+	show_error(error, message);
+	if (SUCCEEDED(error) && show)
+		show_stream(what, out);
+	IStream_Release(first);
+	if (second)
+		IStream_Release(second);
+	IStream_Release(out);
+}
+
+static void capabilities(const char *what, const char *ticket, BOOL show)
+{
+	IStream *const from = ticket ? stream_of(ticket) : NULL, *const out = stream_of(NULL);
+	BSTR message = NULL;
+	const HRESULT error = PTGetPrintCapabilities(provider, from, out, &message);
+	note("capabilities %s:", what);
+	show_error(error, message);
+	if (SUCCEEDED(error) && show)
+		show_stream(what, out);
+	if (from)
+		IStream_Release(from);
+	IStream_Release(out);
+}
+
+static void find_printer(void)
+{
+	static BYTE room[32768];
+	DWORD needed, count = 0;
+	EnumPrintersW(PRINTER_ENUM_LOCAL, NULL, 4, room, sizeof room, &needed, &count);
+	const PRINTER_INFO_4W *const list = (const PRINTER_INFO_4W *)room;
+	if (count)
+		lstrcpyW(printer, list[0].pPrinterName);
+	for (DWORD at = 0; at < count; ++at)
+		if (!lstrcmpW(list[at].pPrinterName, L"Microsoft Print to PDF"))
+			lstrcpyW(printer, list[at].pPrinterName);
+}
