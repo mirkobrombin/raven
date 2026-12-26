@@ -240,3 +240,85 @@ static int encode_utf8(char *bytes, wchar_t wide, character_state *state)
 	}
 	return write_utf8(bytes, before ? 0x10000 + ((before - 0xd800) << 10) + (wide - 0xdc00) : wide);
 }
+
+static int widen_character(wchar_t *wide, const char *bytes, size_t count, character_state *state)
+{
+	const crt_locale *const locale = locale_now();
+	wchar_t made = 0;
+	int taken = 1;
+	if (!count)
+		return -2;
+	if (locale->code_page == CP_UTF8) {
+		unsigned value = 0;
+		if ((taken = read_utf8(&value, bytes, count, state)) >= 0)
+			/* One wide character cannot be a pair of them. */
+			made = value > 0xffff ? 0xfffd : (wchar_t)value;
+	} else if (state->lead) {
+		const char pair[2] = {(char)state->lead, *bytes};
+		*state = (character_state){0};
+		/* Both bytes are counted, though the first was taken before. */
+		taken = MultiByteToWideChar(locale->code_page, MB_PRECOMPOSED | MB_ERR_INVALID_CHARS, pair, 2, &made, 1) == 1 ? 2 : -1;
+	} else if (!*bytes)
+		taken = 0;
+	else if (!locale->code_page)
+		made = (unsigned char)*bytes;
+	else if (locale->classes[(unsigned char)*bytes] & LEAD) {
+		if (count < 2) {
+			state->lead = (unsigned char)*bytes;
+			if (wide)
+				*wide = 0;
+			return -2;
+		}
+		taken = bytes[1] && MultiByteToWideChar(locale->code_page, MB_PRECOMPOSED | MB_ERR_INVALID_CHARS, bytes, 2, &made, 1) == 1 ? 2 : -1;
+	} else if (MultiByteToWideChar(locale->code_page, MB_PRECOMPOSED | MB_ERR_INVALID_CHARS, bytes, 1, &made, 1) != 1)
+		taken = -1;
+	if (taken == -1)
+		set_errno(NO_SUCH_CHARACTER);
+	else if (wide && taken >= 0)
+		*wide = made;
+	return taken;
+}
+
+/* A character the page lacks leaves the one that stands for it. */
+static int narrow_character(char *bytes, wchar_t wide, character_state *state)
+{
+	const unsigned page = locale_now()->code_page;
+	BOOL lost = FALSE;
+	int size;
+	if (!page) {
+		if (wide > 0xff) {
+			set_errno(NO_SUCH_CHARACTER);
+			return -1;
+		}
+		*bytes = (char)wide;
+		return 1;
+	}
+	if (page == CP_UTF8)
+		return encode_utf8(bytes, wide, state);
+	size = WideCharToMultiByte(page, 0, &wide, 1, bytes, 4, NULL, &lost);
+	if (size > 0 && !lost)
+		return size;
+	set_errno(NO_SUCH_CHARACTER);
+	return -1;
+}
+
+static character_state *shared_state(void *given)
+{
+	static character_state own;
+	return given ? given : &own;
+}
+
+CRT size_t mbrtowc(wchar_t *wide, const char *bytes, size_t count, void *state)
+{
+	if (!bytes) {
+		*shared_state(state) = (character_state){0};
+		return 0;
+	}
+	return (size_t)(ptrdiff_t)widen_character(wide, bytes, count, shared_state(state));
+}
+
+CRT size_t mbrlen(const char *bytes, size_t count, void *state)
+{
+	static character_state own;
+	return mbrtowc(NULL, bytes, count, state ? state : &own);
+}
