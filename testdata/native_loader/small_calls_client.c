@@ -174,3 +174,77 @@ static void show_records(void)
 }
 
 /* ---- room on a disk ---- */
+
+static void show_disk(void)
+{
+	HRESULT (WINAPI *narrow)(LPCSTR, DISK_SPACE_INFORMATION *) = entry("kernel32.dll", "GetDiskSpaceInformationA");
+	HRESULT (WINAPI *wide)(LPCWSTR, DISK_SPACE_INFORMATION *) = entry("kernel32.dll", "GetDiskSpaceInformationW");
+	static const char *const places[] = {"Q:\\", "", NULL, "C:\\windows\\", "C:\\windows", "C:\\", "C:", "C:\\nothing here\\"};
+	DISK_SPACE_INFORMATION room;
+	HRESULT status;
+	if (!narrow || !wide)
+		return;
+	for (int at = 0; at < ARRAYSIZE(places); ++at) {
+		ZeroMemory(&room, sizeof room);
+		status = narrow(places[at], &room);
+		note("disk %d: %08lx", at, status);
+		ULARGE_INTEGER mine = {{0}}, all = {{0}}, left = {{0}};
+		if (SUCCEEDED(status) && GetDiskFreeSpaceExA(places[at], &mine, &all, &left))
+			note(" %d", room.ActualTotalAllocationUnits * room.SectorsPerAllocationUnit * room.BytesPerSector == all.QuadPart);
+		note(" %lu %lu\n", room.SectorsPerAllocationUnit, room.BytesPerSector);
+	}
+	status = wide(L"C:\\", NULL);
+	note("disk nowhere: %08lx\n", status);
+}
+
+/* ---- atoms ---- */
+
+static void show_atoms(void)
+{
+	NTSTATUS (WINAPI *add)(const WCHAR *, ULONG, USHORT *) = entry("ntdll.dll", "NtAddAtom");
+	NTSTATUS (WINAPI *ask)(USHORT, int, void *, ULONG, ULONG *) = entry("ntdll.dll", "NtQueryInformationAtom");
+	NTSTATUS (WINAPI *drop)(USHORT) = entry("ntdll.dll", "NtDeleteAtom");
+	struct {
+		USHORT uses, flags, length;
+		WCHAR text[64];
+	} about;
+	USHORT atom = 0;
+	ULONG size;
+	NTSTATUS status = add(L"Raven Small Atom", 32, &atom);
+	note("atom %08lx\n", status);
+	add(L"Raven Small Atom", 32, &atom);
+	static const ULONG rooms[] = {0, 6, 8, 20, 37, 38, 40, sizeof about};
+	for (int at = 0; at < ARRAYSIZE(rooms); ++at) {
+		FillMemory(&about, sizeof about, 0xcc);
+		size = 77;
+		status = ask(atom, 0, &about, rooms[at], &size);
+		note("room %lu: %08lx", rooms[at], status);
+		note(" %lu, %d", size, about.uses);
+		note(" %d %d", about.flags, about.length);
+		note(" %x %x\n", about.text[0], about.text[16]);
+	}
+	size = 77;
+	status = ask(5, 0, &about, sizeof about, &size);
+	note("number: %08lx", status);
+	note(" %lu, %d", size, about.uses);
+	note(" %d %d", about.flags, about.length);
+	note(" %x %x\n", about.text[0], about.text[1]);
+	status = ask(0, 0, &about, sizeof about, &size);
+	note("no atom: %08lx\n", status);
+	status = ask(0xcfff, 0, &about, sizeof about, &size);
+	note("unknown atom: %08lx\n", status);
+	status = ask(atom, 1, &about, sizeof about, &size);
+	note("table: %08lx\n", status);
+	status = ask(atom, 2, &about, sizeof about, &size);
+	note("other class: %08lx\n", status);
+	status = ask(atom, 0, &about, sizeof about, NULL);
+	note("without a size: %08lx\n", status);
+	status = drop(atom);
+	note("drop: %08lx", status);
+	status = drop(atom);
+	note(" %08lx", status);
+	status = drop(atom);
+	note(" %08lx\n", status);
+}
+
+/* ---- drawing ---- */
