@@ -94,3 +94,72 @@ OLDER_EXPORT bool __cdecl is_task_cancellation_requested()
 namespace details {
 
 namespace platform {
+
+OLDER_EXPORT unsigned int __cdecl GetNextAsyncId();
+
+}
+
+OLDER_EXPORT unsigned long __cdecl _GetCurrentThreadId()
+{
+	return GetCurrentThreadId();
+}
+
+OLDER_EXPORT unsigned int __cdecl _GetNextAsyncId()
+{
+	return platform::GetNextAsyncId();
+}
+
+}
+
+}
+#endif
+
+extern "C" {
+
+// The kinds of characters, by the bits iswctype tests, and the two ways to change a letter.
+unsigned short __cdecl raven_wctype(const char *name)
+{
+	static const struct {
+		const char *name;
+		unsigned short kind;
+	} kinds[] = {{"alnum", _ALPHA | _DIGIT}, {"alpha", _ALPHA}, {"cntrl", _CONTROL}, {"digit", _DIGIT}, {"graph", _PUNCT | _ALPHA | _DIGIT},
+		{"lower", _LOWER}, {"print", _BLANK | _PUNCT | _ALPHA | _DIGIT}, {"punct", _PUNCT}, {"space", _SPACE}, {"upper", _UPPER}, {"xdigit", _HEX},
+		{"blank", 0}};
+	for (const auto &one : kinds)
+		if (!strcmp(one.name, name))
+			return one.kind;
+	return 0;
+}
+
+constexpr unsigned short to_upper = 1, to_lower = 2;
+
+unsigned short __cdecl raven_wctrans(const char *name)
+{
+	return !strcmp(name, "tolower") ? to_lower : !strcmp(name, "toupper") ? to_upper : 0;
+}
+
+wint_t __cdecl raven_towctrans(wint_t letter, unsigned short way)
+{
+	return way == to_upper ? towupper(letter) : towlower(letter);
+}
+
+// These only made the compiler lay the classes out as it should, and nobody calls them. A member function without arguments takes its
+// object where a __fastcall one takes the first of its own.
+void __fastcall raven_layout_mark(void *) {}
+
+}
+
+#ifdef _WIN64
+#define LAYOUT_MARK(number, stream, letter) \
+	ALSO_NAMED("?_Add_vtordisp" number "@?$basic_" stream "@" letter "U?$char_traits@" letter "@std@@@std@@UEAAXXZ", "raven_layout_mark")
+#else
+#define LAYOUT_MARK(number, stream, letter) \
+	ALSO_NAMED("?_Add_vtordisp" number "@?$basic_" stream "@" letter "U?$char_traits@" letter "@std@@@std@@UAEXXZ", "@raven_layout_mark@4")
+#endif
+#define LAYOUT_MARKS(letter) \
+	LAYOUT_MARK("1", "ios", letter) LAYOUT_MARK("2", "ios", letter) LAYOUT_MARK("1", "istream", letter) LAYOUT_MARK("2", "ostream", letter)
+LAYOUT_MARKS("D")
+LAYOUT_MARKS("G")
+LAYOUT_MARKS("_W")
+
+#endif
