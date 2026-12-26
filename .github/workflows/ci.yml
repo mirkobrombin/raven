@@ -410,7 +410,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: C:\ci\components\${{ matrix.component }}
-          key: component-${{ matrix.component }}-${{ matrix.patches && hashFiles(matrix.recipe, format('{0}/*.patch', matrix.patches)) || hashFiles(matrix.recipe, 'testdata/native_loader/cxx_library_client.cpp') }}
+          key: component-${{ matrix.component }}-${{ matrix.patches && hashFiles(matrix.recipe, format('{0}/*.patch', matrix.patches)) || hashFiles(matrix.recipe, 'testdata/native_loader/cxx_*', 'testdata/native_loader/concurrency_*', 'native/guest/raven-cxx/**', 'native/guest/raven-concrt/**') }}
 
       - name: Provision ${{ matrix.component }}
         if: steps.cache.outputs.cache-hit != 'true'
