@@ -1,0 +1,83 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Mirko Brombin
+ * See LICENSES/MIT.txt.
+ */
+/* The Windows Update agent as setups and scripts ask it: its classes, the names of its members, a search that finds nothing, and its lists. */
+#define COBJMACROS
+#include <windows.h>
+#include <ole2.h>
+#include <initguid.h>
+#include <wuapi.h>
+#include "measured_lines.h"
+#ifndef SHOW_LINES
+#include "update_agent_answers.inc"
+#endif
+
+/* The interfaces newer than the tool chain's header, by the place of a method in their table. */
+DEFINE_GUID(session3_id, 0x918efd1e, 0xb5d8, 0x4c90, 0x85, 0x40, 0xae, 0xb9, 0xbd, 0xc5, 0x6f, 0x9d);
+DEFINE_GUID(session2_id, 0x91caf7b0, 0xeb23, 0x49ed, 0x99, 0x37, 0xc5, 0x2d, 0x81, 0x7f, 0x46, 0xf7);
+DEFINE_GUID(searcher2_id, 0x4cbdcb2d, 0x1589, 0x4beb, 0xbd, 0x1c, 0x3e, 0x58, 0x2f, 0xf0, 0xad, 0xd0);
+DEFINE_GUID(searcher3_id, 0x04c6895d, 0xeaf2, 0x4034, 0x97, 0xf3, 0x31, 0x1d, 0xe9, 0xbe, 0x41, 0x3a);
+DEFINE_GUID(installer2_id, 0x3442d4fe, 0x224d, 0x4cee, 0x98, 0xcf, 0x30, 0xe0, 0xc4, 0xd2, 0x29, 0xe6);
+DEFINE_GUID(installer4_id, 0xef8208ea, 0x2304, 0x492d, 0x91, 0x09, 0x23, 0x81, 0x3b, 0x09, 0x58, 0xe1);
+DEFINE_GUID(automatic2_id, 0x4a2f5c31, 0xcfd9, 0x410e, 0xb7, 0xfb, 0x29, 0xa6, 0x53, 0x97, 0x3a, 0x0f);
+DEFINE_GUID(settings3_id, 0xb587f5c3, 0xf57e, 0x485f, 0xbb, 0xf5, 0x0d, 0x18, 0x1c, 0x5c, 0xd0, 0xdc);
+DEFINE_GUID(services2_id, 0x0bb8531d, 0x7e8d, 0x424f, 0x98, 0x6c, 0xa0, 0xb8, 0xf6, 0x0a, 0x3e, 0x7b);
+DEFINE_GUID(collection_class, 0x13639463, 0x00db, 0x4646, 0x80, 0x3d, 0x52, 0x80, 0x26, 0x14, 0x0d, 0x88);
+DEFINE_GUID(strings_class, 0x72c97d74, 0x7c3b, 0x40ae, 0xb7, 0x7d, 0xab, 0xdb, 0x22, 0xeb, 0xa6, 0xfb);
+DEFINE_GUID(proxy_class, 0x650503cf, 0x9108, 0x4ddc, 0xa2, 0xce, 0x6c, 0x23, 0x41, 0xe1, 0xc5, 0x82);
+DEFINE_GUID(services_class, 0xf8d253d9, 0x89a4, 0x4daa, 0x87, 0xb6, 0x11, 0x68, 0x36, 0x9f, 0x0b, 0x21);
+#define SLOT(object, place, ...) ((HRESULT (WINAPI *)(__VA_ARGS__))(*(void ***)(object))[place])
+
+static const GUID no_id;
+
+static void text(const char *what, HRESULT result, BSTR value)
+{
+	note("%s", what);
+	note(" %08lx", result);
+	note(" [%ls", value ? value : L"(none)");
+	note("] %d", value ? (int)SysStringLen(value) : -1);
+	note("\n");
+	SysFreeString(value);
+}
+
+static void names(const char *what, IDispatch *object, const WCHAR *const *all, int count)
+{
+	UINT infos = 9;
+	const HRESULT counted = IDispatch_GetTypeInfoCount(object, &infos);
+	note("%s infos %08lx\n", what, counted);
+	for (int i = 0; i < count; ++i) {
+		LPOLESTR name = (LPOLESTR)all[i]; DISPID id = -7;
+		const HRESULT result = IDispatch_GetIDsOfNames(object, &no_id, &name, 1, 0x409, &id);
+		note("%s %ls %08lx %08lx\n", what, name, result, id);
+	}
+}
+
+static void face(const char *what, IUnknown *object, const IID *wanted)
+{
+	IUnknown *found = NULL;
+	const HRESULT result = IUnknown_QueryInterface(object, wanted, (void **)&found);
+	note("%s %08lx\n", what, result);
+	if (found) IUnknown_Release(found);
+}
+
+static void classes(void)
+{
+	static const struct { const char *name; const CLSID *class; const WCHAR *program; } all[] = {
+		{"AutomaticUpdates", &CLSID_AutomaticUpdates, L"Microsoft.Update.AutoUpdate"}, {"UpdateInstaller", &CLSID_UpdateInstaller, L"Microsoft.Update.Installer"},
+		{"UpdateSession", &CLSID_UpdateSession, L"Microsoft.Update.Session"}, {"SystemInformation", &CLSID_SystemInformation, L"Microsoft.Update.SystemInfo"},
+		{"AgentInfo", &CLSID_WindowsUpdateAgentInfo, L"Microsoft.Update.AgentInfo"}, {"", NULL, L"Microsoft.Update.Searcher"}, {"", NULL, L"Microsoft.Update.Downloader"},
+		{"", NULL, L"Microsoft.Update.UpdateColl"}, {"", NULL, L"Microsoft.Update.StringColl"}, {"", NULL, L"Microsoft.Update.WebProxy"}, {"", NULL, L"Microsoft.Update.ServiceManager"}};
+	for (int i = 0; i < ARRAYSIZE(all); ++i) {
+		CLSID found = {0}; WCHAR shown[40]; IUnknown *object = NULL; HRESULT result = CLSIDFromProgID(all[i].program, &found);
+		StringFromGUID2(&found, shown, 40);
+		note("class %ls", all[i].program);
+		note(" %08lx", result);
+		note(" %ls", shown);
+		note(" %d", all[i].class ? IsEqualGUID(all[i].class, &found) : 2);
+		note("\n");
+		result = CoCreateInstance(all[i].class ? all[i].class : &found, NULL, CLSCTX_INPROC_SERVER, &IID_IDispatch, (void **)&object);
+		note("create %08lx %d\n", result, object != NULL);
+		if (object) IUnknown_Release(object);
+	}
+}
