@@ -74,3 +74,100 @@ ThreadContext *make_context()
 	context->inline_depth = 0;
 	return context;
 }
+
+// A schedule group only names the tasks put into it: the scheduler's threads take every task in order.
+class Group : public Concurrency::ScheduleGroup {
+public:
+	explicit Group(Engine *engine) : engine_(engine), id_(static_cast<unsigned int>(InterlockedIncrement(&last_group))) { engine_->Reference(); }
+	void ScheduleTask(Concurrency::TaskProc function, void *data) override
+	{
+		Task *task = new Task{function, data, this};
+		Reference();
+		try {
+			engine_->submit(run, task, nullptr, id_);
+		} catch (...) {
+			delete task;
+			Release();
+			throw;
+		}
+	}
+	unsigned int Id() const override { return id_; }
+	unsigned int Reference() override { return static_cast<unsigned int>(InterlockedIncrement(&references_)); }
+	unsigned int Release() override
+	{
+		const LONG left = InterlockedDecrement(&references_);
+		if (!left)
+			delete this;
+		return static_cast<unsigned int>(left);
+	}
+	~Group() override { engine_->Release(); }
+
+private:
+	// A task keeps its group.
+	struct Task {
+		Concurrency::TaskProc function;
+		void *data;
+		Group *group;
+	};
+	static void __cdecl run(void *data)
+	{
+		const Task task = *static_cast<Task *>(data);
+		delete static_cast<Task *>(data);
+		task.function(task.data);
+		task.group->Release();
+	}
+
+	Engine *engine_;
+	unsigned int id_;
+	volatile LONG references_ = 1;
+};
+
+}
+
+ThreadContext *known_context()
+{
+	return thread_slot == TLS_OUT_OF_INDEXES ? nullptr : static_cast<ThreadContext *>(TlsGetValue(thread_slot));
+}
+
+ThreadContext *current_context()
+{
+	const DWORD index = slot();
+	auto *context = static_cast<ThreadContext *>(TlsGetValue(index));
+	if (!context) {
+		context = make_context();
+		TlsSetValue(index, context);
+	}
+	return context;
+}
+
+void leave_thread()
+{
+	ThreadContext *context = known_context();
+	if (!context)
+		return;
+	while (detach()) {}
+	TlsSetValue(thread_slot, nullptr);
+	Guard guard(free_lock);
+	context->next_free = free_contexts;
+	free_contexts = context;
+}
+
+unsigned int ThreadContext::GetId() const
+{
+	return id;
+}
+
+unsigned int ThreadContext::GetVirtualProcessorId() const
+{
+	return processor;
+}
+
+unsigned int ThreadContext::GetScheduleGroupId() const
+{
+	return schedulers ? group : UINT_MAX;
+}
+
+bool ThreadContext::IsSynchronouslyBlocked() const
+{
+	return blocked == 1;
+}
