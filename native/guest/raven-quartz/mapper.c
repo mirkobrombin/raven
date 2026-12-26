@@ -492,14 +492,43 @@ static HRESULT WINAPI older_unregister_pin(IFilterMapper *self, CLSID filter, LP
 	RegDeleteTreeW(HKEY_CLASSES_ROOT, path);
 	return S_OK;
 }
+
+static HRESULT WINAPI older_matching(IFilterMapper *self, IEnumRegFilters **out, DWORD merit, BOOL needs_input, CLSID input_major, CLSID input_minor, BOOL shows,
+	BOOL needs_output, CLSID output_major, CLSID output_minor)
+{
+	const GUID input[] = {input_major, input_minor}, output[] = {output_major, output_minor};
+	const search wanted = {FALSE, needs_input, shows, needs_output, merit, 1, 1, input, output};
+	finding *made;
+	IMoniker **found;
+	ULONG count;
+	HRESULT status;
+	(void)self;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!(made = LocalAlloc(LPTR, sizeof *made)))
+		return E_OUTOFMEMORY;
+	if (FAILED(status = look_for(&wanted, &found, &count)) || FAILED(status = list_monikers(found, count, &made->found))) {
+		LocalFree(made);
+		return status;
+	}
+	made->face.lpVtbl = &finding_table;
+	made->references = 1;
+	*out = &made->face;
+	return S_OK;
+}
+
+static IFilterMapperVtbl older_table = {older_query, older_reference, older_release, older_register, older_instance, older_pin, older_type, older_unregister,
+	older_unregister_instance, older_unregister_pin, older_matching};
+
+HRESULT make_mapper(IUnknown *outer, REFIID iid, void **out)
 {
 	mapper *const made = LocalAlloc(LPTR, sizeof *made);
-	HRESULT status;
 	if (!made)
 		return E_OUTOFMEMORY;
 	made->face.lpVtbl = &face_table;
-	made->references = 1;
-	status = query_mapper(made, iid, out);
-	release_mapper(made);
-	return status;
+	made->older.lpVtbl = &older_table;
+	made->data.lpVtbl = &data_table;
+	open_joint(&made->joint, made, outer, find_in_mapper, destroy_mapper);
+	return hand_out(&made->joint, iid, out);
 }
