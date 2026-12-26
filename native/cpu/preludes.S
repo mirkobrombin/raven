@@ -671,8 +671,22 @@ raven_prelude_window_child_end:
 	.global raven_prelude_window_dpi, raven_prelude_window_dpi_end
 raven_prelude_window_dpi:
 	mov r10, qword ptr [rip + 0]
+	test r10, r10
+	je .Lwindow_dpi_slow
+	mov r11, qword ptr [r10 + 0x700]
+	test r11, r11
+	je .Lwindow_dpi_slow
+	test rcx, rcx
+	je .Lwindow_dpi_slow
+	mov eax, ecx
+	and eax, 0x1ff
+	shl eax, 0x8
+	add r11, rax
+	cmp rcx, qword ptr [r11]
+	jne .Lwindow_dpi_slow
 	mov eax, 0x60
 	ret
+.Lwindow_dpi_slow:
 	.byte 0xe9
 	.long 0
 raven_prelude_window_dpi_end:
@@ -828,7 +842,7 @@ raven_prelude_menu_id:
 	cmp rcx, qword ptr [rax]
 	jne .Lmenu_id_slow
 	cmp edx, dword ptr [rax + 0xc]
-	jae .Lmenu_id_50
+	jae .Lmenu_id_slow
 	mov r10d, dword ptr [rax + 0x8]
 	add r10, r11
 	mov eax, edx
@@ -886,9 +900,7 @@ raven_prelude_menu_state:
 	je .Lmenu_state_c1
 	mov r10, rax
 .Lmenu_state_7e:
-	mov eax, dword ptr [r10]
-	and eax, 0x964
-	or eax, dword ptr [r10 + 0x4]
+	mov eax, dword ptr [r10 + 0x1c]
 	cmp qword ptr [r10 + 0x10], 0x0
 	je .Lmenu_state_c0
 	mov r9, qword ptr [r10 + 0x10]
@@ -922,47 +934,35 @@ raven_prelude_menu_state:
 	mov r10d, dword ptr [rax + 0x8]
 	add r10, r11
 	mov eax, dword ptr [rax + 0xc]
-	push r10
-	push rax
-.Lmenu_state_f4:
+.Lmenu_state_item:
 	test eax, eax
-	je .Lmenu_state_115
-	cmp qword ptr [r10 + 0x10], 0x0
-	jne .Lmenu_state_10d
+	je .Lmenu_state_none
 	cmp edx, dword ptr [r10 + 0x8]
-	jne .Lmenu_state_10d
-	mov rax, r10
-	add rsp, 0x10
-	ret
-.Lmenu_state_10d:
-	add r10, 0x20
-	dec eax
-	jmp .Lmenu_state_f4
-.Lmenu_state_115:
-	pop rax
-	pop r10
-.Lmenu_state_118:
-	test eax, eax
-	je .Lmenu_state_13d
+	je .Lmenu_state_match
 	mov rcx, qword ptr [r10 + 0x10]
 	test rcx, rcx
-	je .Lmenu_state_135
+	je .Lmenu_state_next
 	push r10
 	push rax
 	call .Lmenu_state_c7
 	test rax, rax
-	jne .Lmenu_state_140
+	jne .Lmenu_state_inner
 	pop rax
 	pop r10
-.Lmenu_state_135:
+.Lmenu_state_next:
 	add r10, 0x20
 	dec eax
-	jmp .Lmenu_state_118
-.Lmenu_state_13d:
-	xor eax, eax
+	jmp .Lmenu_state_item
+.Lmenu_state_match:
+	cmp qword ptr [r10 + 0x10], 0x0
+	jne .Lmenu_state_145
+	mov rax, r10
 	ret
-.Lmenu_state_140:
+.Lmenu_state_inner:
 	add rsp, 0x10
+	ret
+.Lmenu_state_none:
+	xor eax, eax
 	ret
 .Lmenu_state_145:
 	mov rcx, qword ptr [rbp - 0x8]
@@ -995,7 +995,7 @@ raven_prelude_menu_string:
 	cmp rcx, qword ptr [rax]
 	jne .Lmenu_string_slow
 	cmp edx, dword ptr [rax + 0xc]
-	jae .Lmenu_string_c2
+	jae .Lmenu_string_slow
 	mov r10d, dword ptr [rax + 0x8]
 	add r10, r11
 	mov eax, edx
@@ -1013,7 +1013,7 @@ raven_prelude_menu_string:
 	mov rsp, rbp
 	pop rbp
 	test rax, rax
-	je .Lmenu_string_c2
+	je .Lmenu_string_slow
 	mov r10, rax
 .Lmenu_string_88:
 	mov eax, dword ptr [r10 + 0xc]
@@ -1038,9 +1038,6 @@ raven_prelude_menu_string:
 	mov word ptr [r8 + rcx * 2], 0x0
 .Lmenu_string_c1:
 	ret
-.Lmenu_string_c2:
-	xor eax, eax
-	ret
 .Lmenu_string_c5:
 	mov rax, rbp
 	sub rax, rsp
@@ -1055,13 +1052,9 @@ raven_prelude_menu_string:
 	mov r10d, dword ptr [rax + 0x8]
 	add r10, r11
 	mov eax, dword ptr [rax + 0xc]
-	push r10
-	push rax
-.Lmenu_string_f2:
+.Lmenu_string_item:
 	test eax, eax
-	je .Lmenu_string_113
-	cmp qword ptr [r10 + 0x10], 0x0
-	jne .Lmenu_string_10b
+	je .Lmenu_string_none
 	cmp edx, dword ptr [r10 + 0x8]
 	jne .Lmenu_string_10b
 	mov rax, r10
