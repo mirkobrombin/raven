@@ -94,3 +94,51 @@ static const __attribute__((unused)) member service_members[] = {
 	{L"ServiceID", 15, DISPATCH_PROPERTYGET, "", 's', 0, 0x60020008}, {L"IsScanPackageService", 16, DISPATCH_PROPERTYGET, "", 'b', 0, 0x6002000a},
 	{L"CanRegisterWithAU", 17, DISPATCH_PROPERTYGET, "", 'b', 0, 0x6002000b}, {L"ServiceUrl", 18, DISPATCH_PROPERTYGET, "", 's', 0, 0x6002000c},
 	{L"SetupPrefix", 19, DISPATCH_PROPERTYGET, "", 's', 0, 0x6002000d}, {L"IsDefaultAUService", 20, DISPATCH_PROPERTYGET, "", 'b', 0, 0x60030001}};
+
+static const __attribute__((unused)) member registration_members[] = {
+	{L"RegistrationState", 7, DISPATCH_PROPERTYGET, "", 'l'}, {L"ServiceID", 8, DISPATCH_PROPERTYGET, "", 's', 0, 0x60020001},
+	{L"IsPendingRegistrationWithAU", 9, DISPATCH_PROPERTYGET, "", 'b', 0, 0x60020002}, {L"Service", 10, DISPATCH_PROPERTYGET, "", 'u', 0, 0x60020003}};
+
+static const __attribute__((unused)) member updates_members[] = {
+	{L"Item", 7, DISPATCH_PROPERTYGET, "l", 'u'}, {L"Item", 8, DISPATCH_PROPERTYPUT, "lu", 0}, {L"_NewEnum", 9, DISPATCH_PROPERTYGET, "", 'u'},
+	{L"Count", 10, DISPATCH_PROPERTYGET, "", 'l', 0, 0x60020001}, {L"ReadOnly", 11, DISPATCH_PROPERTYGET, "", 'b', 0, 0x60020002},
+	{L"Add", 12, DISPATCH_METHOD, "u", 'l', 0, 0x60020003}, {L"Clear", 13, DISPATCH_METHOD, "", 0, 0, 0x60020004},
+	{L"Copy", 14, DISPATCH_METHOD, "", 'u', 0, 0x60020005}, {L"Insert", 15, DISPATCH_METHOD, "lu", 0, 0, 0x60020006},
+	{L"RemoveAt", 16, DISPATCH_METHOD, "l", 0, 0, 0x60020007}};
+
+static const __attribute__((unused)) member strings_members[] = {
+	{L"Item", 7, DISPATCH_PROPERTYGET, "l", 's'}, {L"Item", 8, DISPATCH_PROPERTYPUT, "ls", 0}, {L"_NewEnum", 9, DISPATCH_PROPERTYGET, "", 'u'},
+	{L"Count", 10, DISPATCH_PROPERTYGET, "", 'l', 0, 0x60020001}, {L"ReadOnly", 11, DISPATCH_PROPERTYGET, "", 'b', 0, 0x60020002},
+	{L"Add", 12, DISPATCH_METHOD, "s", 'l', 0, 0x60020003}, {L"Clear", 13, DISPATCH_METHOD, "", 0, 0, 0x60020004},
+	{L"Copy", 14, DISPATCH_METHOD, "", 'u', 0, 0x60020005}, {L"Insert", 15, DISPATCH_METHOD, "ls", 0, 0, 0x60020006},
+	{L"RemoveAt", 16, DISPATCH_METHOD, "l", 0, 0, 0x60020007}};
+
+static const __attribute__((unused)) member fixed_members[] = {
+	{L"Item", 7, DISPATCH_PROPERTYGET, "l", 'u'}, {L"_NewEnum", 8, DISPATCH_PROPERTYGET, "", 'u'},
+	{L"Count", 9, DISPATCH_PROPERTYGET, "", 'l', 0, 0x60020001}};
+
+static const __attribute__((unused)) member search_result_members[] = {
+	{L"ResultCode", 7, DISPATCH_PROPERTYGET, "", 'l', 0, 0x60020001}, {L"RootCategories", 8, DISPATCH_PROPERTYGET, "", 'u', 0, 0x60020002},
+	{L"Updates", 9, DISPATCH_PROPERTYGET, "", 'u', 0, 0x60020003}, {L"Warnings", 10, DISPATCH_PROPERTYGET, "", 'u', 0, 0x60020004}};
+
+static const __attribute__((unused)) member search_job_members[] = {
+	{L"AsyncState", 7, DISPATCH_PROPERTYGET, "", 'v', 0, 0x60020001}, {L"IsCompleted", 8, DISPATCH_PROPERTYGET, "", 'b', 0, 0x60020002},
+	{L"CleanUp", 9, DISPATCH_METHOD, "", 0, 0, 0x60020003}, {L"RequestAbort", 10, DISPATCH_METHOD, "", 0, 0, 0x60020004}};
+
+static const __attribute__((unused)) member proxy_members[] = {
+	{L"Address", 7, DISPATCH_PROPERTYGET, "", 's', 0, 0x60020001}, {L"Address", 8, DISPATCH_PROPERTYPUT, "s", 0, 0, 0x60020001},
+	{L"BypassList", 9, DISPATCH_PROPERTYGET, "", 'u', 0, 0x60020002}, {L"BypassList", 10, DISPATCH_PROPERTYPUT, "u", 0, 0, 0x60020002},
+	{L"BypassProxyOnLocal", 11, DISPATCH_PROPERTYGET, "", 'b', 0, 0x60020003}, {L"BypassProxyOnLocal", 12, DISPATCH_PROPERTYPUT, "b", 0, 0, 0x60020003},
+	{L"ReadOnly", 13, DISPATCH_PROPERTYGET, "", 'b', 0, 0x60020004}, {L"UserName", 14, DISPATCH_PROPERTYGET, "", 's', 0, 0x60020005},
+	{L"UserName", 15, DISPATCH_PROPERTYPUT, "s", 0, 0, 0x60020005}, {L"SetPassword", 16, DISPATCH_METHOD, "s", 0, 0, 0x60020006},
+	{L"PromptForCredentials", 17, DISPATCH_METHOD, "us", 0, 0, 0x60020007},
+	{L"PromptForCredentialsFromHwnd", 18, DISPATCH_METHOD, "ls", 0, 0, 0x60020008}, {L"AutoDetect", 19, DISPATCH_PROPERTYGET, "", 'b', 0, 0x60020009},
+	{L"AutoDetect", 20, DISPATCH_PROPERTYPUT, "b", 0, 0, 0x60020009}};
+
+static const __attribute__((unused)) member system_members[] = {
+	{L"OemHardwareSupportLink", 7, DISPATCH_PROPERTYGET, "", 's', 0, 0x60020001}, {L"RebootRequired", 8, DISPATCH_PROPERTYGET, "", 'b', 0, 0x60020002}};
+
+static const __attribute__((unused)) member agent_members[] = {
+	{L"GetInfo", 7, DISPATCH_METHOD, "v", 'v', 0, 0x60020001}};
+
+#endif
