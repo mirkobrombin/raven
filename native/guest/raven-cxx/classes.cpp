@@ -190,3 +190,22 @@ OLDER_EXPORT void __cdecl _Throw_resource_error()
 }
 
 } }
+
+// The characters of a number, which members of num_get that a program holds itself read under the name of the member they are in; the
+// lists of exported names say which.
+extern "C" const char raven_number_letters[] = "0123456789-+Ee";
+
+// The library's own headers already have an inline _Container_base0::_Orphan_all, so the exported one has another name; it has nothing to do.
+extern "C" void raven_orphan_none() {}
+
+#ifdef _M_IX86
+#pragma comment(linker, "/alternatename:?_Orphan_all@_Container_base0@std@@QAEXXZ=_raven_orphan_none")
+#pragma comment(linker, "/alternatename:?_Src@?3??_Getffld@?$num_get@DV?$istreambuf_iterator@DU?$char_traits@D@std@@@std@@@std@@ABAHPADAAV?$istreambuf_iterator@DU?$char_traits@D@std@@@3@1AAVios_base@3@PAH@Z@4QBDB=_raven_number_letters")
+#pragma comment(linker, "/alternatename:?_Src@?3??_Getffld@?$num_get@GV?$istreambuf_iterator@GU?$char_traits@G@std@@@std@@@std@@ABAHPADAAV?$istreambuf_iterator@GU?$char_traits@G@std@@@3@1AAVios_base@3@PAH@Z@4QBDB=_raven_number_letters")
+#pragma comment(linker, "/alternatename:?_Src@?3??_Getffld@?$num_get@_WV?$istreambuf_iterator@_WU?$char_traits@_W@std@@@std@@@std@@ABAHPADAAV?$istreambuf_iterator@_WU?$char_traits@_W@std@@@3@1AAVios_base@3@PAH@Z@4QBDB=_raven_number_letters")
+#else
+#pragma comment(linker, "/alternatename:?_Orphan_all@_Container_base0@std@@QEAAXXZ=raven_orphan_none")
+#pragma comment(linker, "/alternatename:?_Src@?3??_Getffld@?$num_get@DV?$istreambuf_iterator@DU?$char_traits@D@std@@@std@@@std@@AEBAHPEADAEAV?$istreambuf_iterator@DU?$char_traits@D@std@@@3@1AEAVios_base@3@PEAH@Z@4QBDB=raven_number_letters")
+#pragma comment(linker, "/alternatename:?_Src@?3??_Getffld@?$num_get@GV?$istreambuf_iterator@GU?$char_traits@G@std@@@std@@@std@@AEBAHPEADAEAV?$istreambuf_iterator@GU?$char_traits@G@std@@@3@1AEAVios_base@3@PEAH@Z@4QBDB=raven_number_letters")
+#pragma comment(linker, "/alternatename:?_Src@?3??_Getffld@?$num_get@_WV?$istreambuf_iterator@_WU?$char_traits@_W@std@@@std@@@std@@AEBAHPEADAEAV?$istreambuf_iterator@_WU?$char_traits@_W@std@@@3@1AEAVios_base@3@PEAH@Z@4QBDB=raven_number_letters")
+#endif
