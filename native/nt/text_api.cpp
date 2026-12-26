@@ -630,7 +630,7 @@ void register_text_api(ApiRegistry &registry, KernelContext &context)
 		} else if (const auto *single = native_single_byte_page(page); single || page == 1252 || page == 28591 || page == 20127) {
 			// WC_NO_BEST_FIT_CHARS keeps only characters the page has a byte of their own for; the caller's default replaces the others.
 			const bool exact = call.u32(1) & 0x400;
-			const char fallback = call[6] ? char(call.read(call[6], 1)[0]) : '?';
+			const char fallback = call[6] ? char(call.read(call[6], 1)[0]) : single ? char(single->default_byte) : '?';
 			for (const auto character : source) {
 				const auto byte = single ? encode_single_byte(*single, character, exact) : encode_latin(page, character, exact);
 				encoded.push_back(byte < 0 ? fallback : char(byte));
@@ -971,7 +971,8 @@ void register_text_api(ApiRegistry &registry, KernelContext &context)
 	// goes on with the default Unicode character.
 	const auto describe = [](const NativeCodePage &page, std::vector<uint8_t> &bytes) {
 		std::memcpy(bytes.data(), &page.maximum, 4);
-		bytes[4] = '?';
+		const auto *single = native_single_byte_page(page.id);
+		bytes[4] = single ? single->default_byte : '?';
 		if (const auto *dbcs = native_double_byte_page(page.id)) {
 			bytes[4] = uint8_t(dbcs->default_byte);
 			std::memcpy(bytes.data() + 6, dbcs->ranges, 12);

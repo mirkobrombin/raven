@@ -39,7 +39,8 @@ const std::vector<BuiltPage> &built_pages()
 			std::sort(item.best_fit.begin(),item.best_fit.end());
 			item.best_fit.erase(std::unique(item.best_fit.begin(),item.best_fit.end(),[](const auto &one,const auto &other) { return one[0]==other[0]; }),
 				item.best_fit.end());
-			item.page={single_byte_texts[index].id,item.bytes.data(),item.best_fit.data(),item.best_fit.size()};
+			const auto mark=std::find(item.bytes.begin(),item.bytes.end(),uint16_t('?'));
+			item.page={single_byte_texts[index].id,item.bytes.data(),item.best_fit.data(),item.best_fit.size(),uint8_t(mark-item.bytes.begin())};
 		}
 		return made;
 	}();
@@ -81,11 +82,11 @@ std::u16string decode_single_byte(const NativeSingleBytePage &page,std::string_v
 }
 
 // What a character fits when the page lacks it. The question mark stands for whatever fits nothing, so it is no fit.
-static int fitting_bytes(uint32_t code_page,char16_t character,int listed)
+static int fitting_bytes(uint32_t code_page,char16_t character,int listed,uint8_t mark)
 {
 	const int fit=windows_best_fit(code_page,character);
 	const int bytes=fit>=0 ? fit : listed;
-	return bytes=='?' ? -1 : bytes;
+	return bytes==mark ? -1 : bytes;
 }
 
 int encode_single_byte(const NativeSingleBytePage &page,char16_t character,bool exact)
@@ -96,7 +97,7 @@ int encode_single_byte(const NativeSingleBytePage &page,char16_t character,bool 
 	const int byte=found==end || (*found)[0]!=character ? -1 : (*found)[1];
 	// A best fit is a byte that reads back as another character.
 	if (byte>=0 && page.bytes[byte]==character) return byte;
-	return exact ? -1 : fitting_bytes(page.id,character,byte);
+	return exact ? -1 : fitting_bytes(page.id,character,byte,page.default_byte);
 }
 
 const NativeDoubleBytePage *native_double_byte_page(uint32_t code_page)
@@ -142,7 +143,7 @@ int encode_double_byte(const NativeDoubleBytePage &page,char16_t character,bool 
 		[](const std::array<uint16_t,2> &entry,uint16_t value) { return entry[0]<value; });
 	const int bytes=found==end || (*found)[0]!=character ? -1 : (*found)[1];
 	if (bytes>=0 && (bytes>0xff ? page.pairs[(page.slots[bytes>>8]-1)*256U+(bytes & 0xff)] : page.bytes[bytes])==character) return bytes;
-	return exact ? -1 : fitting_bytes(page.id,character,bytes);
+	return exact ? -1 : fitting_bytes(page.id,character,bytes,'?');
 }
 
 int encode_latin(uint32_t code_page,char16_t character,bool exact)
@@ -164,7 +165,7 @@ std::string encode_ansi(std::u16string_view text,uint32_t code_page)
 	if (const auto *page=native_single_byte_page(code_page)) {
 		for (const auto character : text) {
 			const auto byte=encode_single_byte(*page,character,false);
-			result.push_back(byte<0 ? '?' : static_cast<char>(byte));
+			result.push_back(static_cast<char>(byte<0 ? page->default_byte : byte));
 		}
 		return result;
 	}

@@ -16,6 +16,8 @@ struct NativeSingleBytePage {
 	const uint16_t *bytes;
 	const std::array<uint16_t,2> *best_fit;
 	size_t best_fit_count;
+	// The question mark, which stands for a character the page lacks; not every page has it where ASCII does.
+	uint8_t default_byte='?';
 };
 
 const NativeSingleBytePage *native_single_byte_page(uint32_t code_page);
