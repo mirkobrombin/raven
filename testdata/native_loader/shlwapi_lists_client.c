@@ -385,3 +385,101 @@ static void show_searches(void)
 		value = (int)(call); \
 		note(#call ": %s\n", value < 0 ? "less" : value > 0 ? "more" : "same"); \
 	} while (0)
+
+static void show_comparisons(void)
+{
+	int value;
+	SIGN(StrCmpNA("abc", "abd", 2));
+	SIGN(StrCmpNA("abc", "abd", 3));
+	SIGN(StrCmpNA("ab", "abd", 3));
+	SIGN(StrCmpNA("abc", "ABC", 3));
+	SIGN(StrCmpNA("abc", "abd", 0));
+	SIGN(StrCmpNA("a-b", "aab", 3));
+	SIGN(StrCmpNA("abc", "abd", -1));
+	SIGN(StrCmpNA(NULL, "a", 1));
+	SIGN(StrCmpNA("a", NULL, 1));
+	SIGN(StrCmpNA(NULL, NULL, 1));
+	SIGN(StrCmpNIA("abC", "ABc", 3));
+	SIGN(StrCmpNIA("abC", "ABd", 3));
+	SIGN(StrCmpNW(L"abc", L"abd", 2));
+	SIGN(StrCmpNW(L"abc", L"abd", 3));
+	SIGN(StrCmpNW(L"abc", L"ABC", 3));
+	SIGN(StrCmpNW(L"abc", L"abd", 0));
+	SIGN(StrCmpNW(L"a-b", L"aab", 3));
+	SIGN(StrCmpNW(L"abc", L"abd", -1));
+	SIGN(StrCmpNW(NULL, L"a", 1));
+	SIGN(StrCmpNIW(L"abC", L"ABc", 3));
+	SIGN(StrCmpNIW(L"\x00df", L"ss", 2));
+	ANSWER(IntlStrEqWorkerA(TRUE, "abc", "abd", 2));
+	ANSWER(IntlStrEqWorkerA(TRUE, "abc", "abd", 3));
+	ANSWER(IntlStrEqWorkerA(TRUE, "abc", "ABC", 3));
+	ANSWER(IntlStrEqWorkerA(FALSE, "abc", "ABC", 3));
+	ANSWER(IntlStrEqWorkerA(FALSE, "abc", "ABCD", 3));
+	ANSWER(IntlStrEqWorkerA(FALSE, "abc", "ABCD", 4));
+	ANSWER(IntlStrEqWorkerA(TRUE, "abc", "abcd", 0));
+	ANSWER(IntlStrEqWorkerA(TRUE, "abc", "xbcd", 0));
+	ANSWER(IntlStrEqWorkerA(TRUE, "abc", "abc", -1));
+	ANSWER(IntlStrEqWorkerA(TRUE, "abc", "abcd", -1));
+	ANSWER(IntlStrEqWorkerW(TRUE, L"abc", L"abd", 2));
+	ANSWER(IntlStrEqWorkerW(TRUE, L"abc", L"abd", 3));
+	ANSWER(IntlStrEqWorkerW(TRUE, L"abc", L"ABC", 3));
+	ANSWER(IntlStrEqWorkerW(FALSE, L"abc", L"ABC", 3));
+	ANSWER(IntlStrEqWorkerW(FALSE, L"abc", L"ABCD", 3));
+	ANSWER(IntlStrEqWorkerW(FALSE, L"abc", L"ABCD", 4));
+	ANSWER(IntlStrEqWorkerW(TRUE, L"abc", L"xbcd", 0));
+	ANSWER(IntlStrEqWorkerW(TRUE, L"abc", L"abc", -1));
+	ANSWER(IntlStrEqWorkerW(TRUE, L"abc", L"abcd", -1));
+	ANSWER(IntlStrEqWorkerW(TRUE, L"\x00e9", L"e\x0301", 2));
+	ANSWER(StrSpnA("abcde", "cba"));
+	ANSWER(StrSpnA("abcde", ""));
+	ANSWER(StrSpnA(NULL, "a"));
+	ANSWER(StrSpnW(L"abcde", L"cba"));
+	ANSWER(StrSpnW(L"abcde", L"xcba"));
+	ANSWER(StrCSpnA("abcde", "ed"));
+	ANSWER(StrCSpnA("abcde", "x"));
+	ANSWER(StrCSpnA("abcde", "D"));
+	ANSWER(StrCSpnW(L"abcde", L"ed"));
+	ANSWER(StrCSpnIA("abcde", "D"));
+	ANSWER(StrCSpnIA("abcde", ""));
+	ANSWER(StrCSpnIW(L"abcde", L"D"));
+	ANSWER(StrToIntA(" 12x"));
+	ANSWER(StrToIntA("-12"));
+	ANSWER(StrToIntA("+12"));
+	ANSWER(StrToIntA("0x12"));
+	ANSWER(StrToIntA("99999999999"));
+	ANSWER(StrToIntA(""));
+	ANSWER(StrToIntA(NULL));
+	ANSWER(StrToIntW(L" 12x"));
+	ANSWER(StrToIntW(L"-12"));
+	ANSWER(StrToIntW(L"\t-12"));
+	ANSWER(StrToIntW(L"+12"));
+	ANSWER(StrToIntW(L"- 12"));
+}
+
+/* ---- streams over files ---- */
+
+static WCHAR folder[MAX_PATH], path[MAX_PATH + 32];
+
+static void put_file(const char *bytes, DWORD size)
+{
+	DWORD done;
+	HANDLE file = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+	WriteFile(file, bytes, size, &done, NULL);
+	CloseHandle(file);
+}
+
+static void show_file(void)
+{
+	char bytes[64] = "";
+	DWORD done = 0;
+	HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+	const DWORD error = file == INVALID_HANDLE_VALUE ? GetLastError() : 0;
+	if (!error) {
+		ReadFile(file, bytes, 40, &done, NULL);
+		CloseHandle(file);
+	}
+	note("file %lu, %lu bytes:", error, done);
+	for (DWORD at = 0; at < done; ++at)
+		note(" %02x", (BYTE)bytes[at]);
+	note("\n");
+}
