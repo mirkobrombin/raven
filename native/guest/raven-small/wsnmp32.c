@@ -183,3 +183,98 @@ static void free_values(SnmpVarBindList *list)
 	SnmpUtilMemFree(list->list);
 	ZeroMemory(list, sizeof *list);
 }
+
+/* A value a program gives becomes one of ours; the answer is an error or SNMPAPI_SUCCESS. */
+static SNMPAPI_STATUS take_value(AsnAny *to, const smiVALUE *value)
+{
+	BOOL copied = TRUE;
+	ZeroMemory(to, sizeof *to);
+	to->asnType = SNMP_SYNTAX_NULL;
+	if (!value)
+		return SNMPAPI_SUCCESS;
+	switch (value->syntax) {
+	case SNMP_SYNTAX_INT: case SNMP_SYNTAX_CNTR32: case SNMP_SYNTAX_GAUGE32: case SNMP_SYNTAX_TIMETICKS: case SNMP_SYNTAX_UINT32:
+		to->asnValue.gauge = value->value.uNumber;
+		break;
+	case SNMP_SYNTAX_CNTR64:
+		to->asnValue.counter64.HighPart = value->value.hNumber.hipart;
+		to->asnValue.counter64.LowPart = value->value.hNumber.lopart;
+		break;
+	case SNMP_SYNTAX_OCTETS: case SNMP_SYNTAX_IPADDR: case SNMP_SYNTAX_OPAQUE: case SNMP_SYNTAX_NSAPADDR:
+		copied = copy_text(&to->asnValue.string, value->value.string.ptr, value->value.string.len);
+		break;
+	case SNMP_SYNTAX_OID:
+		copied = copy_name(&to->asnValue.object, (const UINT *)value->value.oid.ptr, value->value.oid.len);
+		break;
+	case SNMP_SYNTAX_NULL: case SNMP_SYNTAX_NOSUCHOBJECT: case SNMP_SYNTAX_NOSUCHINSTANCE: case SNMP_SYNTAX_ENDOFMIBVIEW:
+		break;
+	default:
+		return SNMPAPI_SYNTAX_INVALID;
+	}
+	if (!copied)
+		return SNMPAPI_ALLOC_ERROR;
+	to->asnType = (BYTE)value->syntax;
+	return SNMPAPI_SUCCESS;
+}
+
+static BOOL give_name(smiOID *to, const AsnObjectIdentifier *name)
+{
+	AsnObjectIdentifier copy;
+	if (!copy_name(&copy, name->ids, name->idLength))
+		return FALSE;
+	to->len = copy.idLength;
+	to->ptr = (smiLPUINT32)copy.ids;
+	return TRUE;
+}
+
+static BOOL give_text(smiOCTETS *to, const AsnOctetString *text)
+{
+	AsnOctetString copy;
+	if (!copy_text(&copy, text->stream, text->length))
+		return FALSE;
+	to->len = copy.length;
+	to->ptr = copy.stream;
+	return TRUE;
+}
+
+static BOOL give_value(smiVALUE *to, const AsnAny *value)
+{
+	to->syntax = value->asnType;
+	if (is_text(value->asnType))
+		return give_text(&to->value.string, &value->asnValue.string);
+	if (value->asnType == SNMP_SYNTAX_OID)
+		return give_name(&to->value.oid, &value->asnValue.object);
+	if (value->asnType == SNMP_SYNTAX_CNTR64) {
+		to->value.hNumber.hipart = value->asnValue.counter64.HighPart;
+		to->value.hNumber.lopart = value->asnValue.counter64.LowPart;
+	} else
+		to->value.uNumber = value->asnValue.gauge;
+	return TRUE;
+}
+
+static BOOL copy_values(SnmpVarBindList *to, const SnmpVarBindList *from)
+{
+	ZeroMemory(to, sizeof *to);
+	if (!from->len)
+		return TRUE;
+	if (!(to->list = SnmpUtilMemAlloc(from->len * sizeof *to->list)))
+		return FALSE;
+	for (; to->len < from->len; ++to->len) {
+		const SnmpVarBind *const given = &from->list[to->len];
+		SnmpVarBind *const made = &to->list[to->len];
+		BOOL copied = copy_name(&made->name, given->name.ids, given->name.idLength);
+		made->value = given->value;
+		if (is_text(given->value.asnType))
+			copied = copy_text(&made->value.asnValue.string, given->value.asnValue.string.stream, given->value.asnValue.string.length) && copied;
+		else if (given->value.asnType == SNMP_SYNTAX_OID)
+			copied = copy_name(&made->value.asnValue.object, given->value.asnValue.object.ids, given->value.asnValue.object.idLength) && copied;
+		if (!copied) {
+			++to->len;
+			free_values(to);
+			return FALSE;
+		}
+	}
+	return TRUE;
+}
+
+/* ---- The end of an object ---- */
