@@ -73,3 +73,101 @@ static BOOL read_at(HANDLE file, LONGLONG offset, void *data, DWORD size)
 	place.OffsetHigh = (DWORD)(offset >> 32);
 	return ReadFile(file, data, size, &done, &place) && done == size;
 }
+
+/* Where the certificates of a program lie; an empty place when it has none. */
+static BOOL certificates_of(HANDLE file, DWORD *offset, DWORD *size)
+{
+	IMAGE_DOS_HEADER start;
+	IMAGE_DATA_DIRECTORY place;
+	DWORD signature, count, directories;
+	WORD magic;
+	*offset = *size = 0;
+	if (!read_at(file, 0, &start, sizeof start) || start.e_magic != IMAGE_DOS_SIGNATURE || start.e_lfanew <= 0 ||
+		!read_at(file, start.e_lfanew, &signature, sizeof signature) || signature != IMAGE_NT_SIGNATURE)
+		return FALSE;
+	const LONGLONG head = (LONGLONG)start.e_lfanew + FIELD_OFFSET(IMAGE_NT_HEADERS, OptionalHeader);
+	if (!read_at(file, head, &magic, sizeof magic))
+		return TRUE;
+	if (magic == IMAGE_NT_OPTIONAL_HDR64_MAGIC)
+		directories = FIELD_OFFSET(IMAGE_OPTIONAL_HEADER64, DataDirectory);
+	else if (magic == IMAGE_NT_OPTIONAL_HDR32_MAGIC)
+		directories = FIELD_OFFSET(IMAGE_OPTIONAL_HEADER32, DataDirectory);
+	else
+		return TRUE;
+	if (!read_at(file, head + directories - sizeof count, &count, sizeof count) || count <= IMAGE_DIRECTORY_ENTRY_SECURITY ||
+		!read_at(file, head + directories + IMAGE_DIRECTORY_ENTRY_SECURITY * sizeof place, &place, sizeof place))
+		return TRUE;
+	*offset = place.VirtualAddress;
+	*size = place.Size;
+	return TRUE;
+}
+
+static BOOL get_from_program(SIP_SUBJECTINFO *subject, DWORD *encoding, DWORD index, DWORD *size, BYTE *data)
+{
+	const DWORD head = FIELD_OFFSET(WIN_CERTIFICATE, bCertificate);
+	const BOOL own = !subject->hFile || subject->hFile == INVALID_HANDLE_VALUE;
+	const HANDLE file = own ? CreateFileW(subject->pwsFileName, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL) : subject->hFile;
+	WIN_CERTIFICATE found;
+	DWORD offset, left, error = ERROR_INVALID_PARAMETER;
+	if (file == INVALID_HANDLE_VALUE)
+		return FALSE;
+	if (!certificates_of(file, &offset, &left))
+		error = ERROR_BAD_EXE_FORMAT;
+	for (; left > head && read_at(file, offset, &found, head) && found.dwLength > head && found.dwLength <= left; --index) {
+		if (!index) {
+			const DWORD needed = found.dwLength - head, room = *size;
+			*size = needed;
+			error = ERROR_SUCCESS;
+			if (data && room < needed)
+				error = ERROR_INSUFFICIENT_BUFFER;
+			else if (data && !read_at(file, (LONGLONG)offset + head, data, needed))
+				error = GetLastError();
+			else if (data)
+				*encoding = X509_ASN_ENCODING | PKCS_7_ASN_ENCODING;
+			break;
+		}
+		const DWORD whole = (found.dwLength + 7) & ~7;
+		if (whole >= left)
+			break;
+		offset += whole;
+		left -= whole;
+	}
+	if (own)
+		CloseHandle(file);
+	return !error || refuse(error);
+}
+
+/* ---- the calls that hand over ---- */
+
+static BOOL names_kind(const SIP_SUBJECTINFO *subject)
+{
+	return (subject && subject->pgSubjectType) || refuse(ERROR_INVALID_PARAMETER);
+}
+
+BOOL WINAPI CryptSIPGetSignedDataMsg(SIP_SUBJECTINFO *subject, DWORD *encoding, DWORD index, DWORD *size, BYTE *data)
+{
+	if (!names_kind(subject))
+		return FALSE;
+	const pCryptSIPGetSignedDataMsg get = (pCryptSIPGetSignedDataMsg)function_for(CALL_GET, subject->pgSubjectType);
+	if (get)
+		return get(subject, encoding, index, size, data);
+	if (!IsEqualGUID(subject->pgSubjectType, &kind_program))
+		return refuse(TRUST_E_SUBJECT_FORM_UNKNOWN);
+	return encoding && size ? get_from_program(subject, encoding, index, size, data) : refuse(ERROR_INVALID_PARAMETER);
+}
+
+BOOL WINAPI CryptSIPPutSignedDataMsg(SIP_SUBJECTINFO *subject, DWORD encoding, DWORD *index, DWORD size, BYTE *data)
+{
+	if (!names_kind(subject))
+		return FALSE;
+	const pCryptSIPPutSignedDataMsg put = (pCryptSIPPutSignedDataMsg)function_for(CALL_PUT, subject->pgSubjectType);
+	return put ? put(subject, encoding, index, size, data) : refuse(TRUST_E_SUBJECT_FORM_UNKNOWN);
+}
+
+BOOL WINAPI CryptSIPCreateIndirectData(SIP_SUBJECTINFO *subject, DWORD *size, SIP_INDIRECT_DATA *data)
+{
+	if (!names_kind(subject))
+		return FALSE;
+	const pCryptSIPCreateIndirectData create = (pCryptSIPCreateIndirectData)function_for(CALL_CREATE, subject->pgSubjectType);
+	return create ? create(subject, size, data) : refuse(TRUST_E_SUBJECT_FORM_UNKNOWN);
+}
