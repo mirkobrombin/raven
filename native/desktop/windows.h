@@ -1,5 +1,8 @@
 #pragma once
 
+#include "clipboard_host.h"
+#include "system_parameters.h"
+#include "clipboard_store.h"
 #include "objects.h"
 #include "foreign_surface.h"
 #include "presentation.h"
@@ -12,6 +15,7 @@
 #include <set>
 #include "nt/api.h"
 #include "nt/environment.h"
+#include "dpi_awareness.h"
 #include <functional>
 #include <deque>
 #include <memory>
@@ -96,6 +100,11 @@ public:
 		std::function<bool(uint64_t)> release;
 	};
 	void set_global_memory(GlobalMemory memory) { global_memory = std::move(memory); }
+	void set_clipboard_paths(ClipboardPaths paths) { clipboard_paths = std::move(paths); }
+	void set_control_panel(ControlPanel panel);
+	// The scaling context the program's manifest asks for, before the program runs.
+	void start_process_context(std::optional<uint32_t> asked);
+	static constexpr size_t process_context_at = 0x760;
 	void set_menu_loader(std::function<uint64_t(uint64_t,uint64_t)> loader) { menu_loader = std::move(loader); }
 	bool dispatch(std::string_view name);
 	// Does what the call left for after the desktop lock, with the lock let go, before the call returns: unmapping the surfaces released
@@ -104,7 +113,11 @@ public:
 	// The served block where the screen context the guest's GetDC(NULL) takes is published (see the screen preludes), and the
 	// offsets in it of the capability table, the context and its state.
 	static constexpr size_t screen_caps = 0x400, screen_dc = 0x600, screen_dc_state = 0x608;
-	void set_screen_block(uint64_t *block) { screen_block = reinterpret_cast<uint8_t *>(block); }
+	void set_screen_block(uint64_t *block)
+	{
+		screen_block = reinterpret_cast<uint8_t *>(block);
+		publish_process_context();
+	}
 	// A call the runtime serves with the published screen context as its first argument may change it: the guest's ReleaseDC then
 	// leaves it to the runtime. Called before every served call, with its first argument.
 	void screen_dc_use(std::string_view name, uint64_t first);
@@ -114,7 +127,7 @@ public:
 	// the offsets in a record. The runtime brings the records of the windows it touched up to date before the guest runs again; a
 	// window changed by a call stays touched until the outermost call in progress returns, as the call may change it after a callback.
 	// The last eight bytes of a record hold the client area's origin on the screen.
-	static constexpr size_t window_records=512, window_record=256, window_extra_bytes=80, window_owner=240, window_origin=248;
+	static constexpr size_t window_records=512, window_record=256, window_extra_bytes=72, window_context=232, window_owner=240, window_origin=248;
 	// The focus window, published in the served block with the table: a flag, then the handle. The foreground window and the pointer's
 	// screen position go beside it, under the same flag.
 	static constexpr size_t focus_published=0x710, focus_window=0x718, foreground_window=0x798, cursor_position=0x7a0;
@@ -272,7 +285,7 @@ private:
 	// A message sent with SendMessageCallbackW names its callback; once answered, an item marked as the answer brings the result back to
 	// the sender's thread, which runs the callback when it next looks at its messages.
 	struct SentMessage { uint64_t window; uint32_t message; uint64_t wparam, lparam, result=0; uint32_t thread; bool taken=false, done=false, activation=false;
-		uint32_t from=0; uint64_t callback=0, data=0; bool answer=false; uint64_t release=0; };
+		uint32_t from=0; uint64_t callback=0, data=0; bool answer=false; uint64_t release=0; bool replied=false; };
 	std::deque<std::shared_ptr<SentMessage>> sent;
 	// Runs the messages other threads sent to windows of the calling thread.
 	void serve_sent();
@@ -416,6 +429,7 @@ private:
 	// Sleeps until the display, another thread or the next timer, caret blink or scroll repeat needs this thread.
 	void wait_idle(std::chrono::steady_clock::time_point deadline);
 	std::function<uint64_t(uint64_t,uint64_t)> menu_loader;
+	std::map<std::u16string,uint64_t> menu_names;
 	uint32_t mouse_buttons=0;
 	int32_t cursor_x=0,cursor_y=0;
 	// The pointer left every window of this program for another program's.
@@ -592,6 +606,11 @@ private:
 	std::map<uint64_t,uint32_t> touch_windows;
 	uint32_t default_layout=0,rotation_preferences=0;
 	void register_ansi_api(ApiRegistry &registry);
+	// The user32 component keeps narrow window procedures behind faces of its own (raven-user32/ansi_faces.c): whether a procedure is
+	// such a face, and the wide procedure a face for narrow callers stands for.
+	bool takes_narrow(uint64_t procedure) const;
+	uint64_t wide_procedure(uint64_t procedure) const;
+	static bool points_to_memory(uint32_t message);
 	void register_theme_api(ApiRegistry &registry);
 	void register_composition_api(ApiRegistry &registry);
 	// The input methods of the host (composition.cpp). What one composed for a window waits here for TranslateMessage of the VK_PROCESSKEY
@@ -686,17 +705,59 @@ private:
 	void show_sent(int32_t id,uint64_t handle,uint32_t message,uint64_t wparam,uint64_t lparam,uint64_t result);
 	// The next message sent is one DispatchMessage delivers, which those hooks do not see.
 	bool dispatching=false;
-	// In-process clipboard: each format maps to the global memory handle the owner supplied.
-	std::map<uint32_t,uint64_t> clipboard_data;
-	uint64_t clipboard_window=0,clipboard_owner=0;
-	uint32_t clipboard_sequence=1;
-	// Sequence already offered to the host selection and the host selection already imported.
-	uint32_t clipboard_published=0;
+	// The clipboard, and the selection of the host's desktop that was last looked at.
+	ClipboardStore clipboard;
+	ClipboardPaths clipboard_paths;
 	uint64_t host_selection=0;
-	// The windows AddClipboardFormatListener registered, and the sequence the clipboard had when it was opened.
-	std::set<uint64_t> clipboard_listeners;
-	uint32_t clipboard_opened_sequence=0;
-	void clipboard_changed();
+	bool reachable(uint64_t window) const;
+	void tell_clipboard_change();
+	void draw_clipboard(uint64_t viewer);
+	void close_clipboard();
+	void clipboard_thread_ended(uint32_t thread);
+	void release_clipboard(uint64_t window);
+	void forget_clipboard_window(uint64_t window);
+	void import_host_selection();
+	void answer_host_selection(uint64_t request,const std::string &form);
+	void register_clipboard_api(ApiRegistry &registry);
+	void register_system_parameters(ApiRegistry &registry);
+	void register_dpi_awareness(ApiRegistry &registry);
+	// The scaling context of the thread that runs, zero when it has none of its own (see dpi_awareness.h), and the one that counts.
+	uint64_t thread_context_address() const;
+	uint32_t thread_context() const;
+	void set_thread_context(uint32_t context);
+	uint32_t current_context() const;
+	uint32_t context_of_new_window() const;
+	bool choose_process_context(uint32_t context);
+	void publish_process_context();
+	uint32_t process_context = dpi_context::unaware;
+	bool process_context_chosen = false;
+	// A window's procedure runs in the context of the window.
+	class ContextScope {
+	public:
+		ContextScope(NativeWindows &windows, uint32_t context);
+		~ContextScope();
+		ContextScope(const ContextScope &) = delete;
+		ContextScope &operator=(const ContextScope &) = delete;
+
+	private:
+		NativeWindows &windows;
+		uint32_t previous = 0;
+		bool changed = false;
+	};
+	// The values of the control panel: what this program set without keeping it, then the user's, then a new profile's.
+	ControlPanelValue panel_value(const std::u16string &path,const std::u16string &name) const;
+	void set_panel_value(ControlPanelValue value,bool keep);
+	uint32_t panel_number(const SystemSetting &setting) const;
+	int32_t panel_length(const std::u16string &name) const;
+	void apply_panel();
+	void tell_setting(uint32_t action,std::u16string_view part);
+	ControlPanel control_panel;
+	std::map<std::u16string,ControlPanelValue> panel_unsaved;
+	uint32_t caret_blink=530;
+	// The messages each thread is handling, the innermost last, with the one another thread sent; null for one of the thread's own.
+	std::map<uint32_t,std::vector<std::shared_ptr<SentMessage>>> handled;
+	std::shared_ptr<SentMessage> arriving;
+	uint32_t sent_state(uint32_t thread) const;
 	GlobalMemory global_memory;
 	std::array<uint8_t,256> vk_state{},vk_async{};
 	// The keys as the queue has had them: a modifier the keymap reports again is not announced to the program twice.
@@ -821,6 +882,8 @@ private:
 	uint64_t copy_window_text(uint64_t window,uint64_t output,uint64_t capacity);
 	uint16_t atom(uint64_t name, uint64_t instance);
 	uint64_t fill_class_info(uint16_t id,bool extended,std::span<const uint64_t> args);
+	// The address of a class menu's name in the program's memory, where it stays while the program runs: a program keeps the pointer.
+	uint64_t kept_menu_name(const std::u16string &name);
 	uint64_t send(uint64_t window, uint32_t message, uint64_t wparam, uint64_t lparam);
 	// Activation and focus belong to each thread: the windows of the thread that loses them hear of it when that thread next takes
 	// its messages, and the thread that takes them does not wait for the answer. A window of the calling thread gets the message at once.
