@@ -509,3 +509,96 @@ static size_t narrow_text_units(char *to, const wchar_t *text, size_t count, con
 		*stopped = text;
 	return lost ? (size_t)-1 : done;
 }
+
+CRT size_t mbstowcs(wchar_t *to, const char *text, size_t count)
+{
+	const unsigned page = locale_now()->code_page;
+	character_state state = {0};
+	/* In a page of its own a text that is none leaves the destination alone, unless there is no room for all of it: then only what is taken counts. */
+	if (to && page && page != CP_UTF8 && (size_t)MultiByteToWideChar(page, 0, text, -1, NULL, 0) <= count && widen_text_units(NULL, text, 0, NULL, &state) == (size_t)-1)
+		return (size_t)-1;
+	return widen_text_units(to, text, count, NULL, &state);
+}
+
+CRT size_t wcstombs(char *to, const wchar_t *text, size_t count)
+{
+	character_state state = {0};
+	return narrow_text_units(to, text, count, NULL, &state);
+}
+
+CRT size_t mbsrtowcs(wchar_t *to, const char **from, size_t count, void *state) { return widen_text_units(to, *from, count, from, shared_state(state)); }
+OWN(size_t, wcsrtombs)(char *to, const wchar_t **from, size_t count, void *state) { return narrow_text_units(to, *from, count, from, shared_state(state)); }
+
+/* The characters of a text, or -1 when some of its bytes are none. A lead byte counts together with the one behind it, also where a character
+ * takes more than two. */
+static size_t count_characters(const char *text, size_t most)
+{
+	const crt_locale *const locale = locale_now();
+	size_t characters = 0;
+	if (most && !MultiByteToWideChar(locale->code_page, MB_ERR_INVALID_CHARS, text, (int)most, NULL, 0)) {
+		set_errno(NO_SUCH_CHARACTER);
+		return (size_t)-1;
+	}
+	for (size_t at = 0; at < most; ++at, ++characters)
+		at += (locale->classes[(unsigned char)text[at]] & LEAD) != 0;
+	return characters;
+}
+
+CRT size_t _mbstrlen(const char *text) { return locale_now()->most_bytes == 1 ? strlen(text) : count_characters(text, strlen(text)); }
+OWN(size_t, _mbstrnlen)(const char *text, size_t most)
+{
+	size_t length = 0;
+	while (length < most && text[length])
+		++length;
+	return locale_now()->most_bytes == 1 ? length : count_characters(text, length);
+}
+
+/* ---- texts in the other case ---- */
+
+/* A text the locale's page cannot read whole stays as it is. */
+static char *change_text_case(char *text, BOOL upper)
+{
+	const crt_locale *const locale = locale_now();
+	if (locale->most_bytes == 1) {
+		for (char *at = text; *at; ++at)
+			*at = (char)change_byte_case((unsigned char)*at, upper);
+		return text;
+	}
+	const int length = MultiByteToWideChar(locale->code_page, MB_ERR_INVALID_CHARS, text, -1, NULL, 0);
+	wchar_t *const wide = length > 0 ? malloc((size_t)length * sizeof *wide) : NULL;
+	if (!wide) {
+		set_errno(NO_SUCH_CHARACTER);
+		return text;
+	}
+	MultiByteToWideChar(locale->code_page, 0, text, -1, wide, length);
+	for (wchar_t *at = wide; *at; ++at)
+		*at = (wchar_t)(whole_case(*at, upper));
+	char *const changed = narrowed(wide, locale->code_page);
+	const size_t size = strlen(text);
+	if (changed && strlen(changed) <= size)
+		memcpy(text, changed, strlen(changed) + 1);
+	free(changed);
+	free(wide);
+	return text;
+}
+
+CRT char *_strlwr(char *text) { return change_text_case(text, FALSE); }
+CRT char *_strupr(char *text) { return change_text_case(text, TRUE); }
+
+CRT wchar_t *_wcslwr(wchar_t *text)
+{
+	for (wchar_t *at = text; *at; ++at)
+		*at = whole_case(*at, FALSE);
+	return text;
+}
+
+CRT wchar_t *_wcsupr(wchar_t *text)
+{
+	for (wchar_t *at = text; *at; ++at)
+		*at = whole_case(*at, TRUE);
+	return text;
+}
+
+/* ---- order ---- */
+
+enum { NOT_COMPARED = 0x7fffffff };
