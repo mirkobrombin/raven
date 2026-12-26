@@ -78,3 +78,47 @@ static void show_rule(const char *what, const SYSTEMTIME *rule, LONG bias)
 	note(" (%d) %d:%d", rule->wDayOfWeek, rule->wHour, rule->wMinute);
 	note(":%d.%d", rule->wSecond, rule->wMilliseconds);
 }
+
+static void show_named(void)
+{
+	static const WCHAR *const names[] = {L"W. Europe Standard Time", L"Eastern Standard Time", L"UTC", L"E. South America Standard Time", L"India Standard Time",
+		L"w. europe standard time", L"Nowhere Standard Time", L""};
+	for (int at = 0; at < ARRAYSIZE(names); ++at)
+		for (int off = 0; off < 2; ++off) {
+			DYNAMIC_TIME_ZONE_INFORMATION zone = {0};
+			TIME_ZONE_INFORMATION rules;
+			DWORD first = 7, last = 7;
+			char name[64];
+			lstrcpyW(zone.TimeZoneKeyName, names[at]);
+			zone.DynamicDaylightTimeDisabled = (BOOLEAN)off;
+			zone.Bias = -120;
+			zone.DaylightBias = -60;
+			WideCharToMultiByte(CP_ACP, 0, names[at], -1, name, sizeof name, NULL, NULL);
+			note("-- '%s' %d\n", name, off);
+			const DWORD error = known_years(&zone, &first, &last);
+			note("years %lu\n", error);
+			static const USHORT years[] = {1990, 2006, 2007, 2016, 2024, 2030};
+			for (int year = 0; year < ARRAYSIZE(years); ++year) {
+				SetLastError(0);
+				ZeroMemory(&rules, sizeof rules);
+				const BOOL done = GetTimeZoneInformationForYear(years[year], &zone, &rules);
+				note("%d: %d", years[year], done);
+				note(" %lu", done ? 0 : GetLastError());
+				note(", %ld", rules.Bias);
+				show_rule("standard", &rules.StandardDate, rules.StandardBias);
+				show_rule("daylight", &rules.DaylightDate, rules.DaylightBias);
+				note("\n");
+			}
+			for (int moment = 0; moment < ARRAYSIZE(moments); ++moment) {
+				SYSTEMTIME there = {0};
+				SetLastError(0);
+				BOOL done = to_local(&zone, &moments[moment], &there);
+				note("%d:", moment);
+				show_time("local", done, &there);
+				SetLastError(0);
+				done = to_world(&zone, &moments[moment], &there);
+				show_time("world", done, &there);
+				note("\n");
+			}
+		}
+}
