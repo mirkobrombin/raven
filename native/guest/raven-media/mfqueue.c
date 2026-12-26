@@ -109,7 +109,9 @@ typedef struct work_queue {
 	HANDLE ready; /* a semaphore, raised once for every item */
 	work_item *first;
 	BOOL window, closed;
-	WCHAR *class;
+	/* One for all who name its class. */
+	BOOL shared;
+	queue_class class;
 } work_queue;
 
 static SRWLOCK queues_lock = SRWLOCK_INIT;
@@ -119,7 +121,6 @@ static DWORD last_queue;
 static void free_queue(work_queue *queue)
 {
 	CloseHandle(queue->ready);
-	LocalFree(queue->class);
 	LocalFree(queue);
 }
 
@@ -175,15 +176,12 @@ static DWORD WINAPI work(void *parameter)
 }
 
 /* With the lock held. */
-static work_queue *add_queue(DWORD id, DWORD limit, BOOL window, const WCHAR *class)
+static work_queue *add_queue(DWORD id, DWORD limit, BOOL window)
 {
 	work_queue *queue = LocalAlloc(LPTR, sizeof *queue);
 	if (!queue)
 		return NULL;
-	if (class && (queue->class = LocalAlloc(LMEM_FIXED, (lstrlenW(class) + 1) * sizeof(WCHAR))))
-		lstrcpyW(queue->class, class);
-	if ((class && !queue->class) || !(queue->ready = CreateSemaphoreW(NULL, 0, MAXLONG, NULL))) {
-		LocalFree(queue->class);
+	if (!(queue->ready = CreateSemaphoreW(NULL, 0, MAXLONG, NULL))) {
 		LocalFree(queue);
 		return NULL;
 	}
@@ -202,9 +200,9 @@ static work_queue *find_queue(DWORD id)
 	work_queue *queue = queues;
 	while (queue && queue->id != id)
 		queue = queue->next;
-	if (queue || id & MFASYNC_CALLBACK_QUEUE_PRIVATE_MASK || !id || id == 6 || id > MFASYNC_CALLBACK_QUEUE_LONG_FUNCTION)
+	if (queue || id > MFASYNC_CALLBACK_QUEUE_LONG_FUNCTION)
 		return queue;
-	return add_queue(id, id == MFASYNC_CALLBACK_QUEUE_LONG_FUNCTION ? LONG_FUNCTION_THREADS : SHARED_THREADS, FALSE, NULL);
+	return add_queue(id, id == MFASYNC_CALLBACK_QUEUE_LONG_FUNCTION ? LONG_FUNCTION_THREADS : SHARED_THREADS, FALSE);
 }
 
 /* The queue takes a reference on the result. */
@@ -287,7 +285,7 @@ static HRESULT make_queue(DWORD limit, BOOL window, DWORD *out)
 	if (!platform_running())
 		return MF_E_SHUTDOWN;
 	AcquireSRWLockExclusive(&queues_lock);
-	queue = add_queue(last_queue + 0x10000, limit, window, NULL);
+	queue = add_queue(last_queue + 0x10000, limit, window);
 	if (queue)
 		*out = last_queue = queue->id;
 	ReleaseSRWLockExclusive(&queues_lock);
@@ -307,6 +305,8 @@ __declspec(dllexport) HRESULT WINAPI MFAllocateWorkQueue(DWORD *out) { return ma
 __declspec(dllexport) HRESULT WINAPI MFAllocateSerialWorkQueue(DWORD target, DWORD *out)
 {
 	work_queue *queue;
+	if (!platform_running())
+		return MF_E_SHUTDOWN;
 	AcquireSRWLockExclusive(&queues_lock);
 	queue = find_queue(target);
 	ReleaseSRWLockExclusive(&queues_lock);
@@ -316,6 +316,8 @@ __declspec(dllexport) HRESULT WINAPI MFAllocateSerialWorkQueue(DWORD target, DWO
 __declspec(dllexport) HRESULT WINAPI MFLockWorkQueue(DWORD id)
 {
 	work_queue *queue;
+	if (!platform_running())
+		return MF_E_SHUTDOWN;
 	AcquireSRWLockExclusive(&queues_lock);
 	if ((queue = find_queue(id)))
 		++queue->references;
@@ -347,16 +349,74 @@ __declspec(dllexport) HRESULT WINAPI MFUnlockWorkQueue(DWORD id)
 __declspec(dllexport) HRESULT WINAPI MFLockSharedWorkQueue(PCWSTR class, LONG priority, DWORD *task, DWORD *out)
 {
 	work_queue *queue;
-	(void)priority;
-	(void)task;
-	if (!class || !out)
+	DWORD id = 0;
+	HRESULT error;
+	if (!platform_running())
+		return MF_E_SHUTDOWN;
+	if (!class || !task || !out)
+		return E_POINTER;
+	if (!*class)
 		return E_INVALIDARG;
+	if (FAILED(error = task_of_class(class, &id)))
+		return error;
+	AcquireSRWLockExclusive(&queues_lock);
+	for (queue = queues; queue; queue = queue->next)
+		if (queue->shared && !lstrcmpiW(queue->class.name, class) && queue->class.priority == priority && (!*task || *task == queue->class.task))
+			break;
+	if (queue)
+		++queue->references;
+	else if ((queue = add_queue(last_queue + 0x10000, SHARED_THREADS, FALSE))) {
+		last_queue = queue->id;
+		queue->shared = TRUE;
+		lstrcpynW(queue->class.name, class, ARRAYSIZE(queue->class.name));
+		queue->class.task = *task ? *task : id;
+		queue->class.priority = priority;
+	}
+	*out = queue ? queue->id : 0;
+	if (queue)
+		*task = queue->class.task;
+	ReleaseSRWLockExclusive(&queues_lock);
+	return queue ? S_OK : E_OUTOFMEMORY;
+}
+
+/* ---- the class of a queue, for the scheduler ---- */
+
+HRESULT queue_exists(DWORD id)
+{
 	if (!platform_running())
 		return MF_E_SHUTDOWN;
 	AcquireSRWLockExclusive(&queues_lock);
-	for (queue = queues; queue; queue = queue->next)
-		if (queue->class && !lstrcmpiW(queue->class, class))
-			break;
+	const BOOL found = find_queue(id) != NULL;
+	ReleaseSRWLockExclusive(&queues_lock);
+	return found ? S_OK : MF_E_INVALID_WORKQUEUE;
+}
+
+HRESULT set_queue_class(DWORD id, const WCHAR *name, DWORD task, LONG priority)
+{
+	HRESULT error = S_OK;
+	if (!platform_running())
+		return MF_E_SHUTDOWN;
+	AcquireSRWLockExclusive(&queues_lock);
+	work_queue *const queue = find_queue(id);
+	if (!queue)
+		error = MF_E_INVALID_WORKQUEUE;
+	else if (!name && !queue->class.task)
+		error = MF_E_NOT_INITIALIZED;
+	else {
+		lstrcpynW(queue->class.name, name ? name : L"", ARRAYSIZE(queue->class.name));
+		queue->class.task = task;
+		queue->class.priority = priority;
+	}
+	ReleaseSRWLockExclusive(&queues_lock);
+	return error;
+}
+
+HRESULT get_queue_class(DWORD id, queue_class *out)
+{
+	if (!platform_running())
+		return MF_E_SHUTDOWN;
+	AcquireSRWLockExclusive(&queues_lock);
+	const work_queue *const queue = find_queue(id);
 	if (queue)
 		*out = queue->class;
 	ReleaseSRWLockExclusive(&queues_lock);
