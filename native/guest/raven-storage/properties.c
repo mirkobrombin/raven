@@ -1606,6 +1606,73 @@ static ULONG WINAPI set_Release(IPropertySetStorage *iface)
 	return refs;
 }
 
+/* A document keeps the properties of its user in the stream of its own ones, as a second section. This reads one of the two as it is
+ * stored: STG_E_FILENOTFOUND for a stream without it. */
+static HRESULT read_section(IStream *stream, const FMTID *id, BYTE **section, DWORD *size)
+{
+	const LARGE_INTEGER origin = {{0}};
+	LARGE_INTEGER at = {{0}};
+	BYTE head[HEADER_BYTES + 2 * SECTION_ENTRY_BYTES] = {0};
+	DWORD sections, offset, index;
+	ULONG got = 0;
+	STATSTG stat;
+	HRESULT status = IStream_Stat(stream, &stat, STATFLAG_NONAME);
+
+	*section = NULL;
+	*size = 0;
+	if (SUCCEEDED(status))
+		status = IStream_Seek(stream, origin, STREAM_SEEK_SET, NULL);
+	if (SUCCEEDED(status))
+		status = IStream_Read(stream, head, sizeof(head), &got);
+	if (FAILED(status))
+		return status;
+	memcpy(&sections, head + 24, 4);
+	for (index = 0; index < sections && index < 2 && HEADER_BYTES + (index + 1) * SECTION_ENTRY_BYTES <= got; index++) {
+		const BYTE *entry = head + HEADER_BYTES + index * SECTION_ENTRY_BYTES;
+		if (memcmp(entry, id, sizeof(*id)))
+			continue;
+		memcpy(&offset, entry + 16, 4);
+		at.QuadPart = offset;
+		status = IStream_Seek(stream, at, STREAM_SEEK_SET, NULL);
+		if (SUCCEEDED(status))
+			status = IStream_Read(stream, size, 4, &got);
+		if (FAILED(status) || got != 4 || *size < 8 || offset + (ULONGLONG)*size > stat.cbSize.QuadPart)
+			return FAILED(status) ? status : STG_E_INVALIDHEADER;
+		*section = mem_alloc(*size);
+		if (!*section)
+			return E_OUTOFMEMORY;
+		status = IStream_Seek(stream, at, STREAM_SEEK_SET, NULL);
+		if (SUCCEEDED(status))
+			status = IStream_Read(stream, *section, *size, &got);
+		return status;
+	}
+	return STG_E_FILENOTFOUND;
+}
+
+/* Makes the set of the user in the stream of a document that is there already. */
+static HRESULT create_beside_document(IStream *stream, const CLSID *clsid, DWORD flags, DWORD mode, property_store **out)
+{
+	BYTE *document, *own;
+	DWORD size, own_size;
+	HRESULT status = read_section(stream, &user_id, &own, &own_size);
+
+	mem_free(own);
+	if (SUCCEEDED(status) && !(mode & STGM_CREATE))
+		return STG_E_FILEALREADYEXISTS;
+	status = read_section(stream, &document_id, &document, &size);
+	if (FAILED(status) && status != STG_E_FILENOTFOUND)
+		return status;
+	status = store_new(stream, &user_id, clsid, flags, mode & ~STGM_CREATE, TRUE, out);
+	if (FAILED(status)) {
+		mem_free(document);
+		return status;
+	}
+	(*out)->other_section = document;
+	(*out)->other_size = size;
+	(*out)->other_id = document_id;
+	return S_OK;
+}
+
 static HRESULT WINAPI set_Create(IPropertySetStorage *iface, REFFMTID id, const CLSID *clsid, DWORD flags, DWORD mode, IPropertyStorage **out)
 {
 	property_set *object = set_of(iface);
@@ -1623,12 +1690,20 @@ static HRESULT WINAPI set_Create(IPropertySetStorage *iface, REFFMTID id, const 
 	status = FmtIdToPropStgName(id, name);
 	if (FAILED(status))
 		return status;
+	if (IsEqualGUID(id, &user_id) && !(flags & PROPSETFLAG_NONSIMPLE) &&
+	    SUCCEEDED(IStorage_OpenStream(object->storage, name, NULL, STGM_READWRITE | STGM_SHARE_EXCLUSIVE, 0, &stream))) {
+		status = create_beside_document(stream, clsid, flags, mode, &store);
+		IStream_Release(stream);
+		if (SUCCEEDED(status))
+			*out = &store->IPropertyStorage_iface;
+		return status;
+	}
 	if (flags & PROPSETFLAG_NONSIMPLE) {
-		status = IStorage_CreateStorage(object->storage, name, STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE | STGM_TRANSACTED, 0, 0, &contents);
+		status = IStorage_CreateStorage(object->storage, name, (mode & STGM_CREATE) | STGM_READWRITE | STGM_SHARE_EXCLUSIVE | STGM_TRANSACTED, 0, 0, &contents);
 		if (SUCCEEDED(status))
 			status = IStorage_CreateStream(contents, L"CONTENTS", STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE, 0, 0, &stream);
 	} else {
-		status = IStorage_CreateStream(object->storage, name, STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE, 0, 0, &stream);
+		status = IStorage_CreateStream(object->storage, name, (mode & STGM_CREATE) | STGM_READWRITE | STGM_SHARE_EXCLUSIVE, 0, 0, &stream);
 	}
 	if (FAILED(status)) {
 		if (contents)
@@ -1660,16 +1735,18 @@ static HRESULT WINAPI set_Open(IPropertySetStorage *iface, REFFMTID id, DWORD mo
 	if (!id || !out)
 		return E_INVALIDARG;
 	*out = NULL;
-	if (mode != (STGM_READWRITE | STGM_SHARE_EXCLUSIVE) && mode != (STGM_READ | STGM_SHARE_EXCLUSIVE))
+	if ((mode & ~(STGM_TRANSACTED | 3)) != STGM_SHARE_EXCLUSIVE || (mode & 3) > STGM_READWRITE)
 		return STG_E_INVALIDFLAG;
+	if ((mode & 3) == STGM_WRITE)
+		return STG_E_ACCESSDENIED;
 	status = FmtIdToPropStgName(id, name);
 	if (FAILED(status))
 		return status;
-	status = IStorage_OpenStream(object->storage, name, NULL, mode, 0, &stream);
+	status = IStorage_OpenStream(object->storage, name, NULL, mode & ~STGM_TRANSACTED, 0, &stream);
 	if (status == STG_E_FILENOTFOUND) {
 		status = IStorage_OpenStorage(object->storage, name, NULL, mode | STGM_TRANSACTED, NULL, 0, &contents);
 		if (SUCCEEDED(status)) {
-			status = IStorage_OpenStream(contents, L"CONTENTS", NULL, mode, 0, &stream);
+			status = IStorage_OpenStream(contents, L"CONTENTS", NULL, mode & ~STGM_TRANSACTED, 0, &stream);
 			flags = PROPSETFLAG_NONSIMPLE;
 		}
 	}
@@ -1695,6 +1772,7 @@ static HRESULT WINAPI set_Open(IPropertySetStorage *iface, REFFMTID id, DWORD mo
 static HRESULT WINAPI set_Delete(IPropertySetStorage *iface, REFFMTID id)
 {
 	WCHAR name[NAME_CHARS];
+	IPropertyStorage *document;
 	HRESULT status;
 
 	if (!id)
