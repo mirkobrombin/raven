@@ -159,3 +159,96 @@ static void replacements(void)
 	}
 	screen = D3DFMT_X8R8G8B8;
 }
+
+static void uses(void)
+{
+	for (int kind = 0; kind < 3; ++kind)
+		for (int bit = 0; bit < 32; ++bit) {
+			UINT levels = 6;
+			D3DFORMAT format = D3DFMT_A8R8G8B8;
+			asked_uses = asked_kind = asked_adapter = asked_type = asked_mode = 0;
+			const DWORD use = 1u << bit;
+			const HRESULT status = kind == 0 ? flat(&own_device, NULL, NULL, &levels, use, &format, D3DPOOL_DEFAULT) :
+				kind == 1 ? cube(&own_device, NULL, &levels, use, &format, D3DPOOL_DEFAULT) : deep(&own_device, NULL, NULL, NULL, &levels, use, &format, D3DPOOL_DEFAULT);
+			note("use %d %x: %x", kind, use, (UINT)status);
+			note(" format %x levels %d", format, levels);
+			note(" asked %x of %d", asked_uses, asked_kind);
+			note(" on %d %d %d\n", asked_adapter, asked_type, asked_mode);
+		}
+	for (int pool = 0; pool < 12; ++pool)
+		for (int use = 0; use < 4; ++use) {
+			extended = pool > 5;
+			static const DWORD some[] = {0, D3DUSAGE_RENDERTARGET, D3DUSAGE_DYNAMIC, D3DUSAGE_AUTOGENMIPMAP};
+			D3DFORMAT format = D3DFMT_A8R8G8B8;
+			UINT levels = 0;
+			refused[1] = TRUE;
+			asked_uses = asked_kind = asked_adapter = asked_type = asked_mode = 0;
+			const HRESULT status = flat(&own_device, NULL, NULL, &levels, some[use], &format, pool % 6);
+			note("pool %d use %x: %x", pool, some[use], (UINT)status);
+			note(" format %x levels %d", format, levels);
+			note(" asked %x\n", asked_uses);
+		}
+	extended = FALSE;
+	refused[1] = FALSE;
+	/* Levels the card would make itself, but not for this format or for none. */
+	refused_uses = D3DUSAGE_AUTOGENMIPMAP;
+	for (UINT given = 0; given < 4; ++given) {
+		UINT levels = given;
+		D3DFORMAT format = D3DFMT_A8R8G8B8;
+		const HRESULT status = flat(&own_device, NULL, NULL, &levels, D3DUSAGE_AUTOGENMIPMAP, &format, D3DPOOL_DEFAULT);
+		note("no own levels %d: %x", given, (UINT)status);
+		note(" format %x levels %d\n", format, levels);
+	}
+	refused_uses = 0;
+	for (UINT given = 0; given < 4; ++given) {
+		UINT levels = given;
+		const HRESULT status = flat(&own_device, NULL, NULL, &levels, D3DUSAGE_AUTOGENMIPMAP, NULL, D3DPOOL_DEFAULT);
+		note("own levels %d: %x", given, (UINT)status);
+		note(" levels %d\n", levels);
+	}
+	note("no card %x", (UINT)flat(NULL, NULL, NULL, NULL, 0, NULL, 0));
+	note(" %x", (UINT)cube(NULL, NULL, NULL, 0, NULL, 0));
+	note(" %x\n", (UINT)deep(NULL, NULL, NULL, NULL, NULL, 0, NULL, 0));
+}
+
+static void sizes(void)
+{
+	static const DWORD kinds[] = {0, D3DPTEXTURECAPS_POW2 | D3DPTEXTURECAPS_CUBEMAP_POW2 | D3DPTEXTURECAPS_VOLUMEMAP_POW2,
+		D3DPTEXTURECAPS_POW2 | D3DPTEXTURECAPS_NONPOW2CONDITIONAL, D3DPTEXTURECAPS_SQUAREONLY, D3DPTEXTURECAPS_MIPMAP | D3DPTEXTURECAPS_MIPCUBEMAP | D3DPTEXTURECAPS_MIPVOLUMEMAP,
+		D3DPTEXTURECAPS_CUBEMAP | D3DPTEXTURECAPS_VOLUMEMAP};
+	static const UINT table[][4] = {{0, 0, 0, 0}, {1, 1, 1, 0}, {3, 5, 7, 0}, {3, 5, 7, 1}, {3, 5, 7, 2}, {100, 30, 9, 20}, {D3DX_DEFAULT, 30, D3DX_DEFAULT, 3}, {30, D3DX_DEFAULT, 4, 1},
+		{D3DX_DEFAULT, D3DX_DEFAULT, D3DX_DEFAULT, D3DX_DEFAULT}, {5000, 5000, 5000, 0}, {4096, 1, 1, 0}, {1, 2048, 512, 0}, {0, 9, 0, 0}, {9, 0, 9, 0},
+		{0xfffffffe, 0xfffffffe, 0xfffffffe, 1}, {0xfffffffd, 16, 16, 1}, {0x80000001, 1, 1, 1}};
+	static const D3DFORMAT some[] = {D3DFMT_A8R8G8B8, D3DFMT_DXT1, D3DFMT_YUY2, D3DFMT_P8};
+	const D3DCAPS9 before = caps;
+	for (int own = 0; own < ARRAYSIZE(kinds); ++own)
+		for (int form = 0; form < ARRAYSIZE(some); ++form)
+			for (int at = 0; at < ARRAYSIZE(table); ++at) {
+				if (own && form > 1)
+					continue;
+				caps.TextureCaps = own >= 4 ? before.TextureCaps & ~kinds[own] : before.TextureCaps | kinds[own];
+				UINT size[4];
+				D3DFORMAT format = some[form];
+				memcpy(size, table[at], sizeof size);
+				HRESULT status = flat(&own_device, &size[0], &size[1], &size[3], 0, &format, D3DPOOL_DEFAULT);
+				note("size %d %x %d:", own, some[form], at);
+				note(" %x %dx%d", (UINT)status, size[0], size[1]);
+				note(" levels %d format %x", size[3], format);
+				memcpy(size, table[at], sizeof size);
+				format = some[form];
+				status = cube(&own_device, &size[0], &size[3], 0, &format, D3DPOOL_DEFAULT);
+				note(" cube %x %d", (UINT)status, size[0]);
+				note(" levels %d format %x", size[3], format);
+				memcpy(size, table[at], sizeof size);
+				format = some[form];
+				status = deep(&own_device, &size[0], &size[1], &size[2], &size[3], 0, &format, D3DPOOL_DEFAULT);
+				note(" deep %x %dx%d", (UINT)status, size[0], size[1]);
+				note("x%d", size[2]);
+				note(" levels %d format %x\n", size[3], format);
+			}
+	caps = before;
+	UINT width = 60, height = 60;
+	flat(&own_device, &width, NULL, NULL, 0, NULL, 0);
+	flat(&own_device, NULL, &height, NULL, 0, NULL, 0);
+	note("alone %d %d\n", width, height);
+}
