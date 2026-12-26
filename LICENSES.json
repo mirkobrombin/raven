@@ -1129,6 +1129,7 @@
         "native/guest/raven-wuapi/services.c",
         "native/guest/raven-wuapi/session.c",
         "native/guest/raven-wuapi/values.c",
+        "native/guest/raven-wuapi/wuapi.def",
         "native/guest/raven-xaudio2/older.c",
         "native/guest/raven-xaudio2/xact_banks.c",
         "native/guest/raven-xaudio2/xact_cues.c",
