@@ -578,3 +578,76 @@ void __cdecl count_one(void *data)
 {
 	++*static_cast<std::atomic<int> *>(data);
 }
+
+void schedulers()
+{
+	attempt("scheduler: a late default", [&] { Scheduler::SetDefaultSchedulerPolicy(SchedulerPolicy()); });
+	attempt("scheduler: detached from the default", [&] { CurrentScheduler::Detach(); });
+	const HANDLE closed = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+	std::atomic<int> count{0};
+	const unsigned before = CurrentScheduler::Id();
+	CurrentScheduler::Create(SchedulerPolicy(2, MinConcurrency, 1, MaxConcurrency, 1));
+	say("scheduler: another %d processors %u", CurrentScheduler::Id() != before, CurrentScheduler::GetNumberOfVirtualProcessors());
+	say("scheduler: policy %x", CurrentScheduler::GetPolicy().GetPolicyValue(MaxConcurrency));
+	attempt("scheduler: attached twice", [&] { CurrentScheduler::Get()->Attach(); });
+	attempt("scheduler: no event", [&] { CurrentScheduler::RegisterShutdownEvent(nullptr); });
+	CurrentScheduler::RegisterShutdownEvent(closed);
+	for (int each = 0; each < 50; ++each)
+		CurrentScheduler::ScheduleTask(count_one, &count);
+	ScheduleGroup *group = CurrentScheduler::CreateScheduleGroup();
+	const unsigned references = group->Reference() - 1;
+	group->Reference();
+	say("group: %u %u", references, group->Release());
+	say("group: %u", group->Release());
+	group->ScheduleTask(count_one, &count);
+	group->Release();
+	// With one processor, the second task runs only because the first gives its place away while it waits.
+	event first, second;
+	task_group tasks;
+	tasks.run([&] {
+		first.set();
+		second.wait();
+	});
+	first.wait();
+	tasks.run([&] { second.set(); });
+	tasks.wait();
+	say("scheduler: closed %lu", WaitForSingleObject(closed, 0));
+	CurrentScheduler::Detach();
+	say("scheduler: back %d", CurrentScheduler::Id() == before);
+	say("scheduler: closed %lu ran %d", WaitForSingleObject(closed, 5000), count.load());
+	Scheduler *made = Scheduler::Create(SchedulerPolicy());
+	say("scheduler: %u", made->Reference());
+	say("scheduler: %u", made->Release());
+	made->Attach();
+	say("scheduler: %u", made->Release());
+	CurrentScheduler::Detach();
+	CloseHandle(closed);
+}
+
+void contexts()
+{
+	Context *self = Context::CurrentContext();
+	say("context: %d group %x processor %x blocked %d", self->GetId() == Context::Id(), Context::ScheduleGroupId(), Context::VirtualProcessorId(),
+		self->IsSynchronouslyBlocked());
+	attempt("context: lets itself go", [&] { self->Unblock(); });
+	task_group tasks;
+	std::atomic<bool> let_go{false};
+	tasks.run([&] {
+		say("task: group %d", Context::ScheduleGroupId() != UINT_MAX);
+		wait(20);
+		say("task: blocked %d", self->IsSynchronouslyBlocked());
+		let_go = true;
+		self->Unblock();
+	});
+	Context::Block();
+	say("context: %d", let_go.load());
+	tasks.wait();
+	void *memory = Alloc(100);
+	memset(memory, 1, 100);
+	Free(memory);
+	say("processors: %d nodes %u", GetProcessorCount() == CurrentScheduler::GetNumberOfVirtualProcessors(), GetProcessorNodeCount());
+	say("places: %d %d", CurrentScheduler::IsAvailableLocation(location::current()), location::from_numa_node(0) == location::from_numa_node(0));
+	attempt("places: a node too many", [&] { location::from_numa_node(1000); });
+	say("version: %d", GetOSVersion());
+	say("spins: %u", details::_SpinCount::_Value());
+}
