@@ -594,3 +594,52 @@ bool sorting_flags_agree(uint32_t flags)
 {
 	return !(flags & ignore_case && flags & linguistic_ignore_case) && !(flags & ignore_marks && flags & linguistic_ignore_marks);
 }
+
+std::vector<uint8_t> sort_key(std::u16string_view text, uint32_t flags, SortingLanguage language)
+{
+	KeyMaker maker(flags, language);
+	maker.add(text);
+	return maker.finish();
+}
+
+int compare_sorted(std::u16string_view left, std::u16string_view right, uint32_t flags, SortingLanguage language)
+{
+	if (left == right)
+		return 0;
+	const auto one = sort_key(left, flags, language), other = sort_key(right, flags, language);
+	const int order = std::memcmp(one.data(), other.data(), std::min(one.size(), other.size()));
+	return order ? (order < 0 ? -1 : 1) : int(one.size() > other.size()) - int(one.size() < other.size());
+}
+
+SortedValue::SortedValue(std::u16string_view value, uint32_t flags, SortingLanguage language) : length(value.size()), flags(flags), language(language)
+{
+	KeyMaker maker(flags, language);
+	maker.add(value);
+	primary = maker.letters().size();
+	key = maker.finish();
+}
+
+std::optional<size_t> SortedValue::beginning(std::u16string_view text) const
+{
+	// A text may write with several units what the value writes with one, or hold some that count for nothing.
+	KeyMaker maker(flags, language);
+	std::optional<size_t> found;
+	size_t at = 0;
+	const auto joined = [&] { return at < text.size() && unit_table()[text[at]].kind == UnitKind::mark; };
+	while (true) {
+		if (maker.letters().size() == primary && !joined() && KeyMaker(maker).finish() == key) {
+			if (at >= length)
+				return at;
+			found = at;
+		}
+		if (at == text.size() || (found && at >= length))
+			return found;
+		const size_t before = maker.letters().size();
+		at += maker.add_next(text.substr(at));
+		const auto &letters = maker.letters();
+		if (letters.size() > primary || !std::equal(letters.begin() + before, letters.end(), key.begin() + before))
+			return found;
+	}
+}
+
+}
