@@ -284,3 +284,25 @@ HRESULT history_query(LONG start, LONG count, IDispatch **out)
 
 static HRESULT WINAPI searcher_QueryHistory(searcher *self, LONG start, LONG count, IDispatch **out) { return history_query(start, count, out); }
 static HRESULT WINAPI searcher_GetTotalHistoryCount(searcher *self, LONG *out) { return out ? (*out = 0, S_OK) : E_POINTER; }
+
+static const void *const searcher_methods[] = {BASE, (void *)searcher_get_CanAutomaticallyUpgradeService, (void *)searcher_put_CanAutomaticallyUpgradeService,
+	(void *)searcher_get_ClientApplicationID, (void *)searcher_put_ClientApplicationID, (void *)searcher_get_IncludePotentiallySupersededUpdates,
+	(void *)searcher_put_IncludePotentiallySupersededUpdates, (void *)searcher_get_ServerSelection, (void *)searcher_put_ServerSelection,
+	(void *)searcher_BeginSearch, (void *)searcher_EndSearch, (void *)searcher_EscapeString, (void *)searcher_QueryHistory, (void *)searcher_Search,
+	(void *)searcher_get_Online, (void *)searcher_put_Online, (void *)searcher_GetTotalHistoryCount, (void *)searcher_get_ServiceID,
+	(void *)searcher_put_ServiceID, (void *)searcher_get_IgnoreDownloadPriority, (void *)searcher_put_IgnoreDownloadPriority,
+	(void *)searcher_get_SearchScope, (void *)searcher_put_SearchScope};
+static const thing_kind searcher_kind = {{&IID_IUpdateSearcher, &IID_IUpdateSearcher2, &IID_IUpdateSearcher3}, searcher_members, ARRAYSIZE(searcher_members),
+	searcher_end, .type = L"IUpdateSearcher3"};
+
+HRESULT searcher_new(BSTR client, IDispatch **out)
+{
+	searcher *const made = thing_new(sizeof *made, searcher_methods, &searcher_kind);
+	if (made) {
+		made->online = VARIANT_TRUE;
+		set_text(&made->client, client);
+	}
+	return give_new(made, out);
+}
+
+HRESULT searcher_create(IDispatch **out) { return searcher_new(NULL, out); }
