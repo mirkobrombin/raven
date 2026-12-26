@@ -93,3 +93,98 @@ HRESULT EnableTracing()
 {
 	return S_OK;
 }
+
+HRESULT DisableTracing()
+{
+	return S_OK;
+}
+
+void _Trace_ppl_function(const GUID &, unsigned char, ConcRT_EventType) {}
+
+void _Trace_agents(Agents_EventType, __int64, ...) {}
+
+namespace details {
+
+_CONCRTIMP void _ConcRT_Trace(int, const wchar_t *, ...) {}
+
+_CONCRTIMP void _ConcRT_CoreAssert(const char *, const char *, int)
+{
+	DebugBreak();
+}
+
+}
+
+// A place names a processor group's node; the scheduler has only the one.
+location::location(_Type type, unsigned int id, unsigned int binding_id, void *binding)
+	: _M_type(type), _M_reserved(0), _M_bindingId(binding_id), _M_pBinding(binding)
+{
+	_M_ptr = nullptr;
+	_M_id = id;
+}
+
+location location::_Current_node()
+{
+	return location(location::_NumaNode, 0);
+}
+
+location location::current()
+{
+	return location();
+}
+
+location location::from_numa_node(unsigned short node)
+{
+	ULONG highest = 0;
+	GetNumaHighestNodeNumber(&highest);
+	if (node > highest)
+		throw invalid_operation();
+	return location(location::_NumaNode, node);
+}
+
+IResourceManager::OSVersion GetOSVersion()
+{
+	// The number of Windows 8.1, the last this function tells apart; the header has no name for it.
+	return static_cast<IResourceManager::OSVersion>(6);
+}
+
+unsigned int GetSchedulerId()
+{
+	return static_cast<unsigned int>(raven::next_object_id());
+}
+
+unsigned int GetExecutionContextId()
+{
+	return static_cast<unsigned int>(raven::next_object_id());
+}
+
+namespace {
+
+// Programs with schedulers of their own would get their threads from here.
+class Manager : public IResourceManager {
+public:
+	unsigned int Reference() override { return static_cast<unsigned int>(InterlockedIncrement(&references_)); }
+	unsigned int Release() override
+	{
+		const LONG left = InterlockedDecrement(&references_);
+		if (!left)
+			delete this;
+		return static_cast<unsigned int>(left);
+	}
+	unsigned int GetAvailableNodeCount() const override { return 1; }
+	ITopologyNode *GetFirstNode() const override { return nullptr; }
+	void CreateNodeTopology(unsigned int, unsigned int *, unsigned int **, unsigned int *) override { throw invalid_operation(); }
+	ISchedulerProxy *RegisterScheduler(IScheduler *scheduler, unsigned int version) override
+	{
+		if (!scheduler)
+			throw std::invalid_argument("pScheduler");
+		if (version != CONCRT_RM_VERSION_1)
+			throw std::invalid_argument("version");
+		throw scheduler_resource_allocation_error(E_NOTIMPL);
+	}
+	virtual ~Manager() = default;
+
+private:
+	volatile LONG references_ = 1;
+};
+
+}
