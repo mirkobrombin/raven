@@ -156,3 +156,68 @@ static void results(void)
 	IRtwqAsyncResult_Release(result);
 	leave(&one);
 }
+
+static void queues(void)
+{
+	static const DWORD own[] = {0, 1, 2, 3, 4, 5, 6, 0x7fffffff, 0xffffffff, 0xfffffffe, 0x12340000};
+	DWORD queue, task;
+	for (int at = 0; at < ARRAYSIZE(own); ++at) {
+		IRtwqAsyncResult *result;
+		WCHAR name[64] = L"-";
+		DWORD length = ARRAYSIZE(name);
+		LONG priority = 77;
+		worker one;
+		make(&one);
+		task = 77;
+		note("queue %lx", own[at]);
+		note(": lock %lx", call_RtwqLockWorkQueue(own[at]));
+		note(" unlock %lx", call_RtwqUnlockWorkQueue(own[at]));
+		note(" class %lx", call_RtwqGetWorkQueueMMCSSClass(own[at], name, &length));
+		note(" %ls %lu", name, length);
+		note(" task %lx", call_RtwqGetWorkQueueMMCSSTaskId(own[at], &task));
+		note(" %lu", task);
+		note(" priority %lx", call_RtwqGetWorkQueueMMCSSPriority(own[at], &priority));
+		note(" %ld", priority);
+		note(" long %lx", call_RtwqSetLongRunning(own[at], TRUE));
+		call_RtwqSetLongRunning(own[at], FALSE);
+		call_RtwqCreateAsyncResult(NULL, &one.face, NULL, &result);
+		note(" put %lx", call_RtwqPutWorkItem(own[at], 0, result));
+		note(" ran %d", WaitForSingleObject(one.done, 300) == WAIT_OBJECT_0);
+		note(" here %d\n", one.thread == GetCurrentThreadId());
+		IRtwqAsyncResult_Release(result);
+		leave(&one);
+	}
+	for (int type = 0; type < 5; ++type) {
+		queue = 0;
+		const HRESULT error = call_RtwqAllocateWorkQueue(type, &queue);
+		note("type %d: %lx own %d", type, error, (queue & 0xffff0000) != 0);
+		if (error == S_OK) {
+			note(" lock %lx", call_RtwqLockWorkQueue(queue));
+			note(" unlock %lx", call_RtwqUnlockWorkQueue(queue));
+			note(" unlock %lx", call_RtwqUnlockWorkQueue(queue));
+			note(" unlock %lx", call_RtwqUnlockWorkQueue(queue));
+		}
+		note("\n");
+	}
+	static const WCHAR *const classes[] = {L"Audio", L"", NULL, L"Nobody Has It"};
+	for (int at = 0; at < ARRAYSIZE(classes); ++at) {
+		DWORD first = 0, second = 0;
+		WCHAR name[64] = L"-";
+		DWORD length = ARRAYSIZE(name);
+		task = 0;
+		note("shared %ls", classes[at] ? classes[at] : L"(none)");
+		note(": %lx", call_RtwqLockSharedWorkQueue(classes[at], 0, &task, &first));
+		note(" again %lx", call_RtwqLockSharedWorkQueue(classes[at], 0, &task, &second));
+		note(" same %d", first == second);
+		if (first) {
+			note(" class %lx", call_RtwqGetWorkQueueMMCSSClass(first, name, &length));
+			note(" %ls %lu", name, length);
+			length = 2;
+			note(" small %lx", call_RtwqGetWorkQueueMMCSSClass(first, name, &length));
+			note(" %lu", length);
+			call_RtwqUnlockWorkQueue(first);
+			call_RtwqUnlockWorkQueue(second);
+		}
+		note("\n");
+	}
+}
