@@ -10048,7 +10048,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 set(t2embed_parts ${small_source}/microtype.c ${small_source}/microtype.h)
                 set(small_programs fontsub lz32 dhcpcsvc dhcpcsvc6 avicap32 ndfapi tdh msdmo rtutils snmpapi wlanapi qwave virtdisk newdev fltlib
                     clusapi wimgapi mprapi davclnt fwpuclnt rasdlg amsi wldp wofutil winbrand magnification cryptnet wtsapi32 powrprof
-                    wing32 url winnls32 dciman32 vdmdbg nddeapi sfc_os riched32 cards ctl3d32 faultrep xolehlp twain_32 initpki)
+                    wing32 url winnls32 dciman32 vdmdbg nddeapi sfc_os riched32 cards ctl3d32 faultrep xolehlp twain_32 initpki rtworkq t2embed prntvpt)
                 # Libraries whose functions are those of another one.
                 set(small_names cryptbase cryptsp sechost netutils srvcli wkscli samcli logoncli dsrole browcli schedcli mssip32 softpub olepro32 schannel
                     wmi icmp coml2 srclient mapistub ieframe shdocvw cryptdll mscat32 twaindsm)
@@ -10056,7 +10056,8 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 set(small_absent esent samlib regapi utildll resutils feclient sas scarddlg svrapi query traffic mssign32 acledit objsel aclui compstui serialui
                     msident cryptdlg ntprint adsldp sti)
                 foreach(library ${small_programs})
-                    set(library_source ${small_source}/${library}.c)
+                    set(library_source ${small_source}/${library}.c ${${library}_parts})
+                    list(FILTER library_source EXCLUDE REGEX "[.]h$")
                     # The ordinals of a library that programs import by them.
                     if(EXISTS ${small_source}/${library}.def)
                         list(APPEND library_source ${small_source}/${library}.def)
@@ -10067,7 +10068,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                             ${library_source} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c ${${library}_libraries} -lkernel32 -lgcc
                         COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--kill-at,--no-insert-timestamp
                             -o ${CMAKE_CURRENT_BINARY_DIR}/x86/${library}.dll ${library_source} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c ${${library}_libraries} -lkernel32 -lgcc
-                        DEPENDS ${library_source} ${small_source}/absent.h VERBATIM)
+                        DEPENDS ${library_source} ${${library}_parts} ${small_source}/absent.h VERBATIM)
                 endforeach()
                 foreach(library ${small_names})
                     add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/${library}.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/${library}.dll
@@ -13010,8 +13011,8 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         ENVIRONMENT RAVEN_PREFIX=${KERNEL_PREFIX})
                 endforeach()
             endif()
-            # msvcp140.dll and its satellites, Microsoft's C++ library built from its public source (scripts/provision-cxx.py), for programs that
-            # bring none, and a program of Visual C++ that needs them and the runtime's libraries.
+            # msvcp140.dll and its satellites, Microsoft's C++ library built from its public source (scripts/provision-cxx.py), msvcp120.dll from
+            # the same source, and Raven's own concrt140.dll, for programs that bring none, and programs of Visual C++ that need them.
             set(RAVEN_CXX_COMPONENT_DIR "" CACHE PATH "Directory holding Microsoft's C++ library built by scripts/provision-cxx.py --arch x64")
             set(RAVEN_CXX32_COMPONENT_DIR "" CACHE PATH "Directory holding Microsoft's C++ library built by scripts/provision-cxx.py --arch x86")
             foreach(width 64 32)
@@ -13025,7 +13026,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     continue()
                 endif()
                 set(cxx_outputs)
-                foreach(library msvcp140 msvcp140_1 msvcp140_2 msvcp140_atomic_wait msvcp140_codecvt_ids)
+                foreach(library msvcp140 msvcp140_1 msvcp140_2 msvcp140_atomic_wait msvcp140_codecvt_ids msvcp120 concrt140)
                     add_custom_command(OUTPUT ${cxx_target}/${library}.dll
                         COMMAND ${CMAKE_COMMAND} -E copy_if_different ${cxx_component}/${library}.dll ${cxx_target}/${library}.dll
                         DEPENDS ${cxx_component}/${library}.dll VERBATIM)
@@ -13042,14 +13043,17 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 endif()
                 add_custom_target(cxx_library${width} ALL DEPENDS ${cxx_outputs})
                 set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${cxx_outputs})
-                set(cxx_client ${CMAKE_CURRENT_BINARY_DIR}/cxx-library-x${width}.exe)
-                add_custom_command(OUTPUT ${cxx_client}
-                    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${cxx_component}/test/cxx-library.exe ${cxx_client}
-                    DEPENDS ${cxx_component}/test/cxx-library.exe VERBATIM)
-                add_custom_target(cxx_library_client${width} ALL DEPENDS ${cxx_client})
-                add_test(NAME native_cxx_library_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=60000 ${cxx_client})
-                set_tests_properties(native_cxx_library_x${width} PROPERTIES TIMEOUT 90 PASS_REGULAR_EXPRESSION "C\\+\\+ library ok"
-                    ENVIRONMENT RAVEN_PREFIX=${KERNEL_PREFIX})
+                foreach(program cxx-library cxx-2013 concurrency)
+                    string(REPLACE - _ cxx_name ${program})
+                    set(cxx_client ${CMAKE_CURRENT_BINARY_DIR}/${program}-x${width}.exe)
+                    add_custom_command(OUTPUT ${cxx_client}
+                        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${cxx_component}/test/${program}.exe ${cxx_client}
+                        DEPENDS ${cxx_component}/test/${program}.exe VERBATIM)
+                    add_custom_target(${cxx_name}_client${width} ALL DEPENDS ${cxx_client})
+                    add_test(NAME native_${cxx_name}_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=60000 ${cxx_client})
+                    set_tests_properties(native_${cxx_name}_x${width} PROPERTIES TIMEOUT 90 PASS_REGULAR_EXPRESSION "C\\+\\+ library ok|checks passed"
+                        ENVIRONMENT RAVEN_PREFIX=${KERNEL_PREFIX})
+                endforeach()
             endforeach()
             # The same through GCC's exceptions, which resume the unwind with a new exception at each frame that has locals to destroy.
             find_program(RAVEN_MINGW64_CXX x86_64-w64-mingw32-g++)
