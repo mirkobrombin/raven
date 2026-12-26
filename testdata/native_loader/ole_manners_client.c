@@ -189,3 +189,101 @@ static void show_storages(void)
 			for (DWORD access = STGM_READ; access <= STGM_READWRITE; ++access)
 				show_opening(kinds[kind] | shares[share] | access);
 }
+
+/* ---- property sets ---- */
+
+static void show_name(const FMTID *id)
+{
+	WCHAR name[40] = {0};
+	char text[40];
+	FMTID back;
+	HRESULT status = FmtIdToPropStgName(id, name);
+	WideCharToMultiByte(CP_ACP, 0, name + 1, -1, text, sizeof text, NULL, NULL);
+	note("name %08lx %d %s", status, *name, text);
+	status = PropStgNameToFmtId(name, &back);
+	note(" %08lx", status);
+	note(" %d", IsEqualGUID(id, &back));
+	CharUpperW(name + 1);
+	status = PropStgNameToFmtId(name, &back);
+	note(" %08lx", status);
+	note(" %d", IsEqualGUID(id, &back));
+	CharLowerW(name + 1);
+	status = PropStgNameToFmtId(name, &back);
+	note(" %08lx", status);
+	note(" %d", IsEqualGUID(id, &back));
+	note("\n");
+}
+
+static void show_write(IPropertyStorage *set, PROPID id, VARTYPE type, LONG number)
+{
+	PROPSPEC which = {PRSPEC_PROPID, {id}};
+	PROPVARIANT value;
+	PropVariantInit(&value);
+	value.vt = type;
+	value.lVal = number;
+	HRESULT status = IPropertyStorage_WriteMultiple(set, 1, &which, &value, 0);
+	note("write %08lx of kind %d as %ld:", id, type, number);
+	note(" %08lx", status);
+	status = IPropertyStorage_ReadMultiple(set, 1, &which, &value);
+	note(" %08lx %d", status, value.vt);
+	note(" %ld\n", value.vt == VT_I2 ? value.iVal : value.lVal);
+}
+
+static void show_sets(void)
+{
+	static const FMTID *const ids[] = {&FMTID_SummaryInformation, &FMTID_UserDefinedProperties, &FMTID_DocSummaryInformation, &set_name};
+	IStorage *made = NULL;
+	IPropertySetStorage *sets = NULL;
+	IPropertyStorage *set;
+	IEnumSTATPROPSETSTG *all;
+	STATPROPSETSTG about;
+	ULONG count;
+	FMTID id;
+	WCHAR name[40];
+	HRESULT status = PropStgNameToFmtId(NULL, &id);
+	note("nothing %08lx", status);
+	status = PropStgNameToFmtId(L"\005SummaryInformation", NULL);
+	note(" %08lx", status);
+	status = PropStgNameToFmtId(L"\005short", &id);
+	note(" %08lx", status);
+	status = PropStgNameToFmtId(L"SummaryInformation", &id);
+	note(" %08lx", status);
+	status = FmtIdToPropStgName(NULL, name);
+	note(" %08lx\n", status);
+	show_name(&IID_IPropertySetStorage);
+	show_name(&some_class);
+	show_name(&set_name);
+	show_name(&wide_name);
+	show_name(&FMTID_SummaryInformation);
+	status = StgCreateDocfile(NULL, STGM_CREATE | STGM_SHARE_EXCLUSIVE | STGM_READWRITE | STGM_DELETEONRELEASE, 0, &made);
+	note("storage %08lx\n", status);
+	status = StgCreatePropSetStg(made, 0, &sets);
+	note("sets %08lx\n", status);
+	for (int at = 0; at < ARRAYSIZE(ids); ++at) {
+		set = NULL;
+		status = IPropertySetStorage_Create(sets, ids[at], NULL, PROPSETFLAG_ANSI, STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE, &set);
+		note("set %d %08lx\n", at, status);
+		if (!set)
+			continue;
+		if (!at) {
+			show_write(set, PID_DICTIONARY, VT_I4, 1);
+			show_write(set, PID_BEHAVIOR, VT_I4, 1);
+			show_write(set, PID_BEHAVIOR, VT_UI4, 1);
+			show_write(set, PID_BEHAVIOR, VT_UI4, 2);
+			show_write(set, PID_LOCALE, VT_I4, 1033);
+			show_write(set, PID_LOCALE, VT_UI4, 1040);
+			show_write(set, PID_CODEPAGE, VT_I2, 1200);
+			show_write(set, PID_SECURITY, VT_I4, 1);
+			show_write(set, PID_MODIFY_TIME, VT_I4, 1);
+		}
+		show_write(set, 0x10, VT_I4, 10 + at);
+		note("left %lu\n", IPropertyStorage_Release(set));
+	}
+	for (int at = 0; at < ARRAYSIZE(ids); ++at)
+		for (int mode = 0; mode < 4; ++mode) {
+			static const DWORD modes[] = {STGM_READ, STGM_READWRITE, STGM_READWRITE | STGM_TRANSACTED, STGM_WRITE};
+			PROPSPEC which = {PRSPEC_PROPID, {0x10}};
+			PROPVARIANT value;
+			PropVariantInit(&value);
+			set = NULL;
+			status = IPropertySetStorage_Open(sets, ids[at], modes[mode] | STGM_SHARE_EXCLUSIVE, &set);
