@@ -262,3 +262,46 @@ void GluBridge::register_api(const CallPlacer &place)
 				call[2] ? reinterpret_cast<_GLUfuncptr>(object_error) : nullptr);
 		});
 	});
+
+	make("gluNewTess", Kind::tessellator, gluNewTess);
+	remove("gluDeleteTess", Kind::tessellator);
+	plain("gluTessBeginContour", Kind::tessellator, false, gluTessBeginContour);
+	plain("gluTessEndContour", Kind::tessellator, false, gluTessEndContour);
+	plain("gluTessEndPolygon", Kind::tessellator, false, gluTessEndPolygon);
+	plain("gluTessNormal", Kind::tessellator, false, gluTessNormal);
+	plain("gluTessProperty", Kind::tessellator, false, gluTessProperty);
+	plain("gluBeginPolygon", Kind::tessellator, false, gluBeginPolygon);
+	plain("gluNextContour", Kind::tessellator, false, gluNextContour);
+	plain("gluEndPolygon", Kind::tessellator, false, gluEndPolygon);
+	place(signature("gluTessBeginPolygon", gluTessBeginPolygon), false, [on](ApiCall &call) {
+		on(call, Kind::tessellator, [&](Object &object) {
+			gluTessBeginPolygon(static_cast<GLUtesselator *>(object.host), reinterpret_cast<void *>(call[1]));
+		});
+	});
+	// The library copies the place and keeps the program's value only to hand it back.
+	place(signature("gluTessVertex", gluTessVertex), false, [on](ApiCall &call) {
+		on(call, Kind::tessellator, [&](Object &object) {
+			auto location = input<GLdouble>(call, call[1], 3);
+			gluTessVertex(static_cast<GLUtesselator *>(object.host), location.data(), reinterpret_cast<void *>(call[2]));
+		});
+	});
+	place(signature("gluGetTessProperty", gluGetTessProperty), false, [on](ApiCall &call) {
+		on(call, Kind::tessellator, [&](Object &object) {
+			output<GLdouble>(call, call[2], 1, [&](GLdouble *value) { gluGetTessProperty(static_cast<GLUtesselator *>(object.host), call.u32(1), value); });
+		});
+	});
+	place(signature("gluTessCallback", gluTessCallback), false, [on](ApiCall &call) {
+		on(call, Kind::tessellator, [&](Object &object) {
+			auto *tessellator = static_cast<GLUtesselator *>(object.host);
+			const auto which = call.u32(1);
+			if (which < GLU_TESS_BEGIN || which > GLU_TESS_COMBINE_DATA) {
+				gluTessCallback(tessellator, which, nullptr);
+				return;
+			}
+			if (call[2]) object.callbacks[which] = call[2];
+			else object.callbacks.erase(which);
+			const auto base = which >= GLU_TESS_BEGIN_DATA ? which - with_data : which;
+			const bool wanted = object.callbacks.contains(base) || object.callbacks.contains(base + with_data);
+			gluTessCallback(tessellator, base + with_data, wanted ? tessellator_function(base) : nullptr);
+		});
+	});
