@@ -191,3 +191,78 @@ static void held_registers(void)
 	WaitForSingleObject(thread, INFINITE);
 	DWORD code = 0;
 	GetExitCodeThread(thread, &code);
+	note("left %d:", code);
+	for (int index = 0; index < 7; ++index)
+		note(" %x", left_general[index]);
+	note(" x87 %x %x", left_control, left_status);
+	note(" %d %d", (int)(left_values[0] * 1000), (int)(left_values[1] * 1000));
+	if (!wide_registers) {
+		static const float instead[] = {5, 3000, 7, 8, 13, 14, 15, 16};
+		memcpy(left_numbers + 4, instead, 16);
+		memcpy(left_numbers + 12, instead + 4, 16);
+	}
+	show_floats("vectors", left_numbers, 24);
+	note("\n");
+	CloseHandle(thread);
+}
+
+/* What a handler sees of a processor fault, and what goes on from the context it leaves. */
+extern const char x87_fault[], vector_fault[], break_fault[];
+static int faults, plan;
+static LONG CALLBACK mend(EXCEPTION_POINTERS *pointers)
+{
+	CONTEXT *const context = pointers->ContextRecord;
+	const EXCEPTION_RECORD *const record = pointers->ExceptionRecord;
+	const char *const places[] = {x87_fault, vector_fault, break_fault};
+	const DWORD_PTR place = (DWORD_PTR)places[plan];
+	/* The exception that waits in the x87 unit waits for the handler too. */
+	__asm__ volatile("fninit");
+	note("fault %x at %d", record->ExceptionCode, (int)((DWORD_PTR)record->ExceptionAddress - place));
+	note(" program %d flags %x", (int)(context->PROGRAM - place), context->ContextFlags & ~0x40);
+	note(" parameters %d", record->NumberParameters);
+	show_segments(context);
+	note(" code %x %x", (WORD)context->SegCs, (WORD)context->SegSs);
+	note(" general %x", plan == 2 ? LOW(context, bx) : 0);
+	note(" x87 %x", X87_CONTROL(context));
+	note(" %x", X87_STATUS(context));
+	show_floats("vectors", VECTOR(context, 6), 4);
+#ifdef _WIN64
+	DWORD *const state = &context->MxCsr;
+	note(" state %x %x\n", *state, context->FltSave.MxCsr);
+#else
+	DWORD *const state = (DWORD *)&context->ExtendedRegisters[24];
+	note(" state %x %x\n", *state, 0);
+#endif
+	if (++faults > 6)
+		ExitProcess(9);
+	if (plan == 0) {
+		X87_STATUS(context) &= ~0x80ff;
+		X87_CONTROL(context) = 0x37f;
+#ifndef _WIN64
+		*(WORD *)context->ExtendedRegisters = 0x37f;
+		*(WORD *)&context->ExtendedRegisters[2] &= ~0x80ff;
+#endif
+	} else if (plan == 1) {
+		*state = 0x1f80;
+#ifdef _WIN64
+		context->FltSave.MxCsr = 0x1f80;
+#endif
+		VECTOR(context, 6)[1] = 4000;
+	} else {
+		context->PROGRAM = place + 1;
+		VECTOR(context, 6)[2] = 5000;
+#ifdef _WIN64
+		context->Rbx = 0x99;
+#else
+		context->Ebx = 0x99;
+#endif
+	}
+	return EXCEPTION_CONTINUE_EXECUTION;
+}
+
+/* Only 64-bit code is compiled with the vector registers in use. */
+#ifdef _WIN64
+#define VECTORS_USED "xmm6", "xmm7", "memory",
+#else
+#define VECTORS_USED "memory",
+#endif
