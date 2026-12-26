@@ -341,3 +341,86 @@ static void contexts(void)
 					note(" changed %d %d\n", legacy, extended);
 				}
 }
+
+/* The same states under their Win32 names, which take the context rather than what describes its parts. */
+static void contexts_of_programs(void)
+{
+	const HMODULE kernel = GetModuleHandleA("kernel32.dll");
+	BOOL (WINAPI *const make)(void *, DWORD, CONTEXT **, DWORD *, ULONGLONG) = (void *)GetProcAddress(kernel, "InitializeContext2");
+	BOOL (WINAPI *const get_mask)(CONTEXT *, DWORD64 *) = (void *)GetProcAddress(kernel, "GetXStateFeaturesMask");
+	BOOL (WINAPI *const set_mask)(CONTEXT *, DWORD64) = (void *)GetProcAddress(kernel, "SetXStateFeaturesMask");
+	void *(WINAPI *const locate)(CONTEXT *, DWORD, DWORD *) = (void *)GetProcAddress(kernel, "LocateXStateFeature");
+	BOOL (WINAPI *const copy)(CONTEXT *, DWORD, CONTEXT *) = (void *)GetProcAddress(kernel, "CopyContext");
+	static const DWORD parts[] = {0, 1, 2, 3, 8, 0x20, 0x40, 0x4b, 0x80};
+	if (!make || !get_mask || !set_mask || !locate || !copy) {
+		note("no functions of programs\n");
+		return;
+	}
+	for (int machine = 0; machine < 2; ++machine)
+		for (int part = 0; part < ARRAYSIZE(parts); ++part) {
+			const DWORD flags = (machine ? 0x100000 : 0x10000) | parts[part];
+			CONTEXT *context = (CONTEXT *)8;
+			DWORD length = 0;
+			SetLastError(7);
+			BOOL done = make(NULL, flags, &context, &length, 4);
+			note("program %x: %d", flags, done);
+			note(" %d", GetLastError());
+			note(" %d", length);
+			SetLastError(7);
+			--length;
+			done = make(room[0], flags, &context, &length, 4);
+			note(" short %d", done);
+			note(" %d", GetLastError());
+			note(" %d", length);
+			SetLastError(7);
+			length = 5000;
+			memset(room[0], 0xcc, sizeof room[0]);
+			done = make(room[0] + 1, flags, &context, &length, 4);
+			note(" made %d", done);
+			note(" %d", GetLastError());
+			note(" %d", length);
+			note("\n");
+			if (!done)
+				continue;
+			DWORD *const kept = (DWORD *)((BYTE *)context + (machine ? 0x30 : 0));
+			note("at %d flags %x", (int)((BYTE *)context - room[0]), *kept);
+			for (int feature = 0; feature < 4; ++feature) {
+				length = 7;
+				BYTE *const place = locate(context, feature, &length);
+				note(" [%d %d]", place ? (int)(place - (BYTE *)context) : -1, length);
+			}
+			DWORD64 mask = 99;
+			done = get_mask(context, &mask);
+			note(" mask %d %d", done, (UINT)mask);
+			for (int wanted = 0; wanted < 8; ++wanted) {
+				SetLastError(7);
+				*kept = flags;
+				done = set_mask(context, wanted);
+				note(" | %d", done);
+				note(" %d", GetLastError());
+				note(" %x", *kept);
+				mask = 99;
+				done = get_mask(context, &mask);
+				note(" %d %d", done, (UINT)mask);
+			}
+			note("\n");
+			*kept = flags;
+			for (int other = 0; other < ARRAYSIZE(parts); ++other) {
+				CONTEXT *second = NULL;
+				const DWORD wanted = (machine ? 0x100000 : 0x10000) | parts[other];
+				length = 5000;
+				memset(room[1], 0x11, sizeof room[1]);
+				make(room[1], (machine ? 0x100000 : 0x10000) | 0x4b, &second, &length, 4);
+				if (!second)
+					continue;
+				SetLastError(7);
+				done = copy(second, wanted, context);
+				note("program copy %x %x: %d", flags, wanted, done);
+				note(" %d", GetLastError());
+				UINT changed = 0;
+				for (int index = 0; index < 4096; ++index)
+					changed += room[1][index] == 0xcc;
+				note(" flags %x changed %d\n", *(DWORD *)((BYTE *)second + (machine ? 0x30 : 0)), changed);
+			}
+		}
+}
