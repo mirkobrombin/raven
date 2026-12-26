@@ -903,66 +903,6 @@ CRT char *strncat(char *to, const char *from, size_t count)
 CRT long long strtoll(const char *text, char **end, int base) { return _strtoi64(text, end, base); }
 CRT unsigned long long strtoull(const char *text, char **end, int base) { return whole_number(text, end, base, ~0ULL, 0); }
 
-/* The bytes a multibyte character can take in the "C" locale, as a variable older programs read directly. */
-int raven_mb_cur_max = 1;
-__asm__(".section .drectve\n\t.ascii \" -export:__mb_cur_max=raven_mb_cur_max,DATA\"\n\t.text");
-CRT size_t mbsrtowcs(wchar_t *to, const char **from, size_t count, void *state)
-{
-	size_t done = 0;
-	const char *cursor = *from;
-	while (!to || done < count) {
-		wchar_t c = (unsigned char)*cursor;
-		if (to)
-			to[done] = c;
-		if (!c) {
-			if (to)
-				*from = NULL;
-			return done;
-		}
-		++cursor;
-		++done;
-	}
-	*from = cursor;
-	return done;
-}
-CRT size_t wcrtomb(char *to, wchar_t c, void *state)
-{
-	if (!to)
-		return 1;
-	if (c > 255) {
-		set_errno(42);
-		return (size_t)-1;
-	}
-	*to = (char)c;
-	return 1;
-}
-
-typedef struct {
-	char *decimal_point, *thousands_sep, *grouping, *int_curr_symbol, *currency_symbol, *mon_decimal_point, *mon_thousands_sep, *mon_grouping,
-		*positive_sign, *negative_sign;
-	char int_frac_digits, frac_digits, p_cs_precedes, p_sep_by_space, n_cs_precedes, n_sep_by_space, p_sign_posn, n_sign_posn;
-	wchar_t *w_decimal_point, *w_thousands_sep, *w_int_curr_symbol, *w_currency_symbol, *w_mon_decimal_point, *w_mon_thousands_sep,
-		*w_positive_sign, *w_negative_sign;
-} LocaleConventions;
-
-CRT void *localeconv(void)
-{
-	static char dot[] = ".", empty[] = "";
-	static wchar_t wide_dot[] = L".", wide_empty[] = L"";
-	static LocaleConventions conventions;
-	conventions = (LocaleConventions){dot, empty, empty, empty, empty, empty, empty, empty, empty, empty,
-		127, 127, 127, 127, 127, 127, 127, 127, wide_dot, wide_empty, wide_empty, wide_empty, wide_empty, wide_empty, wide_empty, wide_empty};
-	return &conventions;
-}
-
-CRT char *setlocale(int category, const char *name)
-{
-	static char c_locale[] = "C";
-	if (name && *name && strcmp(name, "C") && strcmp(name, "POSIX"))
-		return NULL;
-	return c_locale;
-}
-
 CRT char *strerror(int code)
 {
 	switch (code) {
