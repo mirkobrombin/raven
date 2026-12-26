@@ -177,6 +177,11 @@ struct Resource {
 	// Shader model 5.1: the register space, and the range the declaration and its operands name.
 	uint32_t space = 0, range = 0;
 	uint32_t count = 1;
+	// The sides of an array, and the elements the program names.
+	std::vector<uint32_t> array;
+	std::set<uint32_t> elements;
+	// A view for writing whose values of several components the program also reads.
+	bool loaded_wide = false;
 	uint32_t line = 0;
 	bool used = false;
 	uint32_t stride = 0;
@@ -1199,6 +1204,8 @@ private:
 			Operand resource = target;
 			const uint8_t mask = uint8_t((1 << result.locs.size()) - 1);
 			const uint16_t opcode = access.uav ? sm4::ld_uav_typed : sm4::ld;
+			if (access.uav && resources[size_t(access.target)].element.components() > 1)
+				resources[size_t(access.target)].loaded_wide = true;
 			emit(opcode, {dest_of(result.locs[0], mask), source_first(address), resource});
 			return result;
 		}
@@ -1865,11 +1872,19 @@ private:
 		fail(line, "unknown operator '" + op + "'");
 	}
 
+	[[noreturn]] void refuse_change(const Expr &target, uint32_t line) const
+	{
+		const auto root = root_of(&target);
+		if (root && buffer_names.count(root->text))
+			fail(line, "X3025: global variables are implicitly constant, enable compatibility mode to allow modification");
+		fail(line, "X3025: l-value specifies const object");
+	}
+
 	Ref increment(const Expr &operand, bool up, bool postfix, uint32_t line)
 	{
 		const Ref target = eval(operand);
 		if (!target.assignable())
-			fail(line, "l-value specifies const object");
+			refuse_change(operand, line);
 		const Ref old = postfix ? copy(target) : load(target);
 		const Ref updated = convert(binary_op(up ? "+" : "-", old, int_constant(1), line), target.type, line);
 		assign_to(target, updated, line);
@@ -1917,7 +1932,7 @@ private:
 	{
 		const Ref target = eval(*expr.operands[0]);
 		if (!target.assignable())
-			fail(expr.line, "l-value specifies const object");
+			refuse_change(*expr.operands[0], expr.line);
 		Ref source = value(*expr.operands[1]);
 		if (expr.text != "=")
 			source = binary_op(expr.text.substr(0, expr.text.size() - 1), target, source, expr.line);
@@ -3886,6 +3901,7 @@ private:
 			resource.explicit_register = variable.register_index;
 		resource.space = variable.register_space;
 		resource.count = element_count(variable.type);
+		resource.array.assign(variable.type.array.begin(), variable.type.array.end());
 		resource.line = variable.line;
 		resource.comparison = resource.kind == ObjectKind::sampler_comparison;
 		if (is_structured(resource.kind))
@@ -4079,10 +4095,25 @@ public:
 
 private:
 
-	// Static globals take their values at the start of the entry point.
+	// Static globals take their values at the start of the entry point. In compatibility mode the shader may change the others too: those
+	// some function changes get a copy of their own.
 	void initialize_statics()
 	{
 		scopes = {{}};
+		std::set<std::string> changed;
+		if (flags & compile_backwards_compatibility)
+			for (const auto &function : program.functions)
+				if (function.body)
+					assigned_names(*function.body, changed);
+		for (const auto &name : changed)
+			if (const auto global = globals.find(name); global != globals.end() && buffer_names.count(name) && !global->second.writable) {
+				const Ref given = global->second;
+				Ref copied = storage(given.type);
+				write(copied.locs, load(given).locs);
+				global->second = copied;
+				const auto [buffer, variable] = buffer_names.at(name);
+				buffers[size_t(buffer)].used = buffers[size_t(buffer)].variables[size_t(variable)].used = true;
+			}
 		for (const auto &variable : program.globals)
 			if (variable.is_static && !variable.is_groupshared && variable.type.shape != Type::Shape::object)
 				declare(variable);
@@ -4490,9 +4521,15 @@ private:
 		uint32_t streams = 0;
 		for (const auto &parameter : function.parameters) {
 			const auto has = [&](const char *word) { return std::find(parameter.modifiers.begin(), parameter.modifiers.end(), word) != parameter.modifiers.end(); };
-			// Found through the globals, in $Params.
-			if (parameter.is_uniform)
+			// Found through the globals, in $Params; one the function changes gets a copy of its own.
+			if (parameter.is_uniform) {
+				if (assigned.count(parameter.name) && !is_interface(parameter.type)) {
+					Ref local = storage(parameter.type);
+					write(local.locs, load(globals.at(parameter.name)).locs);
+					scope[parameter.name] = local;
+				}
 				continue;
+			}
 			if (has("TriangleStream") || has("LineStream") || has("PointStream")) {
 				if (stage != Stage::geometry)
 					fail(function.line, "streams are only valid in geometry shaders");
@@ -4716,7 +4753,8 @@ private:
 		// register of cb1 at b2 is cb1[2][3].
 		const auto remap = [&](Operand &operand) {
 			if (operand.type == sm4::resource || operand.type == sm4::sampler || operand.type == sm4::uav) {
-				const auto &resource = resources[operand.index[0] & 0xffff];
+				auto &resource = resources[operand.index[0] & 0xffff];
+				resource.elements.insert(operand.index[0] >> 16);
 				const uint32_t number = uint32_t(resource.bound) + (operand.index[0] >> 16);
 				if (sm51) {
 					operand.dimension = 2;
@@ -4875,7 +4913,11 @@ private:
 			list.push_back(declaration(sm4::dcl_tess_domain, {}, tess_domain));
 		}
 		uint32_t global_flags = flags & compile_skip_optimization ? 0 : 1;
-		if (!sm5 && stage == Stage::compute)
+		// Shader model 4 reads raw and structured buffers where the card can.
+		const bool views = std::any_of(resources.begin(), resources.end(), [](const Resource &resource) {
+			return resource.used && (is_structured(resource.kind) || is_raw(resource.kind));
+		});
+		if (!sm5 && (stage == Stage::compute || views))
 			global_flags |= 2;
 		if (global_flags)
 			list.push_back(declaration(sm4::dcl_global_flags, {}, global_flags));
@@ -4917,8 +4959,10 @@ private:
 				operand.index = {resource.range, uint32_t(resource.bound), resource.count ? uint32_t(resource.bound) + resource.count - 1 : ~0u};
 				result.emplace_back(operand, std::vector<uint32_t>{resource.space});
 			} else
-				for (uint32_t k = 0; k < resource.count; ++k)
+				for (const uint32_t k : legacy ? std::set<uint32_t>{} : resource.elements)
 					result.emplace_back(declared(type, uint32_t(resource.bound) + k), std::vector<uint32_t>{});
+			for (uint32_t k = 0; result.empty() && k < resource.count; ++k)
+				result.emplace_back(declared(type, uint32_t(resource.bound) + k), std::vector<uint32_t>{});
 			return result;
 		};
 		const auto with = [](std::vector<uint32_t> extra, const std::vector<uint32_t> &space) {
@@ -5096,7 +5140,8 @@ private:
 
 	// ---- reflection ----
 
-	ReflectedType reflect(const Type &type) const
+	// In a structured buffer the members lie one after the other, without the gaps of constant buffers.
+	ReflectedType reflect(const Type &type, bool tight = false) const
 	{
 		ReflectedType result;
 		Type base = type;
@@ -5126,10 +5171,10 @@ private:
 		if (base.shape == Type::Shape::structure) {
 			uint32_t offset = 0, scalars = 0;
 			for (const auto &member : base.structure->members) {
-				offset = cb_place(member.type, offset);
-				result.members.emplace_back(member.name, reflect(member.type));
+				offset = tight ? offset : cb_place(member.type, offset);
+				result.members.emplace_back(member.name, reflect(member.type, tight));
 				result.member_offsets.push_back(offset);
-				offset += cb_size(member.type);
+				offset += tight ? tight_size(member.type) : cb_size(member.type);
 				scalars += flat_size(member.type) / std::max<uint32_t>(1, element_count(member.type));
 			}
 			result.columns = uint16_t(scalars);
@@ -5159,6 +5204,8 @@ private:
 			out.buffers.push_back(reflected);
 		}
 		std::vector<ReflectedBinding> samplers, views, uavs, constants;
+		std::map<std::string, ReflectedBuffer> structured;
+		const auto by_register = [](const ReflectedBinding &a, const ReflectedBinding &b) { return a.bind_point < b.bind_point; };
 		for (const auto &resource : resources) {
 			if (!resource.used || resource.texture_buffer)
 				continue;
@@ -5170,12 +5217,27 @@ private:
 			binding.range = resource.range;
 			if (resource.explicit_register >= 0)
 				binding.flags |= 1;
+			auto &list = is_sampler(resource.kind) ? samplers : is_uav(resource.kind) ? uavs : views;
 			if (is_sampler(resource.kind)) {
 				binding.input_type = 3;
 				if (resource.comparison)
 					binding.flags |= 2;
-				samplers.push_back(binding);
-				continue;
+			} else {
+				binding.dimension = view_dimension(resource.kind);
+				if (is_structured(resource.kind)) {
+					binding.input_type = is_uav(resource.kind) ? (resource.counter ? 11 : 6) : 5;
+					binding.return_type = 6;
+					binding.samples = resource.stride;
+					binding.stride = resource.stride;
+				} else if (is_raw(resource.kind)) {
+					binding.input_type = is_uav(resource.kind) ? 8 : 7;
+					binding.return_type = 6;
+				} else {
+					binding.input_type = is_uav(resource.kind) ? 4 : 2;
+					binding.return_type = return_type(resource.element);
+					binding.samples = resource.kind == ObjectKind::texture2dms || resource.kind == ObjectKind::texture2dms_array ? resource.samples : ~0u;
+					binding.flags |= uint32_t(std::min<uint32_t>(resource.element.components(), 4) - 1) << 2;
+				}
 			}
 			binding.dimension = view_dimension(resource.kind);
 			if (is_structured(resource.kind)) {
