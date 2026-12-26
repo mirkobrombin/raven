@@ -75,3 +75,101 @@ static void start(void)
 	CALL(device, RSSetViewports, 1, &port);
 	CALL(device, ClearRenderTargetView, target, white);
 }
+
+static void show_canvas(const char *what)
+{
+	D3D10_MAPPED_TEXTURE2D mapped;
+	CALL(device, CopyResource, (ID3D10Resource *)copy, (ID3D10Resource *)canvas);
+	note("%s:", what);
+	if (FAILED(CALL(copy, Map, 0, D3D10_MAP_READ, 0, &mapped))) {
+		note(" unreadable\n");
+		return;
+	}
+	for (UINT y = 0; y < SIDE; ++y) {
+		note(" |");
+		for (UINT x = 0; x < SIDE; ++x) {
+			const DWORD color = ((const DWORD *)((const BYTE *)mapped.pData + y * mapped.RowPitch))[x];
+			if (color == 0xffffffff)
+				note(" .");
+			else
+				note(" %x", color);
+		}
+	}
+	note("\n");
+	CALL(copy, Unmap, 0);
+}
+
+/* ---- the state of the device ---- */
+
+static void show_state(const char *what)
+{
+	ID3D10BlendState *blend = NULL;
+	ID3D10DepthStencilState *depth = NULL;
+	ID3D10RasterizerState *raster = NULL;
+	ID3D10InputLayout *layout = NULL;
+	ID3D10VertexShader *vertex = NULL;
+	ID3D10GeometryShader *geometry = NULL;
+	ID3D10PixelShader *pixel = NULL;
+	ID3D10SamplerState *sampler = NULL;
+	ID3D10ShaderResourceView *view = NULL;
+	ID3D10Buffer *buffers[4] = {NULL}, *input = NULL, *indices = NULL;
+	D3D10_PRIMITIVE_TOPOLOGY topology;
+	DXGI_FORMAT format;
+	float factor[4];
+	UINT mask, reference, stride, offset, index_offset;
+	CALL(device, OMGetBlendState, &blend, factor, &mask);
+	CALL(device, OMGetDepthStencilState, &depth, &reference);
+	CALL(device, RSGetState, &raster);
+	CALL(device, IAGetInputLayout, &layout);
+	CALL(device, IAGetPrimitiveTopology, &topology);
+	CALL(device, IAGetVertexBuffers, 0, 1, &input, &stride, &offset);
+	CALL(device, IAGetIndexBuffer, &indices, &format, &index_offset);
+	CALL(device, VSGetShader, &vertex);
+	CALL(device, GSGetShader, &geometry);
+	CALL(device, PSGetShader, &pixel);
+	CALL(device, PSGetSamplers, 0, 1, &sampler);
+	CALL(device, PSGetShaderResources, 0, 1, &view);
+	note("%s: blend %d", what, blend != NULL);
+	if (blend) {
+		D3D10_BLEND_DESC desc;
+		CALL(blend, GetDesc, &desc);
+		note(" (%d %d %d %d %d %d %d %d %d)", desc.BlendEnable[0], desc.SrcBlend, desc.DestBlend, desc.BlendOp, desc.SrcBlendAlpha, desc.DestBlendAlpha, desc.BlendOpAlpha,
+			desc.RenderTargetWriteMask[0], desc.AlphaToCoverageEnable);
+		CALL(blend, Release);
+	}
+	note(" %d", thousandths(factor[0]));
+	note(" %d", thousandths(factor[1]));
+	note(" %d", thousandths(factor[2]));
+	note(" %d", thousandths(factor[3]));
+	note(" %x", mask);
+	note(" depth %d", depth != NULL);
+	if (depth) {
+		D3D10_DEPTH_STENCIL_DESC desc;
+		CALL(depth, GetDesc, &desc);
+		note(" (%d %d %d %d)", desc.DepthEnable, desc.DepthWriteMask, desc.DepthFunc, desc.StencilEnable);
+		CALL(depth, Release);
+	}
+	note(" %d raster %d", reference, raster != NULL);
+	if (raster) {
+		D3D10_RASTERIZER_DESC desc;
+		CALL(raster, GetDesc, &desc);
+		note(" (%d %d %d)", desc.FillMode, desc.CullMode, desc.ScissorEnable);
+		CALL(raster, Release);
+	}
+	note(" topology %d layout %d shaders %d %d %d sampler %d", topology, layout != NULL, vertex != NULL, geometry != NULL, pixel != NULL, sampler != NULL);
+	if (sampler) {
+		D3D10_SAMPLER_DESC desc;
+		CALL(sampler, GetDesc, &desc);
+		note(" (%x", desc.Filter);
+		note(" %d", desc.AddressU);
+		note(" %d", desc.AddressV);
+		note(" %d", desc.AddressW);
+		note(" %d", desc.MaxAnisotropy);
+		note(" %d", thousandths(desc.MinLOD));
+		note(" %d", desc.MaxLOD > 100);
+		note(")");
+		CALL(sampler, Release);
+	}
+	note(" view %d input %d indices %d", view == plain ? 1 : view == other ? 2 : view ? 3 : 0, input != NULL, indices != NULL);
+	if (layout)
+		CALL(layout, Release);
