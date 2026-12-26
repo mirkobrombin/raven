@@ -1741,6 +1741,7 @@
         "native/guest/raven-small/actxprxy.c",
         "native/guest/raven-small/amsi.c",
         "native/guest/raven-small/browcli.def",
+        "native/guest/raven-small/browseui.def",
         "native/guest/raven-small/cards.c",
         "native/guest/raven-small/clusapi.c",
         "native/guest/raven-small/coml2.def",

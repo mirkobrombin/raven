@@ -1,0 +1,6 @@
+; The browsing objects of shell32.dll, under the library that had them before Windows Vista.
+LIBRARY browseui.dll
+EXPORTS
+	DllCanUnloadNow = shell32.DllCanUnloadNow
+	DllGetClassObject = shell32.DllGetClassObject
+	DllGetVersion = shlwapi.DllGetVersion
