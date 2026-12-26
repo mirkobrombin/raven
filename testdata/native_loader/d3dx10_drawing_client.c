@@ -510,3 +510,93 @@ static void show_effect(const char *what, HRESULT result, ID3D10Effect *effect, 
 		CALL(errors, Release);
 	note("\n");
 }
+
+static void effects(void)
+{
+	static const char *const profiles[] = {NULL, "", "fx_4_0", "fx_4_1", "fx_2_0", "vs_4_0", "none"};
+	ID3D10Effect *effect;
+	ID3D10EffectPool *pool = NULL;
+	ID3D10Blob *errors, *code = NULL;
+	HRESULT also, result;
+#define FRESH (effect = UNTOUCHED, errors = UNTOUCHED, also = 0x5555)
+	for (int index = 0; index < ARRAYSIZE(profiles); ++index) {
+		FRESH;
+		result = D3DX10CreateEffectFromMemory(source, sizeof source - 1, "own", scale, NULL, profiles[index], 0, 0, device, NULL, NULL, &effect, &errors, &also);
+		show_effect(profiles[index] ? profiles[index] : "no profile", result, effect, errors, also);
+	}
+	FRESH;
+	result = D3DX10CreateEffectFromMemory(NULL, 0, NULL, NULL, NULL, "fx_4_0", 0, 0, device, NULL, NULL, &effect, &errors, &also);
+	show_effect("no text", result, effect, errors, also);
+	FRESH;
+	result = D3DX10CreateEffectFromMemory(source, 0, NULL, scale, NULL, "fx_4_0", 0, 0, device, NULL, NULL, &effect, &errors, &also);
+	show_effect("text of no size", result, effect, errors, also);
+	FRESH;
+	result = D3DX10CreateEffectFromMemory(source, sizeof source - 1, NULL, scale, NULL, "fx_4_0", 0, 0, NULL, NULL, NULL, &effect, &errors, &also);
+	show_effect("no device", result, effect, errors, also);
+	FRESH;
+	result = D3DX10CreateEffectFromMemory(wrong_source, sizeof wrong_source - 1, NULL, NULL, NULL, "fx_4_0", 0, 0, device, NULL, NULL, &effect, &errors, &also);
+	show_effect("wrong", result, effect, errors, also);
+	FRESH;
+	result = D3DX10CreateEffectFromMemory(wrong_source, sizeof wrong_source - 1, NULL, NULL, NULL, "fx_4_0", 0, 0, device, NULL, NULL, &effect, NULL, NULL);
+	show_effect("wrong and untold", result, effect, errors, also);
+	FRESH;
+	result = D3DX10CreateEffectFromFileW(L"missing.fx", NULL, NULL, "fx_4_0", 0, 0, device, NULL, NULL, &effect, &errors, &also);
+	show_effect("missing file", result, effect, errors, also);
+	FRESH;
+	result = D3DX10CreateEffectFromFileA("missing.fx", NULL, NULL, "fx_4_0", 0, 0, device, NULL, NULL, &effect, &errors, &also);
+	show_effect("missing file", result, effect, errors, also);
+	FRESH;
+	result = D3DX10CreateEffectFromFileA(NULL, NULL, NULL, "fx_4_0", 0, 0, device, NULL, NULL, &effect, &errors, &also);
+	show_effect("no file", result, effect, errors, also);
+	FRESH;
+	result = D3DX10CreateEffectFromResourceA(NULL, "missing", "own", NULL, NULL, "fx_4_0", 0, 0, device, NULL, NULL, &effect, &errors, &also);
+	show_effect("missing resource", result, effect, errors, also);
+	FRESH;
+	result = D3DX10CreateEffectFromResourceW(NULL, L"missing", L"own", NULL, NULL, "fx_4_0", 0, 0, device, NULL, NULL, &effect, &errors, &also);
+	show_effect("missing resource", result, effect, errors, also);
+
+	DWORD done;
+	const HANDLE file = CreateFileA("d3dx10-drawing.fx", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+	WriteFile(file, source, sizeof source - 1, &done, NULL);
+	CloseHandle(file);
+	FRESH;
+	result = D3DX10CreateEffectFromFileW(L"d3dx10-drawing.fx", scale, NULL, "fx_4_0", 0, 0, device, NULL, NULL, &effect, &errors, &also);
+	show_effect("file", result, effect, errors, also);
+	FRESH;
+	result = D3DX10CreateEffectFromFileA("d3dx10-drawing.fx", scale, NULL, "fx_4_0", 0, 0, device, NULL, NULL, &effect, &errors, &also);
+	show_effect("file", result, effect, errors, also);
+	DeleteFileA("d3dx10-drawing.fx");
+
+	/* Compiled text needs no profile. */
+	result = D3DX10CompileFromMemory(source, sizeof source - 1, NULL, scale, NULL, NULL, "fx_4_0", 0, 0, NULL, &code, NULL, NULL);
+	note("compiled %x\n", result);
+	if (code) {
+		FRESH;
+		result = D3DX10CreateEffectFromMemory(CALL(code, GetBufferPointer), CALL(code, GetBufferSize), NULL, NULL, NULL, NULL, 0, 0, device, NULL, NULL, &effect, &errors, &also);
+		show_effect("compiled", result, effect, errors, also);
+		FRESH;
+		result = D3DX10CreateEffectFromMemory(CALL(code, GetBufferPointer), 40, NULL, NULL, NULL, NULL, 0, 0, device, NULL, NULL, &effect, &errors, &also);
+		show_effect("cut", result, effect, errors, also);
+		CALL(code, Release);
+	}
+
+	/* A pool and a child of it. */
+	errors = UNTOUCHED;
+	also = 0x5555;
+	result = D3DX10CreateEffectPoolFromMemory(shared_source, sizeof shared_source - 1, NULL, NULL, NULL, "fx_4_0", 0, 0, device, NULL, &pool, &errors, &also);
+	note("pool %x %x %d errors %d\n", result, also, pool != NULL, errors == UNTOUCHED ? 2 : errors != NULL);
+	static const char child[] = "shared cbuffer common { float4 tint; }; float4 own; technique10 one { pass first { } }";
+	static const UINT flags[] = {0, D3D10_EFFECT_COMPILE_CHILD_EFFECT};
+	for (int index = 0; index < 4; ++index) {
+		FRESH;
+		result = D3DX10CreateEffectFromMemory(child, sizeof child - 1, NULL, NULL, NULL, "fx_4_0", 0, flags[index & 1], device, index & 2 ? pool : NULL, NULL, &effect, &errors, &also);
+		show_effect("child", result, effect, errors, also);
+	}
+	if (pool)
+		note("pool left %d\n", CALL(pool, Release));
+	pool = UNTOUCHED;
+	result = D3DX10CreateEffectPoolFromMemory(wrong_source, sizeof wrong_source - 1, NULL, NULL, NULL, "fx_4_0", 0, 0, device, NULL, &pool, NULL, &also);
+	note("wrong pool %x %x %d\n", result, also, pool == UNTOUCHED ? 2 : pool != NULL);
+	pool = UNTOUCHED;
+	result = D3DX10CreateEffectPoolFromFileA("missing.fx", NULL, NULL, "fx_4_0", 0, 0, device, NULL, &pool, NULL, &also);
+	note("missing pool %x %x %d\n", result, also, pool == UNTOUCHED ? 2 : pool != NULL);
