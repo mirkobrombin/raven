@@ -18,7 +18,6 @@ namespace {
 
 constexpr uint32_t error_file_not_found = 2, error_file_exists = 80, error_invalid_argument = 0x80070057;
 constexpr uint64_t current_user = 0x80000001, local_machine = 0x80000002;
-constexpr uint32_t certificate_element = 32, list_element = 33;
 constexpr std::array<std::u16string_view, 9> known_stores{u"My", u"Root", u"Trust", u"CA", u"TrustedPublisher", u"Disallowed", u"AuthRoot", u"TrustedPeople", u"UserDS"};
 
 // Where the stores of a location (CERT_SYSTEM_STORE_*_ID) lie.
@@ -35,23 +34,42 @@ StorePlace place_of(uint32_t location)
 		location == enterprise ? u"Software\\Microsoft\\EnterpriseCertificates\\" : u"Software\\Microsoft\\SystemCertificates\\"};
 }
 
-std::u16string element_path(const std::u16string &store, const Encoding &encoded, bool list)
+// What a system store keeps of each kind: the key, the number an element is written with, and where a store holds them.
+struct KeptKind {
+	std::u16string_view key;
+	uint32_t element;
+	std::vector<Encoding> CertificateStore::*held;
+};
+constexpr KeptKind kept_kinds[] = {{u"\\Certificates", certificate_element, &CertificateStore::certificates}, {u"\\CRLs", list_element, &CertificateStore::lists},
+	{u"\\CTLs", trust_element, &CertificateStore::trust_lists}};
+
+std::u16string element_path(const std::u16string &store, const Encoding &encoded, const KeptKind &kind)
 {
 	std::array<uint8_t, SHA_DIGEST_LENGTH> digest;
 	SHA1(encoded.data(), encoded.size(), digest.data());
-	std::u16string path = store + (list ? u"\\CRLs\\" : u"\\Certificates\\");
+	std::u16string path = store + std::u16string(kind.key) + u"\\";
 	for (const uint8_t byte : digest)
 		for (const int shift : {4, 0})
 			path.push_back(u"0123456789ABCDEF"[byte >> shift & 15]);
 	return path;
 }
 
-// The elements the registry keeps for a store, with the bytes they are written in.
-std::map<Encoding, std::vector<uint8_t>> read_registry(NativeRegistry &hive, uint64_t root, const std::u16string &path, bool list)
+// The properties of an element that are written, whatever their order: reading them again turns it around.
+using WrittenProperties = std::map<uint32_t, std::vector<uint8_t>>;
+
+WrittenProperties written_properties(const std::vector<uint8_t> &bytes)
 {
-	std::map<Encoding, std::vector<uint8_t>> found;
+	const auto elements = read_elements(bytes);
+	const auto properties = elements && !elements->empty() ? elements->front().encoded.properties() : Encoding::Properties();
+	return {properties.begin(), properties.end()};
+}
+
+// The elements the registry keeps for a store, with the properties they are written with.
+std::map<Encoding, WrittenProperties> read_registry(NativeRegistry &hive, uint64_t root, const std::u16string &path, const KeptKind &kind)
+{
+	std::map<Encoding, WrittenProperties> found;
 	uint64_t elements = 0;
-	if (hive.open(root, path + (list ? u"\\CRLs" : u"\\Certificates"), elements))
+	if (hive.open(root, path + std::u16string(kind.key), elements))
 		return found;
 	std::u16string name;
 	for (uint32_t index = 0; !hive.enum_key(elements, index, name); ++index) {
@@ -61,8 +79,8 @@ std::map<Encoding, std::vector<uint8_t>> read_registry(NativeRegistry &hive, uin
 		if (hive.open(elements, name, key))
 			continue;
 		if (!hive.query(key, u"Blob", type, bytes))
-			if (const auto read = read_elements(bytes); read && !read->empty() && read->front().kind == (list ? list_element : certificate_element))
-				found[read->front().encoded] = std::move(bytes);
+			if (const auto read = read_elements(bytes); read && !read->empty() && read->front().kind == kind.element)
+				found[read->front().encoded] = written_properties(bytes);
 		hive.close(key);
 	}
 	hive.close(elements);
@@ -122,7 +140,7 @@ void trust_registry_roots(NativeRegistry &hive)
 {
 	added_roots().forget_current();
 	for (const uint64_t root : {current_user, local_machine})
-		for (const auto &[encoded, bytes] : read_registry(hive, root, place_of(1).path + u"Root", false))
+		for (const auto &[encoded, properties] : read_registry(hive, root, place_of(1).path + u"Root", kept_kinds[0]))
 			added_roots().trust(encoded);
 }
 
@@ -133,21 +151,21 @@ struct KeptStore {
 	std::u16string path;
 	bool anchors;
 	std::set<Encoding> supplied;
-	std::map<Encoding, std::vector<uint8_t>> written[2];
+	std::map<Encoding, WrittenProperties> written[std::size(kept_kinds)];
 
 	void read(CertificateStore &store)
 	{
-		for (const bool list : {false, true}) {
-			auto &held = list ? store.lists : store.certificates;
-			auto now = read_registry(hive, root, path, list);
-			std::erase_if(held, [&](const Encoding &encoded) { return written[list].contains(encoded) && !now.contains(encoded); });
-			written[list] = std::move(now);
-			for (const auto &[encoded, bytes] : written[list]) {
+		for (size_t kind = 0; kind < std::size(kept_kinds); ++kind) {
+			auto &held = store.*kept_kinds[kind].held;
+			auto now = read_registry(hive, root, path, kept_kinds[kind]);
+			std::erase_if(held, [&](const Encoding &encoded) { return written[kind].contains(encoded) && !now.contains(encoded); });
+			written[kind] = std::move(now);
+			for (const auto &[encoded, properties] : written[kind]) {
 				if (const auto at = std::find(held.begin(), held.end(), encoded); at != held.end())
 					at->inherit(encoded, true);
 				else
-					held.push_back(encoded);
-				if (anchors && !list)
+					hold_element(held, encoded);
+				if (anchors && !kind)
 					added_roots().trust(encoded);
 			}
 		}
@@ -155,29 +173,30 @@ struct KeptStore {
 	// Brings the registry up to what the store holds now.
 	void write(const CertificateStore &store)
 	{
-		for (const bool list : {false, true}) {
-			const auto &held = list ? store.lists : store.certificates;
+		for (size_t kind = 0; kind < std::size(kept_kinds); ++kind) {
+			const auto &held = store.*kept_kinds[kind].held;
 			for (const auto &encoded : held) {
-				const auto known = written[list].find(encoded);
-				if (known == written[list].end() && supplied.contains(encoded))
+				const auto known = written[kind].find(encoded);
+				if (known == written[kind].end() && supplied.contains(encoded))
 					continue;
-				auto bytes = written_element(list ? list_element : certificate_element, encoded);
-				if (known != written[list].end() && known->second == bytes)
+				const auto bytes = written_element(kept_kinds[kind].element, encoded);
+				auto properties = written_properties(bytes);
+				if (known != written[kind].end() && known->second == properties)
 					continue;
 				uint64_t key = 0;
 				uint32_t disposition = 0;
-				if (hive.create(root, element_path(path, encoded, list), key, disposition))
+				if (hive.create(root, element_path(path, encoded, kept_kinds[kind]), key, disposition))
 					continue;
 				hive.set(key, u"Blob", 3, bytes);
 				hive.close(key);
-				written[list][encoded] = std::move(bytes);
-				if (anchors && !list)
+				written[kind][encoded] = std::move(properties);
+				if (anchors && !kind)
 					added_roots().trust(encoded);
 			}
-			std::erase_if(written[list], [&](const auto &entry) {
+			std::erase_if(written[kind], [&](const auto &entry) {
 				if (std::find(held.begin(), held.end(), entry.first) != held.end())
 					return false;
-				hive.remove_tree(root, element_path(path, entry.first, list));
+				hive.remove_tree(root, element_path(path, entry.first, kept_kinds[kind]));
 				return true;
 			});
 		}
@@ -233,6 +252,7 @@ void register_opening(ApiRegistry &registry, KernelContext &context, NativeRegis
 			KeptStore{hive, local_machine, place.path + name, anchors, {}, {}}.read(*store);
 		auto kept = std::make_shared<KeptStore>(KeptStore{hive, place.root, place.path + name, anchors, {store->certificates.begin(), store->certificates.end()}, {}});
 		kept->supplied.insert(store->lists.begin(), store->lists.end());
+		kept->supplied.insert(store->trust_lists.begin(), store->trust_lists.end());
 		kept->read(*store);
 		store->read_only = flags & read_only;
 		store->reread = [kept](CertificateStore &stale) { kept->read(stale); };
