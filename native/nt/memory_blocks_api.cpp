@@ -77,3 +77,72 @@ void unlock_block(ApiCall &call, GuestAllocator &allocator, bool global)
 		call.set_last_error(0);
 	call.ret(left != 0);
 }
+
+// Whether a movable block may be discarded is all that changes. It never becomes fixed again; a fixed one of the global heap becomes movable
+// with a handle of its own, and one of the local heap stays what it is.
+void modify_block(ApiCall &call, GuestAllocator &allocator, bool global, uint64_t size)
+{
+	const uint32_t flags = call.u32(2);
+	if (auto *const marks = allocator.marks(call[0])) {
+		*marks = marks_from(global, flags, *marks & (most_locks | shared_flag));
+		call.ret(call[0]);
+		return;
+	}
+	if (!global || !(flags & movable_flag)) {
+		call.ret(call[0]);
+		return;
+	}
+	const auto handle = allocate_block(allocator, global, movable_flag | shared_flag | (flags & any_discardable), size);
+	if (!handle) {
+		call.fail(error_not_enough_memory);
+		return;
+	}
+	if (size)
+		call.write(handle, call.read(call[0], size));
+	allocator.release(call[0]);
+	call.ret(handle);
+}
+
+void resize_block(ApiCall &call, GuestAllocator &allocator, bool global)
+{
+	const uint32_t flags = call.u32(2);
+	if (!call[0]) {
+		if (!(flags & modify_flag))
+			call.set_last_error(error_not_enough_memory);
+		call.ret(0);
+		return;
+	}
+	const auto block = allocator.data(call[0]);
+	const auto old = allocator.size(block);
+	if (old == UINT64_MAX) {
+		call.fail(error_invalid_handle);
+		return;
+	}
+	if (flags & modify_flag) {
+		modify_block(call, allocator, global, old);
+		return;
+	}
+	// A block is not discarded while it is locked, which no error tells.
+	if (const auto *const marks = allocator.marks(call[0]); marks && !call[1] && *marks & most_locks) {
+		call.ret(0);
+		return;
+	}
+	const auto address = allocator.allocate(call[1], flags & zero_flag);
+	if (!address) {
+		call.fail(error_not_enough_memory);
+		return;
+	}
+	if (const auto kept = std::min<uint64_t>(old, call[1]))
+		call.write(address, call.read(block, kept));
+	if (!call[1])
+		allocator.mark_empty(address);
+	if (allocator.movable(call[0])) {
+		allocator.move(call[0], address);
+		call.ret(call[0]);
+		return;
+	}
+	allocator.release(call[0]);
+	call.ret(address);
+}
+
+}
