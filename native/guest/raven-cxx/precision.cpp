@@ -95,3 +95,72 @@ T *take_root(const Words<T> &words, T *p, int n, T *space)
 }
 
 }
+
+extern "C" {
+
+extern const _Dconst _Zero = {{0}};
+extern const _Dconst _FZero = {{0}};
+extern const _Dconst _LZero = {{0}};
+
+double *__cdecl _Xp_subx(double *p, int n, const double *q, int m)
+{
+	return subtract(doubles, p, n, q, m);
+}
+
+float *__cdecl _FXp_subx(float *p, int n, const float *q, int m)
+{
+	return subtract(floats, p, n, q, m);
+}
+
+long double *__cdecl _LXp_subx(long double *p, int n, const long double *q, int m)
+{
+	return subtract(longs, p, n, q, m);
+}
+
+double *__cdecl _Xp_invx(double *p, int n, double *space)
+{
+	return invert(doubles, p, n, space);
+}
+
+float *__cdecl _FXp_invx(float *p, int n, float *space)
+{
+	return invert(floats, p, n, space);
+}
+
+long double *__cdecl _LXp_invx(long double *p, int n, long double *space)
+{
+	return invert(longs, p, n, space);
+}
+
+double *__cdecl _Xp_sqrtx(double *p, int n, double *space)
+{
+	return take_root(doubles, p, n, space);
+}
+
+float *__cdecl _FXp_sqrtx(float *p, int n, float *space)
+{
+	return take_root(floats, p, n, space);
+}
+
+long double *__cdecl _LXp_sqrtx(long double *p, int n, long double *space)
+{
+	return take_root(longs, p, n, space);
+}
+
+// The lowest sixteen bits of a number.
+unsigned short *__cdecl _Plsw(double *value) noexcept
+{
+	return &reinterpret_cast<_Dval *>(value)->_Sh[_D3];
+}
+
+unsigned short *__cdecl _FPlsw(float *value) noexcept
+{
+	return &reinterpret_cast<_Fval *>(value)->_Sh[_F1];
+}
+
+unsigned short *__cdecl _LPlsw(long double *value) noexcept
+{
+	return &reinterpret_cast<_Lval *>(value)->_Sh[_L3];
+}
+
+}
