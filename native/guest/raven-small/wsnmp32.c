@@ -1400,3 +1400,92 @@ EXPORT SNMPAPI_STATUS WINAPI SnmpClose(HSNMP_SESSION given)
 	LeaveCriticalSection(&lock);
 	return session ? SNMPAPI_SUCCESS : SNMPAPI_FAILURE;
 }
+
+EXPORT SNMPAPI_STATUS WINAPI SnmpSendMsg(HSNMP_SESSION session, HSNMP_ENTITY from, HSNMP_ENTITY given_to, HSNMP_CONTEXT with, HSNMP_PDU given)
+{
+	static const SOCKADDR_IN any = {.sin_family = AF_INET};
+	SNMPAPI_STATUS done = SNMPAPI_FAILURE;
+	const object *to, *context, *pdu;
+	question *one = NULL;
+	(void)from;
+	EnterCriticalSection(&lock);
+	if (!found(session, OBJECT_SESSION))
+		;
+	else if (!(to = found(given_to, OBJECT_ENTITY)))
+		fail(session, SNMPAPI_ENTITY_INVALID);
+	else if (!(context = found(with, OBJECT_CONTEXT)))
+		fail(session, SNMPAPI_CONTEXT_INVALID);
+	else if (!(pdu = found(given, OBJECT_PDU)))
+		fail(session, SNMPAPI_PDU_INVALID);
+	else if (asking == INVALID_SOCKET && (asking = open_socket(&any)) == INVALID_SOCKET)
+		fail(session, SNMPAPI_TL_RESOURCE_ERROR);
+	else if (!(one = SnmpUtilMemAlloc(sizeof *one)))
+		fail(session, SNMPAPI_ALLOC_ERROR);
+	else {
+		/* Nobody answers an answer, nor what is only told. */
+		const BOOL answered = pdu->pdu.kind != SNMP_PDU_RESPONSE && pdu->pdu.kind != SNMP_PDU_TRAP;
+		const BOOL told = pdu->pdu.kind == SNMP_PDU_TRAP || pdu->pdu.kind == SNMP_PDU_INFORM;
+		one->session = session;
+		one->number = answered ? next_number() : pdu->pdu.request;
+		one->request = pdu->pdu.request;
+		one->to.sin_family = AF_INET;
+		one->to.sin_addr = to->entity.address;
+		one->to.sin_port = htons(to->entity.port ? to->entity.port : told ? NOTICE_PORT : AGENT_PORT);
+		one->left = repeating == SNMPAPI_ON ? to->entity.retries : 0;
+		one->period = to->entity.timeout > MAXLONG / 10 ? MAXLONG : to->entity.timeout * 10;
+		one->due = GetTickCount64() + one->period;
+		if (!(one->bytes = bytes_of(context, pdu, one->number, &one->size)))
+			fail(session, SNMPAPI_PDU_INVALID);
+		else if (sendto(asking, (const char *)one->bytes, (int)one->size, 0, (const SOCKADDR *)&one->to, sizeof one->to) == SOCKET_ERROR)
+			fail(session, SNMPAPI_TL_UNDELIVERABLE);
+		else {
+			done = SNMPAPI_SUCCESS;
+			if (answered) {
+				one->next = questions;
+				questions = one;
+				one = NULL;
+				SetEvent(network_event);
+			}
+		}
+		if (one)
+			SnmpUtilMemFree(one->bytes);
+	}
+	SnmpUtilMemFree(one);
+	LeaveCriticalSection(&lock);
+	return done;
+}
+
+EXPORT SNMPAPI_STATUS WINAPI SnmpRecvMsg(HSNMP_SESSION given, LPHSNMP_ENTITY from, LPHSNMP_ENTITY to, LPHSNMP_CONTEXT with, LPHSNMP_PDU pdu)
+{
+	SNMPAPI_STATUS done = SNMPAPI_FAILURE;
+	object *session, *entity;
+	arrival *one;
+	EnterCriticalSection(&lock);
+	if ((session = found(given, OBJECT_SESSION))) {
+		if (!(one = session->session_of.first))
+			fail(given, SNMPAPI_NOOP);
+		else {
+			if (!(session->session_of.first = one->next))
+				session->session_of.end = &session->session_of.first;
+			if (give_message(given, &one->message, with, pdu)) {
+				done = SNMPAPI_SUCCESS;
+				if (to)
+					*to = NULL;
+				if (from) {
+					*from = NULL;
+					if ((entity = make(given, OBJECT_ENTITY))) {
+						entity->entity.address = one->from.sin_addr;
+						entity->entity.port = ntohs(one->from.sin_port);
+						entity->entity.timeout = USUAL_TIMEOUT;
+						entity->entity.retries = USUAL_RETRIES;
+						entity->entity.listening = INVALID_SOCKET;
+						*from = entity->handle;
+					}
+				}
+			}
+			free_arrival(one);
+		}
+	}
+	LeaveCriticalSection(&lock);
+	return done;
+}
