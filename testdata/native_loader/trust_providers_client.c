@@ -1,0 +1,72 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Mirko Brombin
+ * See LICENSES/MIT.txt.
+ *
+ * How programs register the libraries that check signatures of their own kinds of files, what the registry keeps of it, and which kind a
+ * file is of. */
+#include <windows.h>
+#include <wintrust.h>
+#include <softpub.h>
+#include <mssip.h>
+#include <mscat.h>
+#include "measured_lines.h"
+#ifndef SHOW_LINES
+#include "trust_providers_answers.inc"
+#endif
+
+static GUID own_kind = {0x5a1d2c3b, 0x1111, 0x4222, {0x83, 0x33, 0x44, 0x44, 0x55, 0x55, 0x66, 0x66}};
+static GUID no_kind = {0x5a1d2c3c, 0x1111, 0x4222, {0x83, 0x33, 0x44, 0x44, 0x55, 0x55, 0x66, 0x66}};
+static GUID programs = {0xc689aab8, 0x8e78, 0x11d0, {0x8c, 0x47, 0x00, 0xc0, 0x4f, 0xc2, 0x95, 0xee}};
+static GUID generic = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+
+static void show_id(const GUID *id)
+{
+	WCHAR text[40];
+	wsprintfW(text, L"%08lX-%04X-%04X", id->Data1, id->Data2, id->Data3);
+	note(" %S", text);
+	wsprintfW(text, L"%02X%02X", id->Data4[0], id->Data4[1]);
+	note("-%S", text);
+	wsprintfW(text, L"%02X%02X%02X%02X%02X%02X", id->Data4[2], id->Data4[3], id->Data4[4], id->Data4[5], id->Data4[6], id->Data4[7]);
+	note("-%S", text);
+}
+
+/* The values under a key, as they are enumerated by name. */
+static void show_key(const WCHAR *path, const WCHAR *const *names, int count)
+{
+	HKEY key;
+	const LSTATUS status = RegOpenKeyExW(HKEY_LOCAL_MACHINE, path, 0, KEY_READ, &key);
+	note(" key %ld", status);
+	if (status)
+		return;
+	DWORD values = 0;
+	RegQueryInfoKeyW(key, NULL, NULL, NULL, NULL, NULL, NULL, &values, NULL, NULL, NULL, NULL);
+	note(" of %lu", values);
+	for (int at = 0; at < count; ++at) {
+		WCHAR text[200] = {0};
+		DWORD size = sizeof text - 2, type = 0;
+		const LSTATUS found = RegQueryValueExW(key, names[at], NULL, &type, (BYTE *)text, &size);
+		note(" %ld", found);
+		if (!found) {
+			note(" %lu %lu", type, size);
+			if (type == REG_BINARY)
+				note(" %x", *(DWORD *)text);
+			else
+				note(" %S", text);
+		}
+	}
+	RegCloseKey(key);
+}
+
+static void show_subject_keys(void)
+{
+	static const WCHAR *const calls[] = {L"CryptSIPDllGetSignedDataMsg", L"CryptSIPDllPutSignedDataMsg", L"CryptSIPDllCreateIndirectData", L"CryptSIPDllVerifyIndirectData",
+		L"CryptSIPDllRemoveSignedDataMsg", L"CryptSIPDllIsMyFileType", L"CryptSIPDllIsMyFileType2", L"CryptSIPDllGetCaps", L"CryptSIPDllGetSealedDigest"};
+	static const WCHAR *const names[] = {L"Dll", L"FuncName", L"MagicNumber", L"Magic"};
+	for (int at = 0; at < ARRAYSIZE(calls); ++at) {
+		WCHAR path[200];
+		wsprintfW(path, L"Software\\Microsoft\\Cryptography\\OID\\EncodingType 0\\%s\\{5A1D2C3B-1111-4222-8333-444455556666}", calls[at]);
+		note("%S:", calls[at]);
+		show_key(path, names, ARRAYSIZE(names));
+		note("\n");
+	}
+}
