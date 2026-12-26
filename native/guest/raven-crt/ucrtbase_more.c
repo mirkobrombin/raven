@@ -33,7 +33,7 @@ CRT void _tzset(void)
 CRT int _get_timezone(long *seconds)
 {
 	if (!seconds)
-		return 22;
+		return refuse(22);
 	_tzset();
 	*seconds = _timezone;
 	return 0;
@@ -42,7 +42,7 @@ CRT int _get_timezone(long *seconds)
 CRT int _get_daylight(int *hours)
 {
 	if (!hours)
-		return 22;
+		return refuse(22);
 	_tzset();
 	*hours = _daylight;
 	return 0;
@@ -97,15 +97,16 @@ static void fill_tm(RavenTime *out, const SYSTEMTIME *time, int daylight)
 
 CRT int _localtime64_s(RavenTime *out, const long long *time)
 {
-	if (!out || !time || *time < 0) {
-		if (out)
-			memset(out, 0xff, sizeof *out);
+	if (out)
+		memset(out, 0xff, sizeof *out);
+	if (!out || !time)
+		return refuse(22);
+	SYSTEMTIME utc, local;
+	const FILETIME universal = unix_to_file_time(*time >= 0 && *time <= LAST_TIME ? *time : 0);
+	if (*time < 0 || *time > LAST_TIME || !FileTimeToSystemTime(&universal, &utc) || !SystemTimeToTzSpecificLocalTime(NULL, &utc, &local)) {
+		set_errno(22);
 		return 22;
 	}
-	const FILETIME universal = unix_to_file_time(*time);
-	SYSTEMTIME utc, local;
-	if (!FileTimeToSystemTime(&universal, &utc) || !SystemTimeToTzSpecificLocalTime(NULL, &utc, &local))
-		return 22;
 	TIME_ZONE_INFORMATION zone;
 	const DWORD kind = GetTimeZoneInformation(&zone);
 	fill_tm(out, &local, kind == TIME_ZONE_ID_DAYLIGHT);
@@ -120,13 +121,13 @@ CRT RavenTime *_localtime64(const long long *time)
 
 CRT int _gmtime64_s(RavenTime *out, const long long *time)
 {
-	const RavenTime *found = _gmtime64(time);
-	if (!out)
-		return 22;
-	if (!found) {
+	if (out)
 		memset(out, 0xff, sizeof *out);
+	if (!out || !time)
+		return refuse(22);
+	const RavenTime *const found = _gmtime64(time);
+	if (!found)
 		return 22;
-	}
 	*out = *found;
 	return 0;
 }
@@ -134,8 +135,7 @@ CRT int _gmtime64_s(RavenTime *out, const long long *time)
 /* _mkgmtime64 reads the fields as UTC, _mktime64 as local time; both normalize the structure they were given. */
 CRT long long _mkgmtime64(RavenTime *time)
 {
-	if (!time)
-		return -1;
+	EXPECT(time, -1);
 	const long long seconds = days_from_civil(time->year + 1900LL, time->month, time->day) * 86400 + time->hour * 3600LL + time->minute * 60LL + time->second;
 	const RavenTime *normal = _gmtime64(&seconds);
 	if (!normal)
@@ -146,8 +146,7 @@ CRT long long _mkgmtime64(RavenTime *time)
 
 CRT long long _mktime64(RavenTime *time)
 {
-	if (!time)
-		return -1;
+	EXPECT(time, -1);
 	const long long as_utc = days_from_civil(time->year + 1900LL, time->month, time->day) * 86400 + time->hour * 3600LL + time->minute * 60LL + time->second;
 	const RavenTime *fields = _gmtime64(&as_utc);
 	if (!fields)
@@ -170,16 +169,13 @@ static int print_into(char *buffer, size_t size, const char *format, ...)
 	return result;
 }
 
+CRT int asctime_s(char *buffer, size_t size, const RavenTime *time);
 CRT char *_ctime64(const long long *time)
 {
-	static char text[32];
-	static const char days[] = "SunMonTueWedThuFriSat", months[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
-	const RavenTime *local = _localtime64(time);
-	if (!local)
-		return NULL;
-	print_into(text, sizeof text, "%.3s %.3s %02d %02d:%02d:%02d %d\n", days + local->weekday * 3, months + local->month * 3, local->day,
-		local->hour, local->minute, local->second, local->year + 1900);
-	return text;
+	static char text[26];
+	EXPECT(time, NULL);
+	const RavenTime *const local = _localtime64(time);
+	return local && !asctime_s(text, sizeof text, local) ? text : NULL;
 }
 
 CRT double _difftime64(long long later, long long earlier) { return (double)(later - earlier); }
@@ -214,7 +210,7 @@ CRT void _ftime64(RavenTimeB *out)
 CRT int _ftime64_s(RavenTimeB *out)
 {
 	if (!out)
-		return 22;
+		return refuse(22);
 	_ftime64(out);
 	return 0;
 }
@@ -224,7 +220,11 @@ CRT int _ftime64_s(RavenTimeB *out)
 static intptr_t descriptor_handle(int fd)
 {
 	const Descriptor *entry = descriptor_of(fd);
-	return entry ? (intptr_t)entry->handle : -1;
+	if (!entry) {
+		refuse(9);
+		return -1;
+	}
+	return (intptr_t)entry->handle;
 }
 
 CRT long _lseek(int fd, long offset, int origin) { return (long)_lseeki64(fd, offset, origin); }
@@ -235,10 +235,12 @@ CRT long long _filelengthi64(int fd)
 {
 	const Descriptor *entry = descriptor_of(fd);
 	LARGE_INTEGER size;
-	if (!entry || !GetFileSizeEx(entry->handle, &size)) {
-		set_errno(9);
+	if (!entry) {
+		refuse(9);
 		return -1;
 	}
+	if (!GetFileSizeEx(entry->handle, &size))
+		return windows_failure();
 	return size.QuadPart;
 }
 
@@ -246,6 +248,10 @@ CRT long _filelength(int fd) { return (long)_filelengthi64(fd); }
 
 CRT int _eof(int fd)
 {
+	if (!descriptor_of(fd)) {
+		refuse(9);
+		return -1;
+	}
 	const long long position = _telli64(fd), size = _filelengthi64(fd);
 	return position < 0 || size < 0 ? -1 : position >= size;
 }
@@ -254,7 +260,7 @@ CRT int _commit(int fd)
 {
 	const Descriptor *entry = descriptor_of(fd);
 	if (!entry) {
-		set_errno(9);
+		refuse(9);
 		return -1;
 	}
 	FlushFileBuffers(entry->handle);
@@ -266,9 +272,9 @@ CRT int _chsize_s(int fd, long long size)
 	const Descriptor *entry = descriptor_of(fd);
 	LARGE_INTEGER here, zero = {0}, end;
 	if (!entry)
-		return 9;
+		return refuse(9);
 	if (size < 0)
-		return 22;
+		return refuse(22);
 	end.QuadPart = size;
 	if (!SetFilePointerEx(entry->handle, zero, &here, FILE_CURRENT) || !SetFilePointerEx(entry->handle, end, NULL, FILE_BEGIN) ||
 		!SetEndOfFile(entry->handle))
@@ -277,23 +283,19 @@ CRT int _chsize_s(int fd, long long size)
 	return 0;
 }
 
-CRT int _chsize(int fd, long size)
-{
-	const int error = _chsize_s(fd, size);
-	if (error)
-		set_errno(error);
-	return error ? -1 : 0;
-}
+CRT int _chsize(int fd, long size) { return _chsize_s(fd, size) ? -1 : 0; }
 
 /* _locking takes a range from the current position: unlock, lock (retrying for about ten seconds) or lock without waiting. */
 CRT int _locking(int fd, int mode, long count)
 {
 	const Descriptor *entry = descriptor_of(fd);
-	const long long start = _telli64(fd);
-	if (!entry || start < 0 || count < 0) {
-		set_errno(entry ? 22 : 9);
+	if (!entry || count < 0) {
+		refuse(entry ? 22 : 9);
 		return -1;
 	}
+	const long long start = _telli64(fd);
+	if (start < 0)
+		return -1;
 	const DWORD low = (DWORD)start, high = (DWORD)(start >> 32);
 	if (mode == 0)
 		return UnlockFile(entry->handle, low, high, (DWORD)count, 0) ? 0 : (set_errno(13), -1);
@@ -310,7 +312,7 @@ CRT int _locking(int fd, int mode, long count)
 CRT int _open_osfhandle(intptr_t handle, int flags)
 {
 	if (handle == (intptr_t)INVALID_HANDLE_VALUE || !handle) {
-		set_errno(9);
+		refuse(9);
 		return -1;
 	}
 	const int form = flags & ASKED_UTF8 ? FORM_UTF8 : flags & (ASKED_WIDE | ASKED_UTF16) ? FORM_UTF16 : FORM_LOCALE;
