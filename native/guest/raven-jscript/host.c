@@ -37,7 +37,6 @@ static BOOL activex_ctor(engine *en, js_value self, UINT argc, js_value *argv, j
 
 static BOOL global_get_object(engine *en, js_value self, UINT argc, js_value *argv, js_value *result, js_object *callee)
 {
-	/* GetObject(path) binds a moniker; GetObject("", class) asks for the running object of the class. */
 	js_string *path = NULL, *name = NULL;
 	if (!js_to_string(en, js_arg(argc, argv, 0), &path))
 		return FALSE;
@@ -45,25 +44,8 @@ static BOOL global_get_object(engine *en, js_value self, UINT argc, js_value *ar
 		js_string_release(path);
 		return FALSE;
 	}
-	IDispatch *dispatch = NULL;
-	HRESULT hr;
-	/* A program that watches over its scripts lets them reach no object that is there already. */
-	if (en->safety & INTERFACE_USES_SECURITY_MANAGER)
-		hr = E_ACCESSDENIED;
-	else if (path->length)
-		hr = CoGetObject(path->text, NULL, &IID_IDispatch, (void **)&dispatch);
-	else if (name) {
-		CLSID clsid;
-		IUnknown *unknown = NULL;
-		hr = name->text[0] == L'{' ? CLSIDFromString(name->text, &clsid) : CLSIDFromProgID(name->text, &clsid);
-		if (SUCCEEDED(hr))
-			hr = GetActiveObject(&clsid, NULL, &unknown);
-		if (SUCCEEDED(hr)) {
-			hr = IUnknown_QueryInterface(unknown, &IID_IDispatch, (void **)&dispatch);
-			IUnknown_Release(unknown);
-		}
-	} else
-		hr = E_INVALIDARG;
+	IDispatch *dispatch;
+	const HRESULT hr = object_for_host(en->site, en->safety, path->text, name ? name->text : NULL, &dispatch);
 	js_string_release(path);
 	js_string_release(name);
 	if (FAILED(hr) || !dispatch)

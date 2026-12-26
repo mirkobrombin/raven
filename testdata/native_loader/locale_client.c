@@ -73,8 +73,9 @@ static int other_locales(void)
 	if (GetLocaleInfoA(0x419, LOCALE_SABBREVMONTHNAME5, narrow, sizeof narrow) != 4 || (BYTE)narrow[0] != 0xec || (BYTE)narrow[1] != 0xe0 || (BYTE)narrow[2] != 0xe9)
 		return 163;
 	/* A month beside its day is in another case; the day of the week is found out. */
-	if (!GetDateFormatEx(L"ru-RU", DATE_LONGDATE, &day, NULL, text, ARRAYSIZE(text), NULL) ||
-		!same(text, L"\x447\x435\x442\x432\x435\x440\x433, 7 \x43c\x430\x44f 2026 \x433."))
+	if (!GetDateFormatEx(L"ru-RU", 0, &day, L"dddd, d MMMM", text, ARRAYSIZE(text), NULL) ||
+		!same(text, L"\x447\x435\x442\x432\x435\x440\x433, 7 \x43c\x430\x44f") ||
+		!GetDateFormatEx(L"ru-RU", DATE_LONGDATE, &day, NULL, text, ARRAYSIZE(text), NULL) || !same(text, L"7 \x43c\x430\x44f 2026 \x433."))
 		return 164;
 	if (!GetDateFormatW(0x415, 0, &day, L"MMMM", text, ARRAYSIZE(text)) || !same(text, L"maj") || !GetDateFormatW(0x415, 0, &day, L"d MMMM", text, ARRAYSIZE(text)) ||
 		!same(text, L"7 maja"))

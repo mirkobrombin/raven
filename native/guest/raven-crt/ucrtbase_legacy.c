@@ -5,57 +5,6 @@
 /* The older msvcrt.dll entry points that programs import next to the Universal CRT ones: bounded formatting with the
  * historic truncation rules, wide scanning, wide character classes and the C++ allocation operators. Included by ucrtbase.c. */
 
-CRT int iswalnum(wint_t c) { return iswdigit(c) || iswalpha(c); }
-CRT int iswcntrl(wint_t c) { return c < 32 || (c >= 0x7f && c < 0xa0); }
-CRT int iswupper(wint_t c) { return towlower(c) != c; }
-CRT int iswlower(wint_t c) { return towupper(c) != c; }
-CRT int iswxdigit(wint_t c) { return iswdigit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'); }
-CRT int iswpunct(wint_t c) { return c > 32 && c < 127 && !iswalnum(c); }
-
-CRT int _wcsnicmp(const wchar_t *a, const wchar_t *b, size_t count)
-{
-	while (count--) {
-		wint_t x = towlower(*a), y = towlower(*b);
-		if (x != y)
-			return x < y ? -1 : 1;
-		if (!x)
-			return 0;
-		++a;
-		++b;
-	}
-	return 0;
-}
-
-CRT wchar_t *_wcslwr(wchar_t *text)
-{
-	for (wchar_t *at = text; *at; ++at)
-		*at = towlower(*at);
-	return text;
-}
-
-CRT char *_strlwr(char *text)
-{
-	for (char *at = text; *at; ++at)
-		if (*at >= 'A' && *at <= 'Z')
-			*at = (char)(*at + 32);
-	return text;
-}
-
-CRT char *_strupr(char *text)
-{
-	for (char *at = text; *at; ++at)
-		if (*at >= 'a' && *at <= 'z')
-			*at = (char)(*at - 32);
-	return text;
-}
-
-CRT wchar_t *_wcsupr(wchar_t *text)
-{
-	for (wchar_t *at = text; *at; ++at)
-		*at = towupper(*at);
-	return text;
-}
-
 CRT wchar_t *_wcsdup(const wchar_t *text)
 {
 	if (!text)
@@ -78,6 +27,7 @@ CRT int rand(void)
 
 CRT void *bsearch(const void *key, const void *base, size_t count, size_t size, int (__cdecl *compare)(const void *, const void *))
 {
+	EXPECT((base || !count) && size && compare, NULL);
 	const char *low = base;
 	while (count) {
 		const char *middle = low + (count / 2) * size;
@@ -101,7 +51,7 @@ CRT int _vsnprintf(char *buffer, size_t count, const char *text, va_list argumen
 	int length;
 	char *whole;
 	va_copy(again, arguments);
-	length = __stdio_common_vsprintf(0, buffer, count, text, NULL, arguments);
+	length = __stdio_common_vsprintf(PRINT_OLDER, buffer, count, text, NULL, arguments);
 	if (length >= 0 && (size_t)length < count) {
 		va_end(again);
 		return length;
@@ -110,7 +60,7 @@ CRT int _vsnprintf(char *buffer, size_t count, const char *text, va_list argumen
 	if (length >= 0 && count) {
 		whole = malloc((size_t)length + 1);
 		if (whole) {
-			__stdio_common_vsprintf(0, whole, (size_t)length + 1, text, NULL, again);
+			__stdio_common_vsprintf(PRINT_OLDER, whole, (size_t)length + 1, text, NULL, again);
 			memcpy(buffer, whole, count);
 			free(whole);
 		}
@@ -135,19 +85,19 @@ CRT int sprintf(char *buffer, const char *text, ...)
 	va_list arguments;
 	int result;
 	va_start(arguments, text);
-	result = __stdio_common_vsprintf(0, buffer, (size_t)-1, text, NULL, arguments);
+	result = __stdio_common_vsprintf(PRINT_OLDER, buffer, (size_t)-1, text, NULL, arguments);
 	va_end(arguments);
 	return result;
 }
 
-/* The msvcrt wide functions read %s as a wide string: the legacy wide specifier option (4) of the common formatter. */
+/* The msvcrt wide functions read %s as a wide string. */
 CRT int _vsnwprintf(wchar_t *buffer, size_t count, const wchar_t *text, va_list arguments)
 {
 	va_list again;
 	int length;
 	wchar_t *whole;
 	va_copy(again, arguments);
-	length = __stdio_common_vswprintf(4, buffer, count, text, NULL, arguments);
+	length = __stdio_common_vswprintf(PRINT_OLDER_WIDE, buffer, count, text, NULL, arguments);
 	if (length >= 0 && (size_t)length < count) {
 		va_end(again);
 		return length;
@@ -155,7 +105,7 @@ CRT int _vsnwprintf(wchar_t *buffer, size_t count, const wchar_t *text, va_list 
 	if (length >= 0 && count) {
 		whole = malloc(((size_t)length + 1) * sizeof(wchar_t));
 		if (whole) {
-			__stdio_common_vswprintf(4, whole, (size_t)length + 1, text, NULL, again);
+			__stdio_common_vswprintf(PRINT_OLDER_WIDE, whole, (size_t)length + 1, text, NULL, again);
 			memcpy(buffer, whole, count * sizeof(wchar_t));
 			free(whole);
 		}
@@ -180,12 +130,12 @@ CRT int swprintf(wchar_t *buffer, const wchar_t *text, ...)
 	va_list arguments;
 	int result;
 	va_start(arguments, text);
-	result = __stdio_common_vswprintf(4, buffer, (size_t)-1 / sizeof(wchar_t), text, NULL, arguments);
+	result = __stdio_common_vswprintf(PRINT_OLDER_WIDE, buffer, (size_t)-1 / sizeof(wchar_t), text, NULL, arguments);
 	va_end(arguments);
 	return result;
 }
 
-CRT int vfwprintf(void *stream, const wchar_t *text, va_list arguments) { return __stdio_common_vfwprintf(4, stream, text, NULL, arguments); }
+CRT int vfwprintf(void *stream, const wchar_t *text, va_list arguments) { return __stdio_common_vfwprintf(PRINT_OLDER_WIDE, stream, text, NULL, arguments); }
 
 CRT int fwprintf(void *stream, const wchar_t *text, ...)
 {
@@ -202,14 +152,14 @@ CRT int wprintf(const wchar_t *text, ...)
 	va_list arguments;
 	int result;
 	va_start(arguments, text);
-	result = __stdio_common_vfwprintf(4, __acrt_iob_func(1), text, NULL, arguments);
+	result = __stdio_common_vfwprintf(PRINT_OLDER_WIDE, __acrt_iob_func(1), text, NULL, arguments);
 	va_end(arguments);
 	return result;
 }
 
 CRT int vsprintf(char *buffer, const char *text, va_list arguments)
 {
-	return __stdio_common_vsprintf(0, buffer, (size_t)-1, text, NULL, arguments);
+	return __stdio_common_vsprintf(PRINT_OLDER, buffer, (size_t)-1, text, NULL, arguments);
 }
 
 /* The narrow number reader, through the wide one. */
@@ -240,16 +190,22 @@ typedef struct {
 	int second, minute, hour, day, month, year, weekday, yearday, daylight;
 } RavenTime;
 
+/* The last second of 18 January 3001: no later time has fields. */
+#define LAST_TIME 0x793582affLL
+
 CRT RavenTime *_gmtime64(const long long *time)
 {
 	static RavenTime result;
-	if (!time || *time < 0)
+	EXPECT(time, NULL);
+	if (*time < -12 * 3600 || *time > LAST_TIME) {
+		*_errno() = 22;
 		return NULL;
-	long long days = *time / 86400, rest = *time % 86400;
+	}
+	const long long days = (*time + 86400) / 86400 - 1, rest = *time - days * 86400;
 	result.hour = (int)(rest / 3600);
 	result.minute = (int)(rest / 60 % 60);
 	result.second = (int)(rest % 60);
-	result.weekday = (int)((days + 4) % 7);
+	result.weekday = (int)((days + 11) % 7);
 	/* Days to the civil date, counting eras of 400 years from 0000-03-01. */
 	long long z = days + 719468, era = z / 146097, offset = z - era * 146097;
 	long long year_of_era = (offset - offset / 1460 + offset / 36524 - offset / 146096) / 365;
@@ -327,71 +283,7 @@ CRT char *_itoa(int value, char *to, int radix)
 CRT char *_ultoa(unsigned long value, char *to, int radix) { return digits_of(value, 0, to, radix); }
 CRT unsigned long long _strtoui64(const char *text, char **end, int base) { return strtoull(text, end, base); }
 
-CRT int isleadbyte(int character) { return IsDBCSLeadByte((BYTE)character); }
-
-/* The characters of a multibyte string, a lead byte and its trail counting as one. */
-CRT size_t _mbstrlen(const char *text)
-{
-	size_t count = 0;
-	for (; *text; ++count)
-		text += IsDBCSLeadByte((BYTE)*text) && text[1] ? 2 : 1;
-	return count;
-}
-
-/* The character before `current`, found by walking from the start, since a trail byte can look like a lead byte. */
-CRT unsigned char *_mbsdec(const unsigned char *start, const unsigned char *current)
-{
-	const unsigned char *at = start, *previous = NULL;
-	if (current <= start)
-		return NULL;
-	while (at < current) {
-		previous = at;
-		at += IsDBCSLeadByte(*at) && at[1] ? 2 : 1;
-	}
-	return (unsigned char *)previous;
-}
-
-CRT int wctomb(char *to, wchar_t character)
-{
-	BOOL lost = FALSE;
-	int length;
-	if (!to)
-		return 0;
-	length = WideCharToMultiByte(CP_ACP, 0, &character, 1, to, 5, NULL, &lost);
-	if (!length || lost) {
-		*_errno() = 42;
-		return -1;
-	}
-	return length;
-}
-
-/* Up to `count` bytes of the ANSI form of a wide string; without a buffer, the bytes the whole of it takes. */
-CRT size_t wcstombs(char *to, const wchar_t *text, size_t count)
-{
-	BOOL lost = FALSE;
-	const int needed = WideCharToMultiByte(CP_ACP, 0, text, -1, NULL, 0, NULL, &lost);
-	char *whole;
-	if (!needed || lost) {
-		*_errno() = 42;
-		return (size_t)-1;
-	}
-	if (!to)
-		return (size_t)needed - 1;
-	whole = malloc((size_t)needed);
-	if (!whole)
-		return (size_t)-1;
-	WideCharToMultiByte(CP_ACP, 0, text, -1, whole, needed, NULL, NULL);
-	if (count > (size_t)needed - 1) {
-		memcpy(to, whole, (size_t)needed);
-		count = (size_t)needed - 1;
-	} else {
-		memcpy(to, whole, count);
-	}
-	free(whole);
-	return count;
-}
-
-CRT int _vscprintf(const char *text, va_list arguments) { return __stdio_common_vsprintf(0, NULL, 0, text, NULL, arguments); }
+CRT int _vscprintf(const char *text, va_list arguments) { return __stdio_common_vsprintf(PRINT_OLDER, NULL, 0, text, NULL, arguments); }
 
 /* The local time as hh:mm:ss, and the local date as mm/dd/yy. */
 CRT char *_strtime(char *to)
@@ -441,7 +333,7 @@ CRT char *_mktemp(char *name)
 {
 	const size_t length = name ? strlen(name) : 0;
 	if (length < 6 || memcmp(name + length - 6, "XXXXXX", 6)) {
-		*_errno() = 22;
+		refuse(22);
 		return NULL;
 	}
 	char *suffix = name + length - 6;
@@ -477,43 +369,46 @@ __asm__(".section .drectve\n\t.ascii \" -export:__pioinfo=raven_pioinfo,DATA -ex
 
 /* ---- the file system, as msvcrt's POSIX names see it ---- */
 
+CRT int _waccess(const wchar_t *path, int mode);
 CRT int _access(const char *path, int mode)
 {
-	DWORD attributes = GetFileAttributesA(path);
-	if (attributes == INVALID_FILE_ATTRIBUTES) {
-		*_errno() = 2;
-		return -1;
-	}
-	if ((mode & 2) && (attributes & FILE_ATTRIBUTE_READONLY) && !(attributes & FILE_ATTRIBUTE_DIRECTORY)) {
-		*_errno() = 13;
-		return -1;
-	}
-	return 0;
+	EXPECT(path && !(mode & ~6), -1);
+	wchar_t *const wide = widen_path(path);
+	const int result = wide ? _waccess(wide, mode) : -1;
+	HeapFree(GetProcessHeap(), 0, wide);
+	return result;
 }
 
-CRT int _mkdir(const char *path)
+CRT int raven_msvcrt__waccess(const wchar_t *path, int mode);
+CRT int raven_msvcrt__access(const char *path, int mode)
 {
-	if (CreateDirectoryA(path, NULL))
-		return 0;
-	*_errno() = GetLastError() == ERROR_ALREADY_EXISTS ? 17 : 2;
-	return -1;
+	EXPECT(path, -1);
+	wchar_t *const wide = widen_path(path);
+	const int result = wide ? raven_msvcrt__waccess(wide, mode) : -1;
+	HeapFree(GetProcessHeap(), 0, wide);
+	return result;
 }
 
+CRT int raven_msvcrt__access_s(const char *path, int mode) { return raven_msvcrt__access(path, mode) ? *_errno() : 0; }
+
+CRT int _mkdir(const char *path) { return CreateDirectoryA(path, NULL) ? 0 : windows_failure(); }
+
+/* The buffer made for a caller without one holds at least what it asks for. */
 CRT char *_getcwd(char *buffer, int size)
 {
-	DWORD length = GetCurrentDirectoryA(0, NULL);
-	if (!length)
+	EXPECT(size >= 0 && (!buffer || size), NULL);
+	const DWORD length = GetCurrentDirectoryA(0, NULL);
+	if (!length) {
+		windows_failure();
 		return NULL;
-	if (!buffer) {
-		if ((DWORD)size < length)
-			size = (int)length;
-		buffer = malloc((size_t)size);
-		if (!buffer)
-			return NULL;
-	} else if ((DWORD)size < length) {
+	}
+	if (buffer && (DWORD)size < length) {
+		*buffer = 0;
 		*_errno() = 34;
 		return NULL;
 	}
+	if (!buffer && !(buffer = malloc((size_t)(size = (DWORD)size < length ? (int)length : size))))
+		return NULL;
 	GetCurrentDirectoryA((DWORD)size, buffer);
 	return buffer;
 }
@@ -555,21 +450,15 @@ static int fill_stat(const WIN32_FILE_ATTRIBUTE_DATA *data, RavenStat *out)
 CRT int _stat(const char *path, RavenStat *out)
 {
 	WIN32_FILE_ATTRIBUTE_DATA data;
-	if (!GetFileAttributesExA(path, GetFileExInfoStandard, &data)) {
-		*_errno() = 2;
-		return -1;
-	}
-	return fill_stat(&data, out);
+	EXPECT(path && out, -1);
+	return GetFileAttributesExA(path, GetFileExInfoStandard, &data) ? fill_stat(&data, out) : windows_failure();
 }
 
 CRT int _wstat(const wchar_t *path, RavenStat *out)
 {
 	WIN32_FILE_ATTRIBUTE_DATA data;
-	if (!GetFileAttributesExW(path, GetFileExInfoStandard, &data)) {
-		*_errno() = 2;
-		return -1;
-	}
-	return fill_stat(&data, out);
+	EXPECT(path && out, -1);
+	return GetFileAttributesExW(path, GetFileExInfoStandard, &data) ? fill_stat(&data, out) : windows_failure();
 }
 
 CRT long long _time64(long long *result)
@@ -582,8 +471,16 @@ CRT long long _time64(long long *result)
 	return seconds;
 }
 
-CRT int ferror(void *stream) { return stream ? ((Stream *)stream)->error : 0; }
-CRT int feof(void *stream) { return stream ? ((Stream *)stream)->end_of_file : 0; }
+CRT int ferror(void *stream)
+{
+	EXPECT(stream, 0);
+	return ((Stream *)stream)->error;
+}
+CRT int feof(void *stream)
+{
+	EXPECT(stream, 0);
+	return ((Stream *)stream)->end_of_file;
+}
 
 /* ---- time and startup ---- */
 

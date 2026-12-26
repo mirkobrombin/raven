@@ -20,6 +20,7 @@ constexpr ApiSetContract implemented_contracts[]{
 	{"api-ms-win-core-winrt-l1-1-0", "runtimeobject.dll"},
 	{"api-ms-win-dx-d3dkmt-l1-1-0", "gdi32.dll"},
 	{"ext-ms-win-gdi-draw-l1-1-1", "gdi32.dll"},
+	{"ext-ms-win-ntuser-window-l1-1-0", "user32.dll"},
 };
 
 std::string lowercase_name(std::string_view name)

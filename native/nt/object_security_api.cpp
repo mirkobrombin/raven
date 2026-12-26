@@ -8,6 +8,8 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <filesystem>
+#include <functional>
 
 // The security functions that carry whole descriptors: of files, of kernel objects and of the objects a program keeps for itself.
 
@@ -194,6 +196,78 @@ void register_object_security_api(ApiRegistry &registry, KernelContext &context)
 	registry.add("SetNamedSecurityInfoW", 7, [&paths, given_parts](ApiCall &call) {
 		call.ret(call.u32(1) == file_object ? change_file_security(paths, call.wide(call[0], 32768), call.u32(2), given_parts(call), true) : 0);
 	});
+	// TreeResetNamedSecurityInfoW(name, type, parts, owner, group, list, system list, keep explicit entries, progress, when, context), and
+	// TreeSetNamedSecurityInfoW, which has an action in place of the choice: 2 resets, and the others keep explicit entries.
+	for (const bool by_action : {false, true})
+		registry.add(by_action ? "TreeSetNamedSecurityInfoW" : "TreeResetNamedSecurityInfoW", 11, [&context, &allocator, &paths, given_parts, by_action](ApiCall &call) {
+			if (!call[0]) {
+				call.ret(error_invalid_parameter);
+				return;
+			}
+			if (call.u32(1) != file_object) {
+				call.ret(0);
+				return;
+			}
+			constexpr uint32_t each_object = 2, on_error = 3, cancel = 4, before_and_on_error = 6;
+			const bool keep = by_action ? call.u32(7) != 2 : call.u32(7) != 0;
+			const uint32_t parts = call.u32(2);
+			const auto progress = call[8], user = call[10];
+			const auto given = given_parts(call);
+			// Where the program changes its mind about being told, or ends the walk.
+			const auto choice = allocator.allocate(8);
+			uint32_t when = progress ? call.u32(9) : 0;
+			const auto tell = [&](const std::u16string &name, uint32_t status, bool done) {
+				if (when != each_object && when != before_and_on_error && !(when == on_error && status))
+					return;
+				const auto place = allocator.allocate((name.size() + 1) * 2);
+				call.put_wide(place, name, name.size() + 1);
+				call.store<uint32_t>(choice, when);
+				const std::array<uint64_t, 5> arguments{place, status, choice, user, done};
+				context.call(progress, arguments);
+				when = call.load<uint32_t>(choice);
+				allocator.release(place);
+			};
+			// What lies in the tree follows its folder again, and loses its own entries unless they are kept.
+			const auto follow = [&](const std::u16string &name, bool folder) {
+				auto below = file_security(paths, name, folder);
+				uint32_t wanted = parts & (want_owner | want_group);
+				below.owner = given.owner;
+				below.group = given.group;
+				for (const auto [part, list] : {std::pair(want_dacl, &below.dacl), std::pair(want_sacl, &below.sacl)})
+					if (parts & part && (part == want_dacl || !keep)) {
+						wanted |= part;
+						if (!keep || list->empty())
+							*list = {2, 0, 8, 0, 0, 0, 0, 0};
+					}
+				return change_file_security(paths, name, wanted | make_unprotected, below, true);
+			};
+			// A folder is told of before what is in it and again after; the first one only after.
+			const std::function<uint32_t(const std::u16string &, bool)> walk = [&](const std::u16string &name, bool first) -> uint32_t {
+				const auto seen = paths.resolve(name);
+				std::error_code failed;
+				const bool folder = seen && seen->exists && !std::filesystem::is_symlink(seen->host, failed) && std::filesystem::is_directory(seen->host, failed);
+				const auto status = first ? change_file_security(paths, name, parts, given, true) : follow(name, folder);
+				if (!status && folder) {
+					if (!first)
+						tell(name, 0, false);
+					std::vector<std::u16string> children;
+					for (const auto &entry : std::filesystem::directory_iterator(seen->host, failed))
+						children.push_back(name + (name.ends_with(u'\\') ? u"" : u"\\") + from_utf8(entry.path().filename().string()));
+					std::sort(children.begin(), children.end());
+					for (const auto &child : children) {
+						if (when == cancel)
+							break;
+						walk(child, false);
+					}
+				}
+				if (when != cancel)
+					tell(name, status, !status);
+				return status;
+			};
+			const auto status = walk(call.wide(call[0], 32768), true);
+			allocator.release(choice);
+			call.ret(when == cancel ? error_access_denied : status);
+		});
 	// MakeAbsoluteSD(relative, absolute, size, dacl, size, sacl, size, owner, size, group, size): each part goes to a buffer of its own.
 	registry.add("MakeAbsoluteSD", 11, [](ApiCall &call) {
 		const auto found = security_descriptor_at(call, call[0]);

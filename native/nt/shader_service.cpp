@@ -6,6 +6,7 @@
 #include "shader/link.h"
 #include "shader/sm4.h"
 
+#include <algorithm>
 #include <cstring>
 #include <map>
 #include <mutex>
@@ -16,7 +17,8 @@ namespace {
 
 // What a request produced, kept until the component has read it.
 struct ShaderResult {
-	// 0 done, 1 failed with messages, 2 an include file is needed first, 3 the input is not a shader or lacks the part asked for.
+	// 0 done, 1 failed with messages, 2 an include file is needed first, 3 the input lacks the part asked for,
+	// 4 it is no shader or the question has no answer, 5 its checksum is wrong.
 	uint32_t status = 0;
 	std::vector<uint8_t> code;
 	std::string messages;
@@ -58,35 +60,47 @@ private:
 	size_t at = 0;
 };
 
-enum class Mode : uint32_t { compile = 0, preprocess = 1, part = 2, strip = 3, set_part = 4, disassemble = 5, link = 6, library = 7 };
+enum class Mode : uint32_t { compile = 0, preprocess = 1, part = 2, strip = 3, set_part = 4, disassemble = 5, link = 6, library = 7, assemble = 8, check = 9 };
 
 bool tag_is(const shader::Chunk &chunk, const char *tag) { return std::memcmp(chunk.tag.data(), tag, 4) == 0; }
 
 std::vector<uint8_t> bytes_of(const std::string &text) { return std::vector<uint8_t>(text.begin(), text.end()); }
 
+// The answers about containers: a part that is not there, bytes that are no container or a question nobody answers, and a wrong checksum.
+constexpr uint32_t absent = 3, refused = 4, unsound = 5;
+
 // D3D_BLOB_PART: the signatures come back as containers of their own, the other parts as their bytes.
 void blob_part(const std::vector<shader::Chunk> &chunks, uint32_t part, ShaderResult &result)
 {
-	std::vector<std::vector<const char *>> wanted{{"ISGN", "ISG1"}, {"OSGN", "OSG5", "OSG1"}, {"ISGN", "ISG1", "OSGN", "OSG5", "OSG1"},
-		{"PCSG", "PSG1"}, {"ISGN", "ISG1", "OSGN", "OSG5", "OSG1", "PCSG", "PSG1"}, {"SDBG"}, {"Aon9"}, {"XNAP"}, {"XNAS"}, {"SPDB"},
-		{"PRIV"}, {"RTS0"}, {"ILDN"}};
-	if (part >= wanted.size()) {
-		result.status = 3;
+	// Each list holds the names one part goes by; every list of a kind has to be found.
+	using Names = std::vector<const char *>;
+	static const Names input{"ISGN", "ISG1"}, output{"OSGN", "OSG5", "OSG1"}, patch{"PCSG", "PSG1"};
+	static const std::vector<std::vector<Names>> kinds{{input}, {output}, {input, output}, {patch}, {input, output, patch}, {{"SDBG", "SPDB"}}, {{"Aon9"}}, {{"XNAP"}},
+		{{"XNAS"}}, {{"SPDB"}}, {{"PRIV"}}, {{"RTS0"}}, {{"ILDN"}}};
+	if (part >= kinds.size()) {
+		// The test forms compilers for other machines add.
+		result.status = part >= 0x8000 && part <= 0x8003 ? absent : refused;
 		return;
 	}
-	std::vector<shader::Chunk> picked;
-	for (const auto &chunk : chunks)
-		for (const auto tag : wanted[part])
-			if (tag_is(chunk, tag))
-				picked.push_back(chunk);
-	if (picked.empty()) {
-		result.status = 3;
-		return;
+	// The first chunk of each name counts, in the order of the lists: the signatures come before the one of the patch.
+	std::vector<size_t> picked;
+	for (const auto &names : kinds[part]) {
+		const auto found = std::find_if(chunks.begin(), chunks.end(), [&](const shader::Chunk &chunk) {
+			return std::any_of(names.begin(), names.end(), [&](const char *name) { return tag_is(chunk, name); });
+		});
+		if (found == chunks.end()) {
+			result.status = absent;
+			return;
+		}
+		picked.push_back(size_t(found - chunks.begin()));
 	}
+	std::vector<shader::Chunk> parts;
+	for (const auto at : picked)
+		parts.push_back(chunks[at]);
 	if (part <= 4)
-		result.code = shader::container(picked);
+		result.code = shader::container(parts);
 	else
-		result.code = picked[0].data;
+		result.code = parts[0].data;
 }
 
 shader::link::Parameter read_parameter(Reader &in)
@@ -165,9 +179,11 @@ ShaderResult serve(const std::vector<uint8_t> &bytes)
 	ShaderResult result;
 	Reader in(bytes);
 	const auto mode = Mode(in.u32());
-	if (mode == Mode::compile || mode == Mode::preprocess) {
+	if (mode == Mode::compile || mode == Mode::preprocess || mode == Mode::assemble) {
 		shader::CompileRequest request;
 		request.flags = in.u32();
+		// D3DCOMPILE_EFFECT_CHILD_EFFECT.
+		request.child_effect = in.u32() & 1;
 		request.source = in.text();
 		request.name = in.text();
 		request.entry = in.text();
@@ -204,7 +220,7 @@ ShaderResult serve(const std::vector<uint8_t> &bytes)
 				result.code = text.code;
 			return result;
 		}
-		auto compiled = shader::compile(request);
+		auto compiled = mode == Mode::assemble ? shader::assemble_text(request) : shader::compile(request);
 		if (!result.include.empty()) {
 			result.status = 2;
 			return result;
@@ -234,10 +250,16 @@ ShaderResult serve(const std::vector<uint8_t> &bytes)
 	}
 	auto chunks = shader::read_container(blob);
 	if (chunks.empty()) {
-		result.status = 3;
+		result.status = refused;
+		return result;
+	}
+	if (const auto sum = shader::container_checksum(blob); std::memcmp(blob.data() + 4, sum.data(), sizeof sum)) {
+		result.status = unsound;
 		return result;
 	}
 	switch (mode) {
+	case Mode::check:
+		break;
 	case Mode::part:
 		blob_part(chunks, in.u32(), result);
 		break;
@@ -253,15 +275,19 @@ ShaderResult serve(const std::vector<uint8_t> &bytes)
 		break;
 	}
 	case Mode::set_part: {
-		// Only private data may be set, as on Windows.
+		// Private data and the debugger's name of the shader may be set, as on Windows.
 		const uint32_t part = in.u32();
 		const auto data = bytes_of(in.text());
-		if (part != 10) {
-			result.status = 3;
+		const char *const tag = part == 10 ? "PRIV" : part == 12 ? "ILDN" : nullptr;
+		if (!tag || data.empty()) {
+			result.status = refused;
 			break;
 		}
-		std::erase_if(chunks, [](const shader::Chunk &chunk) { return tag_is(chunk, "PRIV"); });
-		chunks.push_back({{'P', 'R', 'I', 'V'}, data});
+		std::erase_if(chunks, [tag](const shader::Chunk &chunk) { return tag_is(chunk, tag); });
+		shader::Chunk added;
+		std::memcpy(added.tag.data(), tag, 4);
+		added.data = data;
+		chunks.push_back(std::move(added));
 		result.code = shader::container(chunks);
 		break;
 	}

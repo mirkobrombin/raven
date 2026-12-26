@@ -72,7 +72,7 @@ bool NativeDesktop::pen_dispatch(std::string_view name)
 	const auto args=process.api_arguments(name=="GdiFlush" ? 0 : name=="CreatePen" || line ? 3 : move ? 4 : name=="GetGraphicsMode" ? 1 : 2);
 	uint64_t result=0;
 	try {
-		if(name=="GdiFlush")result=1;
+		if(name=="GdiFlush"){flush_drawn_memory();result=1;}
 		else if(name=="CreatePen"){
 			const auto style=uint32_t(args[0]);const auto width=int32_t(args[1]);const auto color=uint32_t(args[2]);
 			if((style!=0 && style!=5) || width<0 || width>1 || (color & 0xff000000U))throw uint32_t(120);

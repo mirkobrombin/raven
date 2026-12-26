@@ -19,7 +19,11 @@ std::u16string guid_text(const Guid &guid, bool capitals = false);
 struct SetupClass {
 	std::u16string name;
 	Guid guid;
+	// What people read.
+	std::u16string label;
 };
+// The classes Windows installs of its own accord.
+const std::vector<SetupClass> &setup_classes();
 // The class of that name; the names are the ones Windows installs.
 const SetupClass &setup_class(std::u16string_view name);
 // The class a program calls its device's, compared without regard to case; null for one that is not known.

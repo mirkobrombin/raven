@@ -231,6 +231,7 @@ static ULONG WINAPI buffer_AddRef(IDirectSoundBuffer8 *iface) { return Interlock
 
 void buffer_free(buffer *buffer)
 {
+	effects_free(buffer->path);
 	FREE(buffer->notify.items);
 	if (!InterlockedDecrement(&buffer->data->ref)) {
 		FREE(buffer->data->memory);
@@ -557,7 +558,6 @@ static HRESULT WINAPI buffer_Unlock(IDirectSoundBuffer8 *iface, void *first, DWO
 
 static HRESULT WINAPI buffer_Restore(IDirectSoundBuffer8 *iface) { return DS_OK; }
 
-/* The effects are DMOs that are not provided: a program may clear them, and learns that none can be set. */
 static HRESULT WINAPI buffer_SetFX(IDirectSoundBuffer8 *iface, DWORD count, DSEFFECTDESC *effects, DWORD *results)
 {
 	buffer *buffer = buffer_from8(iface);
@@ -567,12 +567,19 @@ static HRESULT WINAPI buffer_SetFX(IDirectSoundBuffer8 *iface, DWORD count, DSEF
 		return DSERR_INVALIDPARAM;
 	if (buffer->playing)
 		return DSERR_INVALIDCALL;
-	if (!count)
-		return DS_OK;
-	if (results)
-		for (DWORD index = 0; index < count; index++)
-			results[index] = DSFXR_UNKNOWN;
-	return DSERR_FXUNAVAILABLE;
+	for (DWORD index = 0; index < count; index++)
+		if (effects[index].dwSize != sizeof(effects[index]))
+			return DSERR_INVALIDPARAM;
+	effect_path *path = NULL;
+	const HRESULT status = count ? effects_make(buffer->data, effects, count, results, &path) : DS_OK;
+	if (FAILED(status))
+		return status;
+	EnterCriticalSection(&ds_lock);
+	effect_path *const before = buffer->path;
+	buffer->path = path;
+	LeaveCriticalSection(&ds_lock);
+	effects_free(before);
+	return DS_OK;
 }
 
 static HRESULT WINAPI buffer_AcquireResources(IDirectSoundBuffer8 *iface, DWORD flags, DWORD count, DWORD *results)
@@ -594,7 +601,9 @@ static HRESULT WINAPI buffer_GetObjectInPath(IDirectSoundBuffer8 *iface, REFGUID
 	if (!out)
 		return DSERR_INVALIDPARAM;
 	*out = NULL;
-	return buffer->flags & DSBCAPS_CTRLFX ? DSERR_OBJECTNOTFOUND : DSERR_CONTROLUNAVAIL;
+	if (!object || !riid)
+		return DSERR_INVALIDPARAM;
+	return buffer->flags & DSBCAPS_CTRLFX ? effects_find(buffer->path, object, index, riid, out) : DSERR_CONTROLUNAVAIL;
 }
 
 static const IDirectSoundBuffer8Vtbl buffer_vtbl = {

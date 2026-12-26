@@ -158,7 +158,6 @@ void register_tracing(ApiRegistry &registry)
 	registry.add("ProcessTrace", 4, [](ApiCall &call) { call.ret(error_invalid_handle); });
 	registry.add("CloseTrace", 2, [](ApiCall &call) { call.ret(error_invalid_handle); });
 	registry.add("EnableTraceEx2", 11, [](ApiCall &call) { call.ret(error_trace_not_found); });
-	registry.add("CloseEventLog", 1, [](ApiCall &call) { call.fail(error_invalid_handle); });
 }
 
 void register_crypto_providers(ApiRegistry &registry)

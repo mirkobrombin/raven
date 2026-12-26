@@ -36,6 +36,8 @@ struct Type {
 	std::shared_ptr<StructType> structure;
 	// Outermost first; zero means the size comes from the initializer.
 	std::vector<uint32_t> array;
+	// The samples of a multisampled texture that names how many it has.
+	uint32_t samples = 0;
 	bool row_major = false;
 
 	static Type make(Shape shape, Scalar kind, uint8_t rows, uint8_t columns)
@@ -176,6 +178,8 @@ struct Function {
 struct ConstantBuffer {
 	std::string name;
 	bool texture_buffer = false;
+	// "shared cbuffer": an effect made as a child finds it in its pool.
+	bool shared = false;
 	int register_index = -1;
 	uint32_t register_space = 0;
 	std::vector<Variable> members;

@@ -25,8 +25,8 @@ int raven_entry(void)
 		return 8;
 	if (!SymSetSearchPath(process, "C:\\symbols;.") || !SymGetSearchPath(process, path, sizeof(path)) || lstrcmpA(path, "C:\\symbols;.") != 0)
 		return 9;
-	// A module is taken at the base it is given, and a plain name undecorates to itself.
-	if (SymLoadModule64(process, NULL, "raven.dll", NULL, base, 0) != base)
+	// A base where a module is already known gives nothing, and no error; and a plain name undecorates to itself.
+	if (SymLoadModule64(process, NULL, "raven.dll", NULL, base, 0) || GetLastError() != ERROR_SUCCESS)
 		return 10;
 	char plain[32];
 	if (UnDecorateSymbolName("raven_entry", plain, sizeof(plain), UNDNAME_COMPLETE) != 11 || lstrcmpA(plain, "raven_entry") != 0)

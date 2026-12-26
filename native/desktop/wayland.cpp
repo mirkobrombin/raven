@@ -17,6 +17,7 @@
 #include <array>
 #include <chrono>
 #include <cerrno>
+#include <cmath>
 #include <fcntl.h>
 #include <optional>
 #include <set>
@@ -27,11 +28,14 @@
 #include <ctime>
 #include <map>
 #include <poll.h>
+#include <signal.h>
 #include <stdexcept>
 #include <sys/mman.h>
 #include <sys/syscall.h>
 #include <sys/stat.h>
+#include <thread>
 #include <unistd.h>
+#include <utility>
 #include <vector>
 
 namespace raven {
@@ -115,6 +119,11 @@ struct WaylandPresentation::State {
 		bool shown_maximized=false, state_asked=true, state_reported=false;
 		// Whether the window covers the screen and the compositor was asked to show it full screen.
 		bool full_screen=false;
+		// How much larger than its pixels the window is shown: a program that gave the screen a smaller size fills the output.
+		double zoom=1;
+#ifdef RAVEN_WAYLAND_VIEWPORTER
+		wp_viewport *viewport=nullptr;
+#endif
 		// The size of the window geometry, and where it starts in the frame.
 		uint32_t width=0,height=0,pending_width=0,pending_height=0;
 		int32_t geometry_x=0,geometry_y=0;
@@ -126,6 +135,9 @@ struct WaylandPresentation::State {
 		static inline uint64_t made=0;
 		const uint64_t serial=++made;
 		~Surface() {
+#ifdef RAVEN_WAYLAND_VIEWPORTER
+			if (viewport) wp_viewport_destroy(viewport);
+#endif
 			if (attached) wl_subsurface_destroy(attached);
 			if (popup) xdg_popup_destroy(popup);
 			if (role) xdg_toplevel_destroy(role);
@@ -192,7 +204,7 @@ struct WaylandPresentation::State {
 	wl_data_device_manager *data_manager=nullptr;
 	wl_data_device *data_device=nullptr;
 	wl_data_source *data_source=nullptr;
-	std::string source_text;
+	std::set<int> selection_requests;
 	std::map<wl_data_offer *,std::set<std::string>> offer_mimes;
 	wl_data_offer *selection_offer=nullptr;
 	wl_data_offer *drag_offer=nullptr;
@@ -236,13 +248,25 @@ struct WaylandPresentation::State {
 		wl_subsurface *role=nullptr;
 		uint64_t root=0,parent=0;
 		int32_t x=0,y=0;
+#ifdef RAVEN_WAYLAND_VIEWPORTER
+		wp_viewport *viewport=nullptr;
+#endif
 		std::vector<std::unique_ptr<Buffer>> buffers;
-		~Overlay() { buffers.clear(); if (role) wl_subsurface_destroy(role); if (proxy) wl_surface_destroy(proxy); }
+		~Overlay() {
+			buffers.clear();
+#ifdef RAVEN_WAYLAND_VIEWPORTER
+			if (viewport) wp_viewport_destroy(viewport);
+#endif
+			if (role) wl_subsurface_destroy(role);
+			if (proxy) wl_surface_destroy(proxy);
+		}
 	};
 	std::map<uint64_t,std::unique_ptr<Overlay>> overlays;
 	std::set<uint64_t> maximized;
 	// Windows that cover the screen, which the compositor shows full screen on the output instead of placing them.
 	std::set<uint64_t> full_screens;
+	// The size a program gave the screen.
+	std::optional<std::pair<int32_t,int32_t>> mode;
 	// The top-level window that owns each window, which the compositor keeps it above.
 	std::map<uint64_t,uint64_t> owners;
 	// The windows of other programs that top-level windows show inside, by handle (see embed): such a window's toplevel names the other
@@ -306,7 +330,8 @@ struct WaylandPresentation::State {
 				locked=zwp_pointer_constraints_v1_lock_pointer(constraints,found->second->proxy,pointer,nullptr,ZWP_POINTER_CONSTRAINTS_V1_LIFETIME_PERSISTENT);
 			} else {
 				wl_region *region=wl_compositor_create_region(compositor);
-				wl_region_add(region,value[0],value[1],std::max(value[2]-value[0],1),std::max(value[3]-value[1],1));
+				const auto zoom=found->second->zoom;
+				wl_region_add(region,zoomed(value[0],zoom),zoomed(value[1],zoom),std::max(zoomed(value[2]-value[0],zoom),1),std::max(zoomed(value[3]-value[1],zoom),1));
 				confined=zwp_pointer_constraints_v1_confine_pointer(constraints,found->second->proxy,pointer,region,ZWP_POINTER_CONSTRAINTS_V1_LIFETIME_PERSISTENT);
 				wl_region_destroy(region);
 			}
@@ -321,7 +346,8 @@ struct WaylandPresentation::State {
 			[](void *data,zwp_relative_pointer_v1 *,uint32_t,uint32_t,wl_fixed_t accelerated_x,wl_fixed_t accelerated_y,wl_fixed_t dx,wl_fixed_t dy) {
 				// The unaccelerated movement in whole units; the fractions add up across reports.
 				auto &state=*static_cast<State *>(data);
-				state.frame_x+=accelerated_x; state.frame_y+=accelerated_y; state.moved_relatively=true;
+				const auto zoom=state.zoom_of(state.pointer_window);
+				state.frame_x+=int64_t(accelerated_x/zoom); state.frame_y+=int64_t(accelerated_y/zoom); state.moved_relatively=true;
 				state.relative_x+=dx; state.relative_y+=dy;
 				const auto x=int32_t(state.relative_x/256),y=int32_t(state.relative_y/256);
 				state.relative_x-=int64_t(x)*256; state.relative_y-=int64_t(y)*256;
@@ -408,6 +434,45 @@ struct WaylandPresentation::State {
 		return value>=0 ? value/256 : int32_t(-((-int64_t(value)+255)/256));
 	}
 
+	double zoom_of(uint64_t handle) const {
+		const auto found=surfaces.find(handle);
+		return found==surfaces.end() ? 1 : found->second->zoom;
+	}
+
+	static int32_t zoomed(int32_t value,double zoom) { return zoom==1 ? value : int32_t(std::lround(value*zoom)); }
+
+	// Where the pointer is, in the pixels of the window it is on.
+	void pointer_at(wl_fixed_t x,wl_fixed_t y) {
+		const auto zoom=zoom_of(pointer_window);
+		pointer_x=coordinate(zoom==1 ? x : wl_fixed_t(x/zoom)); pointer_y=coordinate(zoom==1 ? y : wl_fixed_t(y/zoom));
+	}
+
+	// Shows a full-screen window as large as the output lets the screen the program chose be, in its own shape: the compositor centres what
+	// does not cover the output. Of a window larger than that screen the part on it shows.
+	void fill_screen(Surface &window,uint32_t &width,uint32_t &height) {
+		double wanted=1;
+#ifdef RAVEN_WAYLAND_VIEWPORTER
+		if (const auto size=mode && window.full_screen && viewporter ? screen_size() : std::nullopt) {
+			wanted=std::min(double(size->first)/mode->first,double(size->second)/mode->second);
+			width=std::min(width,uint32_t(mode->first)); height=std::min(height,uint32_t(mode->second));
+		}
+#endif
+		zoom_window(window,width,height,wanted);
+	}
+
+	void zoom_window(Surface &window,uint32_t width,uint32_t height,double wanted) {
+#ifdef RAVEN_WAYLAND_VIEWPORTER
+		if (wanted==1) {
+			if (window.viewport) wp_viewport_destroy(std::exchange(window.viewport,nullptr));
+		} else {
+			if (!window.viewport) window.viewport=wp_viewporter_get_viewport(viewporter,window.proxy);
+			wp_viewport_set_source(window.viewport,0,0,wl_fixed_from_int(int32_t(width)),wl_fixed_from_int(int32_t(height)));
+			wp_viewport_set_destination(window.viewport,std::max(zoomed(int32_t(width),wanted),1),std::max(zoomed(int32_t(height),wanted),1));
+		}
+		window.zoom=wanted;
+#endif
+	}
+
 	static void capabilities(void *data,wl_seat *seat,uint32_t flags) {
 		auto &state=*static_cast<State *>(data);
 		if ((flags & WL_SEAT_CAPABILITY_POINTER) && !state.pointer) {
@@ -418,7 +483,7 @@ struct WaylandPresentation::State {
 					auto &state=*static_cast<State *>(data); state.pointer_window=0; state.last_serial=serial;
 					for (const auto &[handle,window] : state.surfaces) if (window->proxy==surface) state.pointer_window=handle;
 					state.enter_serial=serial; state.pointer_inside=true; state.moved_to_place=true; state.show_cursor();
-					state.pointer_x=coordinate(x); state.pointer_y=coordinate(y); state.pointer_event(DesktopEventKind::pointer_motion);
+					state.pointer_at(x,y); state.pointer_event(DesktopEventKind::pointer_motion);
 				};
 				value.leave=[](void *data,wl_pointer *,uint32_t,wl_surface *) {
 					auto &state=*static_cast<State *>(data); state.pointer_window=0; state.pointer_inside=false;
@@ -426,7 +491,7 @@ struct WaylandPresentation::State {
 					state.pointer_event(DesktopEventKind::pointer_leave);
 				};
 				value.motion=[](void *data,wl_pointer *,uint32_t,wl_fixed_t x,wl_fixed_t y) {
-					auto &state=*static_cast<State *>(data); state.pointer_x=coordinate(x); state.pointer_y=coordinate(y);
+					auto &state=*static_cast<State *>(data); state.pointer_at(x,y);
 					state.moved_to_place=true; state.pointer_event(DesktopEventKind::pointer_motion);
 				};
 				value.button=[](void *data,wl_pointer *,uint32_t serial,uint32_t,uint32_t button,uint32_t pressed) {
@@ -539,8 +604,6 @@ struct WaylandPresentation::State {
 		}
 	}
 
-	static constexpr const char *text_mimes[]={"text/plain;charset=utf-8","text/plain;charset=UTF-8","UTF8_STRING","text/plain"};
-
 	void release_drag_offer() {
 		if (!drag_offer) return;
 		offer_mimes.erase(drag_offer);
@@ -573,26 +636,25 @@ struct WaylandPresentation::State {
 				auto &state=*static_cast<State *>(data);
 				if (state.selection_offer && state.selection_offer!=offer) { state.offer_mimes.erase(state.selection_offer); wl_data_offer_destroy(state.selection_offer); }
 				state.selection_offer=offer; ++state.selection_counter;
+				state.keyboard_event({0,0,0,0,DesktopEventKind::selection_changed});
 			}};
 		wl_data_device_add_listener(data_device,&listener,this);
 	}
 
-	void publish_text(std::string_view text) {
+	void publish_selection(const std::vector<std::string> &forms) {
 		if (!data_device || !data_manager) return;
 		if (data_source) { wl_data_source_destroy(data_source); data_source=nullptr; }
-		source_text.assign(text);
 		data_source=wl_data_device_manager_create_data_source(data_manager);
 		static const wl_data_source_listener listener{
 			[](void *,wl_data_source *,const char *) {},
-			[](void *data,wl_data_source *,const char *,int32_t descriptor) {
+			// The program that owns what is asked for may still have to render it, which it does when it next looks at its messages.
+			[](void *data,wl_data_source *,const char *form,int32_t descriptor) {
 				auto &state=*static_cast<State *>(data);
-				size_t done=0;
-				while (done<state.source_text.size()) {
-					const auto wrote=write(descriptor,state.source_text.data()+done,state.source_text.size()-done);
-					if (wrote<=0) break;
-					done+=size_t(wrote);
-				}
-				close(descriptor);
+				fcntl(descriptor,F_SETFD,FD_CLOEXEC);
+				DesktopEvent event{0,0,uint64_t(descriptor),0,DesktopEventKind::selection_request};
+				event.keymap=form;
+				state.selection_requests.insert(descriptor);
+				state.keyboard_event(std::move(event));
 			},
 			[](void *data,wl_data_source *source) {
 				auto &state=*static_cast<State *>(data);
@@ -600,37 +662,73 @@ struct WaylandPresentation::State {
 				wl_data_source_destroy(source);
 			},[](void *,wl_data_source *) {},[](void *,wl_data_source *) {},[](void *,wl_data_source *,uint32_t) {}};
 		wl_data_source_add_listener(data_source,&listener,this);
-		for (const auto *mime : text_mimes) wl_data_source_offer(data_source,mime);
+		for (const auto &form : forms) wl_data_source_offer(data_source,form.c_str());
 		wl_data_device_set_selection(data_device,data_source,last_serial);
 		wl_display_flush(display);
 	}
 
-	std::optional<std::pair<uint64_t,std::string>> fetch_text() {
+	// The client reads from a pipe, which holds less than a picture: a thread of its own writes what it takes, at its pace.
+	void answer_selection(uint64_t request,std::string_view text) {
+		const int descriptor=int(request);
+		if (!selection_requests.erase(descriptor)) return;
+		std::thread([descriptor,data=std::string(text)] {
+			sigset_t broken;
+			sigemptyset(&broken);
+			sigaddset(&broken,SIGPIPE);
+			pthread_sigmask(SIG_BLOCK,&broken,nullptr);
+			for (size_t done=0;done<data.size();) {
+				pollfd entry{descriptor,POLLOUT,0};
+				if (::poll(&entry,1,10000)<=0) break;
+				const auto wrote=write(descriptor,data.data()+done,data.size()-done);
+				if (wrote<0 && errno==EINTR) continue;
+				if (wrote<=0) break;
+				done+=size_t(wrote);
+			}
+			close(descriptor);
+		}).detach();
+	}
+
+	std::optional<SelectionOffer> offered_selection() const {
 		if (!data_device || !selection_offer || data_source) return std::nullopt;
 		const auto known=offer_mimes.find(selection_offer);
 		if (known==offer_mimes.end()) return std::nullopt;
-		const char *mime=nullptr;
-		for (const auto *wanted : text_mimes) if (known->second.contains(wanted)) { mime=wanted; break; }
-		if (!mime) return std::nullopt;
-		int pipes[2];
-		if (pipe2(pipes,O_CLOEXEC)<0) return std::nullopt;
-		wl_data_offer_receive(selection_offer,mime,pipes[1]);
-		close(pipes[1]);
-		wl_display_flush(display);
-		std::string text;
-		const auto limit=std::chrono::steady_clock::now()+std::chrono::seconds(2);
-		for (;;) {
-			pollfd entry{pipes[0],POLLIN,0};
-			const auto left=std::chrono::duration_cast<std::chrono::milliseconds>(limit-std::chrono::steady_clock::now()).count();
-			if (left<=0 || ::poll(&entry,1,int(left))<=0) break;
-			char buffer[4096];
-			const auto count=read(pipes[0],buffer,sizeof buffer);
-			if (count<=0) break;
-			text.append(buffer,size_t(count));
-			if (text.size()>(16U<<20)) break;
+		return SelectionOffer{selection_counter,{known->second.begin(),known->second.end()}};
+	}
+
+	// Every form is asked for at once and read as it comes, so the slowest one, not their sum, is what the program waits for.
+	std::map<std::string,std::string> fetch_selection(const std::vector<std::string> &forms) {
+		std::map<std::string,std::string> taken;
+		if (!data_device || !selection_offer) return taken;
+		std::vector<pollfd> pipes;
+		std::vector<std::string> names;
+		for (const auto &form : forms) {
+			int ends[2];
+			if (pipe2(ends,O_CLOEXEC)<0) break;
+			wl_data_offer_receive(selection_offer,form.c_str(),ends[1]);
+			close(ends[1]);
+			pipes.push_back({ends[0],POLLIN,0});
+			names.push_back(form);
 		}
-		close(pipes[0]);
-		return std::make_pair(selection_counter,std::move(text));
+		wl_display_flush(display);
+		const auto limit=std::chrono::steady_clock::now()+std::chrono::seconds(2);
+		std::vector<char> buffer(65536);
+		for (size_t open=pipes.size();open;) {
+			const auto left=std::chrono::duration_cast<std::chrono::milliseconds>(limit-std::chrono::steady_clock::now()).count();
+			if (left<=0 || ::poll(pipes.data(),pipes.size(),int(left))<=0) break;
+			for (size_t index=0;index<pipes.size();++index) {
+				if (pipes[index].fd<0 || !pipes[index].revents) continue;
+				const auto count=read(pipes[index].fd,buffer.data(),buffer.size());
+				auto &text=taken[names[index]];
+				if (count>0 && text.size()<=(64U<<20)) { text.append(buffer.data(),size_t(count)); continue; }
+				if (count>0) text.clear();
+				close(std::exchange(pipes[index].fd,-1));
+				--open;
+			}
+		}
+		// A form cut short by the limit is not passed on.
+		for (size_t index=0;index<pipes.size();++index)
+			if (pipes[index].fd>=0) { close(pipes[index].fd); taken.erase(names[index]); }
+		return taken;
 	}
 
 	void watch_output(Output &output) {
@@ -644,13 +742,15 @@ struct WaylandPresentation::State {
 		zxdg_output_v1_add_listener(output.logical,&listener,&output);
 	}
 
+	// The output at the origin, as on Windows. Where none is there, the largest: Wayland does not tell which one is the main one.
 	std::optional<std::pair<int32_t,int32_t>> screen_size() const {
 		const Output *selected=nullptr;
+		const auto area=[](const Output &output) { return int64_t(output.current.width)*output.current.height; };
 		for (const auto &[name,output] : outputs) {
 			(void)name;
 			if (output->current.width<=0 || output->current.height<=0) continue;
-			if (!selected) selected=output.get();
 			if (!output->current.x && !output->current.y) { selected=output.get(); break; }
+			if (!selected || area(*output)>area(*selected)) selected=output.get();
 		}
 		if (!selected) return std::nullopt;
 		return std::pair{selected->current.width,selected->current.height};
@@ -918,7 +1018,8 @@ struct WaylandPresentation::State {
 		}
 		target->released=false;
 		wl_surface_attach(window.proxy,target->proxy,0,0);
-		wl_surface_damage(window.proxy,damage[0],damage[1],damage[2],damage[3]);
+		if (window.zoom!=1) wl_surface_damage(window.proxy,0,0,INT32_MAX,INT32_MAX);
+		else wl_surface_damage(window.proxy,damage[0],damage[1],damage[2],damage[3]);
 		// A close the compositor sends meanwhile is a request, which the next poll hands the program as WM_CLOSE: the surface lives on.
 		wl_surface_commit(window.proxy); window.shown=target;
 		// The compositor learns which surfaces hide what lies below them from the opaque region, and finds again what shows through a
@@ -969,8 +1070,10 @@ struct WaylandPresentation::State {
 			window->proxy=wl_compositor_create_surface(compositor);
 			window->shell=xdg_wm_base_get_xdg_surface(shell,window->proxy);
 			xdg_positioner *positioner=xdg_wm_base_create_positioner(shell);
-			xdg_positioner_set_size(positioner,int32_t(width),int32_t(height));
-			xdg_positioner_set_anchor_rect(positioner,x-owner->second->geometry_x,y-owner->second->geometry_y,1,1);
+			const auto zoom=owner->second->zoom;
+			zoom_window(*window,width,height,zoom);
+			xdg_positioner_set_size(positioner,std::max(zoomed(int32_t(width),zoom),1),std::max(zoomed(int32_t(height),zoom),1));
+			xdg_positioner_set_anchor_rect(positioner,zoomed(x-owner->second->geometry_x,zoom),zoomed(y-owner->second->geometry_y,zoom),1,1);
 			xdg_positioner_set_anchor(positioner,XDG_POSITIONER_ANCHOR_TOP_LEFT);
 			xdg_positioner_set_gravity(positioner,XDG_POSITIONER_GRAVITY_BOTTOM_RIGHT);
 			// A menu that would leave the screen opens on the other side of the point, as Windows opens one near the bottom upwards; with
@@ -1038,12 +1141,13 @@ struct WaylandPresentation::State {
 		}
 		auto &window=*found->second;
 		if (placed || window.popup_x!=x || window.popup_y!=y) {
-			wl_subsurface_set_position(window.attached,x,y);
+			wl_subsurface_set_position(window.attached,zoomed(x,root.zoom),zoomed(y,root.zoom));
 			window.popup_x=x; window.popup_y=y;
 			placed=true;
 		}
 		window.width=width; window.height=height;
 		window.alpha=translucent.contains(handle);
+		zoom_window(window,width,height,root.zoom);
 		attach_frame(window,width,height,pixels);
 		// Where a subsurface lies takes effect with the next commit of its parent.
 		if (placed) wl_surface_commit(root.proxy);
@@ -1091,6 +1195,10 @@ struct WaylandPresentation::State {
 			wl_subsurface_place_above(entry->role,under ? under->proxy : parent->proxy);
 			entry->order=++hosted_order;
 			changed=true;
+		}
+		if (parent && parent->zoom!=1) {
+			x=zoomed(x,parent->zoom); y=zoomed(y,parent->zoom);
+			width=uint32_t(zoomed(int32_t(width),parent->zoom)); height=uint32_t(zoomed(int32_t(height),parent->zoom));
 		}
 		if (parent && (!entry->placed || entry->x!=x || entry->y!=y)) {
 			wl_subsurface_set_position(entry->role,x,y);
@@ -1141,6 +1249,11 @@ struct WaylandPresentation::State {
 			entry->root=handle; entry->parent=parent.serial;
 			moved=true;
 		}
+		x=zoomed(x,parent.zoom); y=zoomed(y,parent.zoom);
+#ifdef RAVEN_WAYLAND_VIEWPORTER
+		if (parent.zoom!=1 && !entry->viewport) entry->viewport=wp_viewporter_get_viewport(viewporter,entry->proxy);
+		if (entry->viewport) wp_viewport_set_destination(entry->viewport,std::max(zoomed(int32_t(width),parent.zoom),1),std::max(zoomed(int32_t(height),parent.zoom),1));
+#endif
 		if (moved || entry->x!=x || entry->y!=y) {
 			wl_subsurface_set_position(entry->role,x,y);
 			entry->x=x; entry->y=y; moved=true;
@@ -1324,7 +1437,10 @@ struct WaylandPresentation::State {
 		window.geometry_x=part[0]; window.geometry_y=part[1];
 		// shortcut: the frame outside the geometry still shows, and takes input, where nothing else covers it: on an output beside this one,
 		// or in a strip the compositor keeps free for a panel. Crop it with a viewport when that shows.
-		xdg_surface_set_window_geometry(window.shell,part[0],part[1],int32_t(shown_width),int32_t(shown_height));
+		auto seen_width=width,seen_height=height;
+		fill_screen(window,seen_width,seen_height);
+		if (window.zoom==1) xdg_surface_set_window_geometry(window.shell,part[0],part[1],int32_t(shown_width),int32_t(shown_height));
+		else xdg_surface_set_window_geometry(window.shell,0,0,std::max(zoomed(int32_t(seen_width),window.zoom),1),std::max(zoomed(int32_t(seen_height),window.zoom),1));
 		window.alpha=translucent.contains(handle);
 		attach_frame(window,width,height,pixels,area ? &area.mapped() : nullptr);
 		if (window.first_frame) {
@@ -1381,6 +1497,8 @@ DesktopPresentation WaylandPresentation::callbacks()
 			}
 			// The size that comes with such a state waits until the program has followed it, so the window it remembers to restore
 			// is the one it had, not the compositor's maximized size.
+			// A window that fills the size the program gave the screen keeps it, whatever the output's own is.
+			if (surface->resized && surface->full_screen && state->mode) surface->resized=false;
 			if (surface->resized && !surface->is_popup && !surface->state_reported) {
 				events.push_back({handle,0,surface->shown_maximized,0,DesktopEventKind::resize,int32_t(surface->pending_width),
 					int32_t(surface->pending_height)});
@@ -1402,8 +1520,10 @@ DesktopPresentation WaylandPresentation::callbacks()
 		else if (action==0) xdg_toplevel_move(found->second->role,state->seat,state->last_serial);
 		else xdg_toplevel_resize(found->second->role,state->seat,state->last_serial,action);
 		wl_display_flush(state->display);
-	},[this](std::string_view text) { state->publish_text(text); },
-	[this]() { return state->fetch_text(); },
+	},[this](const std::vector<std::string> &forms) { state->publish_selection(forms); },
+	[this](uint64_t request,std::string_view data) { state->answer_selection(request,data); },
+	[this]() { return state->offered_selection(); },
+	[this](const std::vector<std::string> &forms) { return state->fetch_selection(forms); },
 	[this](uint64_t handle,uint64_t window,int32_t x,int32_t y,uint32_t width,uint32_t height,bool shown) {
 		return state->host_surface(handle,window,x,y,width,height,shown);
 	},
@@ -1431,6 +1551,7 @@ DesktopPresentation WaylandPresentation::callbacks()
 	result.transient_for=[this](uint64_t handle,uint64_t owner) { state->transient_for(handle,owner); };
 	result.embed=[this](uint64_t handle,uint64_t host) { state->embed(handle,host); };
 	result.full_screen=[this](uint64_t handle,bool wanted) { state->full_screen(handle,wanted); };
+	result.screen_mode=[this](std::optional<std::pair<int32_t,int32_t>> mode) { state->mode=mode; };
 	result.quiet=[this] { return state->quiet(); };
 	result.text_input=[this](const std::optional<TextPlace> &place,bool restart) {
 		state->text_input->place(place ? std::optional(place->area) : std::nullopt,restart);

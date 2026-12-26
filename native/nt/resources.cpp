@@ -12,13 +12,22 @@ NativeResources::NativeResources(NativeProcess &process, NativeEnvironment &envi
 	const ModuleSet &modules, const PEModule &entry)
 	: process(process), environment(environment), modules(modules), entry(entry) {}
 
+std::optional<std::span<const uint8_t>> NativeResources::component_file(std::string_view library) const
+{
+	const auto found = modules.all().find(std::string(library));
+	if (found == modules.all().end())
+		return std::nullopt;
+	const auto &image = modules.resource_image(*found->second);
+	return &image == found->second.get() ? std::nullopt : std::optional<std::span<const uint8_t>>(image.bytes);
+}
+
 const PEModule *NativeResources::module(uint64_t handle)
 {
 	if (!handle)
 		return &entry;
 	for (const auto &[name, image] : modules.all())
 		if (image->loaded.base() == handle)
-			return image.get();
+			return &modules.resource_image(*image);
 	environment.set_last_error(6);
 	return nullptr;
 }

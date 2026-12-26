@@ -1,5 +1,7 @@
 #include "kernel_context.h"
+#include "locales.h"
 #include "text.h"
+#include "text_sorting.h"
 
 #include <algorithm>
 #include <cstring>
@@ -1349,7 +1351,7 @@ void register_shlwapi_api(ApiRegistry &registry, KernelContext &context)
 		const auto a = call.wide(call[0]), b = call.wide(call[1]);
 		call.ret(uint32_t(a < b ? -1 : a > b ? 1 : 0));
 	});
-	registry.add("StrCmpIW", 2, [](ApiCall &call) { call.ret(uint32_t(compare_fold(call.wide(call[0]), call.wide(call[1])))); });
+	registry.add("StrCmpIW", 2, [](ApiCall &call) { call.ret(uint32_t(compare_sorted(call.wide(call[0]), call.wide(call[1]), 1, sorting_language(user_locale().name)))); });
 	// Names as Explorer sorts them: a run of digits goes by its value and before any other character, the rest without case.
 	registry.add("StrCmpLogicalW", 2, [](ApiCall &call) {
 		const auto left = call.wide(call[0]), right = call.wide(call[1]);
@@ -1376,7 +1378,7 @@ void register_shlwapi_api(ApiRegistry &registry, KernelContext &context)
 			} else if (digit(left[a]) || digit(right[b]))
 				order = digit(left[a]) ? -1 : 1;
 			else
-				order = compare_fold(left.substr(a++, 1), right.substr(b++, 1));
+				order = compare_sorted(left.substr(a++, 1), right.substr(b++, 1), 1, sorting_language(user_locale().name));
 		}
 		if (!order)
 			order = a < left.size() ? 1 : b < right.size() ? -1 : 0;
@@ -1389,7 +1391,7 @@ void register_shlwapi_api(ApiRegistry &registry, KernelContext &context)
 	});
 	registry.add("StrCmpNIW", 3, [](ApiCall &call) {
 		const size_t count = call.u32(2);
-		call.ret(uint32_t(compare_fold(call.wide(call[0]).substr(0, count), call.wide(call[1]).substr(0, count))));
+		call.ret(uint32_t(compare_sorted(call.wide(call[0]).substr(0, count), call.wide(call[1]).substr(0, count), 1, sorting_language(user_locale().name))));
 	});
 	registry.add("StrStrW", 2, [](ApiCall &call) {
 		const auto text = call.wide(call[0], whole_text), needle = call.wide(call[1]);

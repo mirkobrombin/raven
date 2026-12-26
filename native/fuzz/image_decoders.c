@@ -16,7 +16,8 @@ const GUID GUID_WICPixelFormatBlackWhite = {1, 0}, GUID_WICPixelFormat1bppIndexe
 	GUID_WICPixelFormat16bppBGR555 = {16, 3}, GUID_WICPixelFormat16bppBGR565 = {16, 4}, GUID_WICPixelFormat24bppBGR = {24, 3},
 	GUID_WICPixelFormat24bppRGB = {24, 4}, GUID_WICPixelFormat32bppBGR = {32, 3}, GUID_WICPixelFormat32bppBGRA = {32, 4},
 	GUID_WICPixelFormat32bppPBGRA = {32, 5}, GUID_WICPixelFormat32bppRGBA = {32, 6}, GUID_WICPixelFormat48bppRGB = {48, 3},
-	GUID_WICPixelFormat48bppBGR = {48, 4}, GUID_WICPixelFormat64bppRGBA = {64, 3}, GUID_WICPixelFormat64bppBGRA = {64, 4};
+	GUID_WICPixelFormat48bppBGR = {48, 4}, GUID_WICPixelFormat64bppRGBA = {64, 3}, GUID_WICPixelFormat64bppBGRA = {64, 4},
+	GUID_WICPixelFormat64bppBGRAFixedPoint = {64, 5};
 
 static uint64_t state = 0x2545f4914f6cdd1dull;
 

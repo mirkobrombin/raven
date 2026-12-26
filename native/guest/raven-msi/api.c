@@ -794,11 +794,11 @@ NOT_OFFERED(MsiGetPatchFileListA, ERROR_PATCH_PACKAGE_OPEN_FAILED, LPCSTR a, LPC
 HRESULT WINAPI DllGetVersion(DLLVERSIONINFO *info)
 {
 	if (!info || info->cbSize < sizeof *info)
-		return E_INVALIDARG;
+		return E_FAIL;
 	info->dwMajorVersion = 5;
 	info->dwMinorVersion = 0;
 	info->dwBuildNumber = 9600;
-	info->dwPlatformID = DLLVER_PLATFORM_WINDOWS;
+	info->dwPlatformID = DLLVER_PLATFORM_NT;
 	return S_OK;
 }
 

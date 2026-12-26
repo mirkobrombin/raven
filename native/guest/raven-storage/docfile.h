@@ -51,6 +51,9 @@ typedef struct volume {
 	CRITICAL_SECTION lock;
 	ILockBytes *bytes;
 	BOOL writable;
+	/* Set once the bytes are a copy in memory of an original that is only read. */
+	BOOL changes;
+	ILockBytes *original;
 	BOOL dirty;
 	DWORD sector_shift;
 	DWORD sector_size;
@@ -85,6 +88,8 @@ HRESULT volume_create(ILockBytes *bytes, DWORD sector_size, volume **result);
 HRESULT volume_load(ILockBytes *bytes, BOOL writable, volume **result);
 void volume_add_ref(volume *vol);
 void volume_release(volume *vol);
+/* memory.c: a copy of the bytes, on memory of its own. */
+HRESULT copy_of_bytes(ILockBytes *from, ILockBytes **out);
 HRESULT volume_flush(volume *vol);
 BOOL looks_like_docfile(const BYTE *header, ULONG count);
 

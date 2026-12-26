@@ -4,6 +4,7 @@
  */
 #include <windows.h>
 #include "user32_private.h"
+#include "ansi_windows.h"
 
 /* The dialog manager, from Microsoft's documentation of dialog boxes and of the DLGTEMPLATE and DLGTEMPLATEEX formats. What the manager keeps for a dialog sits
  * in a property, because the window's extra bytes belong to DWLP_MSGRESULT, DWLP_DLGPROC and DWLP_USER. */
@@ -26,6 +27,13 @@ typedef struct {
 static dialog_state *state_of(HWND window)
 {
 	return (dialog_state *)GetPropW(window, state_property);
+}
+
+BOOL dialog_kind(HWND window, BOOL *narrow)
+{
+	const dialog_state *state = state_of(window);
+	*narrow = state && state->ansi;
+	return state != NULL;
 }
 
 /* The base units of a font, the measure the documentation of MapDialogRect gives: the alphabet's mean width and the font's height. */
@@ -175,6 +183,8 @@ static BOOL create_children(HWND dialog, HINSTANCE instance, const WORD *cursor,
 				return FALSE;
 			continue;
 		}
+		if (state->ansi)
+			ansi_mark(child);
 		if (state->font)
 			SendMessageW(child, WM_SETFONT, (WPARAM)state->font, FALSE);
 		if (item.help_id)
@@ -191,7 +201,7 @@ static BOOL create_children(HWND dialog, HINSTANCE instance, const WORD *cursor,
 static INT_PTR call_procedure(HWND window, DLGPROC procedure, UINT message, WPARAM wparam, LPARAM lparam, BOOL ansi)
 {
 	if (ansi)
-		return (INT_PTR)CallWindowProcA((WNDPROC)procedure, window, message, wparam, lparam);
+		return ansi_call_dialog(window, procedure, message, wparam, lparam);
 	return procedure(window, message, wparam, lparam);
 }
 
@@ -327,7 +337,10 @@ static HWND create_dialog(HINSTANCE instance, const void *resource, HWND owner, 
 	state->menu = menu;
 	if (help_id)
 		SetWindowContextHelpId(window, help_id);
-	SetWindowLongPtrW(window, DWLP_DLGPROC, (LONG_PTR)procedure);
+	/* The dialog keeps the procedure as one that takes wide characters, like every procedure of the desktop's. */
+	if (ansi)
+		ansi_mark(window);
+	SetWindowLongPtrA(window, DWLP_DLGPROC, (LONG_PTR)procedure);
 	if (state->font)
 		SendMessageW(window, WM_SETFONT, (WPARAM)state->font, FALSE);
 	if (!create_children(window, instance, cursor, count, extended, state, style)) {
@@ -1151,10 +1164,5 @@ BOOL WINAPI IsDialogMessageW(HWND dialog, LPMSG message)
 	TranslateMessage(message);
 	DispatchMessageW(message);
 	return TRUE;
-}
-
-BOOL WINAPI IsDialogMessageA(HWND dialog, LPMSG message)
-{
-	return IsDialogMessageW(dialog, message);
 }
 

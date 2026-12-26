@@ -11,7 +11,7 @@ namespace raven {
 
 namespace {
 
-constexpr uint32_t success = 0, invalid_handle = 0xc0000008, invalid_parameter = 0xc000000d, not_supported = 0xc00000bb;
+constexpr uint32_t success = 0, invalid_handle = 0xc0000008, invalid_parameter = 0xc000000d, not_supported = 0xc00000bb, buffer_too_small = 0xc0000023;
 
 // Offsets of a structure's fields, 'u' a four-byte value and 'p' a pointer, each at its natural alignment for the program's width.
 std::vector<uint64_t> layout(std::string_view fields, size_t width)
@@ -73,6 +73,34 @@ void register_d3dkmt_api(ApiRegistry &registry, KernelContext &context)
 		if (!call[0])
 			return call.ret(invalid_parameter);
 		call.store<uint32_t>(call[0] + 8, locals->add({Local::Kind::adapter, 0, nullptr}));
+		call.ret(success);
+	});
+	// D3DKMTEnumAdapters(count, sixteen D3DKMT_ADAPTERINFO) and D3DKMTEnumAdapters2(count, a pointer to them): the one adapter, with its
+	// handle, its LUID, its one source and no preference for the regions of a present.
+	const auto tell_adapter = [locals](ApiCall &call, uint64_t to) {
+		call.store<uint32_t>(to, locals->add({Local::Kind::adapter, 0, nullptr}));
+		call.store<uint32_t>(to + 4, uint32_t(gpu_adapter_luid));
+		call.store<uint32_t>(to + 8, uint32_t(gpu_adapter_luid >> 32));
+		call.store<uint32_t>(to + 12, 1);
+		call.store<uint32_t>(to + 16, 0);
+	};
+	registry.add("D3DKMTEnumAdapters", 1, [tell_adapter](ApiCall &call) {
+		if (!call[0])
+			return call.ret(invalid_parameter);
+		call.store<uint32_t>(call[0], 1);
+		tell_adapter(call, call[0] + 4);
+		call.ret(success);
+	});
+	registry.add("D3DKMTEnumAdapters2", 1, [tell_adapter](ApiCall &call) {
+		if (!call[0])
+			return call.ret(invalid_parameter);
+		const uint64_t to = call.load_pointer(call[0] + call.pointer_width());
+		const uint32_t room = call.load<uint32_t>(call[0]);
+		call.store<uint32_t>(call[0], 1);
+		if (to && !room)
+			return call.ret(buffer_too_small);
+		if (to)
+			tell_adapter(call, to);
 		call.ret(success);
 	});
 	registry.add("D3DKMTCloseAdapter", 1, [locals](ApiCall &call) {
@@ -237,8 +265,9 @@ void register_d3dkmt_api(ApiRegistry &registry, KernelContext &context)
 	});
 	// The display driver thunks Raven has no kernel graphics behind report that the request is not supported, and programs that probe
 	// them (to size video memory, for instance) fall back to what the graphics API reports. Each takes one pointer to its parameters.
+	// The contexts over memory are the desktop's (memory_dc.cpp).
 	for (const auto name : system_export_names("gdi32.dll"))
-		if (name.starts_with("D3DKMT") && !registry.has(name))
+		if (name.starts_with("D3DKMT") && !name.ends_with("DCFromMemory") && !registry.has(name))
 			registry.add(name, 1, [](ApiCall &call) { call.ret(not_supported); });
 }
 

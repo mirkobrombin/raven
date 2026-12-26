@@ -44,6 +44,13 @@ struct NativeContext {
 // Whether a parallel guest gets a host thread for each of its threads (see native_cpu.cpp).
 bool threaded_host();
 
+struct TranslatedCallFrame {
+	std::vector<uint64_t> words;
+	size_t depth = 0;
+	std::array<uint64_t, 4> floats{};
+	uint64_t result = 0;
+};
+
 struct NativeThreadState {
 	NativeContext context;
 	std::vector<NativeContext> callbacks;
@@ -57,6 +64,8 @@ struct NativeThreadState {
 	size_t translated_depth = 0;
 	std::array<uint64_t, 4> translated_floats{};
 	uint64_t translated_result = 0;
+	// The translated calls whose handlers wait for the current one: a window procedure can make another while its caller's still runs.
+	std::vector<TranslatedCallFrame> outer_translated;
 	pid_t task = 0;
 	bool stopped = true;
 	uint64_t served_guest = 0;

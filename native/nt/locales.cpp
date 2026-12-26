@@ -188,12 +188,49 @@ std::optional<Locale> find_locale(std::u16string_view name)
 		return !found;
 	});
 	if (!found) {
-		// A sort order of its own after an underscore: de-DE_phoneb.
+		// An underscore stands for a hyphen, or before a sort order of its own: en_US, de-DE_phoneb.
 		const auto line = name.find(u'_');
+		if (line != name.npos) {
+			std::u16string hyphened(name);
+			hyphened[line] = u'-';
+			if (auto known = find_locale(hyphened))
+				return known;
+		}
 		if (line != name.npos && name.size() - line <= 7)
 			return find_locale(name.substr(0, line));
 	}
 	return found;
+}
+
+namespace {
+
+struct SortedLocale {
+	uint32_t id;
+	std::u16string_view name;
+};
+
+constexpr SortedLocale sorted_locales[]{
+	{0x10407, u"de-DE_phoneb"}, {0x1040e, u"hu-HU_technl"}, {0x10437, u"ka-GE_modern"}, {0x20804, u"zh-CN_stroke"}, {0x21004, u"zh-SG_stroke"},
+	{0x21404, u"zh-MO_stroke"}, {0x30404, u"zh-TW_pronun"}, {0x40404, u"zh-TW_radstr"}, {0x40411, u"ja-JP_radstr"}, {0x40c04, u"zh-HK_radstr"},
+	{0x41404, u"zh-MO_radstr"}
+};
+
+}
+
+std::u16string_view sorted_locale_name(uint32_t id)
+{
+	for (const auto &known : sorted_locales)
+		if (known.id == id)
+			return known.name;
+	return {};
+}
+
+uint32_t sorted_locale_id(std::u16string_view name)
+{
+	for (const auto &known : sorted_locales)
+		if (equal_fold(known.name, name))
+			return known.id;
+	return 0;
 }
 
 uint32_t region_of(const Locale &locale) { return locale.record->id; }
@@ -387,7 +424,7 @@ std::optional<std::u16string> text_from(const Locale &locale, uint32_t type, con
 	case 0x27: return truth(has(of(0x1f), u"MM"));
 	case 0x50: return u"";
 	case 0x51: return u"-";
-	case 0x52: return u"3";
+	case 0x52: return positive() & 1 ? u"1" : u"3";
 	case 0x53: return std::u16string(1, u"0342013413424300"[negative()]);
 	case 0x54: return truth(positive() == 0 || positive() == 2);
 	case 0x55: return truth(positive() >= 2);
@@ -432,6 +469,11 @@ std::optional<std::u16string> locale_text(const Locale &locale, uint32_t type, b
 			const auto line = locale.name.rfind(u'-');
 			return line == locale.name.npos ? u"" : locale.name.substr(0, line);
 		}
+		// Traditional Chinese is that of Hong Kong, but abbreviated as Taiwan's; Chinese alone names no script.
+		if (type == 0x3 && locale.name == u"zh-Hant")
+			return u"CHT";
+		if (type == 0x1001 && locale.name == u"zh")
+			return u"Chinese";
 		if (type == 0x2 || type == 0x72)
 			return given(0x1001);
 		if (type == 0x73)

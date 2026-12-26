@@ -12,3 +12,10 @@ The table is used only for MB_COMPOSITE; no Unicode runtime dependency is added.
 normalization.inc holds the expansions, combining classes and primary composites of
 Unicode 16.0.0 for `NormalizeString` and `IsNormalizedString`, made by
 `scripts/generate-normalization.py` from the same Unicode Character Database.
+
+# Directions and joined forms
+
+directions.inc holds the direction and the mirrored character of every character, the
+forms of the Arabic letters and the Hebrew letters with their marks, from Unicode 16.0.0.
+`scripts/generate-text-directions.py` makes it from the Unicode Character Database. The
+runs, glyphs and order of `ScriptItemize`, `ScriptShape` and `TextOutW` come from it.

@@ -142,6 +142,9 @@ HRESULT parse_dib(image_list *list, const BYTE *data, SIZE_T size, const BYTE *b
 		/* The alpha of a plain BMP is not read as alpha; an icon's colors carry it. */
 		format = double_height ? &GUID_WICPixelFormat32bppBGRA : &GUID_WICPixelFormat32bppBGR;
 		break;
+	case 64:
+		format = &GUID_WICPixelFormat64bppBGRAFixedPoint;
+		break;
 	default:
 		return WINCODEC_ERR_BADIMAGE;
 	}

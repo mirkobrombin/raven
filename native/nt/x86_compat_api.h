@@ -5,6 +5,7 @@
 #include "environment.h"
 
 #include <map>
+#include <string>
 #include <vector>
 
 namespace raven {
@@ -28,6 +29,8 @@ public:
 	void set_traps(std::map<uint64_t, std::pair<std::string_view, uint32_t>> *table) { traps = table; }
 	// Commits memory a heap built over the program's own memory reached past what was committed.
 	void set_commit(std::function<bool(uint64_t, uint64_t)> commit) { this->commit = std::move(commit); }
+	// Names the module an address lies in, with its place there; empty outside every module.
+	void set_place_names(std::function<std::string(uint32_t)> name) { place_name = std::move(name); }
 	void set_global_blocks(std::function<uint64_t(uint64_t)> size, std::function<bool(uint64_t)> release)
 	{
 		global_size = std::move(size);
@@ -54,6 +57,7 @@ private:
 	};
 	std::map<uint64_t, PlacedHeap> placed;
 	std::function<bool(uint64_t, uint64_t)> commit;
+	std::function<std::string(uint32_t)> place_name;
 	PlacedHeap *placed_heap(uint64_t handle);
 	uint64_t placed_alloc(PlacedHeap &heap, uint32_t size, bool zero);
 	void placed_free(PlacedHeap &heap, uint64_t address);
@@ -68,6 +72,9 @@ private:
 	uint64_t heap_alloc(uint32_t size, bool zero, bool executable = false);
 	void heap_free(uint64_t address);
 	uint32_t block_size(uint64_t address) const;
+	// The size a block was asked for with, which is what a program is told.
+	uint32_t asked_size(uint64_t address) const;
+	void set_asked_size(uint64_t address, uint32_t size);
 	uint64_t scratch_base();
 	bool forward(std::string_view wide_name);
 };

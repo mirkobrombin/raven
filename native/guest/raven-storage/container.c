@@ -91,12 +91,32 @@ static HRESULT read_at(volume *vol, ULONGLONG offset, void *buffer, ULONG count)
 	return S_OK;
 }
 
+/* A file open only for reading stays as it is: what a transaction changes goes to a copy in memory. The original stays open, since
+ * its handle is what keeps others from the file. */
+static HRESULT copy_for_changes(volume *vol)
+{
+	ILockBytes *copy;
+	const HRESULT status = copy_of_bytes(vol->bytes, &copy);
+
+	if (FAILED(status))
+		return status;
+	vol->original = vol->bytes;
+	vol->bytes = copy;
+	vol->changes = TRUE;
+	return S_OK;
+}
+
 static HRESULT write_at(volume *vol, ULONGLONG offset, const void *buffer, ULONG count)
 {
 	ULARGE_INTEGER at;
 	ULONG done = 0;
 	HRESULT status;
 
+	if (!vol->writable && !vol->changes) {
+		status = copy_for_changes(vol);
+		if (FAILED(status))
+			return status;
+	}
 	at.QuadPart = offset;
 	status = ILockBytes_WriteAt(vol->bytes, at, buffer, count, &done);
 	if (FAILED(status))
@@ -1012,6 +1032,8 @@ void volume_release(volume *vol)
 	mem_free(vol->stamps);
 	mem_free(vol->mini_stamps);
 	ILockBytes_Release(vol->bytes);
+	if (vol->original)
+		ILockBytes_Release(vol->original);
 	DeleteCriticalSection(&vol->lock);
 	mem_free(vol);
 }

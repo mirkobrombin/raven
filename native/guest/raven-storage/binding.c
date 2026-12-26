@@ -538,7 +538,7 @@ HRESULT WINAPI SetConvertStg(IStorage *storage, BOOL convert)
 	return status;
 }
 
-/* OLE 1 object conversion and the serialized values of the NT property sets are not offered. */
+/* OLE 1 object conversion is not offered. */
 
 HRESULT WINAPI OleConvertIStorageToOLESTREAM(IStorage *storage, LPOLESTREAM stream)
 {
@@ -553,14 +553,4 @@ HRESULT WINAPI OleConvertIStorageToOLESTREAMEx(IStorage *storage, CLIPFORMAT for
 HRESULT WINAPI OleConvertOLESTREAMToIStorage(LPOLESTREAM stream, IStorage *storage, const DVTARGETDEVICE *device)
 {
 	return E_NOTIMPL;
-}
-
-SERIALIZEDPROPERTYVALUE *WINAPI StgConvertVariantToProperty(const PROPVARIANT *value, USHORT code_page, SERIALIZEDPROPERTYVALUE *property, ULONG *size, PROPID id, BOOLEAN array, ULONG *count)
-{
-	return NULL;
-}
-
-BOOLEAN WINAPI StgConvertPropertyToVariant(const SERIALIZEDPROPERTYVALUE *property, USHORT code_page, PROPVARIANT *value, void *allocator)
-{
-	return FALSE;
 }

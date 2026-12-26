@@ -296,6 +296,13 @@ static WCHAR *program_name(WCHAR *program)
 	return name;
 }
 
+void raven_program_name(const WCHAR *program, WCHAR *out, int room)
+{
+	WCHAR *const name = program_name(copy_of(program));
+	lstrcpynW(out, name ? name : L"", room);
+	drop(name);
+}
+
 static WCHAR *document_name(const association *self)
 {
 	WCHAR *const name = shown(class_text(self, NULL, L"FriendlyTypeName"));

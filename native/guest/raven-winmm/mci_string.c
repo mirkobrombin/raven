@@ -4,6 +4,7 @@
  * into the structures of the commands as numbers, and what those answer back into text.
  */
 #include "mci.h"
+#include <digitalv.h>
 
 #define MAX_WORDS 64
 
@@ -24,7 +25,17 @@ enum kind {
 	KIND_ALIAS,
 	/* A number that follows and that nothing here has a use for. */
 	KIND_PASSED,
+	/* For films: four numbers, a window or `default`, a text, how a window is shown, a style, and a number for a place in `film_words`. */
+	KIND_RECT,
+	KIND_WINDOW,
+	KIND_TEXT,
+	KIND_STATE,
+	KIND_STYLE,
+	KIND_VALUE,
 };
+
+/* The numbers the words of films bring. */
+enum { WORD_VALUE, WORD_FRAMES, WORD_AT, WORD_EVERY, WORD_USER, WORD_COUNT };
 
 typedef struct keyword {
 	UINT message;
@@ -34,6 +45,10 @@ typedef struct keyword {
 	/* The value of an item or a format, or where in MCI_WAVE_SET_PARMS a number goes. */
 	DWORD value;
 } keyword;
+
+/* What "avivideo" has for the whole screen and for a window of its own; the public headers leave it out. */
+#define PLAY_WINDOW 0x01000000
+#define PLAY_WHOLE_SCREEN 0x02000000
 
 #define SET_AT(field) offsetof(MCI_WAVE_SET_PARMS, field)
 
@@ -45,6 +60,13 @@ static const keyword keywords[] = {
 	{MCI_OPEN, L"alias", MCI_OPEN_ALIAS, KIND_ALIAS},
 	{MCI_OPEN, L"shareable", MCI_OPEN_SHAREABLE, KIND_FLAG},
 	{MCI_OPEN, L"buffer", 0, KIND_PASSED},
+	{MCI_OPEN, L"parent", MCI_DGV_OPEN_PARENT, KIND_WINDOW},
+	{MCI_OPEN, L"style child", MCI_DGV_OPEN_WS, KIND_STATE, WS_CHILD},
+	{MCI_OPEN, L"style popup", MCI_DGV_OPEN_WS, KIND_STATE, WS_POPUP},
+	{MCI_OPEN, L"style overlapped", MCI_DGV_OPEN_WS, KIND_STATE, WS_OVERLAPPEDWINDOW},
+	{MCI_OPEN, L"style", MCI_DGV_OPEN_WS, KIND_STYLE},
+	{MCI_BREAK, L"on", 0, KIND_PASSED},
+	{MCI_BREAK, L"off", 0, KIND_FLAG},
 	{MCI_PLAY, L"from", MCI_FROM, KIND_FROM},
 	{MCI_PLAY, L"to", MCI_TO, KIND_TO},
 	{MCI_RECORD, L"from", MCI_FROM, KIND_FROM},
@@ -146,6 +168,189 @@ static const struct { const WCHAR *text; UINT message; } commands[] = {
 	{L"sysinfo", MCI_SYSINFO}, {L"record", MCI_RECORD}, {L"save", MCI_SAVE}, {L"cue", MCI_CUE}, {L"break", MCI_BREAK}, {L"load", MCI_LOAD},
 };
 
+#define ITEM(text, flags, value) {MCI_STATUS, text, MCI_STATUS_ITEM | (flags), KIND_ITEM, value}
+#define ABLE(text, value) {MCI_GETDEVCAPS, text, MCI_GETDEVCAPS_ITEM, KIND_ITEM, value}
+
+/* The words of films, which have no others but those of every type. */
+static const keyword film_keywords[] = {
+	{0, L"wait", MCI_WAIT, KIND_FLAG},
+	{0, L"notify", MCI_NOTIFY, KIND_FLAG},
+	{MCI_PLAY, L"from", MCI_FROM, KIND_FROM},
+	{MCI_PLAY, L"to", MCI_TO, KIND_TO},
+	{MCI_PLAY, L"repeat", MCI_DGV_PLAY_REPEAT, KIND_FLAG},
+	{MCI_PLAY, L"reverse", MCI_DGV_PLAY_REVERSE, KIND_FLAG},
+	{MCI_PLAY, L"fullscreen", PLAY_WHOLE_SCREEN, KIND_FLAG},
+	{MCI_PLAY, L"window", PLAY_WINDOW, KIND_FLAG},
+	{MCI_SEEK, L"to start", MCI_SEEK_TO_START, KIND_FLAG},
+	{MCI_SEEK, L"to end", MCI_SEEK_TO_END, KIND_FLAG},
+	{MCI_SEEK, L"to", MCI_TO, KIND_TO},
+	{MCI_STEP, L"by", MCI_DGV_STEP_FRAMES, KIND_VALUE, WORD_FRAMES},
+	{MCI_STEP, L"reverse", MCI_DGV_STEP_REVERSE, KIND_FLAG},
+	{MCI_STOP, L"hold", MCI_DGV_STOP_HOLD, KIND_FLAG},
+	{MCI_CUE, L"input", MCI_DGV_CUE_INPUT, KIND_FLAG},
+	{MCI_CUE, L"output", MCI_DGV_CUE_OUTPUT, KIND_FLAG},
+	{MCI_CUE, L"noshow", MCI_DGV_CUE_NOSHOW, KIND_FLAG},
+	{MCI_CUE, L"to", MCI_TO, KIND_TO},
+	{MCI_BREAK, L"on", 0, KIND_PASSED},
+	{MCI_BREAK, L"off", 0, KIND_FLAG},
+	{MCI_REALIZE, L"normal", MCI_DGV_REALIZE_NORM, KIND_FLAG},
+	{MCI_REALIZE, L"background", MCI_DGV_REALIZE_BKGD, KIND_FLAG},
+	{MCI_UPDATE, L"hdc", MCI_DGV_UPDATE_HDC, KIND_WINDOW},
+	{MCI_UPDATE, L"at", MCI_DGV_RECT, KIND_RECT},
+	{MCI_UPDATE, L"paint", MCI_DGV_UPDATE_PAINT, KIND_FLAG},
+	{MCI_SIGNAL, L"at", MCI_DGV_SIGNAL_AT, KIND_VALUE, WORD_AT},
+	{MCI_SIGNAL, L"every", MCI_DGV_SIGNAL_EVERY, KIND_VALUE, WORD_EVERY},
+	{MCI_SIGNAL, L"uservalue", MCI_DGV_SIGNAL_USERVAL, KIND_VALUE, WORD_USER},
+	{MCI_SIGNAL, L"cancel", MCI_DGV_SIGNAL_CANCEL, KIND_FLAG},
+	{MCI_SIGNAL, L"return position", MCI_DGV_SIGNAL_POSITION, KIND_FLAG},
+	{MCI_INFO, L"file", MCI_INFO_FILE, KIND_FLAG},
+	{MCI_INFO, L"product", MCI_INFO_PRODUCT, KIND_FLAG},
+	{MCI_INFO, L"version", MCI_INFO_VERSION, KIND_FLAG},
+	{MCI_INFO, L"window text", MCI_DGV_INFO_TEXT, KIND_FLAG},
+	{MCI_INFO, L"usage", MCI_DGV_INFO_ITEM, KIND_ITEM, MCI_DGV_INFO_USAGE},
+	{MCI_INFO, L"audio quality", MCI_DGV_INFO_ITEM, KIND_ITEM, MCI_DGV_INFO_AUDIO_QUALITY},
+	{MCI_INFO, L"video quality", MCI_DGV_INFO_ITEM, KIND_ITEM, MCI_DGV_INFO_VIDEO_QUALITY},
+	ITEM(L"start position", MCI_STATUS_START, MCI_STATUS_POSITION),
+	ITEM(L"position", 0, MCI_STATUS_POSITION),
+	ITEM(L"length", 0, MCI_STATUS_LENGTH),
+	ITEM(L"number of tracks", 0, MCI_STATUS_NUMBER_OF_TRACKS),
+	ITEM(L"current track", 0, MCI_STATUS_CURRENT_TRACK),
+	ITEM(L"mode", 0, MCI_STATUS_MODE),
+	ITEM(L"media present", 0, MCI_STATUS_MEDIA_PRESENT),
+	ITEM(L"ready", 0, MCI_STATUS_READY),
+	ITEM(L"time format", 0, MCI_STATUS_TIME_FORMAT),
+	{MCI_STATUS, L"track", MCI_TRACK, KIND_TRACK},
+	ITEM(L"nominal frame rate", MCI_DGV_STATUS_NOMINAL, MCI_DGV_STATUS_FRAME_RATE),
+	ITEM(L"frame rate", 0, MCI_DGV_STATUS_FRAME_RATE),
+	ITEM(L"window handle", 0, MCI_DGV_STATUS_HWND),
+	ITEM(L"window visible", 0, MCI_DGV_STATUS_WINDOW_VISIBLE),
+	ITEM(L"window minimized", 0, MCI_DGV_STATUS_WINDOW_MINIMIZED),
+	ITEM(L"window maximized", 0, MCI_DGV_STATUS_WINDOW_MAXIMIZED),
+	ITEM(L"speed", 0, MCI_DGV_STATUS_SPEED),
+	ITEM(L"audio source", 0, MCI_DGV_STATUS_AUDIO_SOURCE),
+	ITEM(L"audio stream", 0, MCI_DGV_STATUS_AUDIO_STREAM),
+	ITEM(L"audio", 0, MCI_DGV_STATUS_AUDIO),
+	ITEM(L"video stream", 0, MCI_DGV_STATUS_VIDEO_STREAM),
+	ITEM(L"video source", 0, MCI_DGV_STATUS_VIDEO_SOURCE),
+	ITEM(L"video", 0, MCI_DGV_STATUS_VIDEO),
+	ITEM(L"left volume", MCI_DGV_STATUS_LEFT, MCI_DGV_STATUS_VOLUME),
+	ITEM(L"right volume", MCI_DGV_STATUS_RIGHT, MCI_DGV_STATUS_VOLUME),
+	ITEM(L"volume", 0, MCI_DGV_STATUS_VOLUME),
+	ITEM(L"forward", 0, MCI_DGV_STATUS_FORWARD),
+	ITEM(L"seek exactly", 0, MCI_DGV_STATUS_SEEK_EXACTLY),
+	ITEM(L"bitsperpel", 0, MCI_DGV_STATUS_BITSPERPEL),
+	ITEM(L"bitspersample", 0, MCI_DGV_STATUS_BITSPERSAMPLE),
+	ITEM(L"brightness", 0, MCI_DGV_STATUS_BRIGHTNESS),
+	ITEM(L"color", 0, MCI_DGV_STATUS_COLOR),
+	ITEM(L"contrast", 0, MCI_DGV_STATUS_CONTRAST),
+	ITEM(L"gamma", 0, MCI_DGV_STATUS_GAMMA),
+	ITEM(L"sharpness", 0, MCI_DGV_STATUS_SHARPNESS),
+	ITEM(L"tint", 0, MCI_DGV_STATUS_TINT),
+	ITEM(L"bass", 0, MCI_DGV_STATUS_BASS),
+	ITEM(L"treble", 0, MCI_DGV_STATUS_TREBLE),
+	ITEM(L"monitor method", 0, MCI_DGV_STATUS_MONITOR_METHOD),
+	ITEM(L"monitor", 0, MCI_DGV_STATUS_MONITOR),
+	ITEM(L"file format", 0, MCI_DGV_STATUS_FILEFORMAT),
+	ITEM(L"file mode", 0, MCI_DGV_STATUS_FILE_MODE),
+	ITEM(L"file completion", 0, MCI_DGV_STATUS_FILE_COMPLETION),
+	ITEM(L"pause mode", 0, MCI_DGV_STATUS_PAUSE_MODE),
+	ITEM(L"unsaved", 0, MCI_DGV_STATUS_UNSAVED),
+	ITEM(L"smpte", 0, MCI_DGV_STATUS_SMPTE),
+	ITEM(L"palette handle", 0, MCI_DGV_STATUS_HPAL),
+	ABLE(L"can record", MCI_GETDEVCAPS_CAN_RECORD),
+	ABLE(L"can save", MCI_GETDEVCAPS_CAN_SAVE),
+	ABLE(L"can play", MCI_GETDEVCAPS_CAN_PLAY),
+	ABLE(L"can eject", MCI_GETDEVCAPS_CAN_EJECT),
+	ABLE(L"can stretch", MCI_DGV_GETDEVCAPS_CAN_STRETCH),
+	ABLE(L"can freeze", MCI_DGV_GETDEVCAPS_CAN_FREEZE),
+	ABLE(L"can lock", MCI_DGV_GETDEVCAPS_CAN_LOCK),
+	ABLE(L"can reverse", MCI_DGV_GETDEVCAPS_CAN_REVERSE),
+	ABLE(L"can test", MCI_DGV_GETDEVCAPS_CAN_TEST),
+	ABLE(L"has audio", MCI_GETDEVCAPS_HAS_AUDIO),
+	ABLE(L"has video", MCI_GETDEVCAPS_HAS_VIDEO),
+	ABLE(L"has still", MCI_DGV_GETDEVCAPS_HAS_STILL),
+	ABLE(L"uses files", MCI_GETDEVCAPS_USES_FILES),
+	ABLE(L"compound device", MCI_GETDEVCAPS_COMPOUND_DEVICE),
+	ABLE(L"device type", MCI_GETDEVCAPS_DEVICE_TYPE),
+	ABLE(L"windows", MCI_DGV_GETDEVCAPS_MAX_WINDOWS),
+	ABLE(L"maximum play rate", MCI_DGV_GETDEVCAPS_MAXIMUM_RATE),
+	ABLE(L"minimum play rate", MCI_DGV_GETDEVCAPS_MINIMUM_RATE),
+	{MCI_SET, L"time format milliseconds", MCI_SET_TIME_FORMAT, KIND_FORMAT, MCI_FORMAT_MILLISECONDS},
+	{MCI_SET, L"time format ms", MCI_SET_TIME_FORMAT, KIND_FORMAT, MCI_FORMAT_MILLISECONDS},
+	{MCI_SET, L"time format frames", MCI_SET_TIME_FORMAT, KIND_FORMAT, MCI_FORMAT_FRAMES},
+	{MCI_SET, L"audio all", MCI_SET_AUDIO, KIND_AUDIO, MCI_SET_AUDIO_ALL},
+	{MCI_SET, L"audio left", MCI_SET_AUDIO, KIND_AUDIO, MCI_SET_AUDIO_LEFT},
+	{MCI_SET, L"audio right", MCI_SET_AUDIO, KIND_AUDIO, MCI_SET_AUDIO_RIGHT},
+	{MCI_SET, L"audio", MCI_SET_AUDIO, KIND_AUDIO, MCI_SET_AUDIO_ALL},
+	{MCI_SET, L"video", MCI_SET_VIDEO, KIND_FLAG},
+	{MCI_SET, L"seek exactly", MCI_DGV_SET_SEEK_EXACTLY, KIND_FLAG},
+	{MCI_SET, L"speed", MCI_DGV_SET_SPEED, KIND_VALUE, WORD_VALUE},
+	{MCI_SET, L"on", MCI_SET_ON, KIND_FLAG},
+	{MCI_SET, L"off", MCI_SET_OFF, KIND_FLAG},
+	{MCI_SET, L"door open", MCI_SET_DOOR_OPEN, KIND_FLAG},
+	{MCI_SET, L"door closed", MCI_SET_DOOR_CLOSED, KIND_FLAG},
+	{MCI_SET, L"file format", MCI_DGV_SET_FILEFORMAT, KIND_TEXT},
+	{MCI_SET, L"still", MCI_DGV_SET_STILL, KIND_FLAG},
+	{MCI_SETAUDIO, L"volume to", MCI_DGV_SETAUDIO_ITEM | MCI_DGV_SETAUDIO_VALUE, KIND_VALUE, WORD_VALUE},
+	{MCI_SETAUDIO, L"left", MCI_DGV_SETAUDIO_LEFT, KIND_FLAG},
+	{MCI_SETAUDIO, L"right", MCI_DGV_SETAUDIO_RIGHT, KIND_FLAG},
+	{MCI_SETAUDIO, L"on", MCI_SET_ON, KIND_FLAG},
+	{MCI_SETAUDIO, L"off", MCI_SET_OFF, KIND_FLAG},
+	{MCI_SETVIDEO, L"brightness to", MCI_DGV_SETVIDEO_ITEM | MCI_DGV_SETVIDEO_VALUE, KIND_VALUE, WORD_VALUE},
+	{MCI_SETVIDEO, L"contrast to", MCI_DGV_SETVIDEO_ITEM | MCI_DGV_SETVIDEO_VALUE, KIND_VALUE, WORD_VALUE},
+	{MCI_SETVIDEO, L"color to", MCI_DGV_SETVIDEO_ITEM | MCI_DGV_SETVIDEO_VALUE, KIND_VALUE, WORD_VALUE},
+	{MCI_SETVIDEO, L"stream to", MCI_DGV_SETVIDEO_ITEM | MCI_DGV_SETVIDEO_VALUE, KIND_VALUE, WORD_VALUE},
+	{MCI_SETVIDEO, L"on", MCI_SET_ON, KIND_FLAG},
+	{MCI_SETVIDEO, L"off", MCI_SET_OFF, KIND_FLAG},
+	{MCI_WHERE, L"source", MCI_DGV_WHERE_SOURCE, KIND_FLAG},
+	{MCI_WHERE, L"destination", MCI_DGV_WHERE_DESTINATION, KIND_FLAG},
+	{MCI_WHERE, L"window", MCI_DGV_WHERE_WINDOW, KIND_FLAG},
+	{MCI_WHERE, L"frame", MCI_DGV_WHERE_FRAME, KIND_FLAG},
+	{MCI_WHERE, L"video", MCI_DGV_WHERE_VIDEO, KIND_FLAG},
+	{MCI_WHERE, L"max", MCI_DGV_WHERE_MAX, KIND_FLAG},
+	{MCI_PUT, L"source", MCI_DGV_PUT_SOURCE, KIND_FLAG},
+	{MCI_PUT, L"destination", MCI_DGV_PUT_DESTINATION, KIND_FLAG},
+	{MCI_PUT, L"window client", MCI_DGV_PUT_CLIENT, KIND_FLAG},
+	{MCI_PUT, L"window", MCI_DGV_PUT_WINDOW, KIND_FLAG},
+	{MCI_PUT, L"frame", MCI_DGV_PUT_FRAME, KIND_FLAG},
+	{MCI_PUT, L"video", MCI_DGV_PUT_VIDEO, KIND_FLAG},
+	{MCI_PUT, L"at", MCI_DGV_RECT, KIND_RECT},
+	{MCI_WINDOW, L"handle", MCI_DGV_WINDOW_HWND, KIND_WINDOW},
+	{MCI_WINDOW, L"state hide", MCI_DGV_WINDOW_STATE, KIND_STATE, SW_HIDE},
+	{MCI_WINDOW, L"state iconic", MCI_DGV_WINDOW_STATE, KIND_STATE, SW_SHOWMINIMIZED},
+	{MCI_WINDOW, L"state show maximized", MCI_DGV_WINDOW_STATE, KIND_STATE, SW_SHOWMAXIMIZED},
+	{MCI_WINDOW, L"state maximized", MCI_DGV_WINDOW_STATE, KIND_STATE, SW_SHOWMAXIMIZED},
+	{MCI_WINDOW, L"state minimize", MCI_DGV_WINDOW_STATE, KIND_STATE, SW_MINIMIZE},
+	{MCI_WINDOW, L"state minimized", MCI_DGV_WINDOW_STATE, KIND_STATE, SW_SHOWMINIMIZED},
+	{MCI_WINDOW, L"state no action", MCI_DGV_WINDOW_STATE, KIND_STATE, SW_SHOWNA},
+	{MCI_WINDOW, L"state no activate", MCI_DGV_WINDOW_STATE, KIND_STATE, SW_SHOWNOACTIVATE},
+	{MCI_WINDOW, L"state normal", MCI_DGV_WINDOW_STATE, KIND_STATE, SW_NORMAL},
+	{MCI_WINDOW, L"state restore", MCI_DGV_WINDOW_STATE, KIND_STATE, SW_RESTORE},
+	{MCI_WINDOW, L"state show", MCI_DGV_WINDOW_STATE, KIND_STATE, SW_SHOW},
+	{MCI_WINDOW, L"text", MCI_DGV_WINDOW_TEXT, KIND_TEXT},
+};
+
+/* The words after which a constant comes: one that is not known is a wrong constant, not a wrong word. */
+static const struct { UINT message; const WCHAR *text; } constants[] = {{MCI_STATUS, L""}, {MCI_GETDEVCAPS, L""}, {MCI_SET, L"time format"}, {MCI_WINDOW, L"state"}};
+
+static const struct { const WCHAR *text; UINT message; } film_commands[] = {
+	{L"where", MCI_WHERE}, {L"put", MCI_PUT}, {L"window", MCI_WINDOW}, {L"update", MCI_UPDATE}, {L"realize", MCI_REALIZE}, {L"step", MCI_STEP},
+	{L"setaudio", MCI_SETAUDIO}, {L"setvideo", MCI_SETVIDEO}, {L"signal", MCI_SIGNAL}, {L"configure", MCI_CONFIGURE}, {L"freeze", MCI_FREEZE},
+	{L"unfreeze", MCI_UNFREEZE}, {L"copy", MCI_COPY}, {L"cut", MCI_CUT}, {L"paste", MCI_PASTE}, {L"delete", MCI_DELETE}, {L"undo", MCI_UNDO},
+	{L"list", MCI_LIST}, {L"monitor", MCI_MONITOR}, {L"capture", MCI_CAPTURE}, {L"quality", MCI_QUALITY}, {L"reserve", MCI_RESERVE}, {L"restore", MCI_RESTORE},
+};
+
+/* What no film can do has its words left unread. */
+static BOOL unread(UINT message)
+{
+	switch (message) {
+	case MCI_FREEZE: case MCI_UNFREEZE: case MCI_COPY: case MCI_CUT: case MCI_PASTE: case MCI_DELETE: case MCI_UNDO: case MCI_LIST: case MCI_MONITOR:
+	case MCI_CAPTURE: case MCI_QUALITY: case MCI_RESERVE: case MCI_RESTORE: case MCI_RECORD: case MCI_SAVE: case MCI_LOAD: case MCI_CONFIGURE:
+		return TRUE;
+	}
+	return FALSE;
+}
+
 /* A command string cut into words; a quoted one may hold blanks. */
 typedef struct words {
 	WCHAR *text;
@@ -229,25 +434,85 @@ typedef struct parsed {
 	DWORD from, to, track, item;
 	const WCHAR *type, *alias;
 	MCI_WAVE_SET_PARMS set;
+	/* What only films have. */
+	BOOL film;
+	DWORD words[WORD_COUNT], state;
+	DWORD_PTR window;
+	const WCHAR *text;
+	RECT place;
 } parsed;
+
+/* A window's number, which has as many bits as a pointer, or `default`. */
+static BOOL window_of(const WCHAR *text, DWORD_PTR *window)
+{
+	*window = 0;
+	if (!lstrcmpiW(text, L"default"))
+		return TRUE;
+	const BOOL below = *text == L'-';
+	for (text += below; *text; ++text) {
+		if (*text < L'0' || *text > L'9')
+			return FALSE;
+		*window = *window * 10 + (DWORD_PTR)(*text - L'0');
+	}
+	if (below)
+		*window = 0u - *window;
+	return TRUE;
+}
+
+/* The words of films that take something of their own with them. */
+static MCIERROR take_film_word(const words *words, int *index, const keyword *found, parsed *parsed)
+{
+	if (found->kind == KIND_STATE) {
+		parsed->state = found->value;
+		return 0;
+	}
+	if (found->kind == KIND_RECT) {
+		DWORD numbers[4];
+		for (int each = 0; each < 4; ++each)
+			if (*index == words->count || !number_of(words->word[(*index)++], &numbers[each]))
+				return MCIERR_BAD_INTEGER;
+		parsed->place = (RECT){(LONG)numbers[0], (LONG)numbers[1], (LONG)numbers[2], (LONG)numbers[3]};
+		return 0;
+	}
+	if (*index == words->count)
+		return found->kind == KIND_TEXT ? MCIERR_MISSING_STRING_ARGUMENT : MCIERR_NO_INTEGER;
+	const WCHAR *const value = words->word[(*index)++];
+	if (found->kind == KIND_TEXT) {
+		parsed->text = value;
+		return 0;
+	}
+	if (found->kind == KIND_WINDOW)
+		return window_of(value, &parsed->window) ? 0 : MCIERR_BAD_INTEGER;
+	return number_of(value, found->kind == KIND_STYLE ? &parsed->state : &parsed->words[found->value]) ? 0 : MCIERR_BAD_INTEGER;
+}
+
+static MCIERROR unknown_word(const words *words, int index, const parsed *parsed)
+{
+	for (size_t each = 0; parsed->film && each < sizeof constants / sizeof *constants; ++each)
+		if (constants[each].message == parsed->message && (!*constants[each].text || matches(words, index, constants[each].text)))
+			return MCIERR_BAD_CONSTANT;
+	return MCIERR_UNRECOGNIZED_KEYWORD;
+}
 
 /* Reads the words after the device. */
 static MCIERROR parse(const words *words, int index, parsed *parsed)
 {
 	while (index < words->count) {
 		const keyword *found = NULL;
+		const keyword *const known = parsed->film ? film_keywords : keywords;
+		const size_t count = parsed->film ? sizeof film_keywords / sizeof *film_keywords : sizeof keywords / sizeof *keywords;
 		int length = 0;
-		for (size_t each = 0; each < sizeof keywords / sizeof *keywords && !length; ++each) {
-			if (keywords[each].message && keywords[each].message != parsed->message)
+		for (size_t each = 0; each < count && !length; ++each) {
+			if (known[each].message && known[each].message != parsed->message)
 				continue;
-			found = &keywords[each];
+			found = &known[each];
 			/* The file a save names comes without a word before it. */
 			length = *found->text ? matches(words, index, found->text) : 0;
 			if (!*found->text)
 				break;
 		}
 		if (!length && (!found || *found->text))
-			return MCIERR_UNRECOGNIZED_KEYWORD;
+			return unknown_word(words, index, parsed);
 		index += length;
 		if (found->flag && (parsed->flags & found->flag) == found->flag && found->kind != KIND_ITEM)
 			return MCIERR_DUPLICATE_FLAGS;
@@ -258,6 +523,10 @@ static MCIERROR parse(const words *words, int index, parsed *parsed)
 			parsed->set.dwTimeFormat = found->value;
 		} else if (found->kind == KIND_AUDIO) {
 			parsed->set.dwAudio = found->value;
+		} else if (found->kind >= KIND_RECT) {
+			const MCIERROR result = take_film_word(words, &index, found, parsed);
+			if (result)
+				return result;
 		} else if (found->kind != KIND_FLAG) {
 			if (index == words->count)
 				return found->kind == KIND_TYPE || found->kind == KIND_ALIAS ? MCIERR_MISSING_STRING_ARGUMENT : MCIERR_NO_INTEGER;
@@ -399,7 +668,7 @@ static void say_status(answer *answer, DWORD item, DWORD value, DWORD format)
 /* The device of an open is a type, a file, or both with an exclamation mark between them. */
 static MCIERROR run_open(const WCHAR *name, parsed *parsed, DWORD_PTR window, answer *answer)
 {
-	MCI_OPEN_PARMSW open = {window, 0, parsed->type, NULL, parsed->alias};
+	MCI_DGV_OPEN_PARMSW open = {window, 0, (WCHAR *)parsed->type, NULL, (WCHAR *)parsed->alias, parsed->state, (HWND)parsed->window};
 	WCHAR *type = NULL;
 	if (!lstrcmpiW(name, L"new")) {
 		if (!parsed->alias)
@@ -417,17 +686,17 @@ static MCIERROR run_open(const WCHAR *name, parsed *parsed, DWORD_PTR window, an
 				return MCIERR_OUT_OF_MEMORY;
 			type[mark - name] = 0;
 			open.lpstrDeviceType = type;
-			open.lpstrElementName = mark + 1;
+			open.lpstrElementName = (WCHAR *)mark + 1;
 			parsed->flags |= MCI_OPEN_TYPE | MCI_OPEN_ELEMENT;
 		} else if (mci_driver_for(name)) {
-			open.lpstrElementName = name;
+			open.lpstrElementName = (WCHAR *)name;
 			parsed->flags |= MCI_OPEN_ELEMENT;
 		} else {
-			open.lpstrDeviceType = name;
+			open.lpstrDeviceType = (WCHAR *)name;
 			parsed->flags |= MCI_OPEN_TYPE;
 		}
 	} else {
-		open.lpstrElementName = name;
+		open.lpstrElementName = (WCHAR *)name;
 		parsed->flags |= MCI_OPEN_ELEMENT;
 	}
 	const MCIERROR result = mci_command(0, MCI_OPEN, parsed->flags, &open);
@@ -438,19 +707,22 @@ static MCIERROR run_open(const WCHAR *name, parsed *parsed, DWORD_PTR window, an
 	return result;
 }
 
+/* The names of the types themselves, which are not those of the drivers of each. */
+static const struct { const WCHAR *name; UINT type; } type_names[] = {{L"cdaudio", MCI_DEVTYPE_CD_AUDIO}, {L"dat", MCI_DEVTYPE_DAT},
+	{L"digitalvideo", MCI_DEVTYPE_DIGITAL_VIDEO}, {L"animation", MCI_DEVTYPE_ANIMATION}, {L"other", MCI_DEVTYPE_OTHER}, {L"overlay", MCI_DEVTYPE_OVERLAY},
+	{L"scanner", MCI_DEVTYPE_SCANNER}, {L"sequencer", MCI_DEVTYPE_SEQUENCER}, {L"vcr", MCI_DEVTYPE_VCR}, {L"videodisc", MCI_DEVTYPE_VIDEODISC},
+	{L"waveaudio", MCI_DEVTYPE_WAVEFORM_AUDIO}};
+
 static MCIERROR run_sysinfo(const WCHAR *name, const parsed *parsed, answer *answer)
 {
 	WCHAR text[MAX_PATH] = L"";
 	MCI_SYSINFO_PARMSW info = {0, text, MAX_PATH, parsed->track, 0};
 	if (lstrcmpiW(name, L"all")) {
-		const mci_driver *driver = mci_driver_named(name);
-		if (!driver && parsed->flags & MCI_SYSINFO_QUANTITY) {
-			say_number(answer, 0);
-			return 0;
-		}
-		if (!driver)
-			return MCIERR_INVALID_DEVICE_NAME;
-		info.wDeviceType = driver->type;
+		for (size_t each = 0; each < sizeof type_names / sizeof *type_names; ++each)
+			if (!lstrcmpiW(name, type_names[each].name))
+				info.wDeviceType = type_names[each].type;
+		if (!info.wDeviceType)
+			return MCIERR_DEVICE_TYPE_REQUIRED;
 	}
 	const MCIERROR result = mci_command(0, MCI_SYSINFO, parsed->flags & ~(DWORD_PTR)MCI_NOTIFY, &info);
 	if (!result && parsed->flags & MCI_SYSINFO_QUANTITY) {
@@ -470,7 +742,15 @@ static MCIERROR run_capability(MCIDEVICEID id, const parsed *parsed, answer *ans
 	if (result)
 		return result;
 	if (parsed->item == MCI_GETDEVCAPS_DEVICE_TYPE)
-		say(answer, caps.dwReturn == MCI_DEVTYPE_SEQUENCER ? L"sequencer" : L"waveaudio");
+		for (size_t each = 0; each < sizeof type_names / sizeof *type_names; ++each) {
+			if (caps.dwReturn == type_names[each].type)
+				say(answer, type_names[each].name);
+		}
+	else if (parsed->film && (parsed->item == MCI_DGV_GETDEVCAPS_MAX_WINDOWS || parsed->item == MCI_DGV_GETDEVCAPS_MAXIMUM_RATE ||
+		parsed->item == MCI_DGV_GETDEVCAPS_MINIMUM_RATE))
+		say_number(answer, caps.dwReturn);
+	else if (parsed->film)
+		say(answer, caps.dwReturn ? L"true" : L"false");
 	else if (parsed->item == MCI_WAVE_GETDEVCAPS_INPUTS || parsed->item == MCI_WAVE_GETDEVCAPS_OUTPUTS)
 		say_number(answer, caps.dwReturn);
 	else
@@ -478,8 +758,147 @@ static MCIERROR run_capability(MCIDEVICEID id, const parsed *parsed, answer *ans
 	return 0;
 }
 
+static void wide_number(WCHAR *at, DWORD_PTR value)
+{
+	WCHAR digits[20];
+	int count = 0;
+	do
+		digits[count++] = (WCHAR)(L'0' + value % 10);
+	while (value /= 10);
+	while (count)
+		*at++ = digits[--count];
+	*at = 0;
+}
+
+/* A window's number has as many bits as a pointer; those of the status answers of films that are no numbers have words. */
+static void say_film_status(answer *answer, DWORD item, DWORD_PTR value, DWORD format)
+{
+	WCHAR text[24];
+	switch (item) {
+	case MCI_DGV_STATUS_HWND:
+	case MCI_DGV_STATUS_HPAL:
+		wide_number(text, value);
+		say(answer, text);
+		break;
+	case MCI_DGV_STATUS_AUDIO:
+	case MCI_DGV_STATUS_VIDEO:
+	case MCI_DGV_STATUS_SEEK_EXACTLY:
+		say(answer, value ? L"on" : L"off");
+		break;
+	case MCI_DGV_STATUS_FORWARD:
+	case MCI_DGV_STATUS_UNSAVED:
+	case MCI_DGV_STATUS_WINDOW_VISIBLE:
+	case MCI_DGV_STATUS_WINDOW_MINIMIZED:
+	case MCI_DGV_STATUS_WINDOW_MAXIMIZED:
+		say(answer, value ? L"true" : L"false");
+		break;
+	case MCI_DGV_STATUS_MONITOR:
+		say(answer, value == MCI_DGV_MONITOR_FILE ? L"file" : L"input");
+		break;
+	case MCI_DGV_STATUS_PAUSE_MODE:
+		item = MCI_STATUS_MODE;
+		/* fall through */
+	default:
+		if (item < MCI_DGV_STATUS_AUDIO_INPUT)
+			say_status(answer, item, (DWORD)value, format);
+		else
+			say_number(answer, (DWORD)value);
+		break;
+	}
+}
+
+/* The commands of films whose structures no other type has; FALSE for the others. */
+static BOOL run_film(MCIDEVICEID id, const parsed *parsed, DWORD_PTR window, answer *answer, MCIERROR *result)
+{
+	union {
+		MCI_DGV_RECT_PARMS place;
+		MCI_DGV_UPDATE_PARMS update;
+		MCI_DGV_WINDOW_PARMSW window;
+		MCI_DGV_STEP_PARMS step;
+		MCI_DGV_CUE_PARMS cue;
+		MCI_DGV_SET_PARMS set;
+		MCI_DGV_SETAUDIO_PARMSW sound;
+		MCI_DGV_SETVIDEO_PARMSW picture;
+		MCI_DGV_SIGNAL_PARMS signal;
+		MCI_DGV_STATUS_PARMSW status;
+		MCI_DGV_INFO_PARMSW info;
+	} with;
+	WCHAR text[MAX_PATH] = L"";
+	memset(&with, 0, sizeof with);
+	/* Every structure begins with the window to tell. */
+	with.place.dwCallback = window;
+	switch (parsed->message) {
+	case MCI_WHERE:
+	case MCI_PUT:
+		with.place.rc = parsed->place;
+		break;
+	case MCI_UPDATE:
+		with.update.rc = parsed->place;
+		with.update.hDC = (HDC)parsed->window;
+		break;
+	case MCI_WINDOW:
+		with.window.hWnd = (HWND)parsed->window;
+		with.window.nCmdShow = parsed->state;
+		with.window.lpstrText = (WCHAR *)parsed->text;
+		break;
+	case MCI_STEP: with.step.dwFrames = parsed->words[WORD_FRAMES]; break;
+	case MCI_CUE: with.cue.dwTo = parsed->to; break;
+	case MCI_SET:
+		with.set.dwTimeFormat = parsed->set.dwTimeFormat;
+		with.set.dwAudio = parsed->set.dwAudio;
+		with.set.dwSpeed = parsed->words[WORD_VALUE];
+		break;
+	case MCI_SETAUDIO:
+		with.sound.dwItem = MCI_DGV_SETAUDIO_VOLUME;
+		with.sound.dwValue = parsed->words[WORD_VALUE];
+		break;
+	case MCI_SETVIDEO: with.picture.dwValue = parsed->words[WORD_VALUE]; break;
+	case MCI_SIGNAL:
+		with.signal.dwPosition = parsed->words[WORD_AT];
+		with.signal.dwPeriod = parsed->words[WORD_EVERY];
+		with.signal.dwUserParm = parsed->words[WORD_USER];
+		break;
+	case MCI_STATUS:
+		with.status.dwItem = parsed->item;
+		with.status.dwTrack = parsed->track;
+		break;
+	case MCI_INFO:
+		with.info.lpstrReturn = text;
+		with.info.dwRetSize = MAX_PATH;
+		with.info.dwItem = parsed->item;
+		break;
+	default:
+		return FALSE;
+	}
+	*result = mci_command(id, parsed->message, parsed->flags, &with);
+	if (*result)
+		return TRUE;
+	if (parsed->message == MCI_WHERE) {
+		const LONG parts[4] = {with.place.rc.left, with.place.rc.top, with.place.rc.right, with.place.rc.bottom};
+		WCHAR *at = text;
+		for (int each = 0; each < 4; ++each) {
+			if (each)
+				*at++ = L' ';
+			if (parts[each] < 0)
+				*at++ = L'-';
+			at = put_number(at, parts[each] < 0 ? 0u - (DWORD)parts[each] : (DWORD)parts[each], 1);
+		}
+		say(answer, text);
+	} else if (parsed->message == MCI_STATUS) {
+		MCI_STATUS_PARMS format = {0, 0, MCI_STATUS_TIME_FORMAT, 0};
+		if (!mci_command(id, MCI_STATUS, MCI_STATUS_ITEM, &format))
+			say_film_status(answer, parsed->item, with.status.dwReturn, (DWORD)format.dwReturn);
+	} else if (parsed->message == MCI_INFO) {
+		say(answer, text);
+	}
+	return TRUE;
+}
+
 static MCIERROR run_device(MCIDEVICEID id, parsed *parsed, DWORD_PTR window, answer *answer)
 {
+	MCIERROR of_film;
+	if (parsed->film && run_film(id, parsed, window, answer, &of_film))
+		return of_film;
 	switch (parsed->message) {
 	case MCI_PLAY:
 	case MCI_RECORD: {
@@ -530,11 +949,32 @@ static MCIERROR run_words(const words *words, HWND window, answer *answer)
 	for (size_t each = 0; each < sizeof commands / sizeof *commands; ++each)
 		if (!lstrcmpiW(words->word[0], commands[each].text))
 			parsed.message = commands[each].message;
+	const WCHAR *const name = words->count > 1 ? words->word[1] : NULL;
+	MCIDEVICEID id = 0;
+	const mci_driver *type = NULL;
+	if (name && parsed.message != MCI_OPEN && parsed.message != MCI_SYSINFO) {
+		/* What the words mean depends on the type of the device. */
+		if ((id = mciGetDeviceIDW(name)) && id != MCI_ALL_DEVICE_ID) {
+			EnterCriticalSection(&mci_lock);
+			const mci_device *const device = mci_find(id);
+			type = device ? device->driver : NULL;
+			LeaveCriticalSection(&mci_lock);
+		} else if (!id && !(type = mci_driver_named(name))) {
+			type = mci_driver_for(name);
+		}
+		parsed.film = type && type->type == MCI_DEVTYPE_DIGITAL_VIDEO;
+		for (size_t each = 0; parsed.film && each < sizeof film_commands / sizeof *film_commands; ++each)
+			if (!lstrcmpiW(words->word[0], film_commands[each].text))
+				parsed.message = film_commands[each].message;
+	}
 	if (!parsed.message)
 		return MCIERR_UNRECOGNIZED_COMMAND;
-	if (words->count < 2)
+	if (!name)
 		return MCIERR_MISSING_DEVICE_NAME;
-	const WCHAR *name = words->word[1];
+	if (parsed.film && unread(parsed.message)) {
+		MCI_GENERIC_PARMS generic = {(DWORD_PTR)window};
+		return id ? mci_command(id, parsed.message, 0, &generic) : MCIERR_ILLEGAL_FOR_AUTO_OPEN;
+	}
 	const MCIERROR read = parse(words, 2, &parsed);
 	if (read)
 		return read;
@@ -542,9 +982,16 @@ static MCIERROR run_words(const words *words, HWND window, answer *answer)
 		return run_open(name, &parsed, (DWORD_PTR)window, answer);
 	if (parsed.message == MCI_SYSINFO)
 		return run_sysinfo(name, &parsed, answer);
-	MCIDEVICEID id = mciGetDeviceIDW(name);
 	BOOL automatic = FALSE;
-	if (!id) {
+	if (!id && parsed.message == MCI_GETDEVCAPS && mci_driver_named(name)) {
+		/* What a type can do is asked of a device that is open for no longer than that. */
+		MCI_OPEN_PARMSW open = {0, 0, name, NULL, NULL};
+		const MCIERROR opened = mci_command(0, MCI_OPEN, MCI_OPEN_TYPE, &open);
+		if (opened)
+			return opened;
+		id = open.wDeviceID;
+		automatic = TRUE;
+	} else if (!id) {
 		/* A command that names a file nobody opened opens it for itself; the ones that need it open before cannot. */
 		if (!mci_driver_for(name) || parsed.message == MCI_CLOSE)
 			return mci_driver_named(name) && parsed.message != MCI_CLOSE ? MCIERR_ILLEGAL_FOR_AUTO_OPEN : MCIERR_INVALID_DEVICE_NAME;
@@ -561,6 +1008,8 @@ static MCIERROR run_words(const words *words, HWND window, answer *answer)
 	/* One that plays closes by itself at the end. */
 	if (automatic && (result || (parsed.message != MCI_PLAY && parsed.message != MCI_RECORD)))
 		mci_command(id, MCI_CLOSE, 0, NULL);
+	else if (automatic && type && type->library)
+		mci_close_when_done(id);
 	return result;
 }
 

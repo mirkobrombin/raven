@@ -94,7 +94,7 @@ static int queries(void)
 	IWbemServices *services = NULL;
 	if (CoCreateInstance(&locator_class, NULL, CLSCTX_INPROC_SERVER, &locator_iid, (void **)&locator) || !locator)
 		return 20;
-	BSTR other = text(L"root\\default"), cimv2 = text(L"\\\\.\\root\\cimv2");
+	BSTR other = text(L"root\\nowhere"), cimv2 = text(L"\\\\.\\root\\cimv2");
 	if (IWbemLocator_ConnectServer(locator, other, NULL, NULL, NULL, 0, NULL, NULL, &services) != WBEM_E_INVALID_NAMESPACE)
 		return 21;
 	if (IWbemLocator_ConnectServer(locator, cimv2, NULL, NULL, NULL, 0, NULL, NULL, &services) || !services)

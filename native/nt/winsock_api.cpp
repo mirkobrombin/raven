@@ -3,6 +3,7 @@
 #include "file_objects.h"
 #include "kernel_context.h"
 #include "sandbox.h"
+#include "status_errors.h"
 #include "winsock_socket.h"
 
 #include <algorithm>
@@ -16,14 +17,19 @@
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#include <map>
+#include <memory>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <optional>
 #include <poll.h>
 #include <sys/ioctl.h>
 #include <sys/sendfile.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <string>
+#include <string_view>
 #include <unistd.h>
 
 namespace raven {
@@ -421,16 +427,21 @@ void register_winsock_api(ApiRegistry &registry, KernelContext &context)
 	// The sockets with a WSAEventSelect selection, which the scheduler looks at (see accept and WSAEventSelect below).
 	auto selected = std::make_shared<std::vector<std::weak_ptr<SocketObject>>>();
 
-	// Waits until the descriptor is ready for the events or the time is up; true when it is ready. Other guest threads run meanwhile.
-	const auto wait_ready = [&threads](int descriptor, short events, std::optional<std::chrono::steady_clock::time_point> wake) {
-		const auto ready = [descriptor, events] {
-			pollfd entry{descriptor, events, 0};
-			return ::poll(&entry, 1, 0) > 0;
+	// How a transfer ends when another thread closes its socket: a connection counts as given up, any other wait as interrupted.
+	const auto closed_error = [](const SocketObject &socket) {
+		return socket.type == SOCK_STREAM ? wsaeconnaborted : wsaeintr;
+	};
+	// Waits until the socket is ready for the events, while other guest threads run. False when another thread closed it meanwhile.
+	const auto wait_ready = [&threads](const std::shared_ptr<SocketObject> &socket, short events) {
+		const auto ready = [&socket, events] {
+			pollfd entry{socket->descriptor, events, 0};
+			return socket->closed || ::poll(&entry, 1, 0) > 0;
 		};
-		if (ready())
-			return true;
-		HostWait waiting;
-		return threads.block(ready, wake);
+		if (!ready()) {
+			HostWait waiting;
+			threads.block(ready, std::nullopt);
+		}
+		return !socket->closed;
 	};
 
 	const auto make_socket = [&objects](ApiCall &call, int family, int type, int protocol) -> uint64_t {
@@ -551,7 +562,9 @@ void register_winsock_api(ApiRegistry &registry, KernelContext &context)
 			::inet_ntop(AF_INET, &target->sin_addr, text, sizeof(text));
 			std::fprintf(stderr, "raven: socket %llx connects to %s:%u\n", (unsigned long long)call[0], text, unsigned(ntohs(target->sin_port)));
 		}
-		if (::connect(socket->descriptor, reinterpret_cast<const sockaddr *>(address.data()), socklen_t(address.size())) == 0) {
+		const auto attempt = [&] { return ::connect(socket->descriptor, reinterpret_cast<const sockaddr *>(address.data()), socklen_t(address.size())); };
+		// After a connection that failed while it was waited for, Linux tells the socket so once more before it takes another address.
+		if (attempt() == 0 || (errno == ECONNABORTED && attempt() == 0)) {
 			call.ret(0);
 			return;
 		}
@@ -564,7 +577,10 @@ void register_winsock_api(ApiRegistry &registry, KernelContext &context)
 			fail(call, wsaewouldblock);
 			return;
 		}
-		wait_ready(socket->descriptor, POLLOUT, std::nullopt);
+		if (!wait_ready(socket, POLLOUT)) {
+			fail(call, wsaeintr);
+			return;
+		}
 		int error = 0;
 		socklen_t length = sizeof(error);
 		::getsockopt(socket->descriptor, SOL_SOCKET, SO_ERROR, &error, &length);
@@ -628,7 +644,10 @@ void register_winsock_api(ApiRegistry &registry, KernelContext &context)
 				fail(call, wsaewouldblock);
 				return;
 			}
-			wait_ready(socket->descriptor, POLLIN, std::nullopt);
+			if (!wait_ready(socket, POLLIN)) {
+				fail(call, wsaeintr);
+				return;
+			}
 		}
 	};
 	registry.add("accept", 3, accept_socket);
@@ -698,7 +717,7 @@ void register_winsock_api(ApiRegistry &registry, KernelContext &context)
 		return result;
 	};
 	// Receives into the guest buffer; the byte count, or -1 with the Windows error set.
-	const auto receive = [wait_ready, host_flags](ApiCall &call, const std::shared_ptr<SocketObject> &socket, uint64_t buffer, size_t length,
+	const auto receive = [wait_ready, closed_error, host_flags](ApiCall &call, const std::shared_ptr<SocketObject> &socket, uint64_t buffer, size_t length,
 		uint32_t flags, sockaddr_storage *from, socklen_t *from_length) -> int64_t {
 		std::vector<uint8_t> bytes(std::min<size_t>(length, 1 << 20));
 		// Reading re-enables the readable notification of WSAEventSelect.
@@ -723,10 +742,13 @@ void register_winsock_api(ApiRegistry &registry, KernelContext &context)
 				call.set_last_error(wsaewouldblock);
 				return -1;
 			}
-			wait_ready(socket->descriptor, POLLIN, std::nullopt);
+			if (!wait_ready(socket, POLLIN)) {
+				call.set_last_error(closed_error(*socket));
+				return -1;
+			}
 		}
 	};
-	const auto transmit = [wait_ready, host_flags](ApiCall &call, const std::shared_ptr<SocketObject> &socket, uint64_t buffer, size_t length,
+	const auto transmit = [wait_ready, closed_error, host_flags](ApiCall &call, const std::shared_ptr<SocketObject> &socket, uint64_t buffer, size_t length,
 		uint32_t flags, const sockaddr *to, socklen_t to_length) -> int64_t {
 		const auto bytes = call.read(buffer, length);
 		if (std::getenv("RAVEN_TRACE_SOCKETS"))
@@ -755,7 +777,10 @@ void register_winsock_api(ApiRegistry &registry, KernelContext &context)
 				call.set_last_error(wsaewouldblock);
 				return -1;
 			}
-			wait_ready(socket->descriptor, POLLOUT, std::nullopt);
+			if (!wait_ready(socket, POLLOUT)) {
+				call.set_last_error(closed_error(*socket));
+				return -1;
+			}
 		}
 		return int64_t(sent);
 	};
@@ -1169,7 +1194,7 @@ void register_winsock_api(ApiRegistry &registry, KernelContext &context)
 		call.ret(0);
 	});
 
-	registry.add("WSASendMsg", 6, [socket_of, fail, buffers_of, start, attempt, wait_ready](ApiCall &call) {
+	registry.add("WSASendMsg", 6, [socket_of, fail, buffers_of, start, attempt, wait_ready, closed_error](ApiCall &call) {
 		try {
 			const auto socket = socket_of(call[0]);
 			if (!socket) { fail(call, wsaenotsock); return; }
@@ -1210,7 +1235,10 @@ void register_winsock_api(ApiRegistry &registry, KernelContext &context)
 			while (attempt(transfer, status, sent)) {
 				socket->select_enabled |= fd_write;
 				if (socket->guest_nonblocking) { fail(call, wsaewouldblock); return; }
-				wait_ready(socket->descriptor, POLLOUT, std::nullopt);
+				if (!wait_ready(socket, POLLOUT)) {
+					fail(call, closed_error(*socket));
+					return;
+				}
 			}
 			if (status) { fail(call, status); return; }
 			call.store<uint32_t>(call[3], uint32_t(sent));
@@ -1462,14 +1490,16 @@ void register_winsock_api(ApiRegistry &registry, KernelContext &context)
 		error = 0;
 		return true;
 	};
-	const auto begin_transmission = [fail, finish, wait_ready, advance, &reactor](ApiCall &call, const std::shared_ptr<Transmission> &work, uint64_t overlapped) {
+	const auto begin_transmission = [fail, finish, wait_ready, closed_error, advance, &reactor](ApiCall &call, const std::shared_ptr<Transmission> &work, uint64_t overlapped) {
 		const size_t width = call.pointer_width();
 		uint32_t error = 0;
 		bool done = advance(*work, error);
 		if (!overlapped)
 			while (!done) {
-				wait_ready(work->socket->descriptor, POLLOUT, std::nullopt);
-				done = advance(*work, error);
+				const bool open = wait_ready(work->socket, POLLOUT);
+				done = open ? advance(*work, error) : true;
+				if (!open)
+					error = closed_error(*work->socket);
 			}
 		if (done && error) {
 			fail(call, error, 0);
@@ -1575,17 +1605,53 @@ void register_winsock_api(ApiRegistry &registry, KernelContext &context)
 			return {{}, 0xc0000022U};
 		return {port, 0};
 	};
-	const auto create_completion = [&objects](ApiCall &call, bool wait_packet) {
+	// The ports of this process that have a name, while a handle to them is open.
+	const auto named_ports = std::make_shared<std::map<std::u16string, std::weak_ptr<CompletionPort>>>();
+	// The name in OBJECT_ATTRIBUTES, empty without one: a path in the session's or the global directory of named objects, or a name in
+	// a directory the program opened. Nothing when it lies anywhere else.
+	const auto object_name = [](ApiCall &call, uint64_t attributes) -> std::optional<std::u16string> {
+		const size_t width = call.pointer_width();
+		const uint64_t root = call.load_pointer(attributes + width), text = call.load_pointer(attributes + 2 * width);
+		const uint16_t length = text ? call.load<uint16_t>(text) : 0;
+		if (!length)
+			return std::u16string();
+		std::u16string name = call.counted(call.load_pointer(text + width), length / 2);
+		if (root)
+			return name;
+		constexpr std::u16string_view sessions = u"\\Sessions\\", based = u"\\BaseNamedObjects\\", global = u"Global\\", local = u"Local\\";
+		bool own = false;
+		if (name.starts_with(sessions)) {
+			name.erase(0, std::min(name.find(u'\\', sessions.size()), name.size()));
+			own = true;
+		}
+		if (!name.starts_with(based))
+			return std::nullopt;
+		name.erase(0, based.size());
+		for (const auto prefix : {global, local})
+			if (own && name.starts_with(prefix)) {
+				own = prefix == local;
+				name.erase(0, prefix.size());
+			}
+		return own ? name : std::u16string(global) + name;
+	};
+	const auto create_completion = [&objects, named_ports, object_name](ApiCall &call, bool wait_packet) {
 		try {
 			const size_t width = call.pointer_width();
 			call.process.validate_write_memory(call[0], width);
 			uint32_t attributes = 0;
+			std::u16string name;
 			if (const auto address = call[2]) {
 				if (call.load<uint32_t>(address) != 6 * width) {
 					call.ret(0xc000000dU);
 					return;
 				}
-				if (call.load_pointer(address + 2 * width) || call.load_pointer(address + 4 * width)) {
+				const auto found = object_name(call, address);
+				if (!found) {
+					call.ret(0xc000003aU);
+					return;
+				}
+				name = *found;
+				if (call.load_pointer(address + 4 * width) || (wait_packet && !name.empty())) {
 					call.ret(0xc00000bbU);
 					return;
 				}
@@ -1603,17 +1669,32 @@ void register_winsock_api(ApiRegistry &registry, KernelContext &context)
 				return;
 			}
 			std::shared_ptr<KernelObject> object;
-			if (wait_packet)
+			constexpr uint32_t open_if_there = 0x80, already_there = 0x40000000U;
+			bool there = false;
+			if (wait_packet) {
 				object = std::make_shared<WaitCompletionPacket>();
-			else
-				object = std::make_shared<CompletionPort>();
+			} else {
+				if (const auto found = named_ports->find(name); !name.empty() && found != named_ports->end())
+					object = found->second.lock();
+				there = object != nullptr;
+				if (there && !(attributes & open_if_there)) {
+					call.ret(0xc0000035U);
+					return;
+				}
+				if (!there) {
+					const auto port = std::make_shared<CompletionPort>();
+					if (!name.empty())
+						(*named_ports)[name] = port;
+					object = port;
+				}
+			}
 			const auto made = objects.add_object(std::move(object));
 			if (!made.status) {
 				objects.set_access(made.value, access);
 				objects.set_inherit(made.value, (attributes & 2) != 0);
 				call.store_pointer(call[0], made.value);
 			}
-			call.ret(made.status);
+			call.ret(!made.status && there ? already_there : made.status);
 		} catch (const ApiFault &) {
 			call.ret(0xc0000005U);
 		} catch (const std::runtime_error &) {
@@ -1623,6 +1704,32 @@ void register_winsock_api(ApiRegistry &registry, KernelContext &context)
 		}
 	};
 	registry.add("NtCreateIoCompletion", 4, [create_completion](ApiCall &call) { create_completion(call, false); });
+	registry.add("NtOpenIoCompletion", 3, [&objects, named_ports, object_name](ApiCall &call) {
+		constexpr uint32_t all_access = 0x001f0003U;
+		if (!call[0] || !call[2] || call.load<uint32_t>(call[2]) != 6 * call.pointer_width()) {
+			call.ret(0xc000000dU);
+			return;
+		}
+		const auto name = object_name(call, call[2]);
+		if (!name || name->empty()) {
+			call.ret(name ? 0xc000003bU : 0xc000003aU);
+			return;
+		}
+		const auto found = named_ports->find(*name);
+		const auto port = found == named_ports->end() ? nullptr : found->second.lock();
+		if (!port) {
+			call.ret(0xc0000034U);
+			return;
+		}
+		const auto made = objects.add_object(port);
+		if (!made.status) {
+			const uint32_t access = call.u32(1);
+			objects.set_access(made.value, access & 0xf2000000U ? all_access : access & all_access);
+			objects.set_inherit(made.value, (call.load<uint32_t>(call[2] + 3 * call.pointer_width()) & 2) != 0);
+			call.store_pointer(call[0], made.value);
+		}
+		call.ret(made.status);
+	});
 	registry.add("NtCreateWaitCompletionPacket", 3, [create_completion](ApiCall &call) { create_completion(call, true); });
 	registry.add("NtAllocateReserveObject", 3, [&objects](ApiCall &call) {
 		if (call.u32(2) != 1 || call[1]) {
@@ -1908,7 +2015,7 @@ void register_winsock_api(ApiRegistry &registry, KernelContext &context)
 	const auto port_error = [](PortWait ended) -> uint32_t {
 		return ended == PortWait::abandoned ? 735 : ended == PortWait::apcs ? 0xc0 : 258;
 	};
-	registry.add("GetQueuedCompletionStatus", 5, [&registry, completion_for_modify, wait_packet, win32_deadline, port_error](ApiCall &call) {
+	registry.add("GetQueuedCompletionStatus", 5, [completion_for_modify, wait_packet, win32_deadline, port_error](ApiCall &call) {
 		const auto [port, status] = completion_for_modify(call[0]);
 		if (!port) {
 			call.fail(status == 0xc0000022U ? 5 : 6);
@@ -1929,15 +2036,7 @@ void register_winsock_api(ApiRegistry &registry, KernelContext &context)
 			call.store_pointer(call[3], packet.overlapped);
 		uint32_t error = packet.status;
 		if (packet.native_status && int32_t(*packet.native_status) < 0) {
-			if ((*packet.native_status & 0xffff0000U) == 0xc0070000U) {
-				error = *packet.native_status & 0xffffU;
-			} else if (const auto translator = registry.find("RtlNtStatusToDosError")) {
-				ApiCall translate(call.process, call.environment, {*packet.native_status});
-				translator->second(translate);
-				error = uint32_t(translate.result);
-			} else {
-				error = 317;
-			}
+			error = error_of_status(*packet.native_status);
 		}
 		if (error) {
 			call.fail(error);

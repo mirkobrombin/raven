@@ -57,6 +57,18 @@ Check CStr(True), "True", "CStr of a Boolean"
 Check CBool("true"), "True", "CBool of text"
 Check CLng("42"), "42", "CLng of text"
 
+' Objects by a name, new, and running ones.
+Check TypeName(GetObject("", "Scripting.Dictionary")), "Dictionary", "a new object of a class"
+On Error Resume Next
+Dim nowhere
+Set nowhere = GetObject("no such thing")
+Check Err.Number, "432", "a name that leads nowhere"
+Err.Clear
+Set nowhere = GetObject(, "Scripting.Dictionary")
+Check Err.Number, "429", "no running object of a class"
+Err.Clear
+On Error GoTo 0
+
 ' Strings.
 Check Len("hello"), "5", "Len"
 Check Left("hello", 2), "he", "Left"

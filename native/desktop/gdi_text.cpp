@@ -1,21 +1,24 @@
 #include "api.h"
 #include "mapping.h"
 #include "gdi.h"
+#include "text_shapes.h"
 #include "nt/kernel_context.h"
+#include "nt/locales.h"
 #include "nt/text.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <new>
+#include <numeric>
 #include <vector>
 #include <string>
 #include <optional>
 #include <memory>
 #include <map>
-#include <mutex>
 #include <set>
 #include <span>
+#include <utility>
 #include <sys/mman.h>
 
 #ifdef RAVEN_SKIA
@@ -23,6 +26,72 @@
 namespace raven {
 
 namespace {
+
+// The tag of a script in the tables of fonts: 0 where Uniscribe has none.
+uint32_t open_type_script(uint16_t script)
+{
+	const auto tag = [](const char (&name)[5]) { return uint32_t(name[0]) | uint32_t(name[1]) << 8 | uint32_t(name[2]) << 16 | uint32_t(name[3]) << 24; };
+	switch (script) {
+	case 0x05: case 0x06: case 0x58: return tag("latn");
+	case 0x07: return tag("grek");
+	case 0x08: return tag("cyrl");
+	case 0x09: return tag("armn");
+	case 0x0a: return tag("geor");
+	case 0x0e: return tag("kana");
+	case 0x11: case 0x16: return tag("hani");
+	case 0x13: return tag("hang");
+	case 0x14: return tag("bopo");
+	case 0x15: return tag("yi  ");
+	case 0x18: case 0x19: return tag("hebr");
+	case 0x1a: case 0x1b: case 0x1c: case 0x1d: return tag("arab");
+	case 0x1e: return tag("syrc");
+	case 0x1f: case 0x20: case 0x21: return tag("thai");
+	case 0x22: case 0x23: return tag("deva");
+	case 0x24: case 0x25: return tag("taml");
+	case 0x26: case 0x27: case 0x28: return tag("beng");
+	case 0x29: case 0x2a: return tag("guru");
+	case 0x2b: case 0x2c: case 0x2d: return tag("gujr");
+	case 0x2e: case 0x2f: return tag("orya");
+	case 0x30: case 0x31: return tag("telu");
+	case 0x32: case 0x33: return tag("knda");
+	case 0x34: case 0x35: return tag("mlym");
+	case 0x36: case 0x37: return tag("tibt");
+	case 0x38: case 0x39: return tag("lao ");
+	case 0x3a: case 0x3b: return tag("khmr");
+	case 0x3c: return tag("mymr");
+	case 0x3e: case 0x3f: return tag("mong");
+	case 0x40: return tag("ethi");
+	case 0x42: return tag("thaa");
+	case 0x43: return tag("cans");
+	case 0x44: return tag("cher");
+	case 0x45: return tag("brai");
+	case 0x46: return tag("runr");
+	case 0x47: return tag("ogam");
+	case 0x48: return tag("sinh");
+	case 0x4b: return tag("tale");
+	case 0x4c: return tag("talu");
+	case 0x4f: return tag("nko ");
+	case 0x54: return tag("tfng");
+	case 0x5e: return tag("bugi");
+	case 0x60: return tag("copt");
+	default: return 0;
+	}
+}
+
+// The glyphs of the cluster of the characters from first to last, whose next cluster stands to its right or, reversed, to its left.
+std::pair<int32_t, int32_t> cluster_glyphs(std::span<const uint16_t> clusters, size_t first, size_t last, int32_t glyphs, bool reversed)
+{
+	const int32_t own = std::min<int32_t>(clusters[first], glyphs), next = last < clusters.size() ? clusters[last] : reversed ? -1 : glyphs;
+	if (reversed)
+		return {std::clamp(next + 1, 0, own), std::min(own + 1, glyphs)};
+	return {own, std::clamp(next, own, glyphs)};
+}
+
+// Where the characters of a run stand: the place each begins at and the last ends at, from the side the run starts from.
+struct CharacterPlaces {
+	std::vector<int32_t> places;
+	std::vector<size_t> clusters;
+};
 
 std::vector<uint16_t> to_units(std::u16string_view text)
 {
@@ -55,8 +124,37 @@ std::u16string widen(const ApiCall &call, uint64_t address, int32_t count, bool 
 	return from_ansi(std::string(bytes.begin(), bytes.end()), system_ansi_page());
 }
 
-// The families GDI enumerates: the usual Windows faces the bundled fonts stand for, then every family installed in the prefix.
-std::vector<InstalledFamily> enumerable_families()
+// An outline as TTPOLYGONHEADERs, each with its TTPOLYCURVEs: sizes and kinds, and points whose numbers are 16.16.
+std::vector<uint8_t> glyph_polygons(const TextRenderer::GlyphOutline &outline)
+{
+	std::vector<uint8_t> bytes;
+	const auto put = [&](uint32_t value, size_t size) {
+		for (size_t index = 0; index < size; ++index)
+			bytes.push_back(uint8_t(value >> (index * 8)));
+	};
+	const auto put_point = [&](const TextRenderer::GlyphOutline::Point &point) {
+		put(uint32_t(int32_t(std::lround(point.x * 65536.0))), 4);
+		put(uint32_t(int32_t(std::lround(point.y * 65536.0))), 4);
+	};
+	for (const auto &contour : outline.contours) {
+		const size_t start = bytes.size();
+		put(0, 4);
+		put(24, 4);
+		put_point(contour.start);
+		for (const auto &part : contour.parts) {
+			put(part.kind, 2);
+			put(uint32_t(part.points.size()), 2);
+			for (const auto &point : part.points)
+				put_point(point);
+		}
+		const uint32_t size = uint32_t(bytes.size() - start);
+		std::memcpy(bytes.data() + start, &size, 4);
+	}
+	return bytes;
+}
+
+// The usual Windows faces the bundled fonts stand for.
+std::vector<InstalledFamily> usual_families()
 {
 	static const char16_t *const usual[] = {u"Arial", u"Courier New", u"Times New Roman", u"MS Shell Dlg", u"MS Sans Serif", u"Tahoma",
 		u"Segoe UI", u"Verdana", u"Lucida Console", u"Consolas", u"Microsoft Sans Serif"};
@@ -69,11 +167,38 @@ std::vector<InstalledFamily> enumerable_families()
 		family.code_pages[0] = 1;
 		families.push_back(family);
 	}
+	return families;
+}
+
+// The family of a name, listed or not; nothing for one text falls back for.
+std::optional<InstalledFamily> family_named(std::u16string_view name)
+{
+	for (auto &family : usual_families())
+		if (equal_fold(family.name, name))
+			return std::move(family);
+	return find_font_family(name);
+}
+
+// The families GDI enumerates: the usual ones, then every family installed in the prefix. Those of one name are its faces, bold and
+// slanted ones too.
+std::vector<InstalledFamily> enumerable_families(std::u16string_view wanted)
+{
+	auto families = usual_families();
+	if (!wanted.empty()) {
+		std::erase_if(families, [&](const InstalledFamily &family) { return !equal_fold(family.name, wanted); });
+		return families.empty() ? installed_font_faces(wanted) : families;
+	}
 	for (auto &installed : installed_font_families())
 		if (std::none_of(families.begin(), families.end(), [&](const InstalledFamily &family) { return equal_fold(family.name, installed.name); }))
 			families.push_back(std::move(installed));
 	return families;
 }
+
+// In the order of the code page bits of a font signature; the last bit is the symbol set.
+constexpr struct CharacterSet { uint32_t charset, code_page; int bit; } character_sets[] = {
+	{0, 1252, 0}, {238, 1250, 1}, {204, 1251, 2}, {161, 1253, 3}, {162, 1254, 4}, {177, 1255, 5}, {178, 1256, 6}, {186, 1257, 7},
+	{163, 1258, 8}, {222, 874, 16}, {128, 932, 17}, {134, 936, 18}, {129, 949, 19}, {136, 950, 20}, {130, 1361, 21}, {2, 42, 31},
+};
 
 // The LOGFONT of an enumerated family and the NEWTEXTMETRICEX that follows the ENUMLOGFONTEX at metrics: the ANSI forms keep characters
 // in bytes, so their fields after tmLastChar sit four bytes earlier. Sizes are those of a 12-pixel em, and italic is 255, as on Windows.
@@ -201,13 +326,82 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 		}
 	};
 	// Cumulative advances: the qualified measurement when the font is inside the measured subset, the general one otherwise.
-	const auto measured_advances = [this](std::span<const uint8_t, 92> definition, std::span<const uint16_t> units) {
+	const auto plain_advances = [this](std::span<const uint8_t, 92> definition, std::span<const uint16_t> units) {
 		try {
 			return objects.text().advances(definition, units);
 		} catch (const uint32_t &error) {
 			if (std::getenv("RAVEN_TRACE_API")) fprintf(stderr, "logical fallback after %u\n", error);
 			return objects.text().logical_advances(definition, units);
 		}
+	};
+	const auto has_character = [this](std::span<const uint8_t, 92> definition) -> HasCharacter {
+		return [this, definition](char16_t character) {
+			const uint16_t unit = character;
+			return objects.text().logical_glyph_ids(definition, std::span<const uint16_t>(&unit, 1)).front() != 0;
+		};
+	};
+	const auto shown_width = [plain_advances](std::span<const uint8_t, 92> definition, const ShapedGlyph &glyph) {
+		return glyph.mark || glyph.hidden ? 0 : plain_advances(definition, to_units(glyph.shown)).back();
+	};
+	// The same, for a text whose letters join: the characters of a glyph share its width.
+	const auto measured_advances = [=](std::span<const uint8_t, 92> definition, std::span<const uint16_t> units) {
+		const std::u16string text(units.begin(), units.end());
+		if (!needs_visual_order(text))
+			return plain_advances(definition, units);
+		std::vector<int32_t> widths(units.size());
+		for (const auto &glyph : visual_text(text, {}, has_character(definition)).glyphs) {
+			const auto width = shown_width(definition, glyph);
+			for (size_t i = 0; i < glyph.count; ++i)
+				widths[glyph.first + i] = width / int32_t(glyph.count) + (i + 1 == glyph.count ? width % int32_t(glyph.count) : 0);
+		}
+		for (size_t i = 1; i < widths.size(); ++i)
+			widths[i] += widths[i - 1];
+		return widths;
+	};
+	// How a line with text from the right is drawn: the characters to show from the left, and where each stands. Every character of the
+	// line brings the width it has there.
+	struct PlacedLine {
+		std::vector<uint16_t> units;
+		std::vector<int32_t> offsets;
+		int32_t width = 0;
+	};
+	const auto placed_line = [this, has_character](std::span<const uint8_t, 92> definition, std::u16string_view text, bool from_right, std::span<const int32_t> widths) {
+		PlacedLine line;
+		TextItemSettings settings;
+		settings.level = from_right;
+		const auto seen = visual_text(text, settings, has_character(definition));
+		// A mark goes over the middle of its letter, which comes after it where the text runs from the right.
+		int32_t base_left = 0, base_width = 0;
+		std::vector<size_t> waiting;
+		const auto put_mark = [&](size_t at) {
+			const auto glyph = objects.text().logical_glyph_ids(definition, std::span<const uint16_t>(&line.units[at], 1)).front();
+			if (!glyph)
+				return;
+			const auto box = objects.text().logical_glyph_box(definition, glyph);
+			line.offsets[at] = base_left + (base_width - box.left - box.right) / 2;
+		};
+		for (const auto &glyph : seen.glyphs) {
+			const bool right = seen.levels[glyph.first] & 1;
+			if (glyph.starts) {
+				base_left = line.width;
+				base_width = 0;
+				for (size_t i = 0; i < glyph.count; ++i)
+					base_width += widths[glyph.first + i];
+				line.width += base_width;
+			}
+			for (const auto unit : glyph.shown) {
+				line.units.push_back(unit);
+				line.offsets.push_back(glyph.mark ? line.width : base_left);
+			}
+			if (glyph.mark && right)
+				waiting.push_back(line.units.size() - 1);
+			else if (glyph.mark)
+				put_mark(line.units.size() - 1);
+			else if (glyph.starts)
+				for (const auto at : std::exchange(waiting, {}))
+					put_mark(at);
+		}
+		return line;
 	};
 	// How far each character moves the next one with the spacing of the context, in the units its font is in; none without any spacing.
 	const auto spaced_deltas = [this, measured_advances](const DesktopDC &dc, std::span<const uint8_t, 92> definition, std::span<const uint16_t> units,
@@ -242,12 +436,12 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 	};
 	// Draws one run of text with GDI alignment, background and clipping rules; returns the run's advance width. With glyphs set the run
 	// holds glyph identifiers of the selected font (ETO_GLYPH_INDEX, Uniscribe) instead of characters.
-	const auto draw_run = [this, measured_advances, spaced_deltas](DesktopDC &dc, int32_t x, int32_t y, uint32_t options, const DesktopRect *clip_rect,
-		std::u16string_view text, std::span<const int32_t> deltas, bool glyphs = false) -> int32_t {
+	const auto draw_run = [this, measured_advances, spaced_deltas, placed_line](DesktopDC &dc, int32_t x, int32_t y, uint32_t options, const DesktopRect *clip_rect,
+		std::u16string_view text, std::span<const int32_t> deltas, bool glyphs = false, bool shown_as_is = false, std::span<const int32_t> shifts = {}) -> int32_t {
 		Painter painter(objects, dc);
 		const auto &font = *context_font(objects, dc);
 		const auto metrics = objects.text().logical_metrics(font.definition);
-		const auto units = to_units(text);
+		auto units = to_units(text);
 		// lfEscapement turns the run about its reference point, in tenths of a degree counterclockwise.
 		int32_t escapement = 0;
 		std::memcpy(&escapement, font.definition.data() + 8, 4);
@@ -259,7 +453,20 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 			spaced = spaced_deltas(dc, font.definition, units, glyphs);
 			deltas = spaced;
 		}
-		if (!units.empty()) {
+		// The reading order of the run or of the context: ETO_RTLREADING and TA_RTLREADING.
+		const bool from_right = ((options & 0x80) || (dc.text_align & 0x100)) && !shown_as_is;
+		if (!glyphs && !units.empty() && (from_right || (!shown_as_is && needs_visual_order(text)))) {
+			std::vector<int32_t> widths(deltas.begin(), deltas.end());
+			if (widths.empty()) {
+				widths = measured_advances(font.definition, units);
+				for (size_t i = widths.size(); i-- > 1;)
+					widths[i] -= widths[i - 1];
+			}
+			auto line = placed_line(font.definition, text, from_right, widths);
+			units = std::move(line.units);
+			offsets = std::move(line.offsets);
+			advance = line.width;
+		} else if (!units.empty()) {
 			if (!deltas.empty()) {
 				int32_t position = 0;
 				for (size_t i = 0; i < units.size(); ++i) {
@@ -275,6 +482,8 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 				advance = cumulative.back();
 			}
 		}
+		for (size_t i = 0; i < shifts.size() && i < offsets.size(); ++i)
+			offsets[i] += shifts[i];
 		// Horizontal alignment moves the starting point by the run width; vertical alignment by the cell.
 		const uint32_t align = dc.text_align;
 		if ((align & 6) == 6)
@@ -300,10 +509,14 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 			const int32_t left = std::min(x, x + advance), right = std::max(x, x + advance);
 			painter.fill(std::max(left, clip.left), std::max(y, clip.top), std::min(right, clip.right), std::min(y + metrics.height, clip.bottom), brush);
 		}
-		if (units.empty() || advance == 0)
+		if (units.empty())
 			return advance;
+		// What a run says of its advances may be less than its ink takes, or nothing at all, as for a glyph drawn by itself.
+		int32_t reach = std::max(advance, 0);
+		for (const auto offset : offsets)
+			reach = std::max(reach, offset);
 		const int32_t margin = 4;
-		const uint32_t box_width = uint32_t(std::min<int64_t>(int64_t(advance) + 2 * margin + 2 * metrics.height, 16384));
+		const uint32_t box_width = uint32_t(std::min<int64_t>(int64_t(reach) + 2 * margin + 2 * metrics.height, 16384));
 		const uint32_t box_height = uint32_t(metrics.height + 4);
 		std::vector<uint8_t> coverage;
 		try {
@@ -587,20 +800,13 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 			}
 			// The face actually used, as Windows names it: the dialog aliases become the fonts the substitution table gives them, a face
 			// the system enumerates keeps its own name, and any other comes out as the default face.
-			const auto lower = [](std::u16string text) {
-				for (auto &character : text)
-					if (character >= u'A' && character <= u'Z')
-						character = char16_t(character + 32);
-				return text;
-			};
-			if (lower(face) == u"ms shell dlg")
+			if (equal_fold(face, u"ms shell dlg"))
 				face = u"Microsoft Sans Serif";
-			else if (lower(face) == u"ms shell dlg 2")
+			else if (equal_fold(face, u"ms shell dlg 2"))
 				face = u"Tahoma";
 			else {
-				const auto families = enumerable_families();
-				const auto found = std::find_if(families.begin(), families.end(), [&](const InstalledFamily &family) { return lower(family.name) == lower(face); });
-				face = found == families.end() ? u"Arial" : found->name;
+				const auto family = family_named(face);
+				face = family ? family->name : u"Arial";
 			}
 			if (!call[2]) {
 				call.ret(face.size() + 1);
@@ -618,39 +824,19 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 	});
 	// GetTextCharsetInfo(dc, FONTSIGNATURE, flags): the character set of the selected font, and the scripts and code pages its OS/2 table
 	// claims; a face the system does not enumerate stands in for the default face, which covers Latin.
-	// What a font covers is known by the blocks its OS/2 table claims, the first of which are listed here.
+	// GetFontUnicodeRanges(dc, GLYPHSET): the runs of characters the font has glyphs for.
 	registry.add("GetFontUnicodeRanges", 2, [=, this](ApiCall &call) {
 		guarded(call, 0, [&] {
-			static constexpr struct { int bit; uint16_t first, last; } blocks[] = {
-				{0, 0x20, 0x7e}, {1, 0xa0, 0xff}, {2, 0x100, 0x17f}, {3, 0x180, 0x24f}, {7, 0x370, 0x3ff}, {9, 0x400, 0x4ff}, {11, 0x590, 0x5ff}, {13, 0x600, 0x6ff},
-				{24, 0xe00, 0xe7f}, {31, 0x2000, 0x206f}, {33, 0x20a0, 0x20cf}, {49, 0x3040, 0x309f}, {50, 0x30a0, 0x30ff}, {56, 0xac00, 0xd7a3}, {59, 0x4e00, 0x9fff},
-			};
-			auto &dc = require_dc(call, 0);
-			const auto &font = selected_font(dc);
-			std::u16string face;
-			for (size_t at = 28; at + 1 < font.definition.size() && at < 28 + 64; at += 2) {
-				const char16_t character = char16_t(font.definition[at] | font.definition[at + 1] << 8);
-				if (!character)
-					break;
-				face.push_back(character);
-			}
-			InstalledFamily family{face};
-			family.unicode_ranges[0] = 3;
-			const auto families = enumerable_families();
-			if (const auto found = std::find_if(families.begin(), families.end(), [&](const InstalledFamily &item) { return equal_fold(item.name, face); });
-				found != families.end())
-				family = *found;
 			std::vector<uint8_t> set(16, 0);
-			uint32_t ranges = 0, glyphs = 0;
-			for (const auto &block : blocks) {
-				if (!(family.unicode_ranges[block.bit / 32] >> (block.bit % 32) & 1))
-					continue;
-				const uint16_t count = uint16_t(block.last - block.first + 1);
-				set.push_back(uint8_t(block.first));
-				set.push_back(uint8_t(block.first >> 8));
-				set.push_back(uint8_t(count));
-				set.push_back(uint8_t(count >> 8));
-				glyphs += count;
+			uint32_t ranges = 0;
+			const auto characters = objects.text().logical_characters(selected_font(require_dc(call, 0)).definition);
+			const uint32_t glyphs = uint32_t(characters.size());
+			for (size_t first = 0, next; first < characters.size(); first = next) {
+				for (next = first + 1; next < characters.size() && characters[next].first == characters[next - 1].first + 1; ++next) {}
+				for (const uint16_t value : {characters[first].first, uint16_t(next - first)}) {
+					set.push_back(uint8_t(value));
+					set.push_back(uint8_t(value >> 8));
+				}
 				++ranges;
 			}
 			const uint32_t size = uint32_t(set.size());
@@ -663,19 +849,15 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 		});
 	});
 	registry.add("TranslateCharsetInfo", 3, [](ApiCall &call) {
-		// In the order of the code page bits of a font signature; the last bit is the symbol set.
-		static constexpr struct { uint32_t charset, code_page; int bit; } sets[] = {
-			{0, 1252, 0}, {238, 1250, 1}, {204, 1251, 2}, {161, 1253, 3}, {162, 1254, 4}, {177, 1255, 5}, {178, 1256, 6}, {186, 1257, 7},
-			{163, 1258, 8}, {222, 874, 16}, {128, 932, 17}, {134, 936, 18}, {129, 949, 19}, {136, 950, 20}, {130, 1361, 21}, {2, 42, 31},
-		};
+
 		const uint32_t kind = call.u32(2);
 		const uint32_t mask = kind == 3 && call[0] ? call.load<uint32_t>(call[0]) : 0;
-		const auto found = std::find_if(std::begin(sets), std::end(sets), [&](const auto &set) {
+		const auto found = std::find_if(std::begin(character_sets), std::end(character_sets), [&](const auto &set) {
 			if (kind == 1) return set.charset == uint32_t(call[0]);
 			if (kind == 2) return set.code_page == uint32_t(call[0]);
 			return (mask >> set.bit & 1) != 0;
 		});
-		if (found == std::end(sets) || !call[1]) {
+		if (found == std::end(character_sets) || !call[1]) {
 			call.ret(0);
 			return;
 		}
@@ -708,10 +890,8 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 			InstalledFamily family{face};
 			family.unicode_ranges[0] = 3;
 			family.code_pages[0] = 1;
-			const auto families = enumerable_families();
-			if (const auto found = std::find_if(families.begin(), families.end(), [&](const InstalledFamily &item) { return equal_fold(item.name, face); });
-				found != families.end())
-				family = *found;
+			if (auto found = family_named(face))
+				family = std::move(*found);
 			if (call[1]) {
 				std::vector<uint8_t> signature(24, 0);
 				std::memcpy(signature.data(), family.unicode_ranges, 16);
@@ -724,22 +904,29 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 	});
 	// GetGlyphOutlineW(dc, character or glyph, format, metrics, size, buffer, matrix): GLYPHMETRICS and, for the bitmap formats, the glyph's
 	// coverage over its black box (GGO_BITMAP rows of bits padded to 32, GGO_GRAY2, GRAY4 and GRAY8 rows of 4, 16 and 64 levels padded to
-	// four bytes). The box comes from the outline, so the very large fonts programs create to read design metrics measure too. Outlines
-	// and transforms other than the identity are not given: GDI_ERROR, as for a font that cannot give them.
+	// four bytes). The box comes from the outline, so the very large fonts programs create to read design metrics measure too. For
+	// GGO_NATIVE and GGO_BEZIER the outline itself, and with a matrix other than the identity whatever is asked of the turned glyph.
 	registry.add("GetGlyphOutlineW", 7, [=, this](ApiCall &call) {
 		guarded(call, 0xffffffffU, [&] {
 			auto &dc = require_dc(call, 0);
 			// GGO_GLYPH_INDEX: the second argument is a glyph identifier of the selected face instead of a character.
 			const bool glyph_index = (call.u32(2) & 0x80) != 0;
-			const uint32_t format = call.u32(2) & ~0x80U;
-			if (!call[3] || (format != 0 && format != 1 && format != 4 && format != 5 && format != 6))
+			const uint32_t format = call.u32(2) & ~0x180U;
+			if (!call[3] || format > 6)
 				throw uint32_t(87);
+			std::array<float, 4> transform{1, 0, 0, 1};
+			bool turned = false;
 			if (call[6]) {
 				const auto matrix = call.read(call[6], 16);
 				const std::array<uint8_t, 16> identity{0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0};
-				if (!std::equal(identity.begin(), identity.end(), matrix.begin()))
-					throw uint32_t(120);
+				turned = !std::equal(identity.begin(), identity.end(), matrix.begin());
+				for (size_t index = 0; index < 4; ++index) {
+					int32_t value;
+					std::memcpy(&value, matrix.data() + index * 4, 4);
+					transform[index] = float(value) / 65536;
+				}
 			}
+			const bool outlined = format == 2 || format == 3;
 			const auto &font = selected_font(dc);
 			const uint16_t requested = uint16_t(call.u32(1));
 			uint16_t glyph = requested;
@@ -750,8 +937,25 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 			std::vector<uint8_t> metrics(20, 0);
 			const auto put32 = [&](size_t at, int32_t value) { std::memcpy(metrics.data() + at, &value, 4); };
 			uint32_t box_width = 1, box_height = 1;
-			std::vector<uint8_t> coverage;
-			if (glyph_index || glyph) {
+			std::vector<uint8_t> coverage, polygons;
+			if (outlined || turned) {
+				auto shape = objects.text().glyph_outline(font.definition, requested, glyph_index, transform, format == 3, format && !outlined);
+				if (!shape)
+					throw uint32_t(120);
+				const auto &box = shape->box;
+				const bool empty = shape->contours.empty();
+				if (!empty) {
+					box_width = uint32_t(box.right - box.left);
+					box_height = uint32_t(box.bottom - box.top);
+				}
+				put32(0, int32_t(box_width)); put32(4, int32_t(box_height));
+				put32(8, box.left); put32(12, -box.top);
+				const int16_t increments[2] = {int16_t(std::clamp(box.advance, -32768, 32767)), int16_t(std::lround(shape->advance.y))};
+				std::memcpy(metrics.data() + 16, increments, 4);
+				coverage = std::move(shape->coverage);
+				if (outlined)
+					polygons = glyph_polygons(*shape);
+			} else if (glyph_index || glyph) {
 				const auto box = objects.text().logical_glyph_box(font.definition, glyph);
 				const bool empty = box.right <= box.left || box.bottom <= box.top;
 				if (!empty) {
@@ -797,6 +1001,15 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 			call.write(call[3], metrics);
 			if (format == 0) {
 				call.ret(1);
+				return;
+			}
+			if (outlined) {
+				if (call[5] && call.u32(4)) {
+					if (call.u32(4) < polygons.size())
+						throw uint32_t(122);
+					call.write(call[5], polygons);
+				}
+				call.ret(polygons.size());
 				return;
 			}
 			const uint32_t levels = format == 4 ? 4 : format == 5 ? 16 : 64;
@@ -853,6 +1066,49 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 			call.ret(count);
 		});
 	});
+	// No font is linked to another one for characters it lacks, and there are no characters of the user's own.
+	registry.add("FontIsLinked", 1, [](ApiCall &call) { call.ret(0); });
+	registry.add("EnableEUDC", 1, [](ApiCall &call) { call.ret(0); });
+	// GetKerningPairs(dc, count, KERNINGPAIR array): how many pairs the font has without an array. The single-byte form leaves out the
+	// characters the code page of the font lacks.
+	const auto kerning_pairs = [=, this](ApiCall &call, bool narrow) {
+		guarded(call, 0, [&] {
+			if (call[2] && !call.u32(1))
+				throw uint32_t(87);
+			const auto &definition = selected_font(require_dc(call, 0)).definition;
+			auto pairs = objects.text().logical_kerning(definition);
+			if (narrow) {
+				const auto set = std::find_if(std::begin(character_sets), std::end(character_sets), [&](const auto &own) { return own.charset == definition[23]; });
+				const uint32_t page = set == std::end(character_sets) || set->bit == 31 ? system_ansi_page() : set->code_page;
+				std::map<uint16_t, uint16_t> bytes;
+				for (uint32_t byte = 32; byte < 256; ++byte)
+					if (const auto wide = from_ansi(std::string(1, char(byte)), page); wide.size() == 1)
+						bytes.emplace(uint16_t(wide[0]), uint16_t(byte));
+				std::erase_if(pairs, [&](auto &pair) {
+					const auto first = bytes.find(pair.first), second = bytes.find(pair.second);
+					if (first == bytes.end() || second == bytes.end())
+						return true;
+					pair.first = first->second;
+					pair.second = second->second;
+					return false;
+				});
+			}
+			if (!call[2]) {
+				call.ret(pairs.size());
+				return;
+			}
+			const size_t count = std::min<size_t>(pairs.size(), call.u32(1));
+			for (size_t i = 0; i < count; ++i) {
+				call.store<uint16_t>(call[2] + i * 8, pairs[i].first);
+				call.store<uint16_t>(call[2] + i * 8 + 2, pairs[i].second);
+				call.store<int32_t>(call[2] + i * 8 + 4, pairs[i].amount);
+			}
+			call.ret(count);
+		});
+	};
+	registry.add("GetKerningPairsW", 3, [=](ApiCall &call) { kerning_pairs(call, false); });
+	for (const char *name : {"GetKerningPairsA", "GetKerningPairs"})
+		registry.add(name, 3, [=](ApiCall &call) { kerning_pairs(call, true); });
 	// GetOutlineTextMetricsW(dc, size, OUTLINETEXTMETRICW): the text metrics inside, the em square of the font's design units, the
 	// underline and strikeout lines in pixels, and the names after the structure, which its name fields locate.
 	registry.add("GetOutlineTextMetricsW", 3, [=, this](ApiCall &call) {
@@ -934,15 +1190,16 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 			call.ret(1);
 		});
 	});
-	registry.add("GetCharABCWidthsW", 4, [=, this](ApiCall &call) {
+	for (const bool narrow : {false, true})
+	registry.add(narrow ? "GetCharABCWidthsA" : "GetCharABCWidthsW", 4, [=, this](ApiCall &call) {
 		guarded(call, 0, [&] {
 			auto &dc = require_dc(call, 0);
 			const auto &font = selected_font(dc);
 			const uint32_t first = call.u32(1), last = call.u32(2);
-			if (last < first || last - first > 65535)
+			if (last < first || (narrow ? last > 255 : last - first > 65535))
 				throw uint32_t(87);
 			for (uint32_t c = first; c <= last; ++c) {
-				const uint16_t unit = uint16_t(c);
+				const uint16_t unit = narrow ? uint16_t(from_ansi(std::string(1, char(c)), system_ansi_page()).at(0)) : uint16_t(c);
 				const auto advance = measured_advances(font.definition, std::span<const uint16_t>(&unit, 1));
 				// ABC spacing: no side bearings, so the whole advance is the glyph body.
 				const uint64_t at = call[3] + uint64_t(c - first) * 12;
@@ -1102,6 +1359,9 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 			throw uint32_t(8);
 		return handle;
 	};
+	// The structure of the extended forms begins with the font, and its design vector is for fonts of several masters alone.
+	for (const char *name : {"CreateFontIndirectExW", "CreateFontIndirectExA"})
+		registry.add(name, 1, [name, &registry](ApiCall &call) { registry.handler(name[20] == 'W' ? "CreateFontIndirectW" : "CreateFontIndirectA")(call); });
 	registry.add("CreateFontIndirectW", 1, [=, this](ApiCall &call) {
 		guarded(call, 0, [&] {
 			const auto bytes = call.read(call[0], 92);
@@ -1167,7 +1427,6 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 	registry.add("EnumFontFamiliesExW", 5, [=, this](ApiCall &call) {
 		guarded(call, 0, [&] {
 			require_dc(call, 0);
-			const auto families = enumerable_families();
 			std::u16string wanted;
 			int charset = 1;
 			if (call[1]) {
@@ -1189,19 +1448,11 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 				call.ret(1);
 				return;
 			}
-			const auto lower = [](std::u16string text) {
-				for (auto &c : text)
-					if (c >= 'A' && c <= 'Z')
-						c = char16_t(c + 32);
-				return text;
-			};
 			uint64_t result = 1;
 			const auto scratch_size = uint64_t(4096);
 			const auto scratch = process.map_memory(scratch_size, PROT_READ | PROT_WRITE);
 			try {
-				for (const auto &family : families) {
-					if (!wanted.empty() && lower(family.name) != lower(wanted))
-						continue;
+				for (const auto &family : enumerable_families(wanted)) {
 					for (const auto &script : enumerated_scripts(family, charset, call[4] == once_marker)) {
 						// ENUMLOGFONTEXW (LOGFONTW, full name, style, script) followed by NEWTEXTMETRICEXW.
 						std::vector<uint8_t> record(512, 0);
@@ -1277,7 +1528,6 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 	registry.add("EnumFontFamiliesExA", 5, [=, this](ApiCall &call) {
 		guarded(call, 0, [&] {
 			require_dc(call, 0);
-			const auto families = enumerable_families();
 			std::string wanted;
 			int charset = 1;
 			if (call[1]) {
@@ -1290,19 +1540,11 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 				call.ret(0);
 				return;
 			}
-			const auto lower = [](std::string text) {
-				for (auto &c : text)
-					if (c >= 'A' && c <= 'Z')
-						c = char(c + 32);
-				return text;
-			};
 			uint64_t result = 1;
 			const auto scratch = process.map_memory(4096, PROT_READ | PROT_WRITE);
 			try {
-				for (const auto &family : families) {
+				for (const auto &family : enumerable_families(from_ansi(wanted, system_ansi_page()))) {
 					const auto name = to_ansi(family.name, system_ansi_page());
-					if (!wanted.empty() && lower(name) != lower(wanted))
-						continue;
 					for (const auto &script : enumerated_scripts(family, charset, call[4] == once_marker)) {
 						// ENUMLOGFONTEXA (LOGFONTA, full name, style, script) followed by NEWTEXTMETRICEXA.
 						std::vector<uint8_t> record(512, 0);
@@ -1333,14 +1575,69 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 			call.ret(uint32_t(result));
 		});
 	});
-	// ---- Uniscribe subset for left-to-right text ----
-	// A string analysis keeps the advance of every character measured with the font selected when it was made, which is what
-	// the edit control needs for alignment, caret placement and hit testing. Shaping and bidirectional text are not provided.
+	// ---- Uniscribe ----
+	// SCRIPT_ANALYSIS, two words: the script and the direction of a run, and its SCRIPT_STATE.
+	struct ScriptAnalysis {
+		enum : uint16_t { right = 0x400, layout_right = 0x800, link_before = 0x1000, link_after = 0x2000, logical_order = 0x4000 };
+		enum : uint16_t { level = 0x1f, override_direction = 0x20, no_swapping = 0x40, substitutes_digits = 0x100, arabic_numbers = 0x800 };
+		uint16_t run = 0, state = 0;
+		uint16_t script() const { return run & 0x3ff; }
+		TextItem item() const
+		{
+			TextItem made;
+			made.script = script();
+			made.level = state & level;
+			made.right = run & right;
+			return made;
+		}
+		// Whether the glyphs come in the opposite order of the characters.
+		bool reversed() const { return (run & right) && !(run & logical_order); }
+	};
+	const auto load_analysis = [](const ApiCall &call, uint64_t address) {
+		return address ? ScriptAnalysis{call.load<uint16_t>(address), call.load<uint16_t>(address + 2)} : ScriptAnalysis{};
+	};
+	// SCRIPT_CONTROL and SCRIPT_STATE as settings; none unless a program gives both.
+	enum ScriptControl : uint32_t {
+		context_digits = 0x10000, link_string_before = 0x80000, link_string_after = 0x100000, neutral_override = 0x200000,
+		numeric_override = 0x400000, merge_neutral_items = 0x1000000
+	};
+	const auto text_settings = [](uint32_t control, uint16_t state) {
+		TextItemSettings settings;
+		settings.level = state & ScriptAnalysis::level;
+		settings.overridden = state & ScriptAnalysis::override_direction;
+		settings.arabic_numbers = state & ScriptAnalysis::arabic_numbers;
+		settings.national_digits = state & ScriptAnalysis::substitutes_digits;
+		settings.digits_by_context = control & context_digits;
+		settings.language = uint16_t(control);
+		settings.numbers_apart = control & numeric_override;
+		settings.neutrals_apart = control & neutral_override;
+		settings.merge_neutrals = control & merge_neutral_items;
+		return settings;
+	};
+	// A string analysis keeps the place of every character measured with the font selected when it was made, which is what the edit
+	// control needs for alignment, caret placement and hit testing.
 	struct ScriptString {
 		uint64_t dc = 0;
 		std::u16string text;
 		std::vector<int32_t> position;
 		uint64_t block = 0;
+		// Where each character stands from the left, when the line has text from the right or runs from there.
+		bool ordered = false, from_right = false;
+		// SSA_BREAK, without which the line has no places to break at.
+		bool breaks = false;
+		std::vector<uint8_t> levels;
+		std::vector<int32_t> left;
+		// The glyph of each character, counted from the left.
+		std::vector<uint32_t> glyphs;
+		int32_t width(size_t index) const { return position[index + 1] - position[index]; }
+		bool right(size_t index) const { return ordered && (levels[index] & 1); }
+		// The edge a character begins at, or the one it ends at.
+		int32_t edge(size_t index, bool end) const
+		{
+			if (!ordered)
+				return position[index + end];
+			return left[index] + (end != right(index) ? width(index) : 0);
+		}
 	};
 	const auto strings = std::make_shared<std::map<uint64_t, ScriptString>>();
 	const auto next_string = std::make_shared<uint64_t>(0x5c0000);
@@ -1362,6 +1659,7 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 			}
 			ScriptString entry;
 			entry.dc = call[0];
+			entry.breaks = flags & 0x40;
 			if (flags & 1) {
 				const auto character = call.read(call[1], 2);
 				entry.text.assign(size_t(length), char16_t(character[0] | (character[1] << 8)));
@@ -1403,10 +1701,42 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 				}
 				entry.position.push_back(at + advance);
 			}
-			entry.block = process.map_memory(4096, PROT_READ | PROT_WRITE);
+			TextItemSettings settings;
+			if (call[8] && call[9])
+				settings = text_settings(call.load<uint32_t>(call[8]), call.load<uint16_t>(call[9]));
+			// SSA_RTL.
+			if (flags & 0x100)
+				settings.level |= 1;
+			const auto divided = divide_text(entry.text, &settings);
+			entry.ordered = divided.ordered && (settings.level || std::any_of(divided.items.begin(), divided.items.end(), [](const TextItem &item) { return item.level != 0; }));
+			entry.from_right = settings.level & 1;
+			if (entry.ordered) {
+				for (size_t i = 0; i < divided.items.size(); ++i)
+					entry.levels.resize(i + 1 < divided.items.size() ? divided.items[i + 1].first : entry.text.size(), divided.items[i].level);
+				entry.left.resize(entry.text.size());
+				int32_t x = 0;
+				for (const auto index : visual_order(entry.levels)) {
+					entry.left[size_t(index)] = x;
+					x += entry.width(size_t(index));
+				}
+			}
+			auto seen = visual_text(entry.text, settings, has_character(font.definition)).glyphs;
+			if (!entry.ordered)
+				std::stable_sort(seen.begin(), seen.end(), [](const ShapedGlyph &a, const ShapedGlyph &b) { return a.first < b.first; });
+			// The characters of a cluster share its glyph, but a mark over it has one of its own.
+			entry.glyphs.resize(entry.text.size());
+			std::vector<size_t> begun(entry.text.size());
+			for (size_t i = 0; i < seen.size(); ++i)
+				for (size_t at = seen[i].first; at < std::min(entry.text.size(), seen[i].first + std::max<size_t>(1, seen[i].count)); ++at)
+					if (seen[i].first >= begun[at]) {
+						begun[at] = seen[i].first;
+						entry.glyphs[at] = uint32_t(i);
+					}
+			entry.block = process.map_memory((12 + entry.text.size() + 4095) & ~size_t(4095), PROT_READ | PROT_WRITE);
 			call.store<int32_t>(entry.block, entry.position.back());
 			call.store<int32_t>(entry.block + 4, objects.text().logical_metrics(font.definition).height);
 			call.store<int32_t>(entry.block + 8, int32_t(entry.text.size()));
+			call.write(entry.block + 12, line_breaks(entry.text, settings));
 			const auto handle = (*next_string)++;
 			strings->emplace(handle, std::move(entry));
 			call.store_pointer(call[12], handle);
@@ -1440,6 +1770,22 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 		const auto *entry = find_string(call[0]);
 		call.ret(entry ? entry->block + 8 : 0);
 	});
+	// Where each character of an analysed string is seen, counted from the left.
+	registry.add("ScriptStringGetOrder", 2, [=](ApiCall &call) {
+		const auto *entry = find_string(call[0]);
+		if (!entry || !call[1]) {
+			call.ret(0x80070057);
+			return;
+		}
+		for (size_t i = 0; i < entry->glyphs.size(); ++i)
+			call.store<uint32_t>(call[1] + uint64_t(i) * 4, entry->glyphs[i]);
+		call.ret(0);
+	});
+	registry.add("ScriptString_pLogAttr", 1, [=](ApiCall &call) {
+		const auto *entry = find_string(call[0]);
+		call.ret(entry && entry->breaks ? entry->block + 12 : 0);
+	});
+	registry.add("ScriptStringValidate", 1, [=](ApiCall &call) { call.ret(find_string(call[0]) ? 0 : 0x80070057); });
 	registry.add("ScriptStringGetLogicalWidths", 2, [=](ApiCall &call) {
 		const auto *entry = find_string(call[0]);
 		if (!entry || !call[1]) {
@@ -1464,7 +1810,9 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 			call.ret(0x80070057);
 			return;
 		}
-		call.store<int32_t>(call[3], entry->position[size_t(std::min(count, index + (trailing ? 1 : 0)))]);
+		const int32_t total = entry->position.back();
+		call.store<int32_t>(call[3], index < 0 ? entry->from_right ? total : 0 : index >= count ? entry->from_right ? 0 : total :
+			entry->edge(size_t(index), trailing));
 		call.ret(0);
 	});
 	registry.add("ScriptStringXtoCP", 4, [=](ApiCall &call) {
@@ -1475,10 +1823,19 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 		}
 		const int32_t x = call.i32(1), count = int32_t(entry->text.size());
 		int32_t index = count, trailing = 0;
-		if (x < 0) {
+		if (entry->from_right ? x >= entry->position.back() : x < 0) {
 			index = -1;
 			trailing = 1;
-		} else if (x < entry->position.back()) {
+		} else if (entry->ordered && x >= 0) {
+			for (int32_t i = 0; i < count; ++i) {
+				const auto at = size_t(i);
+				if (x < entry->left[at] || x >= entry->left[at] + entry->width(at))
+					continue;
+				index = i;
+				trailing = std::abs(x - entry->edge(at, false)) >= (entry->width(at) + 1) / 2;
+				break;
+			}
+		} else if (x < entry->position.back() && !entry->from_right) {
 			for (int32_t i = 0; i < count; ++i)
 				if (x < entry->position[size_t(i) + 1]) {
 					index = i;
@@ -1490,9 +1847,8 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 		call.store<int32_t>(call[3], trailing);
 		call.ret(0);
 	});
-	// The item, shape and place calls of Uniscribe for text that runs left to right in one script: one item, one glyph per character
-	// named by the face's own glyph index, as GetGlyphIndicesW gives it, and the advances the font gives. The script cache keeps the font a device context had, so
-	// the calls that receive no device context still know it, as on Windows.
+	// The item, shape and place calls of Uniscribe: runs of one script and direction, glyphs named by the face's own index, as
+	// GetGlyphIndicesW gives it, and the advances the font gives. The script cache keeps the font a device context had, so the calls that receive no device context still know it, as on Windows.
 	const auto cached_font = [=, this](ApiCall &call, uint64_t dc_handle, uint64_t cache) -> const DesktopFont * {
 		if (const auto *dc = dc_handle ? objects.dc(dc_handle) : nullptr; dc && objects.font(dc->font)) {
 			if (cache)
@@ -1517,64 +1873,73 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 	// ASCII digits and the characters of no script for such ones too.
 	registry.add("ScriptIsComplex", 3, [](ApiCall &call) {
 		constexpr uint32_t complex_scripts = 1, digits = 2, neutral = 4, s_ok = 0, s_false = 1;
-		struct Range {
-			char16_t first, last;
-		};
-		// Combining marks, the scripts from Hebrew to Tibetan written from the right or with marks, Myanmar, Khmer and Mongolian, the marks
-		// that change direction, and the forms of Hebrew and Arabic made for display.
-		static constexpr Range complex[]{{0x0300, 0x036f}, {0x0590, 0x109f}, {0x1780, 0x18af}, {0x200c, 0x200f}, {0x202a, 0x202e},
-			{0x2066, 0x2069}, {0xd800, 0xdfff}, {0xfb1d, 0xfdff}, {0xfe70, 0xfefc}};
-		static constexpr Range without_script[]{{0x20, 0x2f}, {0x3a, 0x40}, {0x5b, 0x60}, {0x7b, 0x7e}, {0xa0, 0xa9}, {0xab, 0xb9},
-			{0xbb, 0xbf}, {0x2000, 0x200b}, {0x2010, 0x2029}, {0x202f, 0x2065}, {0x20a0, 0x20cf}, {0x2190, 0x2bff}, {0x3000, 0x3004}};
-		const auto among = [](std::span<const Range> ranges, char16_t character) {
-			return std::any_of(ranges.begin(), ranges.end(), [character](const Range &range) { return character >= range.first && character <= range.last; });
-		};
 		const uint32_t flags = call.u32(2);
 		uint32_t answer = s_false;
 		for (int32_t index = 0; index < call.i32(1) && answer == s_false; ++index) {
 			const auto character = call.load<char16_t>(call[0] + uint64_t(index) * 2);
-			if (((flags & complex_scripts) && among(complex, character)) || ((flags & digits) && character >= u'0' && character <= u'9') ||
-				((flags & neutral) && among(without_script, character)))
+			if (((flags & complex_scripts) && complex_character(character)) || ((flags & digits) && character >= u'0' && character <= u'9') ||
+				((flags & neutral) && neutral_character(character)))
 				answer = s_ok;
 		}
 		call.ret(answer);
 	});
-	// ScriptItemize(text, count, item capacity, control, state, SCRIPT_ITEM, item count): one item and the end marker after it.
-	registry.add("ScriptItemize", 7, [](ApiCall &call) {
+	// ScriptItemize(text, count, item capacity, control, state, SCRIPT_ITEM, item count): the runs and the end marker after them.
+	const auto itemize = [=](ApiCall &call, uint64_t tags, uint64_t made) {
 		const int32_t count = call.i32(1), capacity = call.i32(2);
-		if (!call[0] || count <= 0 || !call[5]) {
+		if (!call[0] || count <= 0 || count > 0x1000000 || !call[5] || capacity < 2) {
 			call.ret(0x80070057U);
 			return;
 		}
-		if (capacity < 2) {
+		const auto bytes = call.read(call[0], size_t(count) * 2);
+		std::u16string text(size_t(count), u'\0');
+		std::memcpy(text.data(), bytes.data(), bytes.size());
+		std::optional<TextItemSettings> settings;
+		const uint32_t control = call[3] ? call.load<uint32_t>(call[3]) : 0;
+		const uint16_t state = call[4] ? call.load<uint16_t>(call[4]) : 0;
+		if (call[3] && call[4])
+			settings = text_settings(control, state);
+		const auto divided = divide_text(text, settings ? &*settings : nullptr);
+		const auto &items = divided.items;
+		if (items.size() + 1 > size_t(capacity)) {
 			call.ret(0x8007000eU);
 			return;
 		}
-		const std::vector<uint8_t> items(16, 0);
-		call.write(call[5], items);
-		call.store<int32_t>(call[5] + 8, count);
-		if (call[6])
-			call.store<int32_t>(call[6], 1);
+		std::vector<uint8_t> runs;
+		const auto put = [&runs](uint32_t value, size_t bytes) {
+			for (size_t i = 0; i < bytes; ++i)
+				runs.push_back(uint8_t(value >> (i * 8)));
+		};
+		for (size_t i = 0; i < items.size(); ++i) {
+			const auto &item = items[i];
+			ScriptAnalysis analysis;
+			analysis.run = uint16_t(item.script | (item.right ? ScriptAnalysis::right : 0) | (item.layout_right ? ScriptAnalysis::layout_right : 0));
+			if (divided.ordered && !i && (control & link_string_before))
+				analysis.run |= ScriptAnalysis::link_before;
+			if (divided.ordered && i + 1 == items.size() && (control & link_string_after))
+				analysis.run |= ScriptAnalysis::link_after;
+			const uint16_t kept = settings ? state & uint16_t(~(ScriptAnalysis::level | ScriptAnalysis::override_direction)) : 0;
+			analysis.state = uint16_t(kept | (item.level & ScriptAnalysis::level) | (item.overridden ? ScriptAnalysis::override_direction : 0));
+			put(uint32_t(item.first), 4);
+			put(analysis.run, 2);
+			put(analysis.state, 2);
+			if (tags)
+				call.store<uint32_t>(tags + i * 4, open_type_script(item.script));
+		}
+		put(uint32_t(count), 4);
+		put(0, 4);
+		call.write(call[5], runs);
+		if (made)
+			call.store<int32_t>(made, int32_t(items.size()));
 		call.ret(0);
-	});
-	// ScriptItemizeOpenType: the same items, with the one item's OpenType script tag in its own array.
-	registry.add("ScriptItemizeOpenType", 8, [](ApiCall &call) {
-		const int32_t count = call.i32(1), capacity = call.i32(2);
-		if (!call[0] || count <= 0 || !call[5] || !call[6]) {
+	};
+	registry.add("ScriptItemize", 7, [=](ApiCall &call) { itemize(call, 0, call[6]); });
+	// ScriptItemizeOpenType: the same runs, with the OpenType tag of each one's script in an array of its own.
+	registry.add("ScriptItemizeOpenType", 8, [=](ApiCall &call) {
+		if (!call[6] || !call[7]) {
 			call.ret(0x80070057U);
 			return;
 		}
-		if (capacity < 2) {
-			call.ret(0x8007000eU);
-			return;
-		}
-		const std::vector<uint8_t> items(16, 0);
-		call.write(call[5], items);
-		call.store<int32_t>(call[5] + 8, count);
-		call.store<uint32_t>(call[6], 0x544c4644);
-		if (call[7])
-			call.store<int32_t>(call[7], 1);
-		call.ret(0);
+		itemize(call, call[6], call[7]);
 	});
 	// ScriptGetFontLanguageTags(dc, cache, analysis, script tag, capacity, tags, count): the default language.
 	registry.add("ScriptGetFontLanguageTags", 7, [](ApiCall &call) {
@@ -1586,42 +1951,6 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 		call.store<int32_t>(call[6], 1);
 		call.ret(0);
 	});
-	// Fonts come from the system's own list here: a private font that exists counts as added, and its faces stay out of the list.
-	registry.add("AddFontResourceExW", 3, [](ApiCall &call) { call.ret(call[0] ? 1 : 0); });
-	registry.add("RemoveFontResourceExW", 3, [](ApiCall &call) { call.ret(call[0] ? 1 : 0); });
-	// AddFontMemResourceEx(bytes, size, reserved, count): a font a program carries in memory, private to it and never enumerated, as
-	// on Windows. Its faces are counted and the handle it gets back releases them; text drawn in its face takes the closest bundled
-	// family, as for any face that is not bundled.
-	struct MemoryFonts {
-		std::mutex lock;
-		std::set<uint64_t> handles;
-		uint64_t next = 0x6d660000;
-	};
-	auto memory_fonts = std::make_shared<MemoryFonts>();
-	registry.add("AddFontMemResourceEx", 4, [memory_fonts](ApiCall &call) {
-		if (!call[0] || !call.u32(1) || !call[3] || call[2]) {
-			call.fail(87, 0);
-			return;
-		}
-		const auto faces = font_face_count(call.read(call[0], call.u32(1)));
-		if (!faces) {
-			call.ret(0);
-			return;
-		}
-		std::lock_guard guard(memory_fonts->lock);
-		const auto handle = memory_fonts->next++;
-		memory_fonts->handles.insert(handle);
-		call.store<uint32_t>(call[3], faces);
-		call.ret(handle);
-	});
-	registry.add("RemoveFontMemResourceEx", 1, [memory_fonts](ApiCall &call) {
-		std::lock_guard guard(memory_fonts->lock);
-		if (!memory_fonts->handles.erase(call[0])) {
-			call.fail(87, 0);
-			return;
-		}
-		call.ret(1);
-	});
 	// ScriptGetFontScriptTags(dc, cache, analysis, capacity, tags, count): the default script serves every font's text here.
 	registry.add("ScriptGetFontScriptTags", 6, [](ApiCall &call) {
 		if (!call[4] || !call[5] || call.i32(3) < 1) {
@@ -1630,6 +1959,172 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 		}
 		call.store<uint32_t>(call[4], 0x544c4644);
 		call.store<int32_t>(call[5], 1);
+		call.ret(0);
+	});
+	// No layout feature of the font is applied, so none is offered, and a glyph has no form but its own.
+	registry.add("ScriptGetFontFeatureTags", 8, [](ApiCall &call) {
+		if (!call[6] || !call[7] || call.i32(5) < 1) {
+			call.ret(0x80070057U);
+			return;
+		}
+		call.store<int32_t>(call[7], 0);
+		call.ret(0);
+	});
+	registry.add("ScriptGetFontAlternateGlyphs", 10, [](ApiCall &call) {
+		if (!call[8] || !call[9] || call.i32(7) < 1) {
+			call.ret(0x80070057U);
+			return;
+		}
+		call.store<uint16_t>(call[8], uint16_t(call.u32(6)));
+		call.store<int32_t>(call[9], 1);
+		call.ret(0);
+	});
+	registry.add("ScriptSubstituteSingleGlyph", 9, [](ApiCall &call) {
+		if (!call[8]) {
+			call.ret(0x80070057U);
+			return;
+		}
+		call.store<uint16_t>(call[8], uint16_t(call.u32(7)));
+		call.ret(0);
+	});
+	// ScriptShapeOpenType(dc, cache, analysis, script, language, range lengths, range properties, ranges, text, count, glyph capacity,
+	// clusters, character properties, glyphs, glyph properties, glyph count): ScriptShape with four bytes of properties for each glyph.
+	registry.add("ScriptShapeOpenType", 16, [&registry](ApiCall &call) {
+		if (!call[12]) {
+			call.ret(0x80070057U);
+			return;
+		}
+		auto run = call.with({call[0], call[1], call[8], call[9], call[10], call[2], call[13], call[11], call[14], call[15]});
+		registry.handler("ScriptShape")(run);
+		if (!run.result) {
+			const auto glyphs = size_t(call.load<int32_t>(call[15]));
+			const auto attributes = call.read(call[14], glyphs * 2);
+			std::vector<uint8_t> properties(glyphs * 4, 0);
+			for (size_t i = 0; i < glyphs; ++i)
+				std::copy_n(&attributes[i * 2], 2, &properties[i * 4]);
+			call.write(call[14], properties);
+			// Of plain text, Uniscribe names the blanks alone as characters to shape without their neighbours.
+			for (size_t i = 0; i < size_t(call.i32(9)); ++i)
+				call.store<uint16_t>(call[12] + i * 2, call.load<uint16_t>(call[8] + i * 2) == u' ');
+		}
+		call.ret(run.result);
+	});
+	// ScriptPlaceOpenType(dc, cache, analysis, script, language, range lengths, range properties, ranges, text, clusters, character
+	// properties, count, glyphs, glyph properties, glyph count, advances, offsets, ABC).
+	registry.add("ScriptPlaceOpenType", 18, [&registry](ApiCall &call) {
+		auto run = call.with({call[0], call[1], call[12], call[14], call[13], call[2], call[15], call[16], call[17]});
+		registry.handler("ScriptPlace")(run);
+		call.ret(run.result);
+	});
+	// ScriptGetCMap(dc, cache, text, count, flags, glyphs): S_FALSE when the font lacks a character, whose glyph is then the missing one.
+	registry.add("ScriptGetCMap", 6, [=, this](ApiCall &call) {
+		const int32_t count = call.i32(3);
+		if (!call[2] || !call[5] || count <= 0 || count > 0x100000) {
+			call.ret(0x80070057U);
+			return;
+		}
+		const auto *font = cached_font(call, call[0], call[1]);
+		if (!font) {
+			call.ret(0x8000000aU);
+			return;
+		}
+		const auto text = call.read(call[2], size_t(count) * 2);
+		std::vector<uint16_t> units(static_cast<size_t>(count));
+		std::memcpy(units.data(), text.data(), text.size());
+		const auto glyphs = objects.text().logical_glyph_ids(font->definition, units);
+		for (size_t i = 0; i < glyphs.size(); ++i)
+			call.store<uint16_t>(call[5] + i * 2, glyphs[i]);
+		call.ret(std::find(glyphs.begin(), glyphs.end(), 0) == glyphs.end() ? 0 : 1);
+	});
+	registry.add("ScriptCacheGetHeight", 3, [=, this](ApiCall &call) {
+		const auto *font = call[2] ? cached_font(call, call[0], call[1]) : nullptr;
+		if (font)
+			call.store<int32_t>(call[2], objects.text().logical_metrics(font->definition).height);
+		call.ret(font ? 0 : call[2] ? 0x8000000aU : 0x80070057U);
+	});
+	registry.add("ScriptGetGlyphABCWidth", 4, [=, this](ApiCall &call) {
+		const auto *font = call[3] ? cached_font(call, call[0], call[1]) : nullptr;
+		if (font) {
+			const auto box = objects.text().logical_glyph_box(font->definition, uint16_t(call.u32(2)));
+			call.store<int32_t>(call[3], box.left);
+			call.store<int32_t>(call[3] + 4, box.right - box.left);
+			call.store<int32_t>(call[3] + 8, box.advance - box.right);
+		}
+		call.ret(font ? 0 : call[3] ? 0x8000000aU : 0x80070057U);
+	});
+	// ScriptJustify(visual attributes, advances, glyphs, difference, least kashida, justified advances): the blanks take the difference, or
+	// every character when there are none, the last ones what does not divide. The end of the line gets no room after it.
+	registry.add("ScriptJustify", 6, [](ApiCall &call) {
+		const int32_t glyphs = call.i32(2), difference = call.i32(3);
+		if (!call[0] || !call[1] || !call[5] || glyphs <= 0 || glyphs > 0x100000) {
+			call.ret(0x80070057U);
+			return;
+		}
+		const auto attributes = call.read(call[0], size_t(glyphs) * 2);
+		const auto taking = [&](uint8_t kind) {
+			std::vector<size_t> found;
+			for (size_t i = 0; i < size_t(glyphs) - (difference > 0); ++i)
+				if ((attributes[i * 2] & 15) == kind)
+					found.push_back(i);
+			return found;
+		};
+		std::vector<int32_t> widths(static_cast<size_t>(glyphs));
+		for (size_t i = 0; i < widths.size(); ++i)
+			widths[i] = call.load<int32_t>(call[1] + i * 4);
+		constexpr uint8_t justify_character = 2, justify_blank = 4;
+		auto places = taking(justify_blank);
+		if (places.empty())
+			places = taking(justify_character);
+		int32_t rest = difference;
+		for (size_t i = 0; i < places.size(); ++i) {
+			const int32_t left = int32_t(places.size() - i), share = rest / left;
+			const int32_t width = std::max(0, widths[places[i]] + share);
+			rest -= width - widths[places[i]];
+			widths[places[i]] = width;
+		}
+		for (size_t i = 0; i < widths.size(); ++i)
+			call.store<int32_t>(call[5] + i * 4, widths[i]);
+		call.ret(0);
+	});
+	// ScriptApplyLogicalWidth(character widths, characters, glyphs, clusters, visual attributes, advances, analysis, ABC, justified
+	// advances): the glyphs of a cluster get the width of its characters, each an even part of what is missing.
+	registry.add("ScriptApplyLogicalWidth", 9, [load_analysis](ApiCall &call) {
+		const int32_t characters = call.i32(1), glyphs = call.i32(2);
+		if (!call[0] || !call[3] || !call[5] || !call[8] || characters <= 0 || glyphs <= 0 || characters > 0x100000 || glyphs > 0x100000) {
+			call.ret(0x80070057U);
+			return;
+		}
+		std::vector<int32_t> widths(static_cast<size_t>(glyphs));
+		for (size_t i = 0; i < widths.size(); ++i)
+			widths[i] = call.load<int32_t>(call[5] + i * 4);
+		const bool reversed = load_analysis(call, call[6]).reversed();
+		for (int32_t first = 0; first < characters;) {
+			const auto glyph = call.load<uint16_t>(call[3] + uint64_t(first) * 2);
+			int32_t last = first, wanted = 0;
+			for (; last < characters && call.load<uint16_t>(call[3] + uint64_t(last) * 2) == glyph; ++last)
+				wanted += call.load<int32_t>(call[0] + uint64_t(last) * 4);
+			// The glyphs of a cluster go up to the next one, which stands to the left where the text runs from the right.
+			int32_t begin = glyph, end = last < characters ? call.load<uint16_t>(call[3] + uint64_t(last) * 2) : glyphs;
+			if (reversed) {
+				begin = last < characters ? end + 1 : 0;
+				end = glyph + 1;
+			}
+			first = last;
+			if (begin >= end || end > glyphs)
+				continue;
+			int32_t rest = wanted;
+			for (int32_t i = begin; i < end; ++i)
+				rest -= widths[size_t(i)];
+			for (int32_t i = begin; i < end; ++i) {
+				const int32_t share = i + 1 == end ? rest : rest / (end - i);
+				widths[size_t(i)] += share;
+				rest -= share;
+			}
+		}
+		for (size_t i = 0; i < widths.size(); ++i)
+			call.store<int32_t>(call[8] + i * 4, widths[i]);
+		if (call[7])
+			call.store<int32_t>(call[7] + 4, std::accumulate(widths.begin(), widths.end(), 0) - call.load<int32_t>(call[7]) - call.load<int32_t>(call[7] + 8));
 		call.ret(0);
 	});
 	// ScriptShape(dc, cache, text, count, glyph capacity, analysis, glyphs, clusters, visual attributes, glyph count).
@@ -1647,19 +2142,17 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 		const auto text = call.read(call[2], size_t(count) * 2);
 		std::vector<uint16_t> units(static_cast<size_t>(count));
 		std::memcpy(units.data(), text.data(), text.size());
-		const auto ids = objects.text().logical_glyph_ids(shaped->definition, units);
 		auto &table = script_glyphs[std::string(shaped->definition.begin(), shaped->definition.end())];
 		table.base = objects.text().logical_glyph_count(shaped->definition);
-		// One glyph per character, and one for a surrogate pair, whose two units share its cluster.
+		const auto analysis = load_analysis(call, call[5]);
+		const auto drawn = shape_text({reinterpret_cast<const char16_t *>(units.data()), units.size()}, analysis.item(),
+			!(analysis.state & ScriptAnalysis::no_swapping), has_character(shaped->definition));
 		std::vector<uint16_t> glyphs;
 		std::vector<uint8_t> clusters(size_t(count) * 2), attributes;
-		for (int32_t index = 0; index < count;) {
-			const bool pair = units[size_t(index)] >= 0xd800 && units[size_t(index)] <= 0xdbff && index + 1 < count &&
-				units[size_t(index) + 1] >= 0xdc00 && units[size_t(index) + 1] <= 0xdfff;
-			const int32_t length = pair ? 2 : 1;
-			const std::u16string character(units.begin() + index, units.begin() + index + length);
-			uint16_t glyph = ids[size_t(index)];
-			if (!glyph && units[size_t(index)]) {
+		for (size_t index = 0; index < drawn.size(); ++index) {
+			const auto &character = drawn[index].shown;
+			uint16_t glyph = objects.text().logical_glyph_ids(shaped->definition, to_units(character)).front();
+			if (!glyph && character[0]) {
 				// A character the face lacks keeps its own identifier past the face's glyphs, while those last.
 				auto found = std::find(table.missing.begin(), table.missing.end(), character);
 				if (found == table.missing.end() && table.missing.size() < 4096) {
@@ -1672,17 +2165,22 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 			} else if (glyph) {
 				table.characters.emplace(glyph, character);
 			}
-			const auto at = uint16_t(glyphs.size());
-			for (int32_t unit = index; unit < index + length; ++unit) {
-				clusters[size_t(unit) * 2] = uint8_t(at);
-				clusters[size_t(unit) * 2 + 1] = uint8_t(at >> 8);
+			const auto at = uint16_t(analysis.reversed() ? drawn.size() - 1 - index : index);
+			for (size_t unit = drawn[index].first; drawn[index].starts && unit < drawn[index].first + drawn[index].count; ++unit) {
+				clusters[unit * 2] = uint8_t(at);
+				clusters[unit * 2 + 1] = uint8_t(at >> 8);
 			}
 			glyphs.push_back(glyph);
-			// SCRIPT_VISATTR: every glyph starts its cluster; a space stretches as a blank when text is justified.
-			attributes.push_back(uint8_t(0x10 | (character == u" " ? 4 : 2)));
-			attributes.push_back(0);
-			index += length;
+			// SCRIPT_VISATTR: how it stretches, whether it starts its cluster, a mark over a letter, and one without a width.
+			attributes.push_back(uint8_t(drawn[index].justification | (drawn[index].starts ? 0x10 : 0) | (drawn[index].mark ? 0x20 : 0) |
+				(drawn[index].mark || drawn[index].hidden ? 0x40 : 0)));
 		}
+		if (analysis.reversed()) {
+			std::reverse(glyphs.begin(), glyphs.end());
+			std::reverse(attributes.begin(), attributes.end());
+		}
+		for (size_t i = attributes.size(); i-- > 0;)
+			attributes.insert(attributes.begin() + ptrdiff_t(i) + 1, 0);
 		if (size_t(capacity) < glyphs.size()) {
 			call.ret(0x8007000eU);
 			return;
@@ -1716,13 +2214,32 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 				const auto cumulative = measured_advances(font->definition, to_units(*characters));
 				advances[index] = cumulative.empty() ? 0 : cumulative.back();
 			}
+		const auto attributes = call[4] ? call.read(call[4], size_t(count) * 2) : std::vector<uint8_t>(size_t(count) * 2, 0x10);
+		constexpr uint8_t starts = 0x10, diacritic = 0x20, zero_width = 0x40;
+		for (size_t index = 0; index < glyphs.size(); ++index)
+			if (attributes[index * 2] & zero_width)
+				advances[index] = 0;
+		// A mark goes over the middle of its letter: the one before it, or after it where the text runs from the right.
+		std::vector<uint8_t> offsets(size_t(count) * 8, 0);
+		const bool reversed = load_analysis(call, call[5]).reversed();
+		const uint32_t face_glyphs = objects.text().logical_glyph_count(font->definition);
+		for (size_t index = 0; index < glyphs.size(); ++index) {
+			if (!(attributes[index * 2] & diacritic) || glyphs[index] >= face_glyphs)
+				continue;
+			size_t base = index;
+			while (!(attributes[base * 2] & starts) && (reversed ? base + 1 < glyphs.size() : base > 0))
+				reversed ? ++base : --base;
+			const auto box = objects.text().logical_glyph_box(font->definition, glyphs[index]);
+			const int32_t shift = (advances[base] - box.left - box.right) / 2 - (reversed ? 0 : advances[base]);
+			std::memcpy(&offsets[index * 8], &shift, 4);
+		}
 		int64_t total = 0;
 		for (int32_t index = 0; index < count; ++index) {
 			call.store<int32_t>(call[6] + uint64_t(index) * 4, advances[size_t(index)]);
 			total += advances[size_t(index)];
 		}
 		if (call[7])
-			call.write(call[7], std::vector<uint8_t>(size_t(count) * 8, 0));
+			call.write(call[7], offsets);
 		if (call[8]) {
 			call.store<int32_t>(call[8], 0);
 			call.store<uint32_t>(call[8] + 4, uint32_t(total));
@@ -1732,8 +2249,8 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 	});
 	// ScriptGetLogicalWidths(analysis, characters, glyphs, glyph advances, clusters, visual attributes, character widths): each run of
 	// characters that names the same first glyph is one cluster, and the advances of its glyphs, up to the next cluster's first glyph, are
-	// shared out evenly among its characters, the last taking what does not divide. Clusters run left to right, as ScriptShape makes them.
-	registry.add("ScriptGetLogicalWidths", 7, [](ApiCall &call) {
+	// shared out evenly among its characters, the last taking what does not divide.
+	registry.add("ScriptGetLogicalWidths", 7, [load_analysis](ApiCall &call) {
 		const int32_t characters = call.i32(1), glyphs = call.i32(2);
 		if (characters <= 0 || glyphs <= 0 || !call[3] || !call[4] || !call[6] || characters > 0x100000 || glyphs > 0x100000)
 			return call.ret(uint32_t(0x80070057));
@@ -1743,12 +2260,12 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 			advance[size_t(index)] = call.load<int32_t>(call[3] + uint64_t(index) * 4);
 		for (int32_t index = 0; index < characters; ++index)
 			cluster[size_t(index)] = call.load<uint16_t>(call[4] + uint64_t(index) * 2);
+		const bool reversed = load_analysis(call, call[0]).reversed();
 		for (int32_t first = 0; first < characters;) {
 			int32_t last = first + 1;
 			while (last < characters && cluster[size_t(last)] == cluster[size_t(first)])
 				++last;
-			const int32_t start = std::min<int32_t>(cluster[size_t(first)], glyphs);
-			const int32_t stop = last < characters ? std::clamp<int32_t>(cluster[size_t(last)], start, glyphs) : glyphs;
+			const auto [start, stop] = cluster_glyphs(cluster, size_t(first), size_t(last), glyphs, reversed);
 			int32_t width = 0;
 			for (int32_t glyph = start; glyph < stop; ++glyph)
 				width += advance[size_t(glyph)];
@@ -1770,9 +2287,18 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 		const auto bytes = call.read(call[9], size_t(count) * 2);
 		std::u16string text(size_t(count), u'\0');
 		std::memcpy(text.data(), bytes.data(), bytes.size());
-		std::vector<int32_t> deltas(static_cast<size_t>(count));
-		for (int32_t index = 0; index < count; ++index)
+		std::vector<int32_t> deltas(static_cast<size_t>(count)), shifts(static_cast<size_t>(count));
+		for (int32_t index = 0; index < count; ++index) {
 			deltas[size_t(index)] = call.load<int32_t>((call[12] ? call[12] : call[11]) + uint64_t(index) * 4);
+			// GOFFSET: how far a glyph is drawn from its place; the way up is left out.
+			shifts[size_t(index)] = call[13] ? call.load<int32_t>(call[13] + uint64_t(index) * 8) : 0;
+		}
+		const auto analysis = load_analysis(call, call[6]);
+		if ((analysis.run & ScriptAnalysis::right) && !analysis.reversed()) {
+			std::reverse(text.begin(), text.end());
+			std::reverse(deltas.begin(), deltas.end());
+			std::reverse(shifts.begin(), shifts.end());
+		}
 		std::optional<DesktopRect> rect;
 		if (call[5])
 			rect = DesktopRect{call.load<int32_t>(call[5]), call.load<int32_t>(call[5] + 4), call.load<int32_t>(call[5] + 8), call.load<int32_t>(call[5] + 12)};
@@ -1781,7 +2307,7 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 		const auto &font = *objects.font(dc->font);
 		bool lacking = false, known = true;
 		std::u16string characters;
-		std::vector<int32_t> character_deltas;
+		std::vector<int32_t> character_deltas, character_shifts;
 		for (int32_t index = 0; index < count && known; ++index) {
 			const auto [glyph_characters, missing] = script_characters(font, uint16_t(text[size_t(index)]));
 			lacking = lacking || missing;
@@ -1791,85 +2317,110 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 			characters += *glyph_characters;
 			character_deltas.push_back(deltas[size_t(index)]);
 			character_deltas.resize(characters.size(), 0);
+			character_shifts.resize(characters.size(), shifts[size_t(index)]);
 		}
 		if (lacking && known)
-			draw_run(*dc, call.i32(2), call.i32(3), call.u32(4) & 6, rect ? &*rect : nullptr, characters, character_deltas);
+			draw_run(*dc, call.i32(2), call.i32(3), call.u32(4) & 6, rect ? &*rect : nullptr, characters, character_deltas, false, true, character_shifts);
 		else
-			draw_run(*dc, call.i32(2), call.i32(3), call.u32(4) & 6, rect ? &*rect : nullptr, text, deltas, true);
+			draw_run(*dc, call.i32(2), call.i32(3), call.u32(4) & 6, rect ? &*rect : nullptr, text, deltas, true, true, shifts);
 		call.ret(0);
 	});
+	// The characters of a cluster share its width evenly, but where the script has marks the caret only stops at whole clusters.
+	const auto character_places = [load_analysis](const ApiCall &call, int32_t count, int32_t glyphs, uint64_t clusters, uint64_t advances, uint64_t analysis) {
+		std::vector<uint16_t> names(static_cast<size_t>(count));
+		for (size_t i = 0; i < names.size(); ++i)
+			names[i] = clusters ? call.load<uint16_t>(clusters + i * 2) : uint16_t(i);
+		const auto run = load_analysis(call, analysis);
+		const bool whole = run.script() < text_scripts().size() && (text_scripts()[run.script()].flags & TextScript::needs_caret);
+		CharacterPlaces made;
+		int32_t x = 0;
+		for (size_t first = 0; first < names.size();) {
+			size_t last = first + 1;
+			while (last < names.size() && names[last] == names[first])
+				++last;
+			const auto [start, stop] = cluster_glyphs(names, first, last, glyphs, run.reversed());
+			int32_t width = 0;
+			for (int32_t glyph = start; glyph < stop; ++glyph)
+				width += call.load<int32_t>(advances + uint64_t(glyph) * 4);
+			const auto length = int32_t(last - first);
+			for (int32_t i = 0; i < length; ++i) {
+				// The parts are even from the left, whichever side the text runs from.
+				const int32_t part = whole ? 0 : run.reversed() ? width - width * (length - i) / length : width * i / length;
+				made.places.push_back(x + part);
+				made.clusters.push_back(whole ? first : first + size_t(i));
+			}
+			x += width;
+			first = last;
+		}
+		made.places.push_back(x);
+		made.clusters.push_back(names.size());
+		return made;
+	};
 	// ScriptCPtoX(position, trailing, characters, glyphs, clusters, visual attributes, advances, analysis, x).
-	registry.add("ScriptCPtoX", 9, [](ApiCall &call) {
+	registry.add("ScriptCPtoX", 9, [=](ApiCall &call) {
 		const int32_t position = call.i32(0), count = call.i32(2);
-		if (!call[6] || !call[8] || count < 0) {
+		if (!call[6] || !call[8] || count < 0 || count > 0x100000) {
 			call.ret(0x80070057U);
 			return;
 		}
-		// A character's glyph is the one its cluster names, so both units of a surrogate pair sit at their one glyph.
-		const int32_t glyphs = call[4] ? std::max(0, call.i32(3)) : count;
-		const auto glyph_of = [&](int32_t character) {
-			if (character >= count)
-				return glyphs;
-			return call[4] ? int32_t(call.load<uint16_t>(call[4] + uint64_t(character) * 2)) : character;
-		};
-		int32_t x = 0;
-		const int32_t glyph = position < 0 ? 0 : glyph_of(position);
-		for (int32_t index = 0; index < std::min(glyph, glyphs); ++index)
-			x += call.load<int32_t>(call[6] + uint64_t(index) * 4);
-		if (call.u32(1) && position >= 0 && position < count && glyph < glyphs)
-			x += call.load<int32_t>(call[6] + uint64_t(glyph) * 4);
-		call.store<int32_t>(call[8], x);
+		const auto made = character_places(call, count, call[4] ? std::max(0, call.i32(3)) : count, call[4], call[6], call[7]);
+		int32_t x = position < 0 ? 0 : made.places[size_t(std::min(position, count))];
+		if (call.u32(1) && position >= 0 && position < count) {
+			auto next = size_t(position) + 1;
+			while (next < size_t(count) && made.clusters[next] == made.clusters[size_t(position)])
+				++next;
+			x = made.places[next];
+		}
+		call.store<int32_t>(call[8], load_analysis(call, call[7]).reversed() ? made.places.back() - x : x);
 		call.ret(0);
 	});
 	// ScriptXtoCP(x, characters, glyphs, clusters, visual attributes, advances, analysis, position, trailing).
-	registry.add("ScriptXtoCP", 9, [](ApiCall &call) {
-		const int32_t x = call.i32(0), count = call.i32(1);
-		if (!call[5] || !call[7] || !call[8] || count < 0) {
+	registry.add("ScriptXtoCP", 9, [=](ApiCall &call) {
+		const int32_t count = call.i32(1);
+		if (!call[5] || !call[7] || !call[8] || count < 0 || count > 0x100000) {
 			call.ret(0x80070057U);
 			return;
 		}
-		// The advances are per glyph; the position is the first character of the glyph's cluster and the trailing count its length.
-		const int32_t glyphs = call[3] ? std::max(0, call.i32(2)) : count;
-		const auto cluster = [&](int32_t character) {
-			return call[3] ? int32_t(call.load<uint16_t>(call[3] + uint64_t(character) * 2)) : character;
-		};
-		int32_t position = count, trailing = 0, start = 0;
+		const auto made = character_places(call, count, call[3] ? std::max(0, call.i32(2)) : count, call[3], call[5], call[6]);
+		const int32_t x = load_analysis(call, call[6]).reversed() ? made.places.back() - call.i32(0) : call.i32(0);
+		int32_t position = count, trailing = 0;
 		if (x < 0) {
 			position = -1;
 			trailing = 1;
 		} else {
-			for (int32_t glyph = 0; glyph < glyphs; ++glyph) {
-				const int32_t advance = call.load<int32_t>(call[5] + uint64_t(glyph) * 4);
-				if (x < start + advance) {
-					int32_t first = 0;
-					while (first < count && cluster(first) < glyph)
-						++first;
-					int32_t length = 0;
-					while (first + length < count && cluster(first + length) == glyph)
-						++length;
-					position = first;
-					trailing = x - start >= (advance + 1) / 2 ? std::max(length, 1) : 0;
+			for (size_t first = 0; first < size_t(count);) {
+				size_t next = first + 1;
+				while (next < size_t(count) && made.clusters[next] == made.clusters[first])
+					++next;
+				if (x < made.places[next]) {
+					// The far half of a character gives the number of characters to go past it.
+					position = int32_t(first);
+					trailing = x - made.places[first] >= (made.places[next] - made.places[first] + 1) / 2 ? int32_t(next - first) : 0;
 					break;
 				}
-				start += advance;
+				first = next;
 			}
 		}
 		call.store<int32_t>(call[7], position);
 		call.store<int32_t>(call[8], trailing);
 		call.ret(0);
 	});
-	// ScriptLayout(runs, levels, visual to logical, logical to visual): left to right runs keep their order.
+	// ScriptLayout(runs, levels, visual to logical, logical to visual).
 	registry.add("ScriptLayout", 4, [](ApiCall &call) {
 		const int32_t runs = call.i32(0);
-		if (runs < 0 || !call[1]) {
+		if (runs <= 0 || runs > 0x100000 || !call[1] || (!call[2] && !call[3])) {
 			call.ret(0x80070057U);
 			return;
 		}
-		for (int32_t index = 0; index < runs; ++index) {
+		auto levels = call.read(call[1], size_t(runs));
+		for (auto &level : levels)
+			level &= 63;
+		const auto order = visual_order(levels);
+		for (size_t index = 0; index < order.size(); ++index) {
 			if (call[2])
-				call.store<int32_t>(call[2] + uint64_t(index) * 4, index);
+				call.store<int32_t>(call[2] + index * 4, order[index]);
 			if (call[3])
-				call.store<int32_t>(call[3] + uint64_t(index) * 4, index);
+				call.store<int32_t>(call[3] + uint64_t(order[index]) * 4, int32_t(index));
 		}
 		call.ret(0);
 	});
@@ -1914,7 +2465,33 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 			dc->background_color = saved_background;
 			dc->background_mode = saved_mode;
 		};
-		if (low < high) {
+		if (entry->ordered) {
+			// The whole line is drawn, and the marked characters again in their colours, wherever they stand.
+			const uint32_t reading = entry->from_right ? 0x80 : 0;
+			std::vector<int32_t> widths(size_t(count), 0);
+			for (int32_t i = 0; i < count; ++i)
+				widths[size_t(i)] = entry->width(size_t(i));
+			const auto draw = [&](const DesktopRect *box, uint32_t how) {
+				const auto [x, y] = map.point(call.i32(1), call.i32(2));
+				draw_run(*dc, x, y, how | reading, box, entry->text, widths);
+			};
+			draw(rect ? &*rect : nullptr, options);
+			const auto height = call.load<int32_t>(entry->block + 4);
+			for (int32_t i = low; i < high; ++i) {
+				const auto at = size_t(i);
+				DesktopRect cell = map.box({call.i32(1) + entry->left[at], call.i32(2), call.i32(1) + entry->left[at] + entry->width(at), call.i32(2) + height});
+				if (rect && (options & 4))
+					cell = {std::max(cell.left, rect->left), std::max(cell.top, rect->top), std::min(cell.right, rect->right), std::min(cell.bottom, rect->bottom)};
+				if (cell.left >= cell.right || cell.top >= cell.bottom)
+					continue;
+				dc->background_color = objects.system_color(13);
+				dc->text_color = objects.system_color(14);
+				dc->background_mode = 2;
+				draw(&cell, 4);
+			}
+			dc->background_color = saved_background;
+			dc->background_mode = saved_mode;
+		} else if (low < high) {
 			segment(0, low, false);
 			segment(low, high, true);
 			segment(high, count, false);
@@ -1925,8 +2502,7 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 		dc->text_align = saved_align;
 		call.ret(0);
 	});
-	// ScriptGetProperties(table, count): the properties of the scripts ScriptItemize names, which is the one neutral script: no language,
-	// the ANSI character set and simple text. The table stays for the life of the process, as Uniscribe's does.
+	// ScriptGetProperties(table, count): what Uniscribe knows of each script. The table stays for the life of the process, as Uniscribe's does.
 	auto script_table = std::make_shared<uint64_t>(0);
 	// SCRIPT_FONTPROPERTIES(dc, cache, properties): the face's glyph for a space as the blank, its missing glyph 0 as the default and the
 	// invalid glyph, and no kashida.
@@ -1949,14 +2525,51 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 		call.store<int32_t>(call[2] + 12, 0);
 		call.ret(0);
 	});
-	// No national digit shapes: the control and state a default run starts from.
-	registry.add("ScriptApplyDigitSubstitution", 3, [](ApiCall &call) {
+	// SCRIPT_DIGITSUBSTITUTE of a locale: the languages of its national and traditional digits, and which the user wants.
+	struct DigitSubstitute {
+		enum : uint8_t { context, none, national, traditional };
+		uint16_t national_language = 9, traditional_language = 9;
+		uint8_t wanted = none;
+	};
+	const auto locale_digits = [](uint32_t id) {
+		const auto known = find_locale(id);
+		const auto locale = known && known->id != 0x7f ? *known : *find_locale(0x409);
+		DigitSubstitute digits;
+		digits.traditional_language = locale.id & 0x3ff;
+		if (has_digits(digits.traditional_language))
+			digits.national_language = digits.traditional_language;
+		// LOCALE_IDIGITSUBSTITUTION.
+		if (const auto wanted = locale_text(locale, 0x1014); wanted && !wanted->empty())
+			digits.wanted = uint8_t(wanted->front() - u'0');
+		return digits;
+	};
+	// ScriptApplyDigitSubstitution(digits, control, state): the user's own digits when none are given.
+	registry.add("ScriptApplyDigitSubstitution", 3, [locale_digits](ApiCall &call) {
 		if (!call[1] || !call[2]) {
 			call.ret(0x80070057U);
 			return;
 		}
-		call.store<uint32_t>(call[1], 0);
-		call.store<uint16_t>(call[2], 0);
+		auto digits = locale_digits(0x400);
+		if (call[0]) {
+			const uint32_t languages = call.load<uint32_t>(call[0]);
+			digits = {uint16_t(languages), uint16_t(languages >> 16), call.load<uint8_t>(call[0] + 4)};
+		}
+		if (digits.wanted > DigitSubstitute::traditional) {
+			call.ret(0x80070057U);
+			return;
+		}
+		uint32_t control = call.load<uint32_t>(call[1]) & ~uint32_t(0xffff | context_digits);
+		uint16_t state = call.load<uint16_t>(call[2]) & uint16_t(~ScriptAnalysis::substitutes_digits);
+		switch (digits.wanted) {
+		case DigitSubstitute::context: control |= digits.traditional_language | context_digits; break;
+		case DigitSubstitute::traditional: control |= digits.traditional_language; break;
+		case DigitSubstitute::national: control |= digits.national_language; break;
+		default: control |= digits.national_language; break;
+		}
+		if (digits.wanted != DigitSubstitute::none)
+			state |= ScriptAnalysis::substitutes_digits;
+		call.store<uint32_t>(call[1], control);
+		call.store<uint16_t>(call[2], state);
 		call.ret(0);
 	});
 	registry.add("ScriptGetProperties", 2, [=, this](ApiCall &call) {
@@ -1970,53 +2583,50 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 				call.ret(0x8007000eU);
 				return;
 			}
-			// The array of pointers, then the eight bytes of SCRIPT_PROPERTIES the pointer names.
-			const uint64_t properties = block + 16;
-			call.write(properties, std::vector<uint8_t>(8, 0));
-			if (call.pointer_width() == 8)
-				call.store<uint64_t>(block, properties);
-			else
-				call.store<uint32_t>(block, uint32_t(properties));
+			// The array of pointers, then the eight bytes of SCRIPT_PROPERTIES each names.
+			const uint64_t properties = block + text_scripts().size() * 8;
+			for (size_t i = 0; i < text_scripts().size(); ++i) {
+				const auto &script = text_scripts()[i];
+				const uint32_t flags = script.flags;
+				const auto moved = [flags](uint32_t first, uint32_t count, uint32_t to) { return (flags >> first & ((1U << count) - 1)) << to; };
+				call.store<uint32_t>(properties + i * 8, script.language | moved(0, 4, 16) | uint32_t(script.charset) << 20 | moved(4, 4, 28));
+				call.store<uint32_t>(properties + i * 8 + 4, moved(8, 5, 0));
+				if (call.pointer_width() == 8)
+					call.store<uint64_t>(block + i * 8, properties + i * 8);
+				else
+					call.store<uint32_t>(block + i * 4, uint32_t(properties + i * 8));
+			}
 			*script_table = block;
 		}
 		if (call[0])
 			call.store_pointer(call[0], *script_table);
 		if (call[1])
-			call.store<int32_t>(call[1], 1);
+			call.store<int32_t>(call[1], int32_t(text_scripts().size()));
 		call.ret(0);
 	});
-	// ScriptRecordDigitSubstitution(locale, SCRIPT_DIGITSUBSTITUTE): the locale's own language for national and traditional digits, and
-	// no substitution.
-	registry.add("ScriptRecordDigitSubstitution", 2, [](ApiCall &call) {
+	registry.add("ScriptRecordDigitSubstitution", 2, [locale_digits](ApiCall &call) {
 		if (!call[1]) {
 			call.ret(0x80070057U);
 			return;
 		}
-		const uint32_t locale = call.u32(0);
-		// A locale's primary language is the low ten bits of its number.
-		const auto known = find_locale(locale);
-		const uint16_t language = uint16_t((known && known->id != 0x7f ? known->id : 0x409) & 0x3ff);
-		const uint32_t languages = uint32_t(language) | uint32_t(language) << 16;
-		call.store<uint32_t>(call[1], languages);
-		call.store<uint32_t>(call[1] + 4, 1);
+		const auto digits = locale_digits(call.u32(0));
+		call.store<uint32_t>(call[1], uint32_t(digits.national_language) | uint32_t(digits.traditional_language) << 16);
+		call.store<uint32_t>(call[1] + 4, digits.wanted);
 		call.store<uint32_t>(call[1] + 8, 0);
 		call.ret(0);
 	});
-	// Word and character stops for plain text: every character is a cursor stop and a word starts after white space.
-	registry.add("ScriptBreak", 4, [=](ApiCall &call) {
+	// ScriptBreak(text, count, analysis, breaks).
+	registry.add("ScriptBreak", 4, [load_analysis](ApiCall &call) {
 		const int32_t length = call.i32(1);
-		if (!call[0] || !call[3] || length <= 0 || length > 65536) {
+		if (!call[0] || !call[2] || !call[3] || length < 0 || length > 65536) {
 			call.ret(0x80070057);
 			return;
 		}
-		const auto text = widen(call, call[0], length, false);
-		std::vector<uint8_t> attributes(static_cast<size_t>(length), 0);
-		for (size_t i = 0; i < text.size(); ++i) {
-			const bool space = text[i] == u' ' || text[i] == u'\t' || text[i] == u'\n' || text[i] == u'\r';
-			const bool start = !space && (!i || text[i - 1] == u' ' || text[i - 1] == u'\t' || text[i - 1] == u'\n' || text[i - 1] == u'\r');
-			attributes[i] = uint8_t((start ? 1 : 0) | (space ? 2 : 0) | 4 | (start ? 8 : 0));
+		if (!length) {
+			call.ret(0x80004005);
+			return;
 		}
-		call.write(call[3], attributes);
+		call.write(call[3], text_breaks(widen(call, call[0], length, false), load_analysis(call, call[2]).script()));
 		call.ret(0);
 	});
 }

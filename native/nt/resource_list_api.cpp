@@ -45,13 +45,14 @@ std::optional<ResourceList> resources_of(KernelContext &context, ApiCall &call)
 	const uint64_t base = call[0] ? call[0] : context.entry.loaded.base();
 	const auto module = std::find_if(context.modules.all().begin(), context.modules.all().end(),
 		[base](const auto &item) { return item.second->loaded.base() == base; });
-	if (module == context.modules.all().end() || !module->second->image.directories[2].address) {
+	const auto *holder = module == context.modules.all().end() ? nullptr : &context.modules.resource_image(*module->second);
+	if (!holder || !holder->image.directories[2].address) {
 		call.fail(error_no_resources);
 		return std::nullopt;
 	}
-	const auto directory = module->second->image.directories[2];
-	const auto bytes = call.read(base + directory.address, directory.size);
-	return ResourceList{base, read_resources(directory, bytes, module->second->image.image_size)};
+	const auto directory = holder->image.directories[2];
+	const auto bytes = call.read(holder->loaded.base() + directory.address, directory.size);
+	return ResourceList{base, read_resources(directory, bytes, holder->image.image_size)};
 }
 
 // Hands the routine the module, the words before the key, the key itself and the program's parameter; an identifier goes as it is and a

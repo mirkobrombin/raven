@@ -56,7 +56,7 @@ extern const GUID GUID_WICPixelFormatBlackWhite, GUID_WICPixelFormat1bppIndexed,
 	GUID_WICPixelFormat8bppGray, GUID_WICPixelFormat16bppGray, GUID_WICPixelFormat16bppBGR555, GUID_WICPixelFormat16bppBGR565,
 	GUID_WICPixelFormat24bppBGR, GUID_WICPixelFormat24bppRGB, GUID_WICPixelFormat32bppBGR, GUID_WICPixelFormat32bppBGRA,
 	GUID_WICPixelFormat32bppPBGRA, GUID_WICPixelFormat32bppRGBA, GUID_WICPixelFormat48bppRGB, GUID_WICPixelFormat48bppBGR,
-	GUID_WICPixelFormat64bppRGBA, GUID_WICPixelFormat64bppBGRA;
+	GUID_WICPixelFormat64bppRGBA, GUID_WICPixelFormat64bppBGRA, GUID_WICPixelFormat64bppBGRAFixedPoint;
 
 typedef struct IWICBitmap IWICBitmap;
 typedef struct IWICBitmapSource IWICBitmapSource;

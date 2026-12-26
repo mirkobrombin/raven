@@ -245,15 +245,3 @@ BOOL WINAPI CoDosDateTimeToFileTime(WORD date, WORD hour, FILETIME *time)
 {
 	return DosDateTimeToFileTime(date, hour, time);
 }
-
-HRESULT WINAPI FreePropVariantArray(ULONG count, PROPVARIANT *values)
-{
-	HRESULT result = S_OK;
-	ULONG index;
-	if (count && !values)
-		return E_INVALIDARG;
-	for (index = 0; index < count; ++index)
-		if (FAILED(PropVariantClear(&values[index])))
-			result = STG_E_INVALIDPARAMETER;
-	return result;
-}

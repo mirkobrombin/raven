@@ -6,8 +6,8 @@
 #include <roapi.h>
 #include <winstring.h>
 
-/* A host file the person picks in the file dialog. Without arguments the program asks to open a file: it may then read the file but not
-   change it; a file FileOpenPicker gives it may also change, as Windows gives a picked file to read and write. With --save it asks where to save: it may then write the file. With --events it asks to open a file through the dialog
+/* A host file the person picks in the file dialog. Without arguments the program asks to open a file, which it may then read and change.
+   With --save it asks where to save: it may then write the file. With --events it asks to open a file through the dialog
    object and learns the choice only in the handler's OnFileOk, as Qt does. With --winrt, --winrt-save and --winrt-folder it asks the same
    through FileOpenPicker and FileSavePicker of the Windows Runtime, and takes the Documents folder FolderPicker starts in, which it may
    write into; with --browse it takes that folder through SHBrowseForFolder. The exit code says which part went wrong. */
@@ -314,17 +314,10 @@ int raven_entry(void)
 	CloseHandle(file);
 	if (!done)
 		return 31;
-	/* Opening a file through the dialog grants reading it, not changing it; FileOpenPicker grants both. */
+	/* A file opened through a dialog is the program's to change too, so that it can save it back. */
 	file = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-	if (winrt) {
-		if (file == INVALID_HANDLE_VALUE)
-			return 34;
-		CloseHandle(file);
-		return 0;
-	}
-	if (file != INVALID_HANDLE_VALUE) {
-		CloseHandle(file);
-		return 32;
-	}
-	return GetLastError() == ERROR_ACCESS_DENIED ? 0 : 33;
+	if (file == INVALID_HANDLE_VALUE)
+		return winrt ? 34 : 32;
+	CloseHandle(file);
+	return 0;
 }

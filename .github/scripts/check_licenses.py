@@ -16,7 +16,7 @@ import sys
 GUEST = "native/guest/"
 UPSTREAM = "native/upstream/"
 NOTICES = ("LICENSE", "LICENSE.md", "COPYING", "README.md", "provenance.json")
-KNOWN = {"GPL-2.0-only", "GPL-3.0-or-later", "MIT", "Unicode-3.0", "blessing", "BSD-3-Clause", "Apache-2.0", "Zlib", "libpng-2.0"}
+KNOWN = {"GPL-2.0-only", "GPL-3.0-or-later", "MIT", "Unicode-3.0", "blessing", "BSD-3-Clause", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "Zlib", "libpng-2.0"}
 
 
 def main():

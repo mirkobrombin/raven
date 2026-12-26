@@ -81,6 +81,12 @@ static void set_x87_control(unsigned value)
 	const unsigned precision = value & FLOAT_PRECISION;
 	const unsigned short control = (unsigned short)(unit_bits(value) | (value & FLOAT_ROUNDING) >> 8 << 10 |
 		(precision == 0x20000 ? 0u : precision == 0x10000 ? 2u : 3u) << 8 | (value >> 18 & 1) << 12);
+	unsigned short status;
+	/* What this runtime computed in this unit may have left the mark of an exception, which would arrive as soon as it is no longer masked;
+	 * Windows' computes in the other unit, where only new ones do. */
+	__asm__ volatile("fnstsw %0" : "=m"(status));
+	if (status & ~control & 0x3f)
+		__asm__ volatile("fnclex");
 	__asm__ volatile("fldcw %0" : : "m"(control));
 }
 
@@ -125,8 +131,7 @@ OWN(int, _controlfp_s)(unsigned *current, unsigned value, unsigned mask)
 	if (value & mask & ~known) {
 		if (current)
 			*current = raven_crt__controlfp(0, 0);
-		set_errno(22);
-		return 22;
+		return refuse(22);
 	}
 	const unsigned now = raven_crt__controlfp(value, mask);
 	if (current)

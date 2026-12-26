@@ -1,9 +1,11 @@
 #include "access_token.h"
+#include "loader.h"
 #include "child_process.h"
 #include "elevation.h"
 #include "file_objects.h"
 #include "host_statistics.h"
 #include "kernel_context.h"
+#include "process_details.h"
 #include "sandbox.h"
 #include "security_attributes.h"
 #include "text.h"
@@ -123,7 +125,7 @@ static uint32_t granted_access(std::u16string_view type, uint32_t requested)
 	return granted;
 }
 
-static InheritedHandle local_process_information(KernelContext &context, uint32_t information, size_t width)
+static InheritedHandle local_process_information(KernelContext &context, uint32_t information, size_t width, uint64_t size)
 {
 	InheritedHandle answer;
 	if (width != 4 && width != 8) {
@@ -168,6 +170,19 @@ static InheritedHandle local_process_information(KernelContext &context, uint32_
 		break;
 	}
 	default:
+		try {
+			if (const auto text = process_text(context, information, width)) {
+				answer.path.assign(reinterpret_cast<const char *>(text->data()), text->size() * sizeof(char16_t));
+				return answer;
+			}
+			if (auto details = process_details(context, information, width, size)) {
+				data = std::move(*details);
+				break;
+			}
+		} catch (const std::runtime_error &) {
+			answer.access = 0xc0000005U;
+			return answer;
+		}
 		answer.access = 0xc0000003U;
 		return answer;
 	}
@@ -291,7 +306,7 @@ void register_process_info_api(ApiRegistry &registry, KernelContext &context)
 			return answer;
 		}
 		if (request.kind == "process:query")
-			return local_process_information(context, uint32_t(request.handle), request.flags);
+			return local_process_information(context, uint32_t(request.handle), request.flags, request.size);
 		InheritedHandle answer;
 		try {
 			if (request.kind == "process:allocate" || request.kind == "process:free" || request.kind == "process:protect") {
@@ -337,7 +352,7 @@ void register_process_info_api(ApiRegistry &registry, KernelContext &context)
 			else call.fail(error);
 		};
 		try {
-			call.process.validate_write_memory(call[output], call.pointer_width());
+			call.write(call[output], call.read(call[output], call.pointer_width()));
 			const bool own = is_self(call[0]);
 			const auto other = objects.object_as<ProcessObject>(call[0]);
 			if (!own && (!other || other->exited())) {
@@ -399,6 +414,7 @@ void register_process_info_api(ApiRegistry &registry, KernelContext &context)
 		request.kind = "process:query";
 		request.handle = call.u32(1);
 		request.flags = uint32_t(call.pointer_width());
+		request.size = call.u32(3);
 		// A child that has ended can no longer answer; its basic information (class 0) stays with its object: the exit status, its id
 		// and this process as its parent.
 		std::optional<InheritedHandle> answer;
@@ -413,11 +429,31 @@ void register_process_info_api(ApiRegistry &registry, KernelContext &context)
 			answer.emplace();
 			answer->path = std::move(data);
 		} else {
-			answer = own ? std::optional(local_process_information(context, call.u32(1), call.pointer_width())) : request_process(call[0], request);
+			answer = own ? std::optional(local_process_information(context, call.u32(1), call.pointer_width(), call.u32(3))) : request_process(call[0], request);
+		}
+		// Nobody debugs a program here, so there is no object to give.
+		if (call.u32(1) == 30) {
+			if (call.u32(3) != call.pointer_width()) {
+				call.ret(0xc0000004U);
+				return;
+			}
+			call.write(call[2], std::vector<uint8_t>(call.pointer_width()));
+			call.ret(0xc0000353U);
+			return;
 		}
 		if (!answer || answer->access) {
 			call.ret(answer ? answer->access : 0xc0000001U);
 			return;
+		}
+		// A text comes with its lengths and its address in the caller's buffer in front of it.
+		if (const uint32_t kind = call.u32(1); kind == 27 || kind == 43 || kind == 60) {
+			const uint64_t width = call.pointer_width(), length = std::min<size_t>(answer->path.size(), 0xfffc);
+			std::string described(2 * width, '\0');
+			const uint16_t lengths[2] = {uint16_t(length), uint16_t(length + 2)};
+			const uint64_t text = call[2] + 2 * width;
+			std::memcpy(described.data(), lengths, sizeof lengths);
+			std::memcpy(described.data() + width, &text, width);
+			answer->path = described + answer->path.substr(0, length) + std::string(2, '\0');
 		}
 		try {
 			// ProcessHandleTable returns the handle values that fit, in 32-bit entries even for a 64-bit caller.
@@ -1027,9 +1063,7 @@ void register_process_info_api(ApiRegistry &registry, KernelContext &context)
 	};
 	// The program's own path for the executable; the libraries beside it, or the system directory for those the runtime supplies.
 	const auto module_path = [&context](const PEModule &module) {
-		const auto name = from_utf8(module.name);
-		return &module == &context.entry ? context.launch.image_path : module.runtime_api ? u"C:\\Windows\\System32\\" + name :
-			!module.file.empty() ? context.paths.dos(module.file) : context.paths.library_location(context.launch.image_path, name, context.entry.image.is_64);
+		return module_location(module, context.entry, context.launch.image_path, context.paths);
 	};
 	registry.add("EnumProcessModules", 4, [is_self, module_list](ApiCall &call) {
 		if (!is_self(call[0]) || !call[3]) {
@@ -1057,51 +1091,6 @@ void register_process_info_api(ApiRegistry &registry, KernelContext &context)
 			call.store_pointer(call[1] + index * width, list[index]->loaded.base());
 		call.ret(1);
 	});
-	// dbghelp's walk over the loaded modules: the callback takes each one's name, base and size and ends the walk with zero. The base is 64
-	// bits wide in the forms of that name, two words of a 32-bit program's call.
-	struct ModuleWalk {
-		const char *name;
-		bool wide, base64;
-	};
-	for (const auto &walk : {ModuleWalk{"EnumerateLoadedModules", false, false}, {"EnumerateLoadedModules64", false, true}, {"EnumerateLoadedModulesEx", false, true},
-			{"EnumerateLoadedModulesW64", true, true}, {"EnumerateLoadedModulesExW", true, true}})
-		registry.add(walk.name, 3, [is_self, module_list, module_path, &context, walk](ApiCall &call) {
-			if (!call[1] || !is_self(call[0])) {
-				call.fail(call[1] ? 6 : 87);
-				return;
-			}
-			struct Module {
-				std::u16string path;
-				uint64_t base;
-				uint32_t size;
-			};
-			std::vector<Module> list;
-			for (const auto *module : module_list())
-				list.push_back({module_path(*module), module->loaded.base(), uint32_t(module->image.image_size)});
-			for (const auto &module : list) {
-				const auto narrow = to_ansi(module.path, system_ansi_page());
-				const auto name = context.allocator.allocate((module.path.size() + 1) * 2, true);
-				if (!name) {
-					call.fail(8);
-					return;
-				}
-				if (walk.wide)
-					call.put_wide(name, module.path, module.path.size() + 1);
-				else
-					call.put_narrow(name, narrow, narrow.size() + 1);
-				std::vector<uint64_t> arguments{name, module.base};
-				if (walk.base64 && call.pointer_width() == 4)
-					arguments = {name, uint32_t(module.base), module.base >> 32};
-				arguments.insert(arguments.end(), {module.size, call[2]});
-				const auto result = context.call(call[1], arguments);
-				context.allocator.release(name);
-				if (result.stop != NativeStop::returned)
-					throw result;
-				if (!uint32_t(result.value))
-					break;
-			}
-			call.ret(1);
-		});
 	const auto module_at = [module_list](uint64_t handle) -> const PEModule * {
 		for (const auto *module : module_list())
 			if (module->loaded.base() == handle)
@@ -1147,31 +1136,34 @@ void register_process_info_api(ApiRegistry &registry, KernelContext &context)
 		call.ret(1);
 	});
 	// PROCESS_MEMORY_COUNTERS from the host's accounting of this process.
-	registry.add("GetProcessMemoryInfo", 3, [is_self](ApiCall &call) {
-		if (!is_self(call[0]) || !call[1]) {
-			call.fail(call[1] ? 6 : 87);
+	// PROCESS_MEMORY_COUNTERS, or the larger one: its size, then what the memory counters of the process hold after its virtual sizes.
+	registry.add("GetProcessMemoryInfo", 3, [&registry](ApiCall &call) {
+		const size_t width = call.pointer_width(), plain = width == 4 ? 40 : 72, size = call.u32(2) >= plain + width ? plain + width : plain;
+		if (!call[1] || call.u32(2) < plain) {
+			call.fail(call[1] ? 24 : 998);
 			return;
 		}
-		uint64_t pages = 0, resident = 0;
-		std::ifstream statm("/proc/self/statm");
-		statm >> pages >> resident;
-		const size_t width = call.pointer_width(), size = width == 4 ? 40 : 72;
-		std::vector<uint8_t> counters(std::min<size_t>(call.u32(2), size));
-		if (counters.size() < size) {
-			call.fail(24);
+		const auto query = registry.find("NtQueryInformationProcess");
+		const size_t room = size + 2 * width;
+		std::vector<uint8_t> empty(room, 0);
+		const uint64_t held = call.lend(std::move(empty));
+		ApiCall inner = call.with({call[0], 3, held, room, 0});
+		query->second(inner);
+		if (const uint32_t status = uint32_t(inner.result)) {
+			call.fail(status == 0xc0000008U ? 6 : status == 0xc0000022U ? 5 : 31);
 			return;
 		}
-		const uint32_t cb = uint32_t(size);
-		std::memcpy(counters.data(), &cb, 4);
-		const uint64_t working = resident * 4096, committed = pages * 4096;
-		const auto put = [&](size_t index, uint64_t value) { std::memcpy(counters.data() + 8 + (width == 4 ? 0 : 0) + index * width, &value, width); };
-		put(0, working);
-		put(1, working);
-		put(6, committed);
-		put(7, committed);
+		// The page faults follow the size directly; the counters after them stand one word later in the larger structure.
+		const auto found = call.lent(held);
+		std::vector<uint8_t> counters(size, 0);
+		const uint32_t written = uint32_t(size);
+		std::memcpy(counters.data(), &written, 4);
+		std::memcpy(counters.data() + 4, found.data() + 2 * width, 4);
+		std::memcpy(counters.data() + 8, found.data() + 3 * width, size - 8);
 		call.write(call[1], counters);
 		call.ret(1);
 	});
+
 
 	const auto enum_processes = [](ApiCall &call) {
 		const size_t capacity = call.u32(1) / sizeof(uint32_t);
@@ -1668,9 +1660,9 @@ void register_process_info_api(ApiRegistry &registry, KernelContext &context)
 		call.write(call[2], info);
 		call.ret(1);
 	});
-	// The file a mapped address of this process comes from, as an NT device path: the image the address lies in.
+	// The file a mapped address of this process comes from, as an NT device path: that of the image or of the view the address lies in.
 	for (const bool wide : {true, false})
-		registry.add(wide ? "GetMappedFileNameW" : "GetMappedFileNameA", 4, [&registry, &modules, is_self, wide](ApiCall &call) {
+		registry.add(wide ? "GetMappedFileNameW" : "GetMappedFileNameA", 4, [&registry, &modules, &context, is_self, wide](ApiCall &call) {
 			if (!is_self(call[0])) {
 				call.fail(5);
 				return;
@@ -1680,15 +1672,17 @@ void register_process_info_api(ApiRegistry &registry, KernelContext &context)
 				if (call[1] >= module->loaded.base() && call[1] - module->loaded.base() < module->image.image_size)
 					base = module->loaded.base();
 			const auto path_of = registry.find("GetModuleFileNameW");
-			if (!base || !path_of) {
-				call.fail(487);
-				return;
+			std::u16string dos;
+			if (base && path_of) {
+				const uint64_t scratch = call.process.map_memory(4096, PROT_READ | PROT_WRITE);
+				ApiCall inner(call.process, call.environment, {base, scratch, 1024});
+				path_of->second(inner);
+				if (inner.result)
+					dos = call.wide(scratch, 1024);
+				call.process.unmap_memory(scratch);
+			} else if (context.viewed_file) {
+				dos = context.viewed_file(call[1]);
 			}
-			const uint64_t scratch = call.process.map_memory(4096, PROT_READ | PROT_WRITE);
-			ApiCall inner(call.process, call.environment, {base, scratch, 1024});
-			path_of->second(inner);
-			const auto dos = inner.result ? call.wide(scratch, 1024) : std::u16string();
-			call.process.unmap_memory(scratch);
 			if (dos.size() < 3 || dos[1] != u':') {
 				call.fail(487);
 				return;

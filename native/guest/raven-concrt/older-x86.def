@@ -1,0 +1,8 @@
+; Names of older versions that stand for something of another name, as tokens.cpp says.
+EXPORTS
+	??1_Timer@details@Concurrency@@IAE@XZ
+	?_Cancel@_CancellationTokenState@details@Concurrency@@QAEXXZ
+	?_DeregisterCallback@_CancellationTokenState@details@Concurrency@@QAEXPAV_CancellationTokenRegistration@23@@Z
+	?_NewTokenState@_CancellationTokenState@details@Concurrency@@SAPAV123@XZ
+	?_RegisterCallback@_CancellationTokenState@details@Concurrency@@QAEPAV_CancellationTokenRegistration@23@P6AXPAX@Z0H@Z
+	?_RegisterCallback@_CancellationTokenState@details@Concurrency@@QAEXPAV_CancellationTokenRegistration@23@@Z

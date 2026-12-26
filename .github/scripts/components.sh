@@ -28,6 +28,7 @@ case "${1:-}" in
 -DRAVEN_DXVK_PE64_DIR=${components}/graphics/dxvk/pe64
 -DRAVEN_DXVK_PE32_DIR=${components}/graphics/dxvk/pe32
 -DRAVEN_VKD3D_PE64_DIR=${components}/graphics/vkd3d-proton/pe64
+-DRAVEN_VKD3D_PE32_DIR=${components}/graphics/vkd3d-proton/pe32
 -DRAVEN_ROOT_CERTIFICATE_DIRECTORY=${components}/roots
 -DRAVEN_VST3_SDK_DIRECTORY=${components}/vst3
 -DPNG_LIBRARY_RELEASE=${components}/libpng/install/lib/libpng16.a
@@ -39,6 +40,8 @@ case "${1:-}" in
 -DRAVEN_METADATA_DIR=${components}/metadata
 -DRAVEN_XAML_COMPONENT_DIR=${components}/xaml
 -DRAVEN_XAML32_COMPONENT_DIR=${components}/xaml32
+-DRAVEN_CXX_COMPONENT_DIR=${components}/cxx
+-DRAVEN_CXX32_COMPONENT_DIR=${components}/cxx32
 EOF
         ;;
     *)

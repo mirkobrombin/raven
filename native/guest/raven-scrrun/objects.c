@@ -241,7 +241,7 @@ static HRESULT file_invoke(sr_object *self, DISPID id, WORD flags, DISPPARAMS *p
 	return item_invoke(file, FALSE, id, flags, params, result);
 }
 
-static const sr_class file_class = { file_members, file_invoke, path_destroy };
+static const sr_class file_class = { file_members, file_invoke, path_destroy, L"File" };
 
 static IDispatch *path_new(const sr_class *cls, const WCHAR *path)
 {
@@ -354,11 +354,12 @@ static HRESULT listing_invoke(sr_object *self, DISPID id, WORD flags, DISPPARAMS
 
 static void listing_destroy(sr_object *self) { sr_free(((listing *)self)->path); }
 
-static const sr_class listing_class = { listing_members, listing_invoke, listing_destroy };
+static const sr_class files_class = { listing_members, listing_invoke, listing_destroy, L"Files" };
+static const sr_class folders_class = { listing_members, listing_invoke, listing_destroy, L"Folders" };
 
 static IDispatch *listing_new(const WCHAR *path, BOOL folders)
 {
-	listing *l = sr_object_new(&listing_class, sizeof(listing));
+	listing *l = sr_object_new(folders ? &folders_class : &files_class, sizeof(listing));
 	l->path = sr_copy(path);
 	l->folders = folders;
 	return sr_dispatch(l);
@@ -397,7 +398,7 @@ static HRESULT folder_invoke(sr_object *self, DISPID id, WORD flags, DISPPARAMS 
 	return item_invoke(folder, TRUE, id, flags, params, result);
 }
 
-static const sr_class folder_class = { folder_members, folder_invoke, path_destroy };
+static const sr_class folder_class = { folder_members, folder_invoke, path_destroy, L"Folder" };
 
 IDispatch *sr_folder_new(const WCHAR *path) { return path_new(&folder_class, path); }
 
@@ -468,7 +469,7 @@ static HRESULT drive_invoke(sr_object *self, DISPID id, WORD flags, DISPPARAMS *
 	return DISP_E_MEMBERNOTFOUND;
 }
 
-static const sr_class drive_class = { drive_members, drive_invoke, path_destroy };
+static const sr_class drive_class = { drive_members, drive_invoke, path_destroy, L"Drive" };
 
 IDispatch *sr_drive_new(const WCHAR *root)
 {
@@ -517,6 +518,6 @@ static HRESULT drives_invoke(sr_object *self, DISPID id, WORD flags, DISPPARAMS 
 	return hr;
 }
 
-static const sr_class drives_class = { drives_members, drives_invoke, NULL };
+static const sr_class drives_class = { drives_members, drives_invoke, NULL, L"Drives" };
 
 IDispatch *sr_drives_new(void) { return sr_dispatch(sr_object_new(&drives_class, sizeof(sr_object))); }

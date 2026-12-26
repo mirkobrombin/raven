@@ -75,7 +75,7 @@ uint32_t get_color(const DesktopBitmap &bitmap, const uint8_t *row, int64_t x)
 	case 8: return bitmap.palette[row[x]];
 	case 16: {
 		const uint32_t word = row[x * 2] | (uint32_t(row[x * 2 + 1]) << 8);
-		return (((word >> 10) & 31) * 255 / 31) | (((word >> 5) & 31) * 255 / 31) << 8 | ((word & 31) * 255 / 31) << 16;
+		return color_of_word(word, bitmap.masks[1] == green_of_six);
 	}
 	case 24: return uint32_t(row[x * 3 + 2]) | uint32_t(row[x * 3 + 1]) << 8 | uint32_t(row[x * 3]) << 16;
 	default: return uint32_t(row[x * 4 + 2]) | uint32_t(row[x * 4 + 1]) << 8 | uint32_t(row[x * 4]) << 16;
@@ -102,7 +102,8 @@ void put_color(const DesktopBitmap &bitmap, uint8_t *row, int64_t x, uint32_t co
 	}
 	case 8: row[x] = uint8_t(nearest_entry(bitmap.palette, color)); return;
 	case 16: {
-		const uint32_t word = ((color_red(color) >> 3) << 10) | ((color_green(color) >> 3) << 5) | (color_blue(color) >> 3);
+		const uint32_t word = bitmap.masks[1] == green_of_six ? (color_red(color) >> 3) << 11 | (color_green(color) >> 2) << 5 | color_blue(color) >> 3 :
+			(color_red(color) >> 3) << 10 | (color_green(color) >> 3) << 5 | color_blue(color) >> 3;
 		row[x * 2] = uint8_t(word); row[x * 2 + 1] = uint8_t(word >> 8);
 		return;
 	}
@@ -193,7 +194,7 @@ bool Painter::plot(int64_t x, int64_t y, uint32_t color, uint32_t rop2)
 		pixel[1] = uint8_t(color_green(color));
 		pixel[2] = uint8_t(color_red(color));
 		pixel[3] = 0;
-		dirty = true;
+		mark(x, y, x + 1, y + 1);
 		return true;
 	}
 	if (rop2 != 13) {
@@ -203,7 +204,7 @@ bool Painter::plot(int64_t x, int64_t y, uint32_t color, uint32_t rop2)
 			combine_raster(rop2, uint8_t(color_blue(color)), uint8_t(color_blue(below))) << 16;
 	}
 	put_color(bitmap, row, x, color);
-	dirty = true;
+	mark(x, y, x + 1, y + 1);
 	return true;
 }
 
@@ -230,7 +231,7 @@ void Painter::fill(int64_t left, int64_t top, int64_t right, int64_t bottom, con
 			}
 			for (int64_t y = area.top + 1; y < area.bottom; ++y)
 				std::memcpy(row_pointer(y) + size_t(area.left) * 4, first, bytes);
-			dirty = true;
+			mark(area.left, area.top, area.right, area.bottom);
 			continue;
 		}
 		for (int64_t y = area.top; y < area.bottom; ++y)
@@ -576,7 +577,7 @@ bool blit(DesktopObjects &objects, DesktopDC &destination, int32_t dx, int32_t d
 				if (from >= to)
 					continue;
 				std::memcpy(painter.pixel_pointer(from, device_y), source.raw(src_left + (from - device_left), source_y), size_t(to - from) * 4);
-				painter.mark();
+				painter.mark(from, device_y, to, device_y + 1);
 			}
 			continue;
 		}
@@ -604,7 +605,7 @@ bool blit(DesktopObjects &objects, DesktopDC &destination, int32_t dx, int32_t d
 				}
 				for (int channel = 0; channel < 4; ++channel)
 					target[channel] = combine_ternary(rop, pattern[channel], from[channel], target[channel]);
-				painter.mark();
+				painter.mark(device_x, device_y, device_x + 1, device_y + 1);
 				continue;
 			}
 			const uint32_t destination_color = painter.read(device_x, device_y);

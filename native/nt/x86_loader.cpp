@@ -80,11 +80,17 @@ std::optional<std::vector<uint8_t>> NativeX86Loader::read_library(const std::str
 					return read_all(entry.path());
 				}
 		}
-	const auto resolved = paths.find_library(application_directory + u"\\program.exe", from_utf8(name), false, library_flags);
-	if (!resolved || !resolved->exists || !std::filesystem::is_regular_file(resolved->host)) {
-		// The common controls, DirectSound and DirectInput resolve to the runtime's components when the program does not ship its own,
-		// however late it loads them.
-		if (std::find(std::begin(fallback_components), std::end(fallback_components), name) != std::end(fallback_components)) {
+	auto resolved = paths.find_library(application_directory + u"\\program.exe", from_utf8(name), false, library_flags);
+	// The files of the system directory that carry the names of the runtime's own libraries are there to be read, not loaded.
+	if (resolved && resolved->exists)
+		if (const auto names = system_library_names(); std::find(names.begin(), names.end(), lowered(resolved->host.filename().string())) != names.end())
+			if (const auto place = lowered(to_utf8(paths.dos(resolved->host))); place.starts_with("c:\\windows\\sys"))
+				resolved.reset();
+	if (!resolved || !resolved->exists || resolved->other_width || !std::filesystem::is_regular_file(resolved->host)) {
+		// The common controls, DirectSound, DirectInput and the DirectX libraries of one version resolve to the runtime's components when the
+		// program does not ship its own, however late it loads them.
+		if (std::find(std::begin(fallback_components), std::end(fallback_components), name) != std::end(fallback_components) ||
+			std::find(std::begin(versioned_components), std::end(versioned_components), name) != std::end(versioned_components)) {
 			const auto component = std::filesystem::read_symlink("/proc/self/exe").parent_path() / "x86" / name;
 			if (std::filesystem::exists(component)) {
 				identity = name;
@@ -102,7 +108,8 @@ std::optional<std::vector<uint8_t>> NativeX86Loader::read_library(const std::str
 			file = *configured;
 			return read_all(file);
 		}
-		return std::nullopt;
+		if (!resolved || !resolved->other_width)
+			return std::nullopt;
 	}
 	identity = lowered(resolved->host.filename().string());
 	file = resolved->host;
@@ -275,6 +282,12 @@ void NativeX86Loader::hold(const std::function<void()> &work)
 	work();
 }
 
+void NativeX86Loader::take_over()
+{
+	lock_owner = current_thread ? current_thread() : 0;
+	lock_depth = 1;
+}
+
 bool NativeX86Loader::release(uint64_t handle)
 {
 	const LoaderLock locked(*this);
@@ -375,6 +388,12 @@ void NativeX86Loader::drop_unreachable()
 	}
 }
 
+// What a library that was found without its path is held by: its file, or its name for a component of the runtime.
+static std::string holding_key(const PEModule &module)
+{
+	return lowered(module.file.empty() ? module.name : module.file.string());
+}
+
 // Another reference to a library already in the process. Those of the program itself and of the runtime stay in any case.
 void NativeX86Loader::hold_again(PEModule &module)
 {
@@ -385,7 +404,7 @@ void NativeX86Loader::hold_again(PEModule &module)
 			++item.references;
 			return;
 		}
-	held[lowered(module.file.string())] = {&module, 1};
+	held[holding_key(module)] = {&module, 1};
 }
 
 void NativeX86Loader::reference(uint64_t base, bool pin)
@@ -440,12 +459,10 @@ uint64_t NativeX86Loader::load(std::string name, bool only_map, uint32_t search_
 			process.map_image((*item)->loaded);
 			mapped = true;
 			if (mapped_hook)
-				mapped_hook(**item);
+				mapped_hook(**item, *item == root ? nullptr : root, only_map && *item == root);
 			if (tls)
 				tls->add(**item);
 		}
-		if (bound_hook)
-			bound_hook();
 		// The new images start in dependency order, from the walk the 64-bit loader and a 32-bit program's first start use. The reversed
 		// order the imports were followed in is not one: when the library imports A and then B, and B imports A too, A was found first
 		// and B would start before it. Images loaded earlier have started already and are left out.
@@ -453,6 +470,8 @@ uint64_t NativeX86Loader::load(std::string name, bool only_map, uint32_t search_
 		for (const auto *image : initialization_order(modules, *root))
 			if (const auto found = std::find(loading.begin(), loading.end(), image); found != loading.end())
 				order.push_back(*found);
+		if (bound_hook)
+			bound_hook(order);
 		std::vector<PEModule *> attached;
 		for (auto item = order.begin(); item != order.end(); ++item) {
 			if (tls && !(only_map && *item == root))
@@ -505,15 +524,9 @@ uint64_t NativeX86Loader::load(std::string name, bool only_map, uint32_t search_
 			if (started_hook)
 				started_hook(**item, true);
 		}
-		// The runtime's own components, which have no file or one beside the runtime, serve the process until it ends.
-		if (!only_map) {
-			const auto own = std::filesystem::read_symlink("/proc/self/exe").parent_path();
-			for (auto *module : order)
-				if (const auto folder = module->file.parent_path(); !module->file.empty() && folder != own && folder != own / "x86")
-					visiting.push_back(module);
-		}
-		if (key)
-			held[*key] = {root, 1, only_map};
+		if (!only_map)
+			visiting.insert(visiting.end(), order.begin(), order.end());
+		held[key ? *key : holding_key(*root)] = {root, 1, only_map};
 		return root->loaded.base();
 	} catch (const NativeResult &) {
 		throw;

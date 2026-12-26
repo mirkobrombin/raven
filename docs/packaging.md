@@ -75,7 +75,9 @@ terms ship with their notices in `LICENSES/` and need no source archive: Skia an
 libpng linked into the runtime, SQLite, and the fonts. microsoft-ui-xaml, which
 `scripts/provision-xaml.py` builds under MIT, needs none either: its upstream
 `LICENSE` and `NOTICE.md` go in `runtime/raven-xaml` and `runtime/x86/raven-xaml`
-beside its binaries.
+beside its binaries. Microsoft's C++ library, which `scripts/provision-cxx.py`
+builds unmodified under Apache-2.0 with LLVM exceptions, ships the same way: its
+`LICENSE.txt` and `NOTICE.txt` go in `runtime/raven-cxx`.
 
 Configured Liberation fonts are included in `runtime/fonts`, which the executable
 finds beside itself. Their copyright and OFL terms are included in `LICENSES/`.

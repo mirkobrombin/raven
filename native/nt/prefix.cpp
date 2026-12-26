@@ -1,6 +1,7 @@
 #include "prefix.h"
 #include "apps.h"
 #include "system_exports.h"
+#include "system_files.h"
 
 #include <cctype>
 #include <cstdlib>
@@ -22,7 +23,7 @@ NativePrefix::NativePrefix(std::filesystem::path root) : directory(std::move(roo
 		std::filesystem::remove_all(layers_directory(directory), missing);
 	}
 	// The folders every Windows installation has, so that programs can put files in the places they expect.
-	for (const char *folder : {"windows", "windows/system32", "windows/syswow64", "Program Files/Common Files", "Program Files (x86)/Common Files",
+	for (const char *folder : {"windows", "windows/system32", "windows/syswow64", "windows/Tasks", "Program Files/Common Files", "Program Files (x86)/Common Files",
 			"ProgramData/Microsoft/Windows/Start Menu/Programs",
 			"Users/Public/Desktop", "Users/Public/Documents", "Users/Public/Music", "Users/Public/Pictures", "Users/Public/Videos"})
 		std::filesystem::create_directories(directory / "drive_c" / folder);
@@ -57,6 +58,8 @@ void NativePrefix::place_runtime_components(const std::filesystem::path &runtime
 			if (std::filesystem::is_regular_file(from, error))
 				std::filesystem::copy_file(from, windows / folder / name, std::filesystem::copy_options::update_existing, error);
 		}
+	// The libraries the runtime answers for itself stand there as files too.
+	place_system_files(directory);
 	// The Windows Runtime metadata stands in each system directory's WinMetadata folder, where the type resolution of the Windows Runtime
 	// looks for it.
 	for (const auto folder : {"system32", "syswow64"}) {

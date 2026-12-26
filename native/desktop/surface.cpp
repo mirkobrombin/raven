@@ -189,6 +189,8 @@ uint64_t NativeDesktop::allocate_dib(uint32_t width,uint32_t height,uint32_t bit
 		DesktopBitmap record{width,height,bits,{},address,top_down,false,true,shared};
 		record.stride=uint32_t(stride);
 		record.palette=std::move(palette);
+		// Five bits a channel are what 16 bits mean unless the program says otherwise.
+		if (bits==16) record.masks={0x7c00,0x3e0,0x1f};
 		bitmap=objects.add(std::move(record));
 	} catch (const std::bad_alloc &) {
 		if (address) process.unmap_memory(address);
@@ -285,7 +287,7 @@ static IconBitmap stretch_icon(const IconBitmap &image, uint32_t width, uint32_t
 
 bool NativeDesktop::draw(std::span<const uint64_t> args)
 {
-	const auto *dc = objects.dc(args[0]);
+	auto *dc = objects.dc(args[0]);
 	const auto *icon = objects.icon(args[3]);
 	if (!dc || !icon) {
 		environment.set_last_error(6);
@@ -331,6 +333,7 @@ bool NativeDesktop::draw(std::span<const uint64_t> args)
 		for (auto x = x0; x < x1; ++x) {
 			if (!dc->contains(x,y)) continue;
 			changed=true;
+			dc->touch(x,y,x+1,y+1);
 			const size_t source = size_t(y-top)*image.color.width+size_t(x-left);
 			const size_t row = bitmap->top_down ? size_t(y) : bitmap->height-1-size_t(y);
 			const size_t target = (row*bitmap->width+size_t(x))*4;

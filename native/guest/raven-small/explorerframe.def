@@ -1,0 +1,6 @@
+; The taskbar and browsing objects that newer systems moved out of shell32.dll, under the library programs may load them from.
+LIBRARY explorerframe.dll
+EXPORTS
+	DllCanUnloadNow = shell32.DllCanUnloadNow
+	DllGetClassObject = shell32.DllGetClassObject
+	DllGetVersion = shlwapi.DllGetVersion

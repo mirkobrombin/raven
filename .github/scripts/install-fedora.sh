@@ -30,7 +30,7 @@ build=(
     mono-devel
     # XAudio2's xWMA voices and media files are decoded by GStreamer, whose tests the configure step registers only when it finds the
     # plugins, and its tools make the film the media tests read.
-    gstreamer1 gstreamer1-plugins-base gstreamer1-plugins-base-tools gstreamer1-plugins-good gstreamer1-plugin-libav
+    gstreamer1 gstreamer1-plugins-base gstreamer1-plugins-base-tools gstreamer1-plugins-good gstreamer1-plugins-ugly-free gstreamer1-plugin-libav
 )
 # Text tests ask for Arial, Times New Roman and Courier New, which Raven serves from the Liberation and DejaVu faces it finds
 # under /usr/share/fonts.

@@ -35,18 +35,19 @@ bool NativeDesktop::menu_dispatch(std::string_view name)
 			}
 		} else {
 			const auto *menu=objects.menu(args[0]);
-			if (name=="IsMenu") result=menu!=nullptr;
+			if (!menu) throw uint32_t(1401);
+			if (name=="IsMenu") result=1;
 			else if (menu && count) result=menu->items.size();
 			else if (menu && name=="DestroyMenu") {
-				// Attached submenu mutation needs the parent-item transition contract.
-				if (menu->parent) throw uint32_t(120);
+				// The item a menu hangs from keeps its handle, which names nothing any more.
+				if (menu->parent) objects.edit_menu(args[0])->parent=0;
 				result=objects.erase(args[0]);
 			} else if (menu) {
 				const auto position=int32_t(uint32_t(args[1]));
 				if (position>=0 && size_t(position)<menu->items.size()) {
 					const auto &item=menu->items[size_t(position)];
 					result=sub ? item.submenu : item.submenu ? UINT32_MAX : item.id;
-				}
+				} else if (id) throw uint32_t(87);
 			}
 		}
 	} catch (uint32_t error) { environment.set_last_error(error); }

@@ -67,6 +67,8 @@ public:
 	// Zero-terminated guest strings; a string longer than limit characters faults the call.
 	std::u16string wide(uint64_t address, size_t limit = 32768) const;
 	std::string narrow(uint64_t address, size_t limit = 32768) const;
+	// A guest string with its length beside it, which may lack the zero.
+	std::u16string counted(uint64_t address, size_t length) const;
 	// Copies text and a terminator when capacity allows; returns the characters required without the terminator.
 	size_t put_wide(uint64_t address, std::u16string_view text, size_t capacity) const;
 	size_t put_narrow(uint64_t address, std::string_view text, size_t capacity) const;
@@ -92,6 +94,12 @@ extern thread_local const char *api_in_progress;
 using ApiHandler = std::function<void(ApiCall &)>;
 
 // Name-keyed API handlers. The argument count is the number of words the handler may read.
+// The Windows error for a Linux one.
+uint32_t windows_error(int error);
+// The Windows error of a call whose handler threw: guest memory it does not own, a file system failure, a damaged structure that makes
+// a container refuse. Nothing for a failure of the runtime itself, which must stop the process.
+std::optional<uint32_t> call_failure(const std::exception &failure, std::string_view name);
+
 class ApiRegistry {
 public:
 	void add(std::string_view name, uint32_t arguments, ApiHandler handler);

@@ -239,7 +239,6 @@ NATIVE(NTSTATUS) RtlIpv4StringToAddressExA(const char *text, BOOLEAN strict, ipv
 }
 
 __declspec(dllimport) NTSTATUS NTAPI RtlIpv6AddressToStringExW(const ipv6 *address, ULONG scope, USHORT port, WCHAR *text, ULONG *size);
-__declspec(dllimport) NTSTATUS NTAPI RtlIpv6StringToAddressW(const WCHAR *text, const WCHAR **end, ipv6 *address);
 
 /* An address, or with a port one in brackets: [address%scope]:port. */
 NATIVE(NTSTATUS) RtlIpv6AddressToStringExA(const ipv6 *address, ULONG scope, USHORT port, char *text, ULONG *size)
@@ -256,6 +255,94 @@ NATIVE(NTSTATUS) RtlIpv6AddressToStringExA(const ipv6 *address, ULONG scope, USH
 	if (count > room)
 		return STATUS_INVALID_PARAMETER;
 	narrow(text, wide);
+	return STATUS_SUCCESS;
+}
+
+/* Up to four hexadecimal digits; the count of digits, of which more than four are one too many. */
+static int get_group(const WCHAR **at, USHORT *value)
+{
+	int digits = 0;
+	*value = 0;
+	for (; digits < 5; ++*at, ++digits) {
+		const WCHAR character = upper_character(**at);
+		const int digit = character >= '0' && character <= '9' ? character - '0' : character >= 'A' && character <= 'F' ? character - 'A' + 10 : -1;
+		if (digit < 0)
+			break;
+		*value = (USHORT)(*value << 4 | digit);
+	}
+	return digits;
+}
+
+/* Windows reads a group as C does, so that one written 0x1 counts as 1, though the text ends before the x. */
+static USHORT after_prefix(const WCHAR *at)
+{
+	ULONG value = 0;
+	for (;; ++at) {
+		const WCHAR character = upper_character(*at);
+		if (character >= '0' && character <= '9')
+			value = value << 4 | (character - '0');
+		else if (character >= 'A' && character <= 'F')
+			value = value << 4 | (character - 'A' + 10);
+		else
+			return (USHORT)value;
+	}
+}
+
+#define IPV6_GROUPS 8
+
+/*
+ * Eight groups between colons, of which one run of zeros may be left out, and the last two may be an address of version 4. What follows a
+ * whole address is left to the caller. A group with too many digits tells no place.
+ */
+NATIVE(NTSTATUS) RtlIpv6StringToAddressW(const WCHAR *text, const WCHAR **end, ipv6 *address)
+{
+	BYTE bytes[IPV6_GROUPS * 2] = {0};
+	const WCHAR *at = text;
+	int count = 0, gap = -1;
+	if (at[0] == ':' && at[1] == ':') {
+		at += 2;
+		gap = 0;
+	}
+	while (count < IPV6_GROUPS) {
+		const WCHAR *const start = at;
+		USHORT value;
+		const int digits = get_group(&at, &value);
+		if (digits == 1 && !value && upper_character(*at) == 'X')
+			value = after_prefix(at + 1);
+		if (digits > 4)
+			return STATUS_INVALID_PARAMETER;
+		if (!digits)
+			break;
+		if (*at == '.' && count <= IPV6_GROUPS - 2) {
+			at = start;
+			const NTSTATUS status = get_ipv4(&at, TRUE, bytes + count * 2);
+			if (!NT_SUCCESS(status)) {
+				*end = at;
+				return status;
+			}
+			count += 2;
+			break;
+		}
+		bytes[count * 2] = (BYTE)(value >> 8);
+		bytes[count * 2 + 1] = (BYTE)value;
+		if (++count == IPV6_GROUPS || *at != ':')
+			break;
+		if (at[1] == ':') {
+			if (gap >= 0)
+				break;
+			at += 2;
+			gap = count;
+		} else {
+			++at;
+		}
+	}
+	*end = at;
+	if (gap < 0 && count < IPV6_GROUPS)
+		return STATUS_INVALID_PARAMETER;
+	ZeroMemory(address, sizeof *address);
+	const int before = gap < 0 ? count : gap;
+	CopyMemory(address, bytes, before * 2);
+	CopyMemory((BYTE *)address + (IPV6_GROUPS - (count - before)) * 2, bytes + before * 2, (count - before) * 2);
 	return STATUS_SUCCESS;
 }
 
@@ -296,4 +383,77 @@ NATIVE(NTSTATUS) RtlIpv6StringToAddressExA(const char *text, ipv6 *address, ULON
 		return STATUS_INVALID_PARAMETER;
 	widen(wide, text, ARRAYSIZE(wide));
 	return RtlIpv6StringToAddressExW(wide, address, scope, port);
+}
+
+NATIVE(NTSTATUS) RtlIpv6StringToAddressA(const char *text, const char **end, ipv6 *address)
+{
+	WCHAR wide[80];
+	const WCHAR *at = NULL;
+	widen(wide, text, ARRAYSIZE(wide));
+	const NTSTATUS status = RtlIpv6StringToAddressW(wide, &at, address);
+	if (at)
+		*end = text + (at - wide);
+	return status;
+}
+
+#define ETHERNET_BYTES 6
+#define ETHERNET_TEXT (ETHERNET_BYTES * 3)
+
+NATIVE(WCHAR *) RtlEthernetAddressToStringW(const BYTE *address, WCHAR *text)
+{
+	static const char digits[] = "0123456789ABCDEF";
+	for (int index = 0; index < ETHERNET_BYTES; ++index) {
+		*text++ = digits[address[index] >> 4];
+		*text++ = digits[address[index] & 15];
+		*text++ = index < ETHERNET_BYTES - 1 ? '-' : 0;
+	}
+	return text - 1;
+}
+
+NATIVE(char *) RtlEthernetAddressToStringA(const BYTE *address, char *text)
+{
+	WCHAR wide[ETHERNET_TEXT];
+	RtlEthernetAddressToStringW(address, wide);
+	narrow(text, wide);
+	return text + ETHERNET_TEXT - 1;
+}
+
+/* Six bytes of two digits each, with a hyphen or a colon between them. The reading ends after a mark that comes too early, and before any
+ * other character that doesn't belong there. */
+NATIVE(NTSTATUS) RtlEthernetStringToAddressW(const WCHAR *text, const WCHAR **end, BYTE *address)
+{
+	BYTE bytes[ETHERNET_BYTES] = {0};
+	int index = 0, count = 0;
+	for (;; ++text) {
+		const WCHAR character = upper_character(*text);
+		const int digit = character >= '0' && character <= '9' ? character - '0' : character >= 'A' && character <= 'F' ? character - 'A' + 10 : -1;
+		if (digit >= 0 && count < 2) {
+			bytes[index] = (BYTE)(bytes[index] << 4 | digit);
+			++count;
+		} else if ((*text == '-' || *text == ':') && index < ETHERNET_BYTES - 1) {
+			if (count < 2) {
+				++text;
+				break;
+			}
+			++index;
+			count = 0;
+		} else {
+			break;
+		}
+	}
+	*end = text;
+	if (index < ETHERNET_BYTES - 1 || count < 2 || *text == '-' || *text == ':')
+		return STATUS_INVALID_PARAMETER;
+	CopyMemory(address, bytes, sizeof bytes);
+	return STATUS_SUCCESS;
+}
+
+NATIVE(NTSTATUS) RtlEthernetStringToAddressA(const char *text, const char **end, BYTE *address)
+{
+	WCHAR wide[ETHERNET_TEXT + 2];
+	const WCHAR *at;
+	widen(wide, text, ARRAYSIZE(wide));
+	const NTSTATUS status = RtlEthernetStringToAddressW(wide, &at, address);
+	*end = text + (at - wide);
+	return status;
 }

@@ -16,7 +16,7 @@ namespace {
 
 constexpr uint32_t no_machine = 0x800007d0, no_instance = 0x800007d1, more_data = 0x800007d2, no_data = 0x800007d5, no_object = 0xc0000bb8,
 	no_counter = 0xc0000bb9, invalid_handle = 0xc0000bbc, invalid_argument = 0xc0000bbd, function_not_found = 0xc0000bbe, invalid_path = 0xc0000bc4,
-	invalid_data = 0xc0000bc6, string_not_found = 0xc0000bd4;
+	invalid_data = 0xc0000bc6, no_valid_value = 0xc0000bba, string_not_found = 0xc0000bd4;
 
 uint64_t serve(const ApiRegistry &registry, ApiCall &call, std::string_view name, std::vector<uint64_t> arguments)
 {
@@ -26,8 +26,8 @@ uint64_t serve(const ApiRegistry &registry, ApiCall &call, std::string_view name
 }
 
 // How a counter's value comes from what is counted: as it is, by the second, or as a share of a base in percent, over the time between two
-// collections or at the last one.
-enum class Kind { value, rate, share, portion };
+// collections or at the last one. A count is a value of 32 bits, and a rest is what a share of the base leaves.
+enum class Kind { value, count, rate, share, rest, portion, age };
 
 struct Sample {
 	uint64_t value = 0, base = 0;
@@ -40,28 +40,38 @@ struct CounterInfo {
 	Kind kind;
 	uint32_t type() const
 	{
-		constexpr uint32_t large_count = 0x00010100, bulk_rate = 0x10410500, timer = 0x20510500, fraction = 0x20020400;
-		return kind == Kind::value ? large_count : kind == Kind::rate ? bulk_rate : kind == Kind::share ? timer : fraction;
+		constexpr uint32_t small_count = 0x00010000, large_count = 0x00010100, bulk_rate = 0x10410500, timer = 0x20510500, inverse_timer = 0x21510500,
+			fraction = 0x20020400, elapsed_time = 0x30240500;
+		switch (kind) {
+		case Kind::value: return large_count;
+		case Kind::count: return small_count;
+		case Kind::rate: return bulk_rate;
+		case Kind::share: return timer;
+		case Kind::rest: return inverse_timer;
+		case Kind::age: return elapsed_time;
+		case Kind::portion: break;
+		}
+		return fraction;
 	}
 };
 
 // Numbers are those of the English names in every Windows; 0 where a counter came later and has none that stays the same.
 constexpr CounterInfo counters[] = {
-	{u"Processor", u"% Processor Time", 238, 6, Kind::share}, {u"Processor", u"% User Time", 238, 142, Kind::share},
+	{u"Processor", u"% Processor Time", 238, 6, Kind::rest}, {u"Processor", u"% User Time", 238, 142, Kind::share},
 	{u"Processor", u"% Privileged Time", 238, 144, Kind::share}, {u"Processor", u"% Interrupt Time", 238, 698, Kind::share},
 	{u"Processor", u"% Idle Time", 238, 1746, Kind::share},
-	{u"Processor Information", u"% Processor Time", 0, 6, Kind::share}, {u"Processor Information", u"% User Time", 0, 142, Kind::share},
+	{u"Processor Information", u"% Processor Time", 0, 6, Kind::rest}, {u"Processor Information", u"% User Time", 0, 142, Kind::share},
 	{u"Processor Information", u"% Privileged Time", 0, 144, Kind::share}, {u"Processor Information", u"% Interrupt Time", 0, 698, Kind::share},
 	{u"Processor Information", u"% Idle Time", 0, 1746, Kind::share}, {u"Processor Information", u"% Processor Utility", 0, 0, Kind::share},
 	{u"Memory", u"Available Bytes", 4, 24, Kind::value}, {u"Memory", u"Available KBytes", 4, 1380, Kind::value},
 	{u"Memory", u"Available MBytes", 4, 1382, Kind::value}, {u"Memory", u"Committed Bytes", 4, 26, Kind::value},
 	{u"Memory", u"Commit Limit", 4, 30, Kind::value}, {u"Memory", u"% Committed Bytes In Use", 4, 1406, Kind::portion},
 	{u"Memory", u"Cache Bytes", 4, 818, Kind::value},
-	{u"System", u"System Up Time", 2, 674, Kind::value}, {u"System", u"Context Switches/sec", 2, 146, Kind::rate},
-	{u"System", u"Processor Queue Length", 2, 44, Kind::value}, {u"System", u"Processes", 2, 248, Kind::value},
-	{u"System", u"Threads", 2, 250, Kind::value},
+	{u"System", u"System Up Time", 2, 674, Kind::age}, {u"System", u"Context Switches/sec", 2, 146, Kind::rate},
+	{u"System", u"Processor Queue Length", 2, 44, Kind::count}, {u"System", u"Processes", 2, 248, Kind::count},
+	{u"System", u"Threads", 2, 250, Kind::count},
 	{u"PhysicalDisk", u"% Disk Time", 234, 200, Kind::share}, {u"PhysicalDisk", u"% Idle Time", 234, 1482, Kind::share},
-	{u"PhysicalDisk", u"Current Disk Queue Length", 234, 198, Kind::value}, {u"PhysicalDisk", u"Disk Transfers/sec", 234, 212, Kind::rate},
+	{u"PhysicalDisk", u"Current Disk Queue Length", 234, 198, Kind::count}, {u"PhysicalDisk", u"Disk Transfers/sec", 234, 212, Kind::rate},
 	{u"PhysicalDisk", u"Disk Reads/sec", 234, 214, Kind::rate}, {u"PhysicalDisk", u"Disk Writes/sec", 234, 216, Kind::rate},
 	{u"PhysicalDisk", u"Disk Bytes/sec", 234, 218, Kind::rate}, {u"PhysicalDisk", u"Disk Read Bytes/sec", 234, 220, Kind::rate},
 	{u"PhysicalDisk", u"Disk Write Bytes/sec", 234, 222, Kind::rate},
@@ -71,7 +81,7 @@ constexpr CounterInfo counters[] = {
 	{u"Process", u"% Processor Time", 230, 6, Kind::share}, {u"Process", u"% User Time", 230, 142, Kind::share},
 	{u"Process", u"% Privileged Time", 230, 144, Kind::share}, {u"Process", u"Working Set", 230, 180, Kind::value},
 	{u"Process", u"Private Bytes", 230, 186, Kind::value}, {u"Process", u"Page File Bytes", 230, 184, Kind::value},
-	{u"Process", u"Thread Count", 230, 680, Kind::value}, {u"Process", u"ID Process", 230, 784, Kind::value}};
+	{u"Process", u"Thread Count", 230, 680, Kind::count}, {u"Process", u"ID Process", 230, 784, Kind::count}};
 
 std::u16string digits(uint64_t value)
 {
@@ -117,7 +127,7 @@ Samples processor_samples(const CounterInfo &info, bool grouped)
 	for (size_t index = 0; index < times.size(); ++index) {
 		const auto &time = times[index];
 		const uint64_t part = name == u"% User Time" ? time.user : name == u"% Privileged Time" ? time.system + time.interrupt :
-			name == u"% Interrupt Time" ? time.interrupt : name == u"% Idle Time" ? time.idle : time.busy();
+			name == u"% Interrupt Time" ? time.interrupt : name == u"% Idle Time" || info.kind == Kind::rest ? time.idle : time.busy();
 		const Sample sample{part, time.busy() + time.idle};
 		if (!index)
 			samples[u"_Total"] = sample;
@@ -303,7 +313,7 @@ class PerformanceCounter : public KernelObject {
 public:
 	const CounterInfo *info = nullptr;
 	CounterPath path;
-	uint64_t user_data = 0;
+	uint64_t user_data = 0, query_data = 0;
 	int32_t scale = 0;
 	Samples before, now;
 	uint64_t time = 0;
@@ -315,16 +325,23 @@ public:
 		const auto last = now.find(instance), first = before.find(instance);
 		if (last == now.end())
 			return std::nullopt;
-		const auto [counted, base] = last->second;
-		if (info->kind == Kind::value)
+		return worked_out(last->second, first == before.end() ? nullptr : &first->second);
+	}
+	// The value two samples give; none when the counter needs an earlier one that is missing.
+	std::optional<double> worked_out(const Sample &last, const Sample *first) const
+	{
+		const auto [counted, base] = last;
+		if (info->kind == Kind::value || info->kind == Kind::count || info->kind == Kind::age)
 			return double(counted);
 		if (info->kind == Kind::portion)
 			return base ? double(counted) * 100 / double(base) : 0;
-		if (first == before.end())
+		if (!first)
 			return std::nullopt;
 		// What is counted may start again, as when a disk or an interface comes back.
-		const double change = counted > first->second.value ? double(counted - first->second.value) : 0;
-		const double span = base > first->second.base ? double(base - first->second.base) : 0;
+		const double change = counted > first->value ? double(counted - first->value) : 0;
+		const double span = base > first->base ? double(base - first->base) : 0;
+		if (info->kind == Kind::rest)
+			return span ? std::max(0.0, 100 - change * 100 / span) : 0;
 		return span ? change * (info->kind == Kind::rate ? 10000000 : 100) / span : 0;
 	}
 	std::vector<std::u16string> instances() const
@@ -348,14 +365,10 @@ struct Formatted {
 	uint64_t bits = 0;
 };
 
-Formatted format(const PerformanceCounter &counter, const std::u16string &instance, uint32_t flags)
+Formatted format(const PerformanceCounter &counter, double value, uint32_t flags)
 {
 	constexpr uint32_t format_long = 0x100, format_double = 0x200, format_large = 0x400, no_scale = 0x1000, thousand = 0x2000, no_cap = 0x8000;
-	const auto found = counter.value(instance);
-	if (!found)
-		return {counter.now.contains(instance) ? invalid_data : no_instance, 0};
-	double value = *found;
-	if (counter.info->kind == Kind::share && !(flags & no_cap))
+	if ((counter.info->kind == Kind::share || counter.info->kind == Kind::rest) && !(flags & no_cap))
 		value = std::min(value, 100.0);
 	if (!(flags & no_scale))
 		for (int32_t step = 0; step < std::abs(counter.scale); ++step)
@@ -370,6 +383,12 @@ Formatted format(const PerformanceCounter &counter, const std::u16string &instan
 	else if (flags & format_long)
 		result.bits = uint32_t(int32_t(std::clamp(value, -2147483648.0, 2147483647.0)));
 	return result;
+}
+
+Formatted format(const PerformanceCounter &counter, const std::u16string &instance, uint32_t flags)
+{
+	const auto value = counter.value(instance);
+	return value ? format(counter, *value, flags) : Formatted{counter.now.contains(instance) ? no_valid_value : no_instance, 0};
 }
 
 // A buffer that is missing or short gets the size it needs.
@@ -468,6 +487,7 @@ void register_queries(ApiRegistry &registry, KernelContext &context)
 				if (!status) {
 					counter->path = *path;
 					counter->user_data = call[2];
+					counter->query_data = query->user_data;
 					// An instance that is not there now may come later, but an object with instances needs one named.
 					const bool single = measure(registry, call, *counter->info).contains(u"");
 					if (single)
@@ -563,7 +583,7 @@ void register_values(ApiRegistry &registry, KernelContext &context)
 		const auto [status, bits] = format(*counter, instance_of(*counter), call.u32(1));
 		call.store<uint32_t>(call[3], status);
 		call.store<uint64_t>(call[3] + 8, bits);
-		call.ret(!counter->collections ? no_data : status == no_instance ? invalid_data : status);
+		call.ret(!counter->collections ? no_data : status ? invalid_data : 0);
 	});
 	registry.add("PdhGetRawCounterValue", 3, [&objects, instance_of](ApiCall &call) {
 		const auto counter = objects.object_as<PerformanceCounter>(call[0]);
@@ -620,6 +640,90 @@ void register_values(ApiRegistry &registry, KernelContext &context)
 			}
 			call.write(call[4], bytes);
 			call.ret(0);
+		});
+}
+
+// What a counter tells about itself: a structure whose strings follow it.
+void register_facts(ApiRegistry &registry, KernelContext &context)
+{
+	auto &objects = context.objects;
+	for (const bool wide : {true, false})
+		// PdhGetCounterInfo(counter, with its explanation, size, info)
+		registry.add(std::string("PdhGetCounterInfo") + (wide ? "W" : "A"), 4, [&registry, &objects, wide](ApiCall &call) {
+			const auto counter = objects.object_as<PerformanceCounter>(call[0]);
+			const bool asked = call[2] && (call[3] || !call.load<uint32_t>(call[2]));
+			if (!counter || !asked) {
+				call.ret(asked ? invalid_handle : invalid_argument);
+				return;
+			}
+			const size_t width = call.pointer_width();
+			const auto place = [&](size_t in_64, size_t in_32) { return width == 8 ? in_64 : in_32; };
+			std::vector<uint8_t> bytes(place(112, 68));
+			const auto number = [&](size_t at, uint64_t value, size_t size) { std::memcpy(bytes.data() + at, &value, size); };
+			const auto string = [&](size_t at, const std::u16string &text) {
+				number(at, call[3] + bytes.size(), width);
+				const auto ended = text + u'\0';
+				const auto narrow = to_ansi(ended, system_ansi_page());
+				const auto *data = wide ? reinterpret_cast<const uint8_t *>(ended.data()) : reinterpret_cast<const uint8_t *>(narrow.data());
+				bytes.insert(bytes.end(), data, data + (wide ? ended.size() * 2 : narrow.size()));
+			};
+			const auto name = call.lend(std::vector<uint8_t>(512)), size = call.lend({0, 1, 0, 0});
+			auto path = counter->path;
+			if (path.machine.empty() && serve(registry, call, "GetComputerNameW", {name, size}))
+				path.machine = call.wide(name);
+			number(4, counter->info->type(), 4);
+			number(16, uint32_t(counter->scale), 4);
+			number(20, uint32_t(counter->info->kind == Kind::age ? -5 : counter->info->kind == Kind::count), 4);
+			number(24, counter->user_data, width);
+			number(place(32, 28), counter->query_data, width);
+			string(place(40, 32), path.text());
+			string(place(48, 36), u"\\\\" + path.machine);
+			string(place(56, 40), counter->info->object);
+			if (!path.instance.empty())
+				string(place(64, 44), path.instance);
+			string(place(88, 56), counter->info->name);
+			number(0, bytes.size(), 4);
+			const uint32_t capacity = call.load<uint32_t>(call[2]);
+			call.store<uint32_t>(call[2], uint32_t(bytes.size()));
+			if (!call[3] || capacity < bytes.size()) {
+				call.ret(more_data);
+				return;
+			}
+			call.write(call[3], bytes);
+			call.ret(0);
+		});
+	// PdhCalculateCounterFromRawValue(counter, format, last, first, value)
+	registry.add("PdhCalculateCounterFromRawValue", 5, [&objects](ApiCall &call) {
+		const auto counter = objects.object_as<PerformanceCounter>(call[0]);
+		if (!counter || !call[2] || !call[4]) {
+			call.ret(counter ? invalid_argument : invalid_handle);
+			return;
+		}
+		const auto sample = [&](uint64_t at) { return Sample{call.load<uint64_t>(at + 16), call.load<uint64_t>(at + 24)}; };
+		const auto last = sample(call[2]), first = call[3] ? sample(call[3]) : Sample();
+		const auto value = counter->worked_out(last, call[3] ? &first : nullptr);
+		const auto [status, bits] = value ? format(*counter, *value, call.u32(1)) : Formatted{no_valid_value, 0};
+		call.store<uint32_t>(call[4], status);
+		call.store<uint64_t>(call[4] + 8, bits);
+		call.ret(status);
+	});
+	registry.add("PdhGetCounterTimeBase", 2, [&objects](ApiCall &call) {
+		const bool known = objects.object_as<PerformanceCounter>(call[0]) != nullptr;
+		if (known && call[1])
+			call.store<uint64_t>(call[1], 10000000);
+		call.ret(!known ? invalid_handle : call[1] ? 0 : invalid_argument);
+	});
+	// Counters come from the machine as it runs, and there are no logs of them.
+	registry.add("PdhSetDefaultRealTimeDataSource", 1, [](ApiCall &call) {
+		constexpr uint32_t already_chosen = 0x800007dc;
+		call.ret(already_chosen);
+	});
+	for (const char *name : {"PdhGetLogFileTypeW", "PdhGetLogFileTypeA"})
+		registry.add(name, 2, [](ApiCall &call) {
+			constexpr uint32_t cannot_open_log = 0xc0000bca;
+			if (call[1])
+				call.store<uint32_t>(call[1], 0);
+			call.ret(call[0] && call[1] ? cannot_open_log : invalid_argument);
 		});
 }
 
@@ -793,6 +897,7 @@ void register_performance_api(ApiRegistry &registry, KernelContext &context)
 {
 	register_queries(registry, context);
 	register_values(registry, context);
+	register_facts(registry, context);
 	register_paths(registry);
 	register_lists(registry);
 }

@@ -16,6 +16,7 @@ void validate_native_image(const PEImage &image,std::string_view name,bool is_64
 // its entry point says; any other at its entry point.
 uint64_t program_start(const ModuleSet &modules, const PEModule &entry);
 class NativeMemory;
+class NativePaths;
 // Tells the memory manager where the program images are and how their sections are protected.
 void register_images(NativeMemory &memory, const ModuleSet &modules);
 void register_image(NativeMemory &memory, const PEModule &module);
@@ -46,29 +47,8 @@ private:
 };
 
 std::vector<const PEModule *> initialization_order(const ModuleSet &modules, const PEModule &entry);
-uint64_t initialize_loader_data(NativeProcess &process, uint64_t peb,
-	const ModuleSet &modules, const PEModule &entry);
-
-class NativeLoaderData {
-public:
-	NativeLoaderData(NativeProcess &process, uint64_t peb, const ModuleSet &modules, const PEModule &entry);
-	void add(const PEModule &module);
-	void initialized(const PEModule &module);
-	void remove(const PEModule &module);
-	uint64_t address() const { return loader; }
-
-private:
-	struct Node { uint64_t address; uint64_t allocation; };
-	NativeProcess &process;
-	const ModuleSet &modules;
-	uint64_t peb;
-	uint64_t loader;
-	std::map<const PEModule *, Node> nodes;
-	std::vector<const PEModule *> loaded;
-	std::vector<const PEModule *> started;
-	void validate() const;
-	void publish(const std::map<const PEModule *, Node> &proposed,
-		const std::vector<const PEModule *> &load, const std::vector<const PEModule *> &init);
-};
+// The guest's path of a module, as GetModuleFileName tells it: the program's own for the program, and the folder a library came from or, for
+// those the runtime supplies, the system's.
+std::u16string module_location(const PEModule &module, const PEModule &entry, const std::u16string &image_path, const NativePaths &paths);
 
 }

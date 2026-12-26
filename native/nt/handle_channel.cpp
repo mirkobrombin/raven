@@ -89,8 +89,13 @@ bool WindowsProcesses::contains(pid_t pid) const
 {
 	if (pid == ::getpid())
 		return true;
+	if (!runtime_process_alive(pid))
+		return false;
+	// A process this one made is there from the moment it is made, before it has started so far as to answer requests.
+	if (find_child(pid))
+		return true;
 	socklen_t length;
-	return runtime_process_alive(pid) && bound.contains(process_address(pid, length).sun_path);
+	return bound.contains(process_address(pid, length).sun_path);
 }
 
 std::shared_ptr<HandleChannel> process_request_channel(pid_t pid)

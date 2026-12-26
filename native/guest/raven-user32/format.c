@@ -6,7 +6,7 @@
 #include <stdarg.h>
 
 /* wsprintf and its relatives of user32, and wnsprintf and its own of shlwapi, as Microsoft documents them: the conversions c, C, d, i, u,
- * x, X, s and S with their flags, width and precision and the sizes h, l and w; a conversion it does not know ends the text. c and s take
+ * x, X, p, s and S with their flags, width and precision and the sizes h, l, w, I, I32 and I64, one of them at most; of a conversion it does not know the letter is written and nothing taken. c and s take
  * characters of the function's own width, C and S of the other, h narrow ones and l or w wide ones. wsprintf and wvsprintf write at most
  * 1024 characters with the terminator, wnsprintf and wvnsprintf as many as they are given. The text is made in the calling thread; only a
  * piece outside ASCII that changes width goes through the code page. */
@@ -18,7 +18,7 @@ struct output {
 };
 
 struct conversion {
-	BOOL left, zero, plus, space, alternate, narrow_size, wide_size, width_argument, precision_argument;
+	BOOL left, zero, plus, space, alternate, narrow_size, wide_size, long_size, width_argument, precision_argument;
 	int width, precision;
 	char type;
 };
@@ -160,13 +160,30 @@ static BOOL parse(const char *narrow, const WCHAR *wide, size_t *at, struct conv
 				item->precision = item->precision * 10 + (int)(c - '0') < 1024 ? item->precision * 10 + (int)(c - '0') : 1024;
 		}
 	}
-	for (;; ++*at) {
-		c = pattern_at(narrow, wide, *at);
-		if (c == 'l' || c == 'w') item->wide_size = TRUE;
-		else if (c == 'h') item->narrow_size = TRUE;
-		else break;
+	c = pattern_at(narrow, wide, *at);
+	if (c == 'l' || c == 'w') {
+		item->wide_size = TRUE;
+		++*at;
+	} else if (c == 'h') {
+		item->narrow_size = TRUE;
+		++*at;
+	} else if (c == 'I') {
+		const unsigned next = pattern_at(narrow, wide, *at + 1), last = next ? pattern_at(narrow, wide, *at + 2) : 0;
+		if ((next == '6' && last == '4') || (next == '3' && last == '2')) {
+			item->long_size = next == '6';
+			*at += 2;
+		} else {
+			item->long_size = sizeof(void *) == 8;
+		}
+		++*at;
 	}
 	c = pattern_at(narrow, wide, *at);
+	if (c == 'p') {
+		item->long_size = sizeof(void *) == 8;
+		item->zero = TRUE;
+		item->width = 2 * sizeof(void *);
+		c = 'X';
+	}
 	if (c != 'c' && c != 'C' && c != 'd' && c != 'i' && c != 'u' && c != 'x' && c != 'X' && c != 's' && c != 'S')
 		return FALSE;
 	item->type = (char)c;
@@ -174,18 +191,23 @@ static BOOL parse(const char *narrow, const WCHAR *wide, size_t *at, struct conv
 	return TRUE;
 }
 
-static void put_number(struct output *out, const struct conversion *item, ULONG_PTR value)
+static void put_number(struct output *out, const struct conversion *item, ULONG64 value)
 {
 	const BOOL is_signed = item->type == 'd' || item->type == 'i', hexadecimal = item->type == 'x' || item->type == 'X';
-	UINT32 raw = (UINT32)value;
+	ULONG64 raw = item->long_size ? value : is_signed ? (ULONG64)(INT64)(INT32)value : (UINT32)value;
+	/* user32 cuts signed numbers alone to the short size. */
+#ifdef RAVEN_FORMAT_SHLWAPI
 	if (item->narrow_size)
-		raw = is_signed ? (UINT32)(INT32)(INT16)raw : (UINT16)raw;
-	const BOOL negative = is_signed && (INT32)raw < 0;
-	UINT32 magnitude = negative ? 0u - raw : raw;
-	char digits[16], prefix[2];
+#else
+	if (item->narrow_size && is_signed)
+#endif
+		raw = is_signed ? (ULONG64)(INT64)(INT16)raw : (UINT16)raw;
+	const BOOL negative = is_signed && (INT64)raw < 0;
+	ULONG64 magnitude = negative ? 0 - raw : raw;
+	char digits[24], prefix[2];
 	int count = 0, prefix_length = 0;
 	do {
-		const unsigned digit = magnitude % (hexadecimal ? 16 : 10);
+		const unsigned digit = (unsigned)(magnitude % (hexadecimal ? 16 : 10));
 		digits[count++] = (char)(digit < 10 ? '0' + digit : (item->type == 'X' ? 'A' : 'a') + digit - 10);
 		magnitude /= hexadecimal ? 16 : 10;
 	} while (magnitude);
@@ -232,8 +254,9 @@ static int format(struct output *out, const char *narrow, const WCHAR *wide, va_
 			continue;
 		}
 		struct conversion item;
+		/* The letter goes out with the text after it. */
 		if (!parse(narrow, wide, &at, &item))
-			break;
+			continue;
 		if (item.width_argument) {
 			const int value = (int)va_arg(*arguments, ULONG_PTR);
 			const INT64 magnitude = value < 0 ? -(INT64)value : value;
@@ -244,11 +267,11 @@ static int format(struct output *out, const char *narrow, const WCHAR *wide, va_
 			const int value = (int)va_arg(*arguments, ULONG_PTR);
 			item.precision = value < 0 ? -1 : value < 1024 ? value : 1024;
 		}
-		const ULONG_PTR value = va_arg(*arguments, ULONG_PTR);
 		if (item.type != 'c' && item.type != 'C' && item.type != 's' && item.type != 'S') {
-			put_number(out, &item, value);
+			put_number(out, &item, item.long_size ? va_arg(*arguments, ULONG64) : va_arg(*arguments, ULONG_PTR));
 			continue;
 		}
+		const ULONG_PTR value = va_arg(*arguments, ULONG_PTR);
 		BOOL wide_text = (item.type == 'c' || item.type == 's') != ansi;
 		if (item.narrow_size)
 			wide_text = FALSE;

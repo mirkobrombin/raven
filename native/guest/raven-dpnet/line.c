@@ -5,6 +5,9 @@
 /* Raven dpnet component: how a line opens and ends, and what is due when. */
 #include "packet.h"
 
+/* A line that has said it ends needs one answer; who has not given it by then is likely gone. */
+enum { LONGEST_WAIT = 3000 };
+
 static BOOL passed(DWORD now, DWORD when) { return (LONG)(now - when) >= 0; }
 
 static void wait_until(DWORD now, DWORD when, DWORD *wait)
@@ -39,19 +42,26 @@ static line *new_line(void *owner, const SOCKADDR_IN *there, BOOL outbound, DWOR
 	return made;
 }
 
-line *call_line(void *owner, const SOCKADDR_IN *there, DWORD signs, void *context)
+/* The call begins with begin_call, or gives up waiting for the line before it when it is due. */
+line *make_call(void *owner, const SOCKADDR_IN *there, DWORD signs, void *context)
 {
 	line *const made = new_line(owner, there, TRUE, signs);
 	if (made) {
 		made->context = context;
-		made->state = LINE_CALLS;
+		made->state = LINE_WAITS;
+		made->due = GetTickCount() + LONGEST_WAIT;
 		made->session = (DWORD)random_secret();
 		if (!made->session)
 			made->session = 1;
-		made->due = GetTickCount() + limits_of(owner)->connect_timeout;
-		send_greeting(made, CODE_CONNECT, COMMAND_FRAME | COMMAND_POLL);
 	}
 	return made;
+}
+
+void begin_call(line *self)
+{
+	self->state = LINE_CALLS;
+	self->due = GetTickCount() + limits_of(self->owner)->connect_timeout;
+	send_greeting(self, CODE_CONNECT, COMMAND_FRAME | COMMAND_POLL);
 }
 
 static void open_line(line *self, DWORD version)

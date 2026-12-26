@@ -122,18 +122,21 @@ std::vector<uint8_t> container(std::span<const Chunk> chunks)
 std::vector<Chunk> read_container(std::span<const uint8_t> blob)
 {
 	std::vector<Chunk> found;
-	if (blob.size() < 32 || std::memcmp(blob.data(), "DXBC", 4) || load32(blob.data() + 24) != blob.size())
+	if (blob.size() < 32 || std::memcmp(blob.data(), "DXBC", 4) || load32(blob.data() + 20) != 1 || load32(blob.data() + 24) != blob.size())
 		return {};
 	const uint32_t count = load32(blob.data() + 28);
 	if (blob.size() < 32 + 4 * size_t(count))
 		return {};
+	// Direct3D wants the chunks one behind the other in the order of their offsets; only behind the last may there be room.
+	size_t expected = 32 + 4 * size_t(count);
 	for (uint32_t index = 0; index < count; ++index) {
 		const uint32_t offset = load32(blob.data() + 32 + 4 * index);
-		if (offset > blob.size() || blob.size() - offset < 8)
+		if (offset != expected || blob.size() - offset < 8)
 			return {};
 		const uint32_t size = load32(blob.data() + offset + 4);
 		if (blob.size() - offset - 8 < size)
 			return {};
+		expected = offset + 8 + size_t(size);
 		Chunk chunk;
 		std::memcpy(chunk.tag.data(), blob.data() + offset, 4);
 		chunk.data.assign(blob.begin() + offset + 8, blob.begin() + offset + 8 + size);

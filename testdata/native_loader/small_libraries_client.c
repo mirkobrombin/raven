@@ -94,10 +94,49 @@ static int check_secrets(void)
 	return 0;
 }
 
+/* Libraries of programs older than Windows XP, and those of services nobody runs. */
+static int check_older(void)
+{
+	static const WCHAR *const absent[] = {L"esent.dll", L"samlib.dll", L"resutils.dll", L"utildll.dll", L"regapi.dll", L"mapistub.dll", L"icmp.dll", L"coml2.dll", L"srclient.dll"};
+	HDC (WINAPI *create)(void);
+	HBITMAP (WINAPI *bitmap)(HDC, const BITMAPINFO *, void **);
+	void *(WINAPI *pointer)(HBITMAP, BITMAPINFO *);
+	BOOL (WINAPI *recommend)(BITMAPINFO *);
+	HRESULT (WINAPI *translate)(const WCHAR *, DWORD, WCHAR **);
+	UINT (WINAPI *say)(UINT, WCHAR *, DWORD);
+	struct { BITMAPINFO info; RGBQUAD colours[255]; } format = {{{0}}};
+	HMODULE library = LoadLibraryW(L"wing32.dll");
+	WCHAR text[64], *address = NULL;
+	void *bits = NULL;
+	HBITMAP made;
+	HWND window;
+	HDC device;
+	int index;
+	CHECK(library && (create = (void *)GetProcAddress(library, "WinGCreateDC")) && (bitmap = (void *)GetProcAddress(library, "WinGCreateBitmap")) &&
+		(pointer = (void *)GetProcAddress(library, "WinGGetDIBPointer")) && (recommend = (void *)GetProcAddress(library, "WinGRecommendDIBFormat")));
+	CHECK(recommend(&format.info) && format.info.bmiHeader.biBitCount == 8 && (device = create()));
+	format.info.bmiHeader.biWidth = 16;
+	format.info.bmiHeader.biHeight = -4;
+	CHECK((made = bitmap(device, &format.info, &bits)) && bits && pointer(made, NULL) == bits);
+	library = LoadLibraryW(L"url.dll");
+	CHECK(library && (translate = (void *)GetProcAddress(library, "TranslateURLW")));
+	CHECK(translate(L"www.example.org", 0, &address) == S_OK && !lstrcmpW(address, L"http://www.example.org"));
+	CHECK(translate(L"http://example.org", 1, &address) == S_FALSE && !address);
+	library = LoadLibraryW(L"nddeapi.dll");
+	CHECK(library && (say = (void *)GetProcAddress(library, (const char *)605)) && !say(1, text, ARRAYSIZE(text)) && *text);
+	CHECK(LoadLibraryW(L"riched32.dll") && (window = CreateWindowExA(0, "RICHEDIT", "one", WS_POPUP, 0, 0, 64, 48, NULL, NULL, NULL, NULL)));
+	CHECK(GetWindowTextLengthA(window) == 3 && DestroyWindow(window));
+	library = LoadLibraryW(L"wmi.dll");
+	CHECK(library && GetProcAddress(library, "StartTraceW") == GetProcAddress(GetModuleHandleW(L"advapi32.dll"), "StartTraceW"));
+	for (index = 0; index < (int)ARRAYSIZE(absent); ++index)
+		CHECK(LoadLibraryW(absent[index]));
+	return 0;
+}
+
 int raven_entry(void)
 {
 	int failed;
-	if ((failed = check_lease()) || (failed = check_capture()) || (failed = check_diagnostics()) || (failed = check_secrets()))
+	if ((failed = check_lease()) || (failed = check_capture()) || (failed = check_diagnostics()) || (failed = check_secrets()) || (failed = check_older()))
 		return failed;
 	return 0;
 }

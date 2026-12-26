@@ -1,6 +1,6 @@
 #include "api.h"
 #include "printer.h"
-#include "nt/text.h"
+#include "spooler_records.h"
 
 #include <algorithm>
 #include <cstring>
@@ -11,100 +11,11 @@ namespace raven {
 
 namespace {
 
-constexpr uint32_t error_access_denied = 5, error_invalid_handle = 6, error_invalid_parameter = 87, error_not_implemented = 120,
-	error_insufficient_buffer = 122, error_invalid_printer = 1801, error_invalid_level = 1804, error_invalid_form = 1902;
+using namespace spooler;
+
+constexpr uint32_t error_access_denied = 5, error_invalid_handle = 6, error_invalid_data = 13, error_invalid_parameter = 87, error_not_implemented = 120,
+	error_invalid_level = 124, error_invalid_printer = 1801, error_no_document = 3003;
 constexpr uint64_t failed_capability = UINT32_MAX;
-const char *const driver_name = "Raven PDF", *const port_name = "USB001:", *const processor_name = "winprint";
-
-// Records a call fills in the caller's buffer, their fields in order: words, numbers as wide as a pointer, and strings and blocks, which lie
-// behind the last record with their address in its field.
-class Records {
-public:
-	Records(ApiCall &call, bool wide) : call(call), wide(wide), width(call.pointer_width()) {}
-
-	Records &number(uint32_t value)
-	{
-		fields.push_back({4, value, {}});
-		return *this;
-	}
-	Records &pointer(uint64_t value)
-	{
-		fields.push_back({width, value, {}});
-		return *this;
-	}
-	Records &text(const std::string &value)
-	{
-		std::vector<uint8_t> bytes;
-		if (wide) {
-			const auto text = from_utf8(value);
-			bytes.resize((text.size() + 1) * 2, 0);
-			std::memcpy(bytes.data(), text.data(), text.size() * 2);
-		} else {
-			const auto text = to_ansi(from_utf8(value), system_ansi_page());
-			bytes.assign(text.begin(), text.end());
-			bytes.push_back(0);
-		}
-		return block(std::move(bytes));
-	}
-	Records &block(std::vector<uint8_t> bytes)
-	{
-		fields.push_back({width, 0, std::move(bytes)});
-		return *this;
-	}
-	// A record ends: the next one starts where a pointer may.
-	void end() { fields.push_back({0, 0, {}}); }
-
-	// Writes them, or says how much room they need: `size` is the buffer's, and `needed` where the size they take goes.
-	bool store(uint64_t buffer, uint32_t size, uint64_t needed)
-	{
-		const auto aligned = [this](size_t at, size_t to) { return (at + to - 1) / to * to; };
-		size_t records = 0;
-		for (const auto &field : fields)
-			records = field.size ? aligned(records, field.size) + field.size : aligned(records, width);
-		std::vector<uint8_t> bytes(records, 0);
-		size_t at = 0;
-		for (const auto &field : fields) {
-			if (!field.size) {
-				at = aligned(at, width);
-				continue;
-			}
-			at = aligned(at, field.size);
-			uint64_t value = field.value;
-			if (!field.bytes.empty()) {
-				bytes.resize(aligned(bytes.size(), width), 0);
-				value = buffer + bytes.size();
-				bytes.insert(bytes.end(), field.bytes.begin(), field.bytes.end());
-			}
-			std::memcpy(bytes.data() + at, &value, field.size);
-			at += field.size;
-		}
-		if (needed)
-			call.store<uint32_t>(needed, uint32_t(bytes.size()));
-		if (!buffer || size < bytes.size()) {
-			call.fail(error_insufficient_buffer);
-			return false;
-		}
-		call.write(buffer, bytes);
-		call.ret(1);
-		return true;
-	}
-
-private:
-	struct Field {
-		size_t size;
-		uint64_t value;
-		std::vector<uint8_t> bytes;
-	};
-	ApiCall &call;
-	const bool wide;
-	const size_t width;
-	std::vector<Field> fields;
-};
-
-std::u16string text_of(ApiCall &call, uint64_t address, bool wide)
-{
-	return !address ? std::u16string() : wide ? call.wide(address) : from_ansi(call.narrow(address), system_ansi_page());
-}
 
 std::optional<PrinterSettings> settings_of(ApiCall &call, uint64_t address, bool wide)
 {
@@ -148,6 +59,16 @@ void document_properties(ApiCall &call, bool wide)
 	if ((mode & mode_copy) && call[3])
 		call.write(call[3], settings->mode(printer->name, wide));
 	call.ret(1);
+}
+
+// IsValidDevmode(mode, size): whether the sizes the block says are within it and those of a DEVMODE.
+bool valid_mode(ApiCall &call, bool wide)
+{
+	const size_t least = wide ? 92 : 60, size_at = wide ? 68 : 36, extra_at = size_at + 2;
+	if (!call[0] || call[1] < least)
+		return false;
+	const size_t size = call.load<uint16_t>(call[0] + size_at), extra = call.load<uint16_t>(call[0] + extra_at);
+	return size >= least && size + extra <= call[1];
 }
 
 // DeviceCapabilities(printer, port, capability, output, mode): a number, or with an output as many entries as there are.
@@ -226,7 +147,7 @@ void get_printer(ApiCall &call, bool wide)
 	if (!printer)
 		return;
 	const auto mode = PrinterSettings{}.mode(printer->name, wide);
-	Records records(call, wide);
+	SpoolerRecords records(call, wide);
 	switch (call.u32(1)) {
 	case 1:
 		records.number(0x00800000).text(printer->name).text(printer->name).text("");
@@ -269,7 +190,7 @@ void get_driver(ApiCall &call, bool wide)
 		return;
 	}
 	const std::string folder = "C:\\windows\\system32\\spool\\drivers\\x64\\3\\";
-	Records records(call, wide);
+	SpoolerRecords records(call, wide);
 	if (level > 1)
 		records.number(3);
 	records.text(driver_name);
@@ -279,14 +200,6 @@ void get_driver(ApiCall &call, bool wide)
 		records.text("").pointer(0).text("").text("RAW");
 	records.end();
 	records.store(call[3], call.u32(4), call[5]);
-}
-
-// FORM_INFO_1: whether it is built in, its name, its size and the part that takes ink, in thousandths of a millimetre.
-void add_form(Records &records, const Paper &paper)
-{
-	const uint32_t across = uint32_t(paper.width) * 100, down = uint32_t(paper.height) * 100;
-	records.number(1).text(paper.name).number(across).number(down).number(0).number(0).number(across).number(down);
-	records.end();
 }
 
 }
@@ -299,34 +212,6 @@ void register_spooler_api(ApiRegistry &registry)
 		registry.add("DeviceCapabilities" + letter, 5, [wide](ApiCall &call) { capabilities(call, wide); });
 		registry.add("GetPrinter" + letter, 5, [wide](ApiCall &call) { get_printer(call, wide); });
 		registry.add("GetPrinterDriver" + letter, 6, [wide](ApiCall &call) { get_driver(call, wide); });
-		// EnumForms(printer, level, buffer, size, needed, count) and GetForm(printer, name, level, buffer, size, needed).
-		registry.add("EnumForms" + letter, 6, [wide](ApiCall &call) {
-			if (!printer_of(call))
-				return;
-			if (call.u32(1) != 1) {
-				call.fail(error_invalid_level);
-				return;
-			}
-			Records records(call, wide);
-			for (const auto &paper : printer_papers())
-				add_form(records, paper);
-			const bool stored = records.store(call[2], call.u32(3), call[4]);
-			if (call[5])
-				call.store<uint32_t>(call[5], stored ? uint32_t(printer_papers().size()) : 0);
-		});
-		registry.add("GetForm" + letter, 6, [wide](ApiCall &call) {
-			if (!printer_of(call))
-				return;
-			const auto name = text_of(call, call[1], wide);
-			for (const auto &paper : printer_papers())
-				if (equal_fold(from_utf8(paper.name), name)) {
-					Records records(call, wide);
-					add_form(records, paper);
-					records.store(call[3], call.u32(4), call[5]);
-					return;
-				}
-			call.fail(error_invalid_form);
-		});
 		// A job leaves for the printer's target as soon as it ends, so none waits in the queue.
 		registry.add("GetJob" + letter, 6, [](ApiCall &call) {
 			if (printer_of(call))
@@ -344,6 +229,26 @@ void register_spooler_api(ApiRegistry &registry)
 					call.store<uint32_t>(call[at], 0);
 			call.ret(1);
 		});
+		registry.add("AdvancedDocumentProperties" + letter, 5, [wide](ApiCall &call) {
+			constexpr uint32_t both = 10;  // DM_OUT_BUFFER | DM_IN_BUFFER
+			if (!call[3])
+				return call.ret(0);
+			auto inner = call.with({call[0], call[1], call[2], call[3], call[4], both});
+			document_properties(inner, wide);
+			call.ret(inner.result);
+		});
+		registry.add("IsValidDevmode" + letter, 2, [wide](ApiCall &call) {
+			if (valid_mode(call, wide))
+				call.ret(1);
+			else
+				call.fail(error_invalid_data);
+		});
+		registry.add("ResetPrinter" + letter, 2, [](ApiCall &call) {
+			if (printer_of(call))
+				call.ret(1);
+		});
+		// Only a printer whose port is a file asks where to; ours say it themselves.
+		registry.add("StartDocDlg" + letter, 2, [](ApiCall &call) { call.ret(0); });
 		// The person sets the printers up, not the program.
 		registry.add("SetPrinter" + letter, 4, [](ApiCall &call) {
 			if (printer_of(call))
@@ -367,6 +272,32 @@ void register_spooler_api(ApiRegistry &registry)
 	registry.add("FindNextPrinterChangeNotification", 4, [](ApiCall &call) { call.fail(error_invalid_handle); });
 	registry.add("FindClosePrinterChangeNotification", 1, [](ApiCall &call) { call.fail(error_invalid_handle); });
 	registry.add("FlushPrinter", 5, [](ApiCall &call) { call.fail(error_invalid_handle); });
+	// ExtDeviceMode(window, driver, output, device, port, input, profile, mode), from before DocumentProperties.
+	registry.add("ExtDeviceMode", 8, [](ApiCall &call) {
+		auto inner = call.with({call[0], 0, call[3], call[2], call[5], call[7]});
+		document_properties(inner, false);
+		call.ret(inner.result);
+	});
+	// Nothing comes back from a printer, and its document is not a file a program may write.
+	registry.add("ReadPrinter", 4, [](ApiCall &call) {
+		if (call[3])
+			call.store<uint32_t>(call[3], 0);
+		if (printer_of(call))
+			call.fail(error_invalid_handle);
+	});
+	registry.add("SeekPrinter", 6, [](ApiCall &call) { call.fail(error_invalid_handle); });
+	registry.add("GetSpoolFileHandle", 1, [](ApiCall &call) { call.fail(error_no_document, UINT64_MAX); });
+	registry.add("XcvDataW", 8, [](ApiCall &call) { call.fail(error_invalid_handle); });
+	registry.add("FreePrinterNotifyInfo", 1, [](ApiCall &call) { call.ret(0); });
+	registry.add("PrinterProperties", 2, [](ApiCall &call) {
+		if (printer_of(call))
+			call.fail(error_not_implemented);
+	});
+	registry.add("ConnectToPrinterDlg", 2, [](ApiCall &call) { call.ret(0); });
+	registry.add("SpoolerInit", 0, [](ApiCall &call) { call.ret(1); });
+	registry.add("PerfOpen", 1, [](ApiCall &call) { call.ret(0); });
+	registry.add("PerfCollect", 4, [](ApiCall &call) { call.ret(0); });
+	registry.add("PerfClose", 0, [](ApiCall &call) { call.ret(0); });
 	registry.add("ScheduleJob", 2, [](ApiCall &call) { call.fail(error_invalid_parameter); });
 }
 

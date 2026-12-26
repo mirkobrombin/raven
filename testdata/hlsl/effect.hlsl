@@ -1,7 +1,7 @@
 // compile: - fx_4_0
 // compile: - fx_4_1
 // compile: - fx_5_0
-// error: - ps_4_0 entry point '' not found
+// error: - ps_4_0 X3501: '': entrypoint not found
 // contains: float4x4 world_view : WORLDVIEW
 // contains: string UIName = "World view";
 // contains: float Step = 5.00000000e-01;

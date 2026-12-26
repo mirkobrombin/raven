@@ -197,7 +197,7 @@ struct Placement {
 // What the program gathers from the functions it calls.
 struct Program {
 	std::vector<uint32_t> body;
-	uint32_t instructions = 0, temps = 0, indexables = 0;
+	uint32_t temps = 0, indexables = 0;
 	std::map<uint32_t, std::vector<uint32_t>> buffers, samplers, resources;
 	std::vector<std::vector<uint32_t>> indexable_declarations;
 	std::vector<uint32_t> constants;
@@ -360,7 +360,6 @@ void inline_function(const Placement &place, Program &program)
 				throw Failure{function.name + " has an instruction too long to move"};
 			instruction[0] = (token & ~(0x7fu << 24)) | uint32_t(instruction.size()) << 24;
 			program.body.insert(program.body.end(), instruction.begin(), instruction.end());
-			++program.instructions;
 		}
 		at = end;
 	}
@@ -467,7 +466,6 @@ void emit_move(Program &program, const Location &from, const std::vector<uint32_
 	else
 		program.body.insert(program.body.end(), {opcode(opcode_mov, 5), mask_operand(to.type, mask), to.reg});
 	program.body.insert(program.body.end(), {2u | 1u << 2 | swizzle << 4 | from.type << 12 | 1u << 20, from.reg});
-	++program.instructions;
 }
 
 std::vector<uint32_t> components_of(const std::string &swizzle, uint32_t columns)
@@ -532,10 +530,8 @@ std::vector<uint8_t> assemble(const Graph &graph, const std::vector<Placement> &
 {
 	reflect(places, program);
 	std::vector<uint32_t> tokens{(pixel ? 0u : 1u) << 16 | major << 4 | minor, 0};
-	uint32_t declarations = 0;
 	auto declare = [&](std::initializer_list<uint32_t> declaration) {
 		tokens.insert(tokens.end(), declaration);
-		++declarations;
 	};
 	// Refactoring allowed, as the compiler marks the programs it writes.
 	declare({opcode(dcl_global_flags, 1, 1)});
@@ -546,7 +542,6 @@ std::vector<uint8_t> assemble(const Graph &graph, const std::vector<Placement> &
 	for (const auto *declared : {&program.buffers, &program.samplers, &program.resources})
 		for (const auto &[slot, declaration] : *declared) {
 			tokens.insert(tokens.end(), declaration.begin(), declaration.end());
-			++declarations;
 		}
 	size_t element = 0;
 	for (const auto &parameter : graph.inputs)
@@ -583,7 +578,6 @@ std::vector<uint8_t> assemble(const Graph &graph, const std::vector<Placement> &
 		declare({opcode(dcl_temps, 2), program.temps});
 	for (const auto &declaration : program.indexable_declarations) {
 		tokens.insert(tokens.end(), declaration.begin(), declaration.end());
-		++declarations;
 	}
 	tokens.insert(tokens.end(), program.body.begin(), program.body.end());
 	tokens.push_back(opcode(opcode_ret, 1));
@@ -598,16 +592,12 @@ std::vector<uint8_t> assemble(const Graph &graph, const std::vector<Placement> &
 	std::vector<uint8_t> code(tokens.size() * 4);
 	std::memcpy(code.data(), tokens.data(), code.size());
 	Writer statistics;
-	std::vector<uint32_t> counts(major >= 5 ? 37 : 29);
-	counts[0] = program.instructions + 1;
-	counts[1] = program.temps;
-	counts[3] = declarations;
-	for (const auto count : counts)
+	for (const auto count : sm4::statistics(tokens))
 		statistics.u32(count);
 	std::vector<Chunk> chunks;
 	chunks.push_back({{'R', 'D', 'E', 'F'}, resource_definitions(generated, 0)});
-	chunks.push_back({{'I', 'S', 'G', 'N'}, signature(inputs, false)});
-	chunks.push_back({{'O', 'S', 'G', 'N'}, signature(outputs, false)});
+	chunks.push_back({{'I', 'S', 'G', 'N'}, signature(inputs, false, false)});
+	chunks.push_back({{'O', 'S', 'G', 'N'}, signature(outputs, false, true)});
 	chunks.push_back({major >= 5 ? std::array<char, 4>{'S', 'H', 'E', 'X'} : std::array<char, 4>{'S', 'H', 'D', 'R'}, std::move(code)});
 	chunks.push_back({{'S', 'T', 'A', 'T'}, statistics.take()});
 	return container(chunks);

@@ -244,9 +244,8 @@ static const filter_class grabber_class = {.pause = grabber_pause, .query = grab
 
 HRESULT new_grabber(REFCLSID identity, IUnknown *outer, REFIID iid, void **out)
 {
-	grabber *const made = (grabber *)make_filter(sizeof *made, identity, &grabber_class);
+	grabber *const made = (grabber *)make_filter(sizeof *made, identity, outer, &grabber_class);
 	pin *input;
-	(void)outer;
 	if (!made)
 		return E_OUTOFMEMORY;
 	made->grab.lpVtbl = &grab_table;
@@ -318,9 +317,8 @@ static const filter_class sink_class = {.pause = sink_pause, .run = sink_run, .h
 
 HRESULT new_sink(REFCLSID identity, IUnknown *outer, REFIID iid, void **out)
 {
-	sink *const made = (sink *)make_filter(sizeof *made, identity, &sink_class);
+	sink *const made = (sink *)make_filter(sizeof *made, identity, outer, &sink_class);
 	pin *input;
-	(void)outer;
 	if (!made)
 		return E_OUTOFMEMORY;
 	made->flags.lpVtbl = &flags_table;
@@ -332,8 +330,8 @@ HRESULT new_sink(REFCLSID identity, IUnknown *outer, REFIID iid, void **out)
 
 /* ---- exports ---- */
 
-static const class_entry classes[] = {{&CLSID_SampleGrabber, new_grabber, FALSE}, {&CLSID_NullRenderer, new_sink, FALSE},
-	{&CLSID_MediaDet, new_detector, FALSE}};
+static const class_entry classes[] = {{&CLSID_SampleGrabber, new_grabber, JOINS}, {&CLSID_NullRenderer, new_sink, JOINS},
+	{&CLSID_MediaDet, new_detector, JOINS}};
 
 EXPORT HRESULT WINAPI DllGetClassObject(REFCLSID identity, REFIID iid, void **out) { return give_class(classes, ARRAYSIZE(classes), identity, iid, out); }
 EXPORT HRESULT WINAPI DllCanUnloadNow(void) { return S_FALSE; }

@@ -224,7 +224,8 @@ static HRESULT write_bmp(frame *self, IStream *stream)
 	set_u16(header + 26, 1);
 	set_u16(header + 28, bits);
 	set_u32(header + 30, masks ? BI_BITFIELDS : BI_RGB);
-	set_u32(header + 34, image);
+	/* Plain pixels go without their size, as from the system. */
+	set_u32(header + 34, masks ? image : 0);
 	set_u32(header + 38, (UINT)(self->dpi_x / 0.0254 + 0.5));
 	set_u32(header + 42, (UINT)(self->dpi_y / 0.0254 + 0.5));
 	set_u32(header + 46, colors);
@@ -724,7 +725,8 @@ static HRESULT write_gif(frame *self, IStream *stream)
 static BOOL format_writable(const wic_codec *codec, const GUID *format)
 {
 	static const GUID *const bmp[] = {&GUID_WICPixelFormat1bppIndexed, &GUID_WICPixelFormat4bppIndexed, &GUID_WICPixelFormat8bppIndexed,
-		&GUID_WICPixelFormat16bppBGR555, &GUID_WICPixelFormat16bppBGR565, &GUID_WICPixelFormat24bppBGR, &GUID_WICPixelFormat32bppBGR, &GUID_WICPixelFormat32bppBGRA};
+		&GUID_WICPixelFormat16bppBGR555, &GUID_WICPixelFormat16bppBGR565, &GUID_WICPixelFormat24bppBGR, &GUID_WICPixelFormat32bppBGR, &GUID_WICPixelFormat32bppBGRA,
+		&GUID_WICPixelFormat64bppBGRAFixedPoint};
 	static const GUID *const png[] = {&GUID_WICPixelFormatBlackWhite, &GUID_WICPixelFormat2bppGray, &GUID_WICPixelFormat4bppGray, &GUID_WICPixelFormat8bppGray,
 		&GUID_WICPixelFormat16bppGray, &GUID_WICPixelFormat1bppIndexed, &GUID_WICPixelFormat2bppIndexed, &GUID_WICPixelFormat4bppIndexed, &GUID_WICPixelFormat8bppIndexed,
 		&GUID_WICPixelFormat24bppBGR, &GUID_WICPixelFormat32bppBGRA, &GUID_WICPixelFormat48bppRGB, &GUID_WICPixelFormat64bppRGBA};
@@ -768,6 +770,8 @@ static HRESULT WINAPI frame_SetPixelFormat(IWICBitmapFrameEncode *iface, WICPixe
 			*format = GUID_WICPixelFormat1bppIndexed;
 		else if (IsEqualGUID(container, &GUID_ContainerFormatBmp) && IsEqualGUID(format, &GUID_WICPixelFormat2bppIndexed))
 			*format = GUID_WICPixelFormat4bppIndexed;
+		else if (IsEqualGUID(container, &GUID_ContainerFormatBmp) && IsEqualGUID(format, &GUID_WICPixelFormat64bppRGBAHalf))
+			*format = GUID_WICPixelFormat64bppBGRAFixedPoint;
 		else if (IsEqualGUID(container, &GUID_ContainerFormatPng) && IsEqualGUID(format, &GUID_WICPixelFormat32bppBGR))
 			*format = GUID_WICPixelFormat24bppBGR;
 		else if (IsEqualGUID(container, &GUID_ContainerFormatTiff) && IsEqualGUID(format, &GUID_WICPixelFormat2bppIndexed))

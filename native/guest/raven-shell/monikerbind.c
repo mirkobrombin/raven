@@ -333,7 +333,7 @@ static const WCHAR *class_at(const WCHAR *text, CLSID *clsid)
 	const BOOL bare = *text != '{';
 	if (bare)
 		buffer[length++] = '{';
-	for (; *text && *text != ':' && *text != '!' && length < 60; ++text)
+	for (const int size = bare ? 37 : 38; *text && *text != ':' && *text != '!' && length < size; ++text)
 		buffer[length++] = *text;
 	if (bare)
 		buffer[length++] = '}';
@@ -342,7 +342,8 @@ static const WCHAR *class_at(const WCHAR *text, CLSID *clsid)
 }
 
 /* The names the system reads itself: "clsid:" for a class, "new:" for a new object of it, and "Elevation:Administrator!new:", which asks
- * for the rights a program already has here. */
+ * for the rights a program already has here. The name of a class ends with a colon. What stands between the class and the colon is kept
+ * with the moniker when a semicolon begins it, and dropped otherwise. */
 static HRESULT system_name(const WCHAR *name, ULONG *eaten, IMoniker **out)
 {
 	const WCHAR *at = after_word(name, L"elevation"), *text;
@@ -365,9 +366,22 @@ static HRESULT system_name(const WCHAR *name, ULONG *eaten, IMoniker **out)
 	at = class_at(text, &clsid);
 	if (!at)
 		return MK_E_SYNTAX;
+	WCHAR *extra = NULL;
+	int length = 0;
+	while (at[length] && at[length] != ':' && at[length] != '!')
+		++length;
+	if (*at == ';') {
+		extra = HeapAlloc(GetProcessHeap(), 0, (length + 1) * sizeof(WCHAR));
+		if (!extra)
+			return E_OUTOFMEMORY;
+		lstrcpynW(extra, at, length + 1);
+	}
+	at += length;
 	at += *at == ':';
 	*eaten = (ULONG)(at - name);
-	return raven_new_moniker(makes_new ? KIND_NEW : KIND_CLASS, NULL, NULL, &clsid, NULL, out);
+	const HRESULT result = raven_new_moniker(makes_new ? KIND_NEW : KIND_CLASS, NULL, extra, &clsid, NULL, out);
+	HeapFree(GetProcessHeap(), 0, extra);
+	return result;
 }
 
 /* "ProgID:rest": the class of the identifier reads the whole name. */
@@ -384,9 +398,12 @@ static HRESULT named_by_class(IBindCtx *context, LPCOLESTR name, ULONG *eaten, I
 	}
 	identifier[length] = 0;
 	/* One letter and a colon is a drive. */
-	if (length < 2 || (start[length] != ':' && start == name) || FAILED(CLSIDFromProgID(identifier, &clsid)))
+	if (length < 2 || (start[length] != ':' && start == name))
 		return MK_E_SYNTAX;
-	HRESULT result = class_parser(&clsid, &parser);
+	HRESULT result = CLSIDFromProgID(identifier, &clsid);
+	if (FAILED(result))
+		return start == name ? MK_E_SYNTAX : result;
+	result = class_parser(&clsid, &parser);
 	if (FAILED(result))
 		return result;
 	result = IParseDisplayName_ParseDisplayName(parser, context, (LPOLESTR)name, eaten, out);
@@ -428,14 +445,13 @@ HRESULT WINAPI MkParseDisplayName(LPBC context, LPCOLESTR name, ULONG *eaten, LP
 {
 	IMoniker *whole = NULL, *next, *longer;
 	ULONG part = 0;
-	if (!out)
-		return E_POINTER;
-	*out = NULL;
-	if (!context || !name || !*name || !eaten)
+	if (!context || !name || !*name || !eaten || !out)
 		return E_INVALIDARG;
+	*out = NULL;
 	*eaten = 0;
 	HRESULT result = system_name(name, eaten, &whole);
-	if (result == S_FALSE && FAILED(result = named_by_class(context, name, eaten, &whole)))
+	/* An identifier after "@" cannot be a file. */
+	if (result == S_FALSE && FAILED(result = named_by_class(context, name, eaten, &whole)) && *name != '@')
 		result = named_by_file(context, name, eaten, &whole);
 	/* What a moniker leads to reads the rest of the name. */
 	while (SUCCEEDED(result) && name[*eaten]) {
@@ -646,7 +662,7 @@ static HRESULT load_text(WCHAR **text, IStream *stream)
 HRESULT raven_moniker_save(moniker *self, IStream *stream)
 {
 	const ULONG one = 1, none = 0;
-	ULONG index;
+	ULONG index, count;
 	HRESULT result;
 	switch (self->kind) {
 	case KIND_FILE:
@@ -659,7 +675,11 @@ HRESULT raven_moniker_save(moniker *self, IStream *stream)
 	case KIND_CLASS:
 	case KIND_NEW:
 		result = raven_write(stream, &self->clsid, sizeof self->clsid);
-		return SUCCEEDED(result) ? raven_write(stream, &none, 4) : result;
+		if (FAILED(result) || !*self->text)
+			return SUCCEEDED(result) ? raven_write(stream, &none, 4) : result;
+		count = (ULONG)(lstrlenW(self->text) + 1) * sizeof(WCHAR);
+		result = raven_write(stream, &count, 4);
+		return SUCCEEDED(result) ? raven_write(stream, self->text, count) : result;
 	case KIND_COMPOSITE:
 		result = raven_write(stream, &self->count, 4);
 		for (index = 0; SUCCEEDED(result) && index < self->count; ++index)
@@ -673,6 +693,7 @@ HRESULT raven_moniker_save(moniker *self, IStream *stream)
 HRESULT raven_moniker_load(moniker *self, IStream *stream)
 {
 	IMoniker **parts;
+	WCHAR *extra;
 	ULONG count;
 	HRESULT result;
 	switch (self->kind) {
@@ -686,7 +707,16 @@ HRESULT raven_moniker_load(moniker *self, IStream *stream)
 	case KIND_CLASS:
 	case KIND_NEW:
 		result = raven_read(stream, &self->clsid, sizeof self->clsid);
-		return SUCCEEDED(result) ? raven_read(stream, &count, 4) : result;
+		if (SUCCEEDED(result))
+			result = raven_read(stream, &count, 4);
+		if (FAILED(result) || !count)
+			return result;
+		extra = (WCHAR *)read_block(stream, count);
+		if (!extra)
+			return E_UNEXPECTED;
+		HeapFree(GetProcessHeap(), 0, self->text);
+		self->text = extra;
+		return S_OK;
 	case KIND_COMPOSITE:
 		result = raven_read(stream, &count, 4);
 		if (FAILED(result) || self->count || !count || count > 1024)

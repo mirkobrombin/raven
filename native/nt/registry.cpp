@@ -1,11 +1,13 @@
 #include "registry.h"
 
 #include "apps.h"
+#include "device_tree.h"
 
 #include <fcntl.h>
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "desktop/system_parameters.h"
 #include "nls.h"
 
 #include <algorithm>
@@ -179,6 +181,7 @@ void NativeRegistry::register_runtime_classes()
 		{u"{1EC2DE53-75CC-11D2-9775-00A0C9B4D50C}", u"mscoree.dll"}, {u"{CB2F6723-AB3A-11D2-9C40-00C04FA30A3E}", u"mscoree.dll"},
 		{u"{90F1A06E-7712-4762-86B5-7A5EBA6BDB02}", u"mscoree.dll"}, {u"{9280188D-0E8E-4867-B30C-7FA83884E8DE}", u"mscoree.dll"},
 		{u"{B79B0ACD-F5CD-409B-B5A5-A16244610B92}", u"mscoree.dll"}, {u"{0F87369F-A4E5-4CFC-BD3E-73E6154572DD}", u"taskschd.dll"},
+		{u"{148BD520-A2AB-11CE-B11F-00AA00530503}", u"mstask.dll"}, {u"{148BD52A-A2AB-11CE-B11F-00AA00530503}", u"mstask.dll"},
 		{u"{B5F8350B-0548-48B1-A6EE-88BD00B4A5E7}", u"raven-accprop.dll"}, {u"{88D96A05-F192-11D4-A65F-0040963251E5}", u"msxml3.dll"},
 		{u"{88D96A06-F192-11D4-A65F-0040963251E5}", u"msxml3.dll"}, {u"{88D96A07-F192-11D4-A65F-0040963251E5}", u"msxml3.dll"},
 		{u"{88D96A08-F192-11D4-A65F-0040963251E5}", u"msxml3.dll"}, {u"{88D96A0A-F192-11D4-A65F-0040963251E5}", u"msxml3.dll"},
@@ -193,7 +196,7 @@ void NativeRegistry::register_runtime_classes()
 		{u"{B54F3741-5B07-11CF-A4B0-00AA004A55E8}", u"vbscript.dll"}, {u"{3F4DACA4-160D-11D2-A8E9-00104B365C9F}", u"vbscript.dll"},
 		{u"{EE09B103-97E0-11CF-978F-00A02463E06F}", u"scrrun.dll"}, {u"{0D43FE01-F093-11CF-8940-00A0C9054228}", u"scrrun.dll"},
 		{u"{72C24DD5-D70A-438B-8A42-98424B88AFB8}", u"wshom.ocx"}, {u"{093FF999-1EA0-4079-9525-9614C3504B74}", u"wshom.ocx"},
-		{u"{F935DC22-1CF0-11D0-ADB9-00C04FD58A0B}", u"wshom.ocx"}, {u"{F935DC26-1CF0-11D0-ADB9-00C04FD58A0B}", u"wshom.ocx"},
+		{u"{0E59F1D5-1FBE-11D0-8FF2-00A0D10038BC}", u"msscript.ocx"}, {u"{F935DC22-1CF0-11D0-ADB9-00C04FD58A0B}", u"wshom.ocx"}, {u"{F935DC26-1CF0-11D0-ADB9-00C04FD58A0B}", u"wshom.ocx"},
 		{u"{F414C260-6AC0-11CF-B6D1-00AA00BBBB58}", u"jscript.dll"}, {u"{00020424-0000-0000-C000-000000000046}", u"oleaut32.dll"},
 		{u"{BCDE0395-E52F-467C-8E3D-C4579291692E}", u"mmdevapi.dll"}, {u"{F447B69E-1884-4A7E-8055-346F74D6EDB3}", u"resampledmo.dll"},
 		{u"{47D4D946-62E8-11CF-93BC-444553540000}", u"dsound.dll"},
@@ -206,9 +209,33 @@ void NativeRegistry::register_runtime_classes()
 		{u"{6BC1CFFA-8FC1-4261-AC22-CFB4CC38DB50}", u"quartz.dll"}, {u"{B87BEB7B-8D29-423F-AE4D-6582C10175AC}", u"quartz.dll"},
 		{u"{51B4ABF3-748F-4E3B-A276-C828330E926A}", u"quartz.dll"}, {u"{E436EBB1-524F-11CE-9F53-0020AF0BA770}", u"quartz.dll"},
 		{u"{1E651CC0-B199-11D0-8212-00C04FC32C45}", u"quartz.dll"}, {u"{CDA42200-BD88-11D0-BD4E-00A0C911CE86}", u"quartz.dll"},
+		// quartz.dll: the older mapper, seeking for a program's own renderers, and the filters that turn sound, video and colours into others.
+		{u"{E436EBB2-524F-11CE-9F53-0020AF0BA770}", u"quartz.dll"}, {u"{060AF76C-68DD-11D0-8FC1-00C04FD9189D}", u"quartz.dll"},
+		{u"{6A08CF80-0E18-11CF-A24D-0020AFD79767}", u"quartz.dll"}, {u"{CF49D4E0-1115-11CE-B03A-0020AF0BA770}", u"quartz.dll"},
+		{u"{1643E180-90F5-11CE-97D5-00AA0055595A}", u"quartz.dll"},
 		{u"{62BE5D10-60EB-11D0-BD3B-00A0C911CE86}", u"devenum.dll"}, {u"{4315D437-5B8C-11D0-BD3B-00A0C911CE86}", u"devenum.dll"},
 		{u"{C1F400A0-3F08-11D3-9F0B-006008039E37}", u"qedit.dll"}, {u"{C1F400A4-3F08-11D3-9F0B-006008039E37}", u"qedit.dll"},
 		{u"{65BD0711-24D2-4FF7-9324-ED2E5D3ABAFA}", u"qedit.dll"},
+		// qcap.dll: both builders of graphs, the two filters that copy a stream, the one that writes a file and the one that makes AVI; mp3dmod.dll.
+		{u"{BF87B6E0-8C27-11D0-B3F0-00AA003761C5}", u"qcap.dll"}, {u"{BF87B6E1-8C27-11D0-B3F0-00AA003761C5}", u"qcap.dll"},
+		{u"{F8388A40-D5BB-11D0-BE5A-0080C706568E}", u"qcap.dll"}, {u"{CC58E280-8AA1-11D1-B3F1-00AA003761C5}", u"qcap.dll"},
+		{u"{8596E5F0-0DA5-11D0-BD21-00A0C911CE86}", u"qcap.dll"}, {u"{E2510970-F137-11CE-8B67-00AA00A3F1A6}", u"qcap.dll"},
+		{u"{BBEEA841-0A63-4F52-A7AB-A9B3A84ED38A}", u"mp3dmod.dll"},
+		// dsdmo.dll: the effects of DirectSound.
+		{u"{DAFD8210-5711-4B91-9FE3-F75B7AE279BF}", u"dsdmo.dll"}, {u"{EFE6629C-81F7-4281-BD91-C9D604A95AF6}", u"dsdmo.dll"},
+		{u"{EFCA3D92-DFD8-4672-A603-7420894BAD98}", u"dsdmo.dll"}, {u"{EF3E932C-D40B-4F51-8CCF-3F98F1B29D5D}", u"dsdmo.dll"},
+		{u"{EF114C90-CD1D-484E-96E5-09CFAF912A21}", u"dsdmo.dll"}, {u"{EF011F79-4000-406D-87AF-BFFB3FC39D57}", u"dsdmo.dll"},
+		{u"{120CED89-3BF4-4173-A132-3CB406CF3231}", u"dsdmo.dll"}, {u"{EF985E71-D5C7-42D4-BA4D-2D073E2E96F4}", u"dsdmo.dll"},
+		{u"{87FC0268-9A55-4360-95AA-004A1D9DE26C}", u"dsdmo.dll"},
+		// The registrar that reads the registration scripts of ATL.
+		{u"{44EC053A-400F-11D0-9DCD-00A0C90391D3}", u"atl.dll"},
+		// ddraw.dll: DirectDraw, DirectDraw7 and DirectDrawClipper.
+		{u"{D7B70EE0-4340-11CF-B063-0020AFC2CD35}", u"ddraw.dll"}, {u"{3C305196-50DB-11D3-9CFE-00C04FD930C5}", u"ddraw.dll"},
+		{u"{593817A0-7DB3-11CF-A2DE-00AA00B93356}", u"ddraw.dll"},
+		// amstream.dll: AMMultiMediaStream, AMDirectDrawStream, AMAudioStream, AMAudioData and MediaStreamFilter.
+		{u"{49C47CE5-9BA4-11D0-8212-00C04FC32C45}", u"amstream.dll"}, {u"{49C47CE4-9BA4-11D0-8212-00C04FC32C45}", u"amstream.dll"},
+		{u"{8496E040-AF4C-11D0-8212-00C04FC32C45}", u"amstream.dll"}, {u"{F2468580-AF8A-11D0-8212-00C04FC32C45}", u"amstream.dll"},
+		{u"{49C47CE0-9BA4-11D0-8212-00C04FC32C45}", u"amstream.dll"},
 		{u"{636B9F10-0C7D-11D1-95B2-0020AFDC7421}", u"dmusic.dll"}, {u"{480FF4B0-28B2-11D1-BEF7-00C04FBF8FEF}", u"dmusic.dll"},
 		{u"{D2AC2892-B39B-11D1-8704-00600893B1BD}", u"dmloader.dll"}, {u"{9301E380-1F22-11D3-8226-D2FA76255D47}", u"dmloader.dll"},
 		{u"{D2AC2881-B39B-11D1-8704-00600893B1BD}", u"dmime.dll"}, {u"{D2AC2882-B39B-11D1-8704-00600893B1BD}", u"dmime.dll"},
@@ -227,7 +254,8 @@ void NativeRegistry::register_runtime_classes()
 		{u"{DA825E1B-6830-43D7-835D-0B5AD82956A2}", u"dpnet.dll"}, {u"{FC47060E-6153-4B34-B975-8E4121EB7F3C}", u"dpnet.dll"},
 		{u"{934A9523-A3CA-4BC5-ADA0-D6D95D979421}", u"dpnet.dll"}, {u"{667955AD-6B3B-43CA-B949-BC69B5BAFF7F}", u"dpnet.dll"},
 		{u"{3B2B6775-70B6-45AF-8DEA-A209C69559F3}", u"dpnet.dll"},
-		{u"{25E609E4-B259-11CF-BFC7-444553540000}", u"dinput8.dll"}};
+		{u"{25E609E0-B259-11CF-BFC7-444553540000}", u"dinput.dll"}, {u"{25E609E1-B259-11CF-BFC7-444553540000}", u"dinput.dll"},
+		{u"{25E609E4-B259-11CF-BFC7-444553540000}", u"dinput8.dll"}, {u"{25E609E5-B259-11CF-BFC7-444553540000}", u"dinput8.dll"}};
 	register_animation_classes();
 	const auto store = [&](uint64_t key, const char16_t *name, std::u16string_view value) {
 		std::vector<uint8_t> data;
@@ -276,7 +304,10 @@ void NativeRegistry::register_runtime_classes()
 	register_media_transforms(store);
 	register_data_access(store);
 	register_web_classes(store);
+	register_shell_classes(store);
 	register_network_classes(store);
+	register_update_classes(store);
+	register_management_classes(store);
 	// Scripts create the scheduler, programs the MSXML 6.0 classes and script hosts the VBScript and JScript engines, by name.
 	static constexpr std::pair<const char16_t *, const char16_t *> names[] = {{u"Schedule.Service", u"{0F87369F-A4E5-4CFC-BD3E-73E6154572DD}"},
 		{u"VBScript", u"{B54F3741-5B07-11CF-A4B0-00AA004A55E8}"}, {u"VBScript.RegExp", u"{3F4DACA4-160D-11D2-A8E9-00104B365C9F}"},
@@ -284,6 +315,7 @@ void NativeRegistry::register_runtime_classes()
 		{u"ECMAScript", u"{F414C260-6AC0-11CF-B6D1-00AA00BBBB58}"},
 		{u"Scripting.Dictionary", u"{EE09B103-97E0-11CF-978F-00A02463E06F}"}, {u"Scripting.FileSystemObject", u"{0D43FE01-F093-11CF-8940-00A0C9054228}"},
 		{u"WScript.Shell", u"{72C24DD5-D70A-438B-8A42-98424B88AFB8}"}, {u"WScript.Shell.1", u"{72C24DD5-D70A-438B-8A42-98424B88AFB8}"},
+		{u"MSScriptControl.ScriptControl", u"{0E59F1D5-1FBE-11D0-8FF2-00A0D10038BC}"}, {u"MSScriptControl.ScriptControl.1", u"{0E59F1D5-1FBE-11D0-8FF2-00A0D10038BC}"},
 		{u"WScript.Network", u"{093FF999-1EA0-4079-9525-9614C3504B74}"}, {u"WScript.Network.1", u"{093FF999-1EA0-4079-9525-9614C3504B74}"},
 		{u"Msxml2.DOMDocument.6.0", u"{88D96A05-F192-11D4-A65F-0040963251E5}"}, {u"Msxml2.FreeThreadedDOMDocument.6.0", u"{88D96A06-F192-11D4-A65F-0040963251E5}"},
 		{u"Msxml2.XMLSchemaCache.6.0", u"{88D96A07-F192-11D4-A65F-0040963251E5}"}, {u"Msxml2.XSLTemplate.6.0", u"{88D96A08-F192-11D4-A65F-0040963251E5}"},
@@ -601,6 +633,24 @@ void NativeRegistry::seed()
 		// the Framework of its width.
 		text((root + u"\\Microsoft\\.NETFramework").c_str(), u"InstallRoot", wow ? u"C:\\Windows\\Microsoft.NET\\Framework\\" :
 			u"C:\\Windows\\Microsoft.NET\\Framework64\\");
+		// The codecs for video and for sound and the devices of the MCI, with the files each device plays.
+		for (const auto &[code, library] : std::initializer_list<std::pair<const char16_t *, const char16_t *>>{{u"vidc.mrle", u"msrle32.dll"}, {u"vidc.msvc", u"msvidc32.dll"},
+			{u"vidc.cvid", u"iccvid.dll"}, {u"vidc.yuy2", u"msyuv.dll"}, {u"vidc.uyvy", u"msyuv.dll"}, {u"vidc.yvyu", u"msyuv.dll"}, {u"vidc.iyuv", u"iyuv_32.dll"},
+			{u"vidc.i420", u"iyuv_32.dll"}, {u"vidc.yvu9", u"tsbyuv.dll"}, {u"msacm.imaadpcm", u"imaadp32.acm"}, {u"msacm.msadpcm", u"msadp32.acm"}, {u"msacm.msg711", u"msg711.acm"},
+			{u"msacm.msgsm610", u"msgsm32.acm"}, {u"msacm.l3acm", u"l3codeca.acm"}})
+			text((system + u"\\Drivers32").c_str(), code, library);
+		for (const auto &[device, library] : std::initializer_list<std::pair<const char16_t *, const char16_t *>>{{u"AVIVideo", u"mciavi32.dll"}, {u"CDAudio", u"mcicda.dll"},
+			{u"MPEGVideo", u"mciqtz32.dll"}, {u"Sequencer", u"mciseq.dll"}, {u"WaveAudio", u"mciwave.dll"}})
+			text((system + u"\\MCI32").c_str(), device, library);
+		const auto extensions = system + u"\\MCI Extensions";
+		text(extensions.c_str(), u"avi", u"avivideo");
+		text(extensions.c_str(), u"cda", u"CDAudio");
+		text(extensions.c_str(), u"Mid", u"Sequencer");
+		text(extensions.c_str(), u"rmi", u"Sequencer");
+		text(extensions.c_str(), u"Wav", u"WaveAudio");
+		for (const char16_t *const extension : {u"aif", u"aifc", u"aiff", u"asf", u"asx", u"au", u"m1v", u"m3u", u"mov", u"mp2", u"mp3", u"mp4", u"mpa", u"mpe", u"mpeg", u"mpg", u"snd",
+			u"wax", u"wm", u"wma", u"wmv", u"wmx", u"wvx"})
+			text(extensions.c_str(), extension, u"MPEGVideo");
 		// DirectX 9.0c, which Windows 10 reports as its DirectX version and the DirectX redistributable checks before it installs.
 		const auto directx = root + u"\\Microsoft\\DirectX";
 		text(directx.c_str(), u"Version", u"4.09.00.0904");
@@ -650,6 +700,18 @@ void NativeRegistry::seed()
 			close(key);
 		}
 	}
+	// The classes of devices and of the interfaces to them, which programs and setup files look up by their GUIDs.
+	for (const auto &setup : setup_classes()) {
+		const auto path = u"SYSTEM\\CurrentControlSet\\Control\\Class\\" + guid_text(setup.guid);
+		text(path.c_str(), u"", setup.label);
+		text(path.c_str(), u"Class", setup.name);
+	}
+	for (const auto &group : {hid_interface, display_interface, disk_interface}) {
+		uint64_t key = 0;
+		uint32_t disposition = 0;
+		if (!create(0x80000002ULL, u"SYSTEM\\CurrentControlSet\\Control\\DeviceClasses\\" + guid_text(group), key, disposition))
+			close(key);
+	}
 	// The hardware profile Windows makes as it is installed, the current one: GetCurrentHwProfile reports its GUID, which programs keep as
 	// a mark of the machine, so it is made once for the prefix at random and kept.
 	{
@@ -695,6 +757,26 @@ void NativeRegistry::seed()
 			added = added || disposition == 1;
 			close(key);
 		}
+	}
+	// The control panel's values of a new profile, which SystemParametersInfo changes; a profile that has the last of them was given all.
+	{
+		constexpr uint64_t current_user = 0x80000001ULL;
+		uint64_t key = 0;
+		uint32_t type = 0;
+		std::vector<uint8_t> present;
+		bool given = false;
+		if (!open(current_user, u"Control Panel\\Desktop\\WindowMetrics", key)) {
+			given = !query(key, u"AppliedDPI", type, present);
+			close(key);
+		}
+		if (!given)
+			for (const auto &value : control_panel_defaults()) {
+				uint32_t disposition = 0;
+				if (create(current_user, u"Control Panel\\" + value.path, key, disposition))
+					continue;
+				fill(key, value.name, value.type, value.data);
+				close(key);
+			}
 	}
 	// Windows Installer keeps what it knows about installed products in the 64-bit view, whatever the width of the setup. Raven's
 	// engine once wrote what 32-bit setups installed under Wow6432Node, where 64-bit programs never look: a hive from then has that
@@ -742,7 +824,10 @@ bool NativeRegistry::resolve(uint64_t parent, std::u16string_view path, std::u16
 		if (found == open_keys.end())
 			return false;
 		base = found->second;
-		shown = keys.at(base).path;
+		const auto own = keys.find(base);
+		if (own == keys.end())
+			return false;
+		shown = own->second.path;
 	}
 	std::u16string tail(path);
 	while (!tail.empty() && tail.front() == u'\\')
@@ -781,12 +866,13 @@ uint32_t NativeRegistry::create(uint64_t parent, std::u16string_view path, uint6
 	refresh();
 	std::u16string folded, display;
 	if (!resolve(parent, path, folded, display))
-		return bad_handle;
+		return open_keys.contains(parent) ? key_deleted : bad_handle;
 	if (display.find(u"\\\\") != display.npos)
 		return invalid_parameter;
 	if (open_keys.size() >= 10000)
 		return 8;
 	disposition = 2;
+	show_time_zones(folded);
 	// Every ancestor exists once a key does, so enumeration of parents stays consistent.
 	std::string records;
 	size_t end = 0;
@@ -794,7 +880,10 @@ uint32_t NativeRegistry::create(uint64_t parent, std::u16string_view path, uint6
 	while (end != folded.npos) {
 		end = folded.find(u'\\', end + 1);
 		const auto partial = folded.substr(0, end);
-		if (!keys.contains(partial)) {
+		const auto known = keys.find(partial);
+		if (known != keys.end() && known->second.given && partial != folded)
+			records += keep(known->second);
+		if (known == keys.end()) {
 			if (made.empty())
 				made = partial;
 			keys.emplace(partial, Key{display.substr(0, end), {}});
@@ -821,7 +910,8 @@ uint32_t NativeRegistry::open(uint64_t parent, std::u16string_view path, uint64_
 	refresh();
 	std::u16string folded, display;
 	if (!resolve(parent, path, folded, display))
-		return bad_handle;
+		return open_keys.contains(parent) ? key_deleted : bad_handle;
+	show_time_zones(folded);
 	if (!keys.contains(folded))
 		return file_not_found;
 	if (open_keys.size() >= 10000)
@@ -890,9 +980,24 @@ uint32_t NativeRegistry::set(uint64_t key, std::u16string_view name, uint32_t ty
 		return 234;
 	auto &target = keys.at(found->second);
 	target.values[fold(name)] = Value{std::u16string(name), type, std::vector<uint8_t>(data.begin(), data.end())};
-	journal("V\t" + escape(target.path) + '\t' + escape(std::u16string(name)) + '\t' + std::to_string(type) + '\t' +
+	std::string records;
+	for (size_t end = target.given ? found->second.find(u'\\') : found->second.npos; end != found->second.npos;) {
+		end = found->second.find(u'\\', end + 1);
+		if (const auto known = keys.find(found->second.substr(0, end)); known != keys.end() && known->second.given)
+			records += keep(known->second);
+	}
+	journal(records + "V\t" + escape(target.path) + '\t' + escape(std::u16string(name)) + '\t' + std::to_string(type) + '\t' +
 		hex(std::vector<uint8_t>(data.begin(), data.end())) + '\n', found->second);
 	return 0;
+}
+
+std::string NativeRegistry::keep(Key &key)
+{
+	key.given = false;
+	std::string records = "K\t" + escape(key.path) + '\n';
+	for (const auto &[unused, value] : key.values)
+		records += "V\t" + escape(key.path) + '\t' + escape(value.name) + '\t' + std::to_string(value.type) + '\t' + hex(value.data) + '\n';
+	return records;
 }
 
 std::vector<std::u16string> NativeRegistry::children(const std::u16string &folded) const
@@ -911,7 +1016,7 @@ uint32_t NativeRegistry::remove_key(uint64_t parent, std::u16string_view path)
 	refresh();
 	std::u16string folded, display;
 	if (!resolve(parent, path, folded, display))
-		return bad_handle;
+		return open_keys.contains(parent) ? key_deleted : bad_handle;
 	// No path names the open key itself, as NtDeleteKey deletes it; a predefined root is never deleted.
 	if (path.empty() && predefined(parent))
 		return 5;
@@ -935,7 +1040,7 @@ uint32_t NativeRegistry::remove_tree(uint64_t parent, std::u16string_view path)
 	refresh();
 	std::u16string folded, display;
 	if (!resolve(parent, path, folded, display))
-		return bad_handle;
+		return open_keys.contains(parent) ? key_deleted : bad_handle;
 	const auto found = keys.find(folded);
 	if (found == keys.end())
 		return file_not_found;
@@ -1070,6 +1175,8 @@ void NativeRegistry::refresh() const
 	else {
 		self.keys.clear();
 		self.load();
+		if (zones_shown)
+			self.add_time_zones();
 	}
 	self.replay_layer();
 	stamp = now;
@@ -1087,6 +1194,8 @@ void NativeRegistry::save() const
 		if (!output)
 			throw std::runtime_error("cannot write the registry hive");
 		for (const auto &[folded, key] : keys) {
+			if (key.given)
+				continue;
 			output << "K\t" << escape(key.path) << '\n';
 			for (const auto &[value_folded, value] : key.values)
 				output << "V\t" << escape(key.path) << '\t' << escape(value.name) << '\t' << value.type << '\t' << hex(value.data) << '\n';
@@ -1152,7 +1261,10 @@ void NativeRegistry::journal(const std::string &records, std::u16string_view fol
 			break;
 		written += size_t(done);
 	}
+	const bool whole = !loaded;
 	replay(loaded);
+	if (whole && zones_shown)
+		add_time_zones();
 	stamp = current_stamp();
 	if (written == records.size() && layer_file.empty() && stamp.size > 4 * 1024 * 1024 && stamp.size > 3 * compacted)
 		save();

@@ -68,7 +68,8 @@ typedef HRESULT (WINAPI *create_device)(IDXGIAdapter *, D3D_DRIVER_TYPE, HMODULE
 	ID3D11Device **, D3D_FEATURE_LEVEL *, ID3D11DeviceContext **);
 typedef HRESULT (WINAPI *create_device_swap_chain)(IDXGIAdapter *, D3D_DRIVER_TYPE, HMODULE, UINT, const D3D_FEATURE_LEVEL *, UINT, UINT,
 	const DXGI_SWAP_CHAIN_DESC *, IDXGISwapChain **, ID3D11Device **, D3D_FEATURE_LEVEL *, ID3D11DeviceContext **);
-typedef HRESULT (WINAPI *create_core_device)(IDXGIFactory *, IDXGIAdapter *, UINT, const D3D_FEATURE_LEVEL *, UINT, ID3D11Device **);
+typedef HRESULT (WINAPI *create_core_device)(IDXGIFactory *, IDXGIAdapter *, D3D_DRIVER_TYPE, HMODULE, UINT, const D3D_FEATURE_LEVEL *, UINT, UINT,
+	ID3D11Device **, D3D_FEATURE_LEVEL *);
 typedef HRESULT (WINAPI *create_on12)(IUnknown *, UINT, const D3D_FEATURE_LEVEL *, UINT, IUnknown *const *, UINT, UINT,
 	ID3D11Device **, ID3D11DeviceContext **, D3D_FEATURE_LEVEL *);
 
@@ -97,13 +98,13 @@ __declspec(dllexport) HRESULT WINAPI D3D11CreateDeviceAndSwapChain(IDXGIAdapter 
 	return result;
 }
 
-__declspec(dllexport) HRESULT WINAPI D3D11CoreCreateDevice(IDXGIFactory *factory, IDXGIAdapter *adapter, UINT flags,
-	const D3D_FEATURE_LEVEL *levels, UINT count, ID3D11Device **device)
+__declspec(dllexport) HRESULT WINAPI D3D11CoreCreateDevice(IDXGIFactory *factory, IDXGIAdapter *adapter, D3D_DRIVER_TYPE type,
+	HMODULE software, UINT flags, const D3D_FEATURE_LEVEL *levels, UINT count, UINT version, ID3D11Device **device, D3D_FEATURE_LEVEL *level)
 {
 	const create_core_device create = (create_core_device)(void *)backend("D3D11CoreCreateDevice");
 	if (!create)
 		return E_FAIL;
-	const HRESULT result = create(factory, adapter, flags, levels, count, device);
+	const HRESULT result = create(factory, adapter, type, software, flags, levels, count, version, device, level);
 	if (SUCCEEDED(result) && device)
 		answer_partner(*device);
 	return result;

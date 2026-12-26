@@ -589,14 +589,22 @@ static HRESULT WINAPI moniker_GetDisplayName(IMoniker *iface, IBindCtx *context,
 		return raven_task_text(L"\\..", out);
 	case KIND_CLASS:
 	case KIND_NEW:
-		/* "clsid:" is followed by the class without its braces, and "new:" by the class with them; both end with a colon or nothing. */
+		/* "clsid:" is followed by the class without its braces and always ends with a colon; "new:" keeps the braces, and the colon
+		 * only follows what stands after the class. */
 		lstrcpyW(name, self->kind == KIND_CLASS ? L"clsid:" : L"new:");
 		StringFromGUID2(&self->clsid, name + lstrlenW(name), 40);
 		if (self->kind == KIND_CLASS) {
 			MoveMemory(name + 6, name + 7, 36 * sizeof(WCHAR));
-			lstrcpyW(name + 42, L":");
+			name[42] = 0;
 		}
-		return raven_task_text(name, out);
+		*out = CoTaskMemAlloc((lstrlenW(name) + lstrlenW(self->text) + 2) * sizeof(WCHAR));
+		if (!*out)
+			return E_OUTOFMEMORY;
+		lstrcpyW(*out, name);
+		lstrcatW(*out, self->text);
+		if (self->kind == KIND_CLASS || *self->text)
+			lstrcatW(*out, L":");
+		return S_OK;
 	case KIND_POINTER:
 		return E_NOTIMPL;
 	default:

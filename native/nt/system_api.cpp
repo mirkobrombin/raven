@@ -1,9 +1,11 @@
 #include <atomic>
 #include "kernel_context.h"
+#include "loader.h"
 #include "actctx.h"
 #include "apiset.h"
 #include "msix.h"
 #include "text.h"
+#include "time_zones.h"
 #include "x86_compat_api.h"
 #include "unwind.h"
 
@@ -68,82 +70,11 @@ void trace_profile_registry_call(ApiCall &call)
 	std::fputs(line.str().c_str(), stderr);
 }
 
-// Civil date from days since 1970-01-01 (proleptic Gregorian), after Howard Hinnant's public-domain algorithm.
-struct Civil {
-	int year;
-	unsigned month, day;
-};
-
-Civil civil_from_days(int64_t days)
-{
-	days += 719468;
-	const int64_t era = (days >= 0 ? days : days - 146096) / 146097;
-	const unsigned day_of_era = unsigned(days - era * 146097);
-	const unsigned year_of_era = (day_of_era - day_of_era / 1460 + day_of_era / 36524 - day_of_era / 146096) / 365;
-	const int64_t year = int64_t(year_of_era) + era * 400;
-	const unsigned day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-	const unsigned shifted = (5 * day_of_year + 2) / 153;
-	const unsigned day = day_of_year - (153 * shifted + 2) / 5 + 1;
-	const unsigned month = shifted < 10 ? shifted + 3 : shifted - 9;
-	return {int(year + (month <= 2)), month, day};
-}
-
-int64_t days_from_civil(int year, unsigned month, unsigned day)
-{
-	year -= month <= 2;
-	const int64_t era = (year >= 0 ? year : year - 399) / 400;
-	const unsigned year_of_era = unsigned(year - era * 400);
-	const unsigned day_of_year = (153 * (month > 2 ? month - 3 : month + 9) + 2) / 5 + day - 1;
-	const unsigned day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-	return era * 146097 + int64_t(day_of_era) - 719468;
-}
-
-// SYSTEMTIME: year, month, weekday, day, hour, minute, second, milliseconds as 16-bit words.
-std::vector<uint8_t> system_time(uint64_t ticks)
-{
-	const uint64_t seconds = ticks / 10000000ULL;
-	const int64_t days = int64_t(seconds / 86400);
-	const auto civil = civil_from_days(days - 134774);
-	const uint16_t fields[8] = {uint16_t(civil.year), uint16_t(civil.month), uint16_t((days + 1) % 7), uint16_t(civil.day),
-		uint16_t(seconds % 86400 / 3600), uint16_t(seconds % 3600 / 60), uint16_t(seconds % 60), uint16_t(ticks / 10000 % 1000)};
-	std::vector<uint8_t> bytes(16);
-	std::memcpy(bytes.data(), fields, 16);
-	return bytes;
-}
-
-std::optional<uint64_t> ticks_from(std::span<const uint8_t> bytes)
-{
-	uint16_t fields[8];
-	std::memcpy(fields, bytes.data(), 16);
-	if (fields[1] < 1 || fields[1] > 12 || fields[3] < 1 || fields[3] > 31 || fields[4] > 23 || fields[5] > 59 || fields[6] > 59 || fields[7] > 999 || fields[0] < 1601)
-		return std::nullopt;
-	static constexpr int month_days[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
-	const bool leap = fields[0] % 4 == 0 && (fields[0] % 100 != 0 || fields[0] % 400 == 0);
-	if (fields[3] > month_days[fields[1] - 1] + (fields[1] == 2 && leap))
-		return std::nullopt;
-	const int64_t days = days_from_civil(fields[0], fields[1], fields[3]) + 134774;
-	return (uint64_t(days) * 86400ULL + fields[4] * 3600ULL + fields[5] * 60ULL + fields[6]) * 10000000ULL + fields[7] * 10000ULL;
-}
-
 uint64_t now_ticks()
 {
 	timespec now{};
 	::clock_gettime(CLOCK_REALTIME, &now);
 	return uint64_t(now.tv_sec) * 10000000ULL + uint64_t(now.tv_nsec) / 100 + filetime_epoch_offset;
-}
-
-// Offset of local time from UTC in minutes at a UTC instant, with the zone abbreviation and DST flag.
-struct ZoneInfo {
-	int offset_minutes;
-	bool daylight;
-	std::string name;
-};
-
-ZoneInfo zone_at(time_t instant)
-{
-	tm local{};
-	::localtime_r(&instant, &local);
-	return {int(local.tm_gmtoff / 60), local.tm_isdst > 0, local.tm_zone ? local.tm_zone : "UTC"};
 }
 
 std::map<std::u16string, std::pair<std::u16string, std::u16string>> default_environment(const NativePaths &paths)
@@ -411,7 +342,7 @@ void register_system_api(ApiRegistry &registry, KernelContext &context)
 		const bool wide = call.pointer_width() == 8;
 		const uint16_t length = call.load<uint16_t>(call[0]);
 		const uint64_t text = wide ? call.load<uint64_t>(call[0] + 8) : call.load<uint32_t>(call[0] + 4);
-		const auto name = text ? call.wide(text, length / 2) : std::u16string();
+		const auto name = text ? call.counted(text, length / 2) : std::u16string();
 		call.store<uint8_t>(call[1], apiset_implemented(std::string(name.begin(), name.end())));
 		call.ret(0);
 	});
@@ -620,152 +551,7 @@ void register_system_api(ApiRegistry &registry, KernelContext &context)
 		const auto a = call.load<uint64_t>(call[0]), b = call.load<uint64_t>(call[1]);
 		call.ret(uint32_t(a < b ? -1 : a > b ? 1 : 0));
 	});
-	// The host zone's TIME_ZONE_INFORMATION for a year (172 bytes; the dynamic form adds a 128-character key name and a flag): the
-	// standard bias, the names, and the transitions, found by stepping through the year's offsets. Each transition is the recurring
-	// "nth weekday of the month" rule (wYear zero, wDay 1 to 4, or 5 for the last), at the local time on the clock it leaves: daylight
-	// time starts at a standard-time hour, standard time at a daylight-time hour. The result says whether the zone has daylight time.
-	const auto zone_for_year = [](int year, bool dynamic, std::vector<uint8_t> &bytes) {
-		tm start{};
-		start.tm_year = year - 1900;
-		start.tm_mday = 1;
-		const time_t year_start = ::timegm(&start);
-		struct Change { time_t at; ZoneInfo before, after; };
-		std::vector<Change> changes;
-		auto previous = zone_at(year_start);
-		for (int day = 1; day <= 366; ++day) {
-			const time_t at = year_start + time_t(day) * 86400;
-			const auto zone = zone_at(at);
-			if (zone.offset_minutes != previous.offset_minutes) {
-				// The first second of the new offset, between the two days.
-				time_t low = at - 86400, high = at;
-				while (high - low > 1) {
-					const time_t middle = low + (high - low) / 2;
-					(zone_at(middle).offset_minutes == previous.offset_minutes ? low : high) = middle;
-				}
-				changes.push_back({high, previous, zone});
-			}
-			previous = zone;
-		}
-		const auto first = zone_at(year_start), second = zone_at(year_start + 182 * 86400);
-		const int standard = std::min(first.offset_minutes, second.offset_minutes), daylight = std::max(first.offset_minutes, second.offset_minutes);
-		bytes.assign(dynamic ? 432 : 172, 0);
-		const auto put_rule = [&](size_t at, const Change &change) {
-			const time_t local = change.at + time_t(change.before.offset_minutes) * 60;
-			tm clock{};
-			::gmtime_r(&local, &clock);
-			const int month_days = clock.tm_mon == 1 ? ((year % 4 == 0 && year % 100) || year % 400 == 0 ? 29 : 28) :
-				(clock.tm_mon == 3 || clock.tm_mon == 5 || clock.tm_mon == 8 || clock.tm_mon == 10) ? 30 : 31;
-			const uint16_t occurrence = clock.tm_mday + 7 > month_days ? 5 : uint16_t((clock.tm_mday - 1) / 7 + 1);
-			const uint16_t fields[8] = {0, uint16_t(clock.tm_mon + 1), uint16_t(clock.tm_wday), occurrence, uint16_t(clock.tm_hour),
-				uint16_t(clock.tm_min), uint16_t(clock.tm_sec), 0};
-			std::memcpy(bytes.data() + at, fields, sizeof fields);
-		};
-		const int32_t bias = -standard;
-		std::memcpy(bytes.data(), &bias, 4);
-		const auto standard_name = from_utf8(first.offset_minutes <= second.offset_minutes ? first.name : second.name).substr(0, 31);
-		const auto daylight_name = from_utf8(first.offset_minutes > second.offset_minutes ? first.name : second.name).substr(0, 31);
-		std::memcpy(bytes.data() + 4, standard_name.data(), standard_name.size() * 2);
-		std::memcpy(bytes.data() + 88, daylight_name.data(), daylight_name.size() * 2);
-		if (standard != daylight) {
-			bool starts = false, ends = false;
-			for (const auto &change : changes) {
-				put_rule(change.after.offset_minutes == daylight ? 152 : 68, change);
-				(change.after.offset_minutes == daylight ? starts : ends) = true;
-			}
-			// A zone that keeps daylight time from some day on, as America/Vancouver does from 2026, has a year whose daylight time never
-			// ends; one that leaves it has a year that starts in it. Windows describes such a year with a change at its last instant
-			// (the last weekday of December at 23:59:59.999) or at its first (the first weekday of January at midnight).
-			const auto weekday = [&](int month, int day) {
-				tm date{};
-				date.tm_year = year - 1900;
-				date.tm_mon = month - 1;
-				date.tm_mday = day;
-				const time_t at = ::timegm(&date);
-				::gmtime_r(&at, &date);
-				return uint16_t(date.tm_wday);
-			};
-			if (starts && !ends) {
-				const uint16_t fields[8] = {0, 12, weekday(12, 31), 5, 23, 59, 59, 999};
-				std::memcpy(bytes.data() + 68, fields, sizeof fields);
-			}
-			if (ends && !starts) {
-				const uint16_t fields[8] = {0, 1, weekday(1, 1), 1, 0, 0, 0, 0};
-				std::memcpy(bytes.data() + 152, fields, sizeof fields);
-			}
-		}
-		const int32_t daylight_bias = standard - daylight;
-		std::memcpy(bytes.data() + 168, &daylight_bias, 4);
-		if (dynamic) {
-			const auto key_name = standard_name.substr(0, 127);
-			std::memcpy(bytes.data() + 172, key_name.data(), key_name.size() * 2);
-		}
-		return standard != daylight;
-	};
-	const auto current_year = [] {
-		const time_t now = ::time(nullptr);
-		tm local{};
-		::localtime_r(&now, &local);
-		return local.tm_year + 1900;
-	};
-	const auto zone_information = [zone_for_year, current_year](ApiCall &call, bool dynamic) {
-		std::vector<uint8_t> bytes;
-		const bool has_daylight = zone_for_year(current_year(), dynamic, bytes);
-		call.write(call[0], bytes);
-		// Daylight time is whatever the clock is ahead of the year's standard time by, whatever the zone calls it: America/Vancouver's
-		// lasting daylight time is named MST, a standard time to the host.
-		int32_t bias;
-		std::memcpy(&bias, bytes.data(), 4);
-		call.ret(!has_daylight ? 0 : zone_at(::time(nullptr)).offset_minutes != -bias ? 2 : 1);
-	};
-	// A year's rules for the zone named, or for the current zone when none is. The host has one zone: a dynamic zone with another key
-	// name is not found.
-	registry.add("GetTimeZoneInformationForYear", 3, [zone_for_year, current_year](ApiCall &call) {
-		if (!call[2]) {
-			call.fail(87);
-			return;
-		}
-		const int year = uint16_t(call[0]) ? int(uint16_t(call[0])) : current_year();
-		std::vector<uint8_t> bytes;
-		zone_for_year(year, true, bytes);
-		if (call[1] && call.read(call[1] + 172, 256) != std::vector<uint8_t>(bytes.begin() + 172, bytes.begin() + 428)) {
-			call.fail(2);
-			return;
-		}
-		bytes.resize(172);
-		call.write(call[2], bytes);
-		call.ret(1);
-	});
-	registry.add("GetTimeZoneInformation", 1, [zone_information](ApiCall &call) { zone_information(call, false); });
-	registry.add("GetDynamicTimeZoneInformation", 1, [zone_information](ApiCall &call) { zone_information(call, true); });
-	// The reverse of the call below: a local time becomes UTC by taking the zone's offset off.
-	registry.add("TzSpecificLocalTimeToSystemTime", 3, [](ApiCall &call) {
-		const auto ticks = ticks_from(call.read(call[1], 16));
-		if (!ticks) {
-			call.fail(87);
-			return;
-		}
-		int offset;
-		if (call[0])
-			offset = -call.load<int32_t>(call[0]);
-		else
-			offset = zone_at(time_t((*ticks - filetime_epoch_offset) / 10000000ULL)).offset_minutes;
-		call.write(call[2], system_time(*ticks - int64_t(offset) * 600000000LL));
-		call.ret(1);
-	});
-	registry.add("SystemTimeToTzSpecificLocalTime", 3, [](ApiCall &call) {
-		const auto ticks = ticks_from(call.read(call[1], 16));
-		if (!ticks) {
-			call.fail(87);
-			return;
-		}
-		int offset;
-		if (call[0])
-			offset = -call.load<int32_t>(call[0]);
-		else
-			offset = zone_at(time_t((*ticks - filetime_epoch_offset) / 10000000ULL)).offset_minutes;
-		call.write(call[2], system_time(*ticks + int64_t(offset) * 600000000LL));
-		call.ret(1);
-	});
+	register_time_zone_api(registry);
 
 	registry.add("GetCurrentProcess", 0, [](ApiCall &call) { call.ret(current_process); });
 	registry.add("GetCurrentThread", 0, [](ApiCall &call) { call.ret(current_thread); });
@@ -801,12 +587,13 @@ void register_system_api(ApiRegistry &registry, KernelContext &context)
 	registry.add("IsProcessorFeaturePresent", 1, [](ApiCall &call) {
 		call.ret(call.process.processor().feature_present(call.u32(0)));
 	});
-	const auto system_information = [](ApiCall &call) {
-		// A 32-bit program sees the 36-byte layout and its own address range; GetNativeSystemInfo still names the x64 processor.
+	const auto system_information = [](ApiCall &call, bool native) {
+		// A 32-bit program sees the 36-byte layout and its own address range. GetSystemInfo names the 32-bit processor it runs on as far as it knows,
+		// GetNativeSystemInfo the x64 one.
 		if (call.pointer_width() == 4) {
 			const uint32_t processors = std::max(1U, std::min(32U, std::thread::hardware_concurrency()));
 			const uint32_t mask = processors >= 32 ? ~0U : (1U << processors) - 1;
-			const uint32_t fields[9] = {9, 4096, 0x10000, 0x7ffeffff, mask, processors, 8664, 65536, 6};
+			const uint32_t fields[9] = {native ? 9U : 0U, 4096, 0x10000, 0x7ffeffff, mask, processors, native ? 8664U : 586U, 65536, 6};
 			std::vector<uint8_t> bytes(36);
 			std::memcpy(bytes.data(), fields, sizeof fields);
 			call.write(call[0], bytes);
@@ -828,126 +615,16 @@ void register_system_api(ApiRegistry &registry, KernelContext &context)
 		std::memcpy(bytes.data() + 44, &level, 2);
 		call.write(call[0], bytes);
 	};
-	// The processor state the system saves for threads: the x87 and SSE registers, and for 64-bit programs on a processor that has
+	// The processor state the system saves for threads: the x87 and SSE registers, and on a processor that has
 	// them the YMM registers of AVX. A program asks this before it uses AVX: the .NET runtime runs the code compiled ahead for AVX2,
 	// as paint.net's is, only when the answer has AVX, and compiles every method again otherwise.
-	const auto avx_enabled = [](ApiCall &call) {
-		return call.pointer_width() == 8 && call.process.processor().feature_present(39);
-	};
-	registry.add("GetEnabledXStateFeatures", 0, [avx_enabled](ApiCall &call) { call.ret(avx_enabled(call) ? 7 : 3); });
-	// Where a CONTEXT keeps an extended state feature: the legacy floating-point state is the FXSAVE area (FltSave on x64,
-	// ExtendedRegisters on x86), the SSE state its XMM registers, and the AVX state the upper halves of the YMM registers in the
-	// extended area of a context that was initialized with room for it.
-	registry.add("LocateXStateFeature", 3, [](ApiCall &call) {
-		const bool wide = call.pointer_width() == 8;
-		const uint64_t save_area = call[0] + (wide ? 0x100 : 0xcc);
-		const uint32_t feature = call.u32(1);
-		if (call[0] && feature == 2 && wide) {
-			const uint64_t area = context_extended_area(call.process, call[0]);
-			if (area && call[2])
-				call.store<uint32_t>(call[2], uint32_t(x64_context::avx_size));
-			call.ret(area ? area + x64_context::extended_header : 0);
-			return;
-		}
-		if (!call[0] || feature > 1) {
-			call.ret(0);
-			return;
-		}
-		if (call[2])
-			call.store<uint32_t>(call[2], feature == 0 ? 512 : wide ? 256 : 128);
-		call.ret(feature == 0 ? save_area : save_area + 160);
-	});
-	// A CONTEXT laid out in a caller's buffer: the record itself, aligned as the processor's context must be (16 bytes on x64, 4 on x86),
-	// followed by the CONTEXT_EX that describes its parts. A buffer that is missing or too small learns the length it needs. A request
-	// for extended state adds, where AVX is enabled, the area for it after the CONTEXT_EX, on a 64-byte boundary as the processor
-	// wants: its header, whose mask starts empty, and the upper halves of the YMM registers. Elsewhere the extended chunk stays empty.
-	const auto initialize_context = [avx_enabled](ApiCall &call) {
-		const bool wide = call.pointer_width() == 8;
-		const uint32_t record = wide ? 0x4d0 : 0x2cc, alignment = wide ? 16 : 4, extension = 24;
-		const bool extended = (call.u32(1) & 0x40) && avx_enabled(call);
-		const uint32_t area = uint32_t(x64_context::extended_header + x64_context::avx_size);
-		const uint32_t required = record + extension + alignment - 1 + (extended ? area + 63 : 0);
-		if (!call[3]) {
-			call.fail(87);
-			return;
-		}
-		if (!call[0] || call.load<uint32_t>(call[3]) < required) {
-			call.store<uint32_t>(call[3], required);
-			call.fail(122);
-			return;
-		}
-		const uint64_t context = (call[0] + alignment - 1) & ~uint64_t(alignment - 1);
-		const uint64_t described = context + record;
-		const uint64_t kept = extended ? (described + extension + 63) & ~uint64_t(63) : described + extension;
-		std::vector<uint8_t> bytes(size_t(kept - context) + (extended ? area : 0));
-		const uint32_t flags = extended ? call.u32(1) : call.u32(1) & ~0x40U;
-		std::memcpy(bytes.data() + (wide ? 0x30 : 0), &flags, 4);
-		const int32_t back = -int32_t(record);
-		const uint32_t whole = uint32_t(bytes.size()), kept_offset = uint32_t(kept - described), kept_length = extended ? area : 0;
-		std::memcpy(bytes.data() + record, &back, 4);
-		std::memcpy(bytes.data() + record + 4, &whole, 4);
-		std::memcpy(bytes.data() + record + 8, &back, 4);
-		std::memcpy(bytes.data() + record + 12, &record, 4);
-		std::memcpy(bytes.data() + record + 16, &kept_offset, 4);
-		std::memcpy(bytes.data() + record + 20, &kept_length, 4);
-		call.write(context, bytes);
-		if (call[2])
-			call.store_pointer(call[2], context);
-		call.ret(1);
-	};
-	registry.add("InitializeContext", 4, initialize_context);
-	// The second form also names which extended features to keep compacted; the AVX part is kept where the standard form has it.
-	registry.add("InitializeContext2", 5, initialize_context);
-	// Which extended features a context holds: the legacy two with its floating-point part, and those its extended area's mask names.
-	registry.add("GetXStateFeaturesMask", 2, [](ApiCall &call) {
-		if (!call[0] || !call[1] || call.pointer_width() != 8) {
-			call.ret(0);
-			return;
-		}
-		const uint32_t flags = call.load<uint32_t>(call[0] + x64_context::flags);
-		const uint64_t area = context_extended_area(call.process, call[0]);
-		uint64_t mask = (flags & 0x100008) == 0x100008 ? 3 : 0;
-		if (area)
-			mask |= call.load<uint64_t>(area) & x64_context::avx_mask;
-		call.store<uint64_t>(call[1], mask);
-		call.ret(1);
-	});
-	// The features a context is to carry: only a context with an extended area can carry more than the legacy two.
-	registry.add("SetXStateFeaturesMask", 2, [](ApiCall &call) {
-		const uint64_t area = call[0] && call.pointer_width() == 8 ? context_extended_area(call.process, call[0]) : 0;
-		if (!area) {
-			call.ret(0);
-			return;
-		}
-		call.store<uint64_t>(area, call[1] & x64_context::avx_mask);
-		call.ret(1);
-	});
-	// The parts of one context copied into another: the record, with the flags of the parts named, and the extended area when both
-	// have one and it is asked for.
-	registry.add("CopyContext", 3, [](ApiCall &call) {
-		if (!call[0] || !call[2] || call.pointer_width() != 8) {
-			call.fail(87);
-			return;
-		}
-		const uint32_t wanted = call.u32(1);
-		const uint32_t kept = call.load<uint32_t>(call[0] + x64_context::flags);
-		auto record = call.read(call[2], x64_context::size);
-		const uint32_t flags = kept | (wanted & ~0x40U);
-		std::memcpy(record.data() + x64_context::flags, &flags, 4);
-		call.write(call[0], record);
-		if ((wanted & x64_context::xstate_flags) == x64_context::xstate_flags) {
-			const uint64_t from = context_extended_area(call.process, call[2]), to = context_extended_area(call.process, call[0]);
-			if (from && to)
-				call.write(to, call.read(from, x64_context::extended_header + x64_context::avx_size));
-		}
-		call.ret(1);
-	});
+	registry.add("GetEnabledXStateFeatures", 0, [](ApiCall &call) { call.ret(call.process.processor().feature_present(39) ? 7 : 3); });
 	// The number of file handles a process may have is no longer limited: the request is answered as asked.
 	registry.add("SetHandleCount", 1, [](ApiCall &call) { call.ret(call.u32(0)); });
-	registry.add("GetSystemInfo", 1, system_information);
+	registry.add("GetSystemInfo", 1, [system_information](ApiCall &call) { system_information(call, false); });
 	// Large pages are 2 MiB on x64, as Windows reports; programs use the size only after they hold the lock-pages privilege.
 	registry.add("GetLargePageMinimum", 0, [](ApiCall &call) { call.ret(0x200000); });
-	registry.add("GetNativeSystemInfo", 1, system_information);
+	registry.add("GetNativeSystemInfo", 1, [system_information](ApiCall &call) { system_information(call, true); });
 	// GetVersion and GetVersionEx report what the program's manifest declares it supports, as Windows does; RtlGetVersion tells the truth.
 	registry.add("GetVersion", 0, [](ApiCall &call) {
 		const auto version = activation_contexts().reported_version();
@@ -1571,25 +1248,6 @@ void register_system_api(ApiRegistry &registry, KernelContext &context)
 	registry.add("UnregisterSuspendResumeNotification", 1, [](ApiCall &call) { call.ret(1); });
 	// Giving pages back changes nothing the program can see here.
 	registry.add("DiscardVirtualMemory", 2, [](ApiCall &call) { call.ret(0); });
-	// The display is 96 dpi and every process counts as aware of it (IsProcessDPIAware): the awareness a process asks for is kept and
-	// read back, PROCESS_SYSTEM_DPI_AWARE until it asks.
-	auto dpi_awareness = std::make_shared<uint32_t>(1);
-	registry.add("SetProcessDpiAwareness", 1, [dpi_awareness](ApiCall &call) {
-		if (call.u32(0) > 2) {
-			call.ret(0x80070057U);
-			return;
-		}
-		*dpi_awareness = call.u32(0);
-		call.ret(0);
-	});
-	registry.add("GetProcessDpiAwareness", 2, [dpi_awareness](ApiCall &call) {
-		if (!call[1]) {
-			call.ret(0x80070057U);
-			return;
-		}
-		call.store<uint32_t>(call[1], *dpi_awareness);
-		call.ret(0);
-	});
 	registry.add("GetVersionExA", 1, [](ApiCall &call) {
 		const auto size = call.load<uint32_t>(call[0]);
 		if (size != 148 && size != 156) {
@@ -1985,8 +1643,7 @@ void register_system_api(ApiRegistry &registry, KernelContext &context)
 				call.fail(6);
 				return;
 			}
-			text = found->second->runtime_api ? u"C:\\Windows\\System32\\" + widen_ascii(found->first) :
-				!found->second->file.empty() ? paths.dos(found->second->file) : paths.library_location(context.launch.image_path, widen_ascii(found->first), context.entry.image.is_64);
+			text = module_location(*found->second, context.entry, context.launch.image_path, paths);
 		}
 		const size_t capacity = call.u32(2);
 		if (!capacity) {

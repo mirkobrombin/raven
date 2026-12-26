@@ -313,6 +313,50 @@ private:
 				call.store_pointer(call[1], block);
 			call.ret(block ? 0 : call[1] ? error_out_of_memory : error_invalid_parameter);
 		});
+		registry.add("NetpGetComputerName", 1, [*this](ApiCall &call) {
+			if (!call[0]) {
+				call.ret(error_invalid_parameter);
+				return;
+			}
+			const auto name = computer_name();
+			const auto block = context.allocator.allocate((name.size() + 1) * 2, true);
+			if (block)
+				call.put_wide(block, name, name.size() + 1);
+			call.store_pointer(call[0], block);
+			call.ret(block ? 0 : error_out_of_memory);
+		});
+		// NetApiBufferReallocate(old, size, new): a size of zero frees the block.
+		registry.add("NetApiBufferReallocate", 3, [*this](ApiCall &call) {
+			if (!call[2]) {
+				call.ret(error_invalid_parameter);
+				return;
+			}
+			const uint64_t old = call[0], size = call.u32(1), had = old ? context.allocator.size(old) : 0;
+			if (had == UINT64_MAX) {
+				call.ret(error_invalid_parameter);
+				return;
+			}
+			const uint64_t block = size ? context.allocator.allocate(size, true) : 0;
+			if (size && !block) {
+				call.ret(error_out_of_memory);
+				return;
+			}
+			if (block && old)
+				call.write(block, call.read(old, size_t(std::min(size, had))));
+			if (old)
+				context.allocator.release(old);
+			call.store_pointer(call[2], block);
+			call.ret(0);
+		});
+		registry.add("NetApiBufferSize", 2, [*this](ApiCall &call) {
+			const uint64_t size = call[0] ? context.allocator.size(call[0]) : UINT64_MAX;
+			if (size == UINT64_MAX || !call[1]) {
+				call.ret(error_invalid_parameter);
+				return;
+			}
+			call.store<uint32_t>(call[1], uint32_t(size));
+			call.ret(0);
+		});
 	}
 
 	void add_domains()

@@ -205,10 +205,10 @@ static void *const service_methods[] = {BASE, (void *)exception_get_Name, (void 
 	BOTH(RemoteAddresses), BOTH(Enabled), (void *)service_get_Ports};
 static void *const administration_methods[] = {BASE, BOTH(IpVersion), BOTH(Scope), BOTH(RemoteAddresses), BOTH(Enabled)};
 
-static const thing_kind program_kind = {{&IID_INetFwAuthorizedApplication}, authorizedapplication_members, ARRAYSIZE(authorizedapplication_members), exception_end};
-static const thing_kind port_kind = {{&IID_INetFwOpenPort}, openport_members, ARRAYSIZE(openport_members), exception_end};
-static const thing_kind service_kind = {{&IID_INetFwService}, service_members, ARRAYSIZE(service_members), exception_end};
-static const thing_kind administration_kind = {{&IID_INetFwRemoteAdminSettings}, remoteadminsettings_members, ARRAYSIZE(remoteadminsettings_members), exception_end};
+static const thing_kind program_kind = {{&IID_INetFwAuthorizedApplication}, authorizedapplication_members, ARRAYSIZE(authorizedapplication_members), exception_end, .type = L"INetFwAuthorizedApplication"};
+static const thing_kind port_kind = {{&IID_INetFwOpenPort}, openport_members, ARRAYSIZE(openport_members), exception_end, .type = L"INetFwOpenPort"};
+static const thing_kind service_kind = {{&IID_INetFwService}, service_members, ARRAYSIZE(service_members), exception_end, .type = L"INetFwService"};
+static const thing_kind administration_kind = {{&IID_INetFwRemoteAdminSettings}, remoteadminsettings_members, ARRAYSIZE(remoteadminsettings_members), exception_end, .type = L"INetFwRemoteAdminSettings"};
 
 static exception *exception_new(int kind)
 {
@@ -439,9 +439,9 @@ static void *const programs_methods[] = {BASE, (void *)list_get_Count, (void *)p
 static void *const ports_methods[] = {BASE, (void *)list_get_Count, (void *)ports_Add, (void *)ports_Remove, (void *)ports_Item, (void *)list_get__NewEnum};
 static void *const services_methods[] = {BASE, (void *)list_get_Count, (void *)services_Item, (void *)list_get__NewEnum};
 
-static const thing_kind programs_kind = {{&IID_INetFwAuthorizedApplications}, authorizedapplications_members, ARRAYSIZE(authorizedapplications_members), NULL};
-static const thing_kind ports_kind = {{&IID_INetFwOpenPorts}, openports_members, ARRAYSIZE(openports_members), NULL};
-static const thing_kind services_kind = {{&IID_INetFwServices}, services_members, ARRAYSIZE(services_members), NULL};
+static const thing_kind programs_kind = {{&IID_INetFwAuthorizedApplications}, authorizedapplications_members, ARRAYSIZE(authorizedapplications_members), NULL, .type = L"INetFwAuthorizedApplications"};
+static const thing_kind ports_kind = {{&IID_INetFwOpenPorts}, openports_members, ARRAYSIZE(openports_members), NULL, .type = L"INetFwOpenPorts"};
+static const thing_kind services_kind = {{&IID_INetFwServices}, services_members, ARRAYSIZE(services_members), NULL, .type = L"INetFwServices"};
 
 static HRESULT list_create(int kind, int service, void **out)
 {
@@ -489,7 +489,7 @@ ICMP_MEMBER(AllowOutboundPacketTooBig)
 static void *const icmp_methods[] = {BASE, ICMP(AllowOutboundDestinationUnreachable), ICMP(AllowRedirect), ICMP(AllowInboundEchoRequest),
 	ICMP(AllowOutboundTimeExceeded), ICMP(AllowOutboundParameterProblem), ICMP(AllowOutboundSourceQuench), ICMP(AllowInboundRouterRequest),
 	ICMP(AllowInboundTimestampRequest), ICMP(AllowInboundMaskRequest), ICMP(AllowOutboundPacketTooBig)};
-static const thing_kind icmp_kind = {{&IID_INetFwIcmpSettings}, icmpsettings_members, ARRAYSIZE(icmpsettings_members), NULL};
+static const thing_kind icmp_kind = {{&IID_INetFwIcmpSettings}, icmpsettings_members, ARRAYSIZE(icmpsettings_members), NULL, .type = L"INetFwIcmpSettings"};
 
 /* ---- INetFwProfile, INetFwPolicy and INetFwMgr ---- */
 
@@ -539,7 +539,7 @@ static HRESULT WINAPI profile_get_AuthorizedApplications(void *face, INetFwAutho
 static void *const profile_methods[] = {BASE, (void *)profile_get_Type, FLAG(FirewallEnabled), FLAG(ExceptionsNotAllowed), FLAG(NotificationsDisabled),
 	FLAG(UnicastDisabled), (void *)profile_get_RemoteAdminSettings, (void *)profile_get_IcmpSettings, (void *)profile_get_GloballyOpenPorts,
 	(void *)profile_get_Services, (void *)profile_get_AuthorizedApplications};
-static const thing_kind profile_kind = {{&IID_INetFwProfile}, profile_members, ARRAYSIZE(profile_members), NULL};
+static const thing_kind profile_kind = {{&IID_INetFwProfile}, profile_members, ARRAYSIZE(profile_members), NULL, .type = L"INetFwProfile"};
 
 static HRESULT WINAPI policy_get_CurrentProfile(void *face, INetFwProfile **out) { return of_profile_new(profile_methods, &profile_kind, CURRENT_PROFILE, (void **)out); }
 
@@ -552,7 +552,7 @@ static HRESULT WINAPI policy_GetProfileByType(void *face, NET_FW_PROFILE_TYPE ty
 }
 
 static void *const policy_methods[] = {BASE, (void *)policy_get_CurrentProfile, (void *)policy_GetProfileByType};
-static const thing_kind policy_kind = {{&IID_INetFwPolicy}, policy_members, ARRAYSIZE(policy_members), NULL};
+static const thing_kind policy_kind = {{&IID_INetFwPolicy}, policy_members, ARRAYSIZE(policy_members), NULL, .type = L"INetFwPolicy"};
 
 static HRESULT WINAPI manager_get_LocalPolicy(void *face, INetFwPolicy **out)
 {
@@ -617,7 +617,7 @@ static HRESULT WINAPI manager_IsIcmpTypeAllowed(void *face, NET_FW_IP_VERSION ve
 
 static void *const manager_methods[] = {BASE, (void *)manager_get_LocalPolicy, (void *)manager_get_CurrentProfileType, (void *)manager_RestoreDefaults,
 	(void *)manager_IsPortAllowed, (void *)manager_IsIcmpTypeAllowed};
-static const thing_kind manager_kind = {{&IID_INetFwMgr}, mgr_members, ARRAYSIZE(mgr_members), NULL};
+static const thing_kind manager_kind = {{&IID_INetFwMgr}, mgr_members, ARRAYSIZE(mgr_members), NULL, .type = L"INetFwMgr"};
 
 HRESULT manager_create(IDispatch **out)
 {

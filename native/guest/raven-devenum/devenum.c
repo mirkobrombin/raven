@@ -88,7 +88,7 @@ static HRESULT new_lister(REFCLSID identity, IUnknown *outer, REFIID iid, void *
 
 /* ---- exports ---- */
 
-static const class_entry classes[] = {{&CLSID_SystemDeviceEnum, new_lister, FALSE}, {&CLSID_CDeviceMoniker, new_lister, FALSE}};
+static const class_entry classes[] = {{&CLSID_SystemDeviceEnum, new_lister, STANDS_ALONE}, {&CLSID_CDeviceMoniker, new_lister, STANDS_ALONE}};
 
 EXPORT HRESULT WINAPI DllGetClassObject(REFCLSID identity, REFIID iid, void **out) { return give_class(classes, ARRAYSIZE(classes), identity, iid, out); }
 EXPORT HRESULT WINAPI DllCanUnloadNow(void) { return S_FALSE; }

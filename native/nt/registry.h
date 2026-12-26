@@ -59,7 +59,7 @@ private:
 	// call made from inside another (seeding, the layer), and before the handle space's own lock, never after it.
 	mutable std::recursive_mutex guard;
 	struct Value { std::u16string name; uint32_t type; std::vector<uint8_t> data; };
-	struct Key { std::u16string path; std::map<std::u16string, Value> values; };
+	struct Key { std::u16string path; std::map<std::u16string, Value> values; bool given = false; };
 	std::filesystem::path file, layer_file;
 	std::function<bool(std::u16string_view)> layer_owns;
 	std::function<void(std::u16string_view)> layer_claim;
@@ -115,12 +115,24 @@ private:
 	using text_values = std::initializer_list<std::pair<const char16_t *, std::u16string_view>>;
 	void register_data_access(const value_store &store);
 	void register_web_classes(const value_store &store);
+	void register_shell_classes(const value_store &store);
 	void register_network_classes(const value_store &store);
+	void register_versioned_classes(const value_store &store, const char16_t *library, const char16_t *model,
+		std::span<const std::pair<const char16_t *, const char16_t *>> classes);
+	void register_update_classes(const value_store &store);
+	void register_management_classes(const value_store &store);
 	// Writes a key with its values unless it is there: one of the machine when the path begins with SOFTWARE, one of the classes otherwise.
 	void describe(const value_store &store, const std::u16string &path, const text_values &values);
 	// Whether there is a key at this path below its root's name.
 	bool holds(const std::u16string &path) const;
 	void register_event_logs();
+	// The time zones, whose keys are made when a program first looks for them and are never written down: what they say comes with the
+	// runtime and the system. Any key a program keeps there itself is one like all others.
+	void show_time_zones(std::u16string_view folded);
+	void add_time_zones();
+	bool zones_shown = false;
+	// The records that write down a key given so far without any, as the key becomes one like all others.
+	static std::string keep(Key &key);
 	void register_system_environment();
 	bool seeding = false;
 };

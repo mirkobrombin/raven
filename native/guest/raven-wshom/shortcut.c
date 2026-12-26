@@ -251,8 +251,8 @@ static void shortcut_destroy(sr_object *self)
 		sr_free(s->text[i]);
 }
 
-static const sr_class link_class = { link_members, shortcut_invoke, shortcut_destroy };
-static const sr_class url_class = { url_members, shortcut_invoke, shortcut_destroy };
+static const sr_class link_class = { link_members, shortcut_invoke, shortcut_destroy, L"IWshShortcut" };
+static const sr_class url_class = { url_members, shortcut_invoke, shortcut_destroy, L"IWshURLShortcut" };
 
 HRESULT wsh_shortcut_new(const WCHAR *path, VARIANT *result)
 {

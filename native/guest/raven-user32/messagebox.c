@@ -152,7 +152,6 @@ static void lay_out(HWND dialog, box_state *state)
 	/* Without a Cancel button, nothing can answer the close button. */
 	if (!GetDlgItem(dialog, IDCANCEL) && (params->dwStyle & MB_TYPEMASK) != MB_OK)
 		EnableMenuItem(GetSystemMenu(dialog, FALSE), SC_CLOSE, MF_BYCOMMAND | MF_GRAYED);
-	SetWindowTextW(dialog, params->lpszCaption ? params->lpszCaption : L"Error");
 	if (params->dwStyle & MB_SETFOREGROUND)
 		SetForegroundWindow(dialog);
 	if (state->timeout)
@@ -223,20 +222,29 @@ static int show_box(const MSGBOXPARAMSW *params, DWORD timeout)
 		SetLastError(ERROR_INVALID_MSGBOX_STYLE);
 		return 0;
 	}
-	/* The template: a captioned popup with no controls, no menu and no class of its own. */
+	/* The template: a captioned popup with no controls, no menu and no class of its own. Its title is there from the start, for hooks that know a box
+	 * by it when it becomes active. */
+	const WCHAR *const caption = params->lpszCaption ? params->lpszCaption : L"Error";
+	const int length = lstrlenW(caption) + 1;
 	struct {
 		DLGTEMPLATE header;
-		WORD menu, window_class, title;
-	} blank = {{WS_POPUP | WS_CAPTION | WS_SYSMENU | DS_MODALFRAME, 0, 0, 0, 0, 0, 0}, 0, 0, 0};
+		WORD menu, window_class;
+		WCHAR title[];
+	} *const blank = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *blank + length * sizeof(WCHAR));
+	if (!blank)
+		return 0;
+	blank->header.style = WS_POPUP | WS_CAPTION | WS_SYSMENU | DS_MODALFRAME;
+	lstrcpynW(blank->title, caption, length);
 	if (params->dwStyle & MB_TOPMOST)
-		blank.header.dwExtendedStyle |= WS_EX_TOPMOST;
+		blank->header.dwExtendedStyle |= WS_EX_TOPMOST;
 	disabled_list disabled;
 	disabled.count = 0;
 	BOOL task_modal = (params->dwStyle & MB_TASKMODAL) && !params->hwndOwner;
 	if (task_modal)
 		EnumThreadWindows(GetCurrentThreadId(), disable_window, (LPARAM)&disabled);
 	MessageBeep(params->dwStyle & MB_ICONMASK);
-	INT_PTR result = DialogBoxIndirectParamW(params->hInstance, &blank.header, params->hwndOwner, box_procedure, (LPARAM)&state);
+	INT_PTR result = DialogBoxIndirectParamW(params->hInstance, &blank->header, params->hwndOwner, box_procedure, (LPARAM)&state);
+	HeapFree(GetProcessHeap(), 0, blank);
 	for (int index = 0; index < disabled.count; index++)
 		EnableWindow(disabled.windows[index], TRUE);
 	return result < 0 ? 0 : (int)result;

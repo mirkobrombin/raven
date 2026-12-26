@@ -1,0 +1,8 @@
+; The echo requests of iphlpapi.dll, under the library programs of Windows NT 4 import them from.
+LIBRARY icmp.dll
+EXPORTS
+	IcmpCloseHandle = iphlpapi.IcmpCloseHandle
+	IcmpCreateFile = iphlpapi.IcmpCreateFile
+	IcmpParseReplies = iphlpapi.IcmpParseReplies
+	IcmpSendEcho = iphlpapi.IcmpSendEcho
+	IcmpSendEcho2 = iphlpapi.IcmpSendEcho2

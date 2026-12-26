@@ -69,6 +69,7 @@ extern "C" const uint8_t raven_nt_syscall[], raven_nt_syscall_service[], raven_n
 	raven_prelude_resource_lock[], raven_prelude_resource_lock_end[], raven_prelude_next_hook[], raven_prelude_next_hook_end[],
 	raven_prelude_silent_trace[], raven_prelude_silent_trace_end[], raven_prelude_theme_state[], raven_prelude_theme_state_end[],
 	raven_prelude_theme_flags[], raven_prelude_theme_flags_end[], raven_prelude_string_compare[], raven_prelude_string_compare_end[],
+	raven_prelude_string_compare_named[], raven_prelude_string_compare_named_end[],
 	raven_prelude_string_lstrlen_w[], raven_prelude_string_lstrlen_w_end[], raven_prelude_string_lstrlen_a[],
 	raven_prelude_string_lstrlen_a_end[], raven_prelude_string_lstrcpyn_w[], raven_prelude_string_lstrcpyn_w_end[],
 	raven_prelude_string_lstrcpyn_a[], raven_prelude_string_lstrcpyn_a_end[], raven_prelude_string_lstrcmp_w[],

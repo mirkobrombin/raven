@@ -18,6 +18,29 @@ target_compile_options(raven_pe PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
 add_dependencies(raven_pe raven_peparse_library)
 target_link_libraries(raven_pe PUBLIC raven_peparse)
 
+# The runtime libraries of Visual C++ that pass every name on to the C runtime component: those of versions up to 2013 go on to msvcrt.dll, as
+# they are of its line, and the support library of the later ones to ucrtbase.dll.
+set(RAVEN_VISUAL_OLDER msvcr70.dll msvcr71.dll msvcr80.dll msvcr90.dll msvcr100.dll msvcr110.dll msvcr120.dll msvcr120_app.dll msvcrtd.dll)
+set(RAVEN_VISUAL_LATER vcruntime140.dll vcruntime140_1.dll)
+set(RAVEN_VISUAL_RUNTIME64 ${RAVEN_VISUAL_OLDER} ${RAVEN_VISUAL_LATER})
+list(TRANSFORM RAVEN_VISUAL_RUNTIME64 PREPEND ${CMAKE_CURRENT_BINARY_DIR}/)
+# Those of 2010 to 2013 held the Concurrency Runtime too, whose names go on to concrt140.dll when the C++ libraries are here.
+set(RAVEN_VISUAL_CONCURRENT msvcr100.dll msvcr110.dll msvcr120.dll msvcr120_app.dll)
+set(RAVEN_CXX_COMPONENT_DIR "" CACHE PATH "Directory holding Microsoft's C++ library built by scripts/provision-cxx.py --arch x64")
+set(RAVEN_CXX32_COMPONENT_DIR "" CACHE PATH "Directory holding Microsoft's C++ library built by scripts/provision-cxx.py --arch x86")
+set(RAVEN_CONCURRENT_LIBRARY64)
+set(RAVEN_CONCURRENT_LIBRARY32)
+set(RAVEN_CONCURRENT_NAMES64)
+set(RAVEN_CONCURRENT_NAMES32)
+if(RAVEN_CXX_COMPONENT_DIR)
+    set(RAVEN_CONCURRENT_LIBRARY64 ${RAVEN_CXX_COMPONENT_DIR}/concrt140.dll)
+    set(RAVEN_CONCURRENT_NAMES64 --part ${RAVEN_CONCURRENT_LIBRARY64} concrt140 Concurrency)
+endif()
+if(RAVEN_CXX32_COMPONENT_DIR)
+    set(RAVEN_CONCURRENT_LIBRARY32 ${RAVEN_CXX32_COMPONENT_DIR}/concrt140.dll)
+    set(RAVEN_CONCURRENT_NAMES32 --part ${RAVEN_CONCURRENT_LIBRARY32} concrt140 Concurrency)
+endif()
+
 add_library(raven_pixels STATIC graphics/icon_bitmap.cpp graphics/icon_group.cpp graphics/stretch.cpp)
 target_include_directories(raven_pixels PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_options(raven_pixels PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
@@ -43,7 +66,7 @@ add_test(NAME native_blackonwhite_contract COMMAND stretch_test
 set_tests_properties(native_blackonwhite_contract PROPERTIES TIMEOUT 30)
 
 add_library(raven_shader STATIC shader/dxbc.cpp shader/hlsl_lexer.cpp shader/hlsl_parser.cpp shader/hlsl_codegen.cpp
-    shader/hlsl_compile.cpp shader/d3dbc.cpp shader/hlsl_effect.cpp shader/hlsl_effect9.cpp shader/hlsl_legacy.cpp shader/sm4.cpp shader/link.cpp)
+    shader/hlsl_compile.cpp shader/d3dbc.cpp shader/d3dbc_assemble.cpp shader/hlsl_effect.cpp shader/hlsl_effect9.cpp shader/effect_expression.cpp shader/expression_tidy.cpp shader/hlsl_legacy.cpp shader/sm4.cpp shader/link.cpp)
 target_include_directories(raven_shader PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_options(raven_shader PRIVATE -Wall -Wextra)
 add_executable(hlsl_compile_test shader/hlsl_compile_test.cpp)
@@ -52,6 +75,9 @@ add_test(NAME native_hlsl_compiler COMMAND hlsl_compile_test ${PROJECT_SOURCE_DI
 add_executable(shader_link_test shader/link_test.cpp)
 target_link_libraries(shader_link_test PRIVATE raven_shader)
 add_test(NAME native_shader_link COMMAND shader_link_test)
+add_executable(shader_statistics_test shader/statistics_test.cpp)
+target_link_libraries(shader_statistics_test PRIVATE raven_shader)
+add_test(NAME native_shader_statistics COMMAND shader_statistics_test)
 set_tests_properties(native_hlsl_compiler PROPERTIES TIMEOUT 120)
 
 # The manifest of lavapipe, the software Vulkan driver tests run on: lvp_icd.json on Debian and Ubuntu, lvp_icd.x86_64.json on
@@ -123,8 +149,10 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
     target_compile_options(raven-bootstrap PRIVATE -fno-sanitize=all)
     target_link_options(raven-bootstrap PRIVATE -fno-sanitize=all -nostdlib -static
         -Wl,-no-pie,-Ttext-segment=0x700000000000,-e,_start,--build-id=none)
-    add_library(raven_cpu STATIC cpu/native_cpu.cpp cpu/linux_fault.cpp cpu/host_processor.cpp cpu/linux_reach.cpp cpu/gates.S cpu/preludes.S cpu/agent.S cpu/agent_tasks.cpp nt/normalization.cpp nt/environment.cpp nt/system.cpp nt/firmware.cpp nt/interfaces.cpp nt/providers.cpp nt/shared_names.cpp nt/audio_engine.cpp nt/audio_service.cpp nt/link_service.cpp nt/gstreamer.cpp nt/wma_decoder.cpp nt/wma_service.cpp nt/media_drain.cpp nt/media_feed.cpp nt/media_decoder.cpp nt/media_service.cpp nt/media_maker_service.cpp nt/media_encoder.cpp nt/media_spill.cpp nt/media_caps.cpp nt/warm_host.cpp nt/warm_client.cpp nt/event_pulse.cpp nt/api.cpp nt/unwind.cpp nt/seh.cpp nt/apiset.cpp nt/system_exports.cpp nt/absent_imports.cpp nt/text.cpp nt/paths.cpp nt/file_api.cpp nt/ansi_api.cpp nt/shlwapi_api.cpp nt/registry_api.cpp nt/hive_file.cpp nt/registry_tree_api.cpp nt/policy_api.cpp nt/object_security_api.cpp nt/file_security.cpp nt/shell_api.cpp nt/platform_api.cpp nt/key_containers.cpp nt/hash.cpp nt/object_identifiers.cpp nt/version_api.cpp nt/system_api.cpp nt/process_api.cpp nt/actctx.cpp nt/security_api.cpp nt/access_token.cpp nt/event.cpp nt/guest_events.cpp nt/mutex.cpp nt/child_api.cpp nt/child_process.cpp nt/winsock_api.cpp nt/host_api.cpp nt/opencl_state.cpp nt/opencl_questions.cpp nt/opencl_memory.cpp nt/opencl_commands.cpp nt/opencl_programs.cpp nt/network_api.cpp nt/network_tables.cpp nt/host_statistics.cpp nt/performance_api.cpp nt/host_resolver.cpp nt/dns_message.cpp nt/dns_api.cpp nt/network_accounts_api.cpp nt/hid_report.cpp nt/hid_device.cpp nt/device_tree.cpp nt/device_tree_api.cpp nt/logon_api.cpp nt/absent_services_api.cpp nt/computer_settings_api.cpp nt/image_directory_api.cpp nt/shlwapi_settings_api.cpp nt/shlwapi_path_api.cpp nt/winsock_lookup_api.cpp nt/winsock_catalog_api.cpp nt/endpoint_api.cpp nt/route_api.cpp nt/gamepad.cpp nt/gamepad_host.cpp nt/gamepad_api.cpp nt/credential_api.cpp nt/pipe.cpp nt/mailslot.cpp nt/http_server.cpp nt/httpapi.cpp nt/directory_service_api.cpp nt/file_names.cpp nt/job_api.cpp nt/wave_api.cpp nt/mmio_api.cpp nt/inherit.cpp nt/handle_channel.cpp nt/elevation.cpp nt/snapshot.cpp nt/apps.cpp nt/sandbox.cpp nt/sandbox_api.cpp nt/confine.cpp nt/restart.cpp nt/service_api.cpp nt/crypt32_api.cpp nt/bcrypt_api.cpp nt/authenticode.cpp nt/process_info_api.cpp nt/font_service.cpp nt/shader_service.cpp nt/canvas_service.cpp nt/sync_api.cpp nt/threads.cpp nt/vulkan_inprocess.cpp nt/gpu_share.cpp nt/d3dkmt_api.cpp nt/thread_api.cpp nt/text_api.cpp nt/locales.cpp nt/locale_api.cpp nt/locale_format.cpp nt/locale_format_api.cpp nt/resource_list_api.cpp nt/kernel_calls_api.cpp nt/console.cpp nt/console_cells.cpp nt/console_api.cpp nt/console_screen_api.cpp nt/console_session_api.cpp nt/memory_api.cpp nt/guest_allocator.cpp nt/unload_trace.cpp nt/module_api.cpp nt/loader.cpp nt/tls.cpp nt/exceptions.cpp nt/resources.cpp nt/memory.cpp nt/objects.cpp nt/object_api.cpp nt/heap.cpp desktop/objects.cpp desktop/nonclient.cpp desktop/api.cpp desktop/surface.cpp desktop/windows.cpp desktop/system.cpp desktop/user_api.cpp desktop/window_manager.cpp desktop/window_ansi.cpp desktop/menu_manager.cpp desktop/shared_pixels.cpp desktop/foreign_surface.cpp desktop/user_ext.cpp desktop/send_input.cpp desktop/pointer_api.cpp desktop/scrollbar.cpp desktop/window_long.cpp desktop/window_state_api.cpp desktop/child_frame.cpp desktop/gdi.cpp desktop/gdi_api.cpp desktop/printer.cpp desktop/printer_api.cpp desktop/spooler_api.cpp desktop/figure_api.cpp desktop/mapping.cpp desktop/mapping_api.cpp desktop/mapped_api.cpp desktop/mapped_images.cpp desktop/mapped_text.cpp desktop/context_api.cpp desktop/placed_images.cpp desktop/metafile.cpp desktop/metafile_api.cpp desktop/metafile_images.cpp desktop/metafile_objects.cpp desktop/metafile_record.cpp desktop/gdi_text.cpp desktop/theme.cpp nt/alpc_api.cpp desktop/cursor_picture.cpp desktop/stock_cursor.cpp desktop/cursor.cpp desktop/display_config.cpp desktop/composition.cpp)
-    target_sources(raven_cpu PRIVATE nt/msix.cpp)
+    add_library(raven_cpu STATIC cpu/native_cpu.cpp cpu/linux_fault.cpp cpu/host_processor.cpp cpu/linux_reach.cpp cpu/gates.S cpu/preludes.S cpu/agent.S cpu/agent_tasks.cpp nt/normalization.cpp nt/environment.cpp nt/system.cpp nt/firmware.cpp nt/interfaces.cpp nt/providers.cpp nt/shared_names.cpp nt/audio_engine.cpp nt/audio_service.cpp nt/link_service.cpp nt/gstreamer.cpp nt/wma_decoder.cpp nt/wma_service.cpp nt/media_drain.cpp nt/media_feed.cpp nt/media_decoder.cpp nt/media_service.cpp nt/media_maker_service.cpp nt/media_encoder.cpp nt/media_spill.cpp nt/media_caps.cpp nt/warm_host.cpp nt/warm_client.cpp nt/event_pulse.cpp nt/api.cpp nt/unwind.cpp nt/x86_context.cpp nt/seh.cpp nt/apiset.cpp nt/system_exports.cpp nt/absent_imports.cpp nt/text.cpp nt/text_sorting.cpp nt/text_tables.cpp nt/paths.cpp nt/file_api.cpp nt/ansi_api.cpp nt/shlwapi_api.cpp nt/registry_api.cpp nt/hive_file.cpp nt/registry_tree_api.cpp nt/policy_api.cpp nt/safer_api.cpp nt/object_security_api.cpp nt/file_attributes.cpp nt/file_security.cpp nt/file_sharing.cpp nt/shell_api.cpp nt/platform_api.cpp nt/key_containers.cpp nt/hash.cpp nt/object_identifiers.cpp nt/version_api.cpp nt/system_api.cpp nt/time_zones.cpp nt/color_profiles.cpp nt/performance_providers.cpp nt/web_folders.cpp nt/process_api.cpp nt/actctx.cpp nt/security_api.cpp nt/access_token.cpp nt/event.cpp nt/guest_events.cpp nt/mutex.cpp nt/child_api.cpp nt/child_process.cpp nt/winsock_api.cpp nt/host_api.cpp nt/opencl_state.cpp nt/opencl_questions.cpp nt/opencl_memory.cpp nt/opencl_commands.cpp nt/opencl_programs.cpp nt/network_api.cpp nt/network_tables.cpp nt/host_statistics.cpp nt/performance_api.cpp nt/web_names_api.cpp nt/host_resolver.cpp nt/dns_message.cpp nt/dns_api.cpp nt/network_accounts_api.cpp nt/hid_report.cpp nt/hid_device.cpp nt/device_tree.cpp nt/device_tree_api.cpp nt/device_settings_api.cpp nt/device_resources_api.cpp nt/logon_api.cpp nt/absent_services_api.cpp nt/computer_settings_api.cpp nt/shlwapi_settings_api.cpp nt/shlwapi_path_api.cpp nt/winsock_lookup_api.cpp nt/winsock_catalog_api.cpp nt/endpoint_api.cpp nt/route_api.cpp nt/gamepad.cpp nt/gamepad_host.cpp nt/gamepad_api.cpp nt/credential_api.cpp nt/pipe.cpp nt/mailslot.cpp nt/http_server.cpp nt/httpapi.cpp nt/directory_service_api.cpp nt/file_names.cpp nt/job_api.cpp nt/wave_api.cpp nt/mmio_api.cpp nt/inherit.cpp nt/handle_channel.cpp nt/elevation.cpp nt/snapshot.cpp nt/apps.cpp nt/sandbox.cpp nt/sandbox_api.cpp nt/confine.cpp nt/restart.cpp nt/service_api.cpp nt/crypt32_api.cpp nt/bcrypt_api.cpp nt/authenticode.cpp nt/process_info_api.cpp nt/process_details.cpp nt/font_service.cpp nt/shader_service.cpp nt/canvas_service.cpp nt/sync_api.cpp nt/threads.cpp nt/vulkan_inprocess.cpp nt/gpu_share.cpp nt/d3dkmt_api.cpp nt/thread_api.cpp nt/text_api.cpp nt/locales.cpp nt/locale_api.cpp nt/locale_format.cpp nt/locale_format_api.cpp nt/resource_list_api.cpp nt/kernel_calls_api.cpp nt/rare_kernel_api.cpp nt/console.cpp nt/console_cells.cpp nt/console_api.cpp nt/console_screen_api.cpp nt/console_session_api.cpp nt/pseudo_console.cpp nt/memory_api.cpp nt/memory_blocks_api.cpp nt/guest_allocator.cpp nt/unload_trace.cpp nt/module_api.cpp nt/loader.cpp nt/loader_lists.cpp nt/tls.cpp nt/exceptions.cpp nt/resources.cpp nt/memory.cpp nt/objects.cpp nt/object_api.cpp nt/heap.cpp desktop/objects.cpp desktop/nonclient.cpp desktop/api.cpp desktop/surface.cpp desktop/windows.cpp desktop/system.cpp desktop/user_api.cpp desktop/window_manager.cpp desktop/window_ansi.cpp desktop/menu_manager.cpp desktop/shared_pixels.cpp desktop/foreign_surface.cpp desktop/user_ext.cpp desktop/clipboard_store.cpp desktop/clipboard_host.cpp desktop/clipboard_api.cpp desktop/system_parameters.cpp desktop/system_parameters_api.cpp desktop/dpi_awareness.cpp desktop/send_input.cpp desktop/pointer_api.cpp desktop/scrollbar.cpp desktop/window_long.cpp desktop/screen_modes.cpp desktop/window_state_api.cpp desktop/child_frame.cpp desktop/gdi.cpp desktop/gdi_api.cpp desktop/printer.cpp desktop/printer_api.cpp desktop/spooler_api.cpp desktop/spooler_lists.cpp desktop/figure_api.cpp desktop/mapping.cpp desktop/mapping_api.cpp desktop/mapped_api.cpp desktop/mapped_images.cpp desktop/mapped_text.cpp desktop/context_api.cpp desktop/buffered_paint.cpp desktop/memory_dc.cpp desktop/placed_images.cpp desktop/copied_images.cpp desktop/font_files.cpp desktop/metafile.cpp desktop/metafile_api.cpp desktop/metafile_images.cpp desktop/metafile_objects.cpp desktop/metafile_record.cpp desktop/gdi_text.cpp desktop/text_data.cpp desktop/text_items.cpp desktop/text_shapes.cpp desktop/theme.cpp nt/alpc_api.cpp desktop/cursor_picture.cpp desktop/stock_cursor.cpp desktop/cursor.cpp desktop/display_config.cpp desktop/composition.cpp)
+    target_sources(raven_cpu PRIVATE nt/msix.cpp graphics/shared_gpu_memory.cpp)
+    # The graphics drivers' mappings reach the mmap of graphics/shared_gpu_memory.cpp only where the program exports it.
+    target_link_options(raven_cpu INTERFACE -Wl,--export-dynamic-symbol=mmap,--export-dynamic-symbol=mmap64)
     target_include_directories(raven_cpu PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
     set(NLS_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/upstream/windows-codepages)
     file(SHA256 ${NLS_SOURCE}/c_1252.txt NLS_TEXT_HASH)
@@ -204,7 +232,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
             DEPENDS ${PROJECT_SOURCE_DIR}/scripts/generate-winmd.py ${PROJECT_SOURCE_DIR}/native/guest/raven-winmd/windows.types VERBATIM)
         add_custom_target(windows_winmd ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/WinMetadata/Windows.winmd)
     endif()
-    target_sources(raven_cpu PRIVATE nt/nls.cpp nt/multibyte.cpp nt/startup.cpp nt/launch.cpp nt/file.cpp nt/prefix.cpp nt/registry.cpp nt/registry_data.cpp nt/registry_network.cpp nt/registry_web.cpp nt/advapi_api.cpp nt/msvcrt_api.cpp nt/profile_api.cpp nt/x86_process.cpp nt/x86_thread_api.cpp nt/x86_compat_api.cpp nt/x86_loader.cpp nt/x86_system_api.cpp nt/registry_words.cpp nt/x86_tls.cpp nt/x86_com.cpp nt/x86_dsound.cpp nt/x86_d3d9.cpp ${CMAKE_CURRENT_BINARY_DIR}/nls-generated/nls-cp1252.h
+    target_sources(raven_cpu PRIVATE nt/nls.cpp nt/multibyte.cpp nt/status_errors.cpp nt/startup.cpp nt/launch.cpp nt/file.cpp nt/prefix.cpp nt/system_files.cpp nt/registry.cpp nt/registry_data.cpp nt/registry_network.cpp nt/registry_web.cpp nt/registry_shell.cpp nt/registry_zones.cpp nt/advapi_api.cpp nt/msvcrt_api.cpp nt/profile_api.cpp nt/x86_process.cpp nt/x86_thread_api.cpp nt/x86_compat_api.cpp nt/x86_loader.cpp nt/x86_system_api.cpp nt/registry_words.cpp nt/x86_tls.cpp nt/x86_com.cpp nt/x86_dsound.cpp nt/x86_d3d9.cpp ${CMAKE_CURRENT_BINARY_DIR}/nls-generated/nls-cp1252.h
         ${CMAKE_CURRENT_BINARY_DIR}/nls-generated/nls-sbcs.h ${CMAKE_CURRENT_BINARY_DIR}/nls-generated/nls-dbcs.h)
     # The browser version of the runtime's WebView2 runtime, which the registry names and the runtime's folder carries: the Chromium
     # version of the page engine it draws with.
@@ -224,6 +252,9 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
     set_tests_properties(native_launch_arguments_contract PROPERTIES TIMEOUT 15)
     add_executable(clock_calibration_test nt/clock_calibration_test.cpp)
     target_link_libraries(clock_calibration_test PRIVATE raven_cpu)
+    add_executable(text_shapes_test desktop/text_shapes_test.cpp)
+    target_link_libraries(text_shapes_test PRIVATE raven_cpu)
+    add_test(NAME native_letter_forms COMMAND text_shapes_test)
     add_test(NAME native_clock_calibration COMMAND clock_calibration_test)
     add_executable(installer_name_test nt/installer_name_test.cpp)
     target_link_libraries(installer_name_test PRIVATE raven_cpu)
@@ -261,7 +292,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
         target_compile_definitions(raven_cpu PRIVATE RAVEN_OPENSSL=1)
         target_compile_definitions(authenticode_test PRIVATE RAVEN_OPENSSL=1)
         # The Schannel package of SSPI is a TLS client over the same library.
-        target_sources(raven_cpu PRIVATE nt/certificates_api.cpp nt/pfx_api.cpp nt/revocation_api.cpp nt/certificate_files_api.cpp nt/system_stores_api.cpp nt/schannel_api.cpp nt/ntlm.cpp nt/key_files.cpp nt/certificate_codec.cpp nt/certificate_codec_api.cpp nt/certificate_names_api.cpp)
+        target_sources(raven_cpu PRIVATE nt/certificates_api.cpp nt/pfx_api.cpp nt/revocation_api.cpp nt/trust_lists_api.cpp nt/certificate_properties.cpp nt/certificate_files_api.cpp nt/system_stores_api.cpp nt/schannel_api.cpp nt/ntlm.cpp nt/key_files.cpp nt/certificate_codec.cpp nt/certificate_codec_api.cpp nt/certificate_names_api.cpp)
         add_executable(key_files_test nt/key_files_test.cpp)
         target_link_libraries(key_files_test PRIVATE raven_cpu)
         add_test(NAME native_key_files COMMAND key_files_test)
@@ -351,10 +382,8 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
             add_custom_target(vulkan_marshal_generated DEPENDS ${VULKAN_GENERATED_DIR}/vulkan_marshal_generated.inc)
             set(VULKAN_GENERATED_SOURCES graphics/vulkan_marshal.cpp graphics/vulkan_generated.cpp graphics/vulkan_foreign.cpp)
         endif()
-        target_sources(raven_cpu PRIVATE graphics/vulkan_bridge.cpp graphics/vulkan_resources.cpp graphics/shared_gpu_memory.cpp graphics/vulkan_enumerate.cpp graphics/vulkan_queries.cpp
+        target_sources(raven_cpu PRIVATE graphics/vulkan_bridge.cpp graphics/vulkan_resources.cpp graphics/vulkan_enumerate.cpp graphics/vulkan_queries.cpp
             graphics/vulkan_present.cpp)
-        # The Vulkan driver's mappings reach the mmap of graphics/shared_gpu_memory.cpp only where the program exports it.
-        target_link_options(raven_cpu INTERFACE -Wl,--export-dynamic-symbol=mmap,--export-dynamic-symbol=mmap64)
         # 32-bit programs reach the bridge through tables built with an i686 compiler, which also lays out Vulkan structures for them.
         find_program(RAVEN_MINGW32_VULKAN i686-w64-mingw32-gcc)
         if(VULKAN_GENERATED_SOURCES AND RAVEN_MINGW32_VULKAN)
@@ -413,7 +442,8 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
         option(RAVEN_DESKTOP_X11 "Build the experimental X11 desktop when its libraries are found" ON)
         pkg_check_modules(HOST_OPENGL QUIET IMPORTED_TARGET egl gl glu)
         if(HOST_OPENGL_FOUND)
-            target_sources(raven_cpu PRIVATE graphics/opengl_bridge.cpp)
+            target_sources(raven_cpu PRIVATE graphics/opengl_bridge.cpp graphics/opengl_calls.cpp graphics/opengl_debug.cpp graphics/opengl_mappings.cpp
+                graphics/opengl_pixels.cpp graphics/glu_bridge.cpp graphics/wgl_attributes.cpp graphics/wgl_fonts.cpp)
             target_link_libraries(raven_cpu PUBLIC PkgConfig::HOST_OPENGL)
             target_compile_definitions(raven_cpu PUBLIC RAVEN_OPENGL=1)
             if(RAVEN_DESKTOP_WAYLAND)
@@ -425,7 +455,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
             endif()
         else()
             # Without the host's EGL, GL and GLU the build still succeeds, but the OpenGL bridge is left out.
-            message(WARNING "EGL, GL and GLU not found: the OpenGL bridge is not built, and 64-bit programs stop at their first OpenGL "
+            message(WARNING "EGL, GL and GLU not found: the OpenGL bridge is not built, and programs stop at their first OpenGL "
                 "call, such as ChoosePixelFormat or wglCreateContext, with \"unimplemented native API\". Install the development "
                 "packages that provide egl, gl and glu to pkg-config, as the README lists, and configure again.")
         endif()
@@ -1123,6 +1153,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     -o ${CLASS_INFO} ${PROJECT_SOURCE_DIR}/testdata/native_loader/class_info_client.c -lkernel32 -luser32 -lgdi32
                 DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/class_info_client.c VERBATIM)
             add_custom_target(class_info_${CLASS_INFO_VARIANT} ALL DEPENDS ${CLASS_INFO} ${CLASS_MODULE})
+            add_dependencies(class_info_${CLASS_INFO_VARIANT} class_module_fixture)
             add_test(NAME native_class_info_${CLASS_INFO_VARIANT} COMMAND raven --run-process --execution=native ${CLASS_INFO})
             set_tests_properties(native_class_info_${CLASS_INFO_VARIANT} PROPERTIES TIMEOUT 15 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
         endforeach()
@@ -2303,9 +2334,9 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
             endif()
             # The components are copied whenever they change, whether or not the runtime itself was rebuilt.
             set(installer_copies)
-            foreach(component msi.dll cabinet.dll sxs.dll rpcrt4.dll raven-storage.dll msiexec.exe msxml3.dll atl100.dll oleaut32.dll
+            foreach(component msi.dll cabinet.dll sxs.dll rpcrt4.dll raven-storage.dll msiexec.exe msxml3.dll atl100.dll atl.dll atl80.dll atl90.dll atl110.dll oleaut32.dll
                 libjpeg.dll libtiff.dll propsys.dll mlang.dll windowscodecs.dll gdiplus.dll urlmon.dll riched20.dll msftedit.dll msvfw32.dll advpack.dll raven-setupapi.dll xmllite.dll
-                raven-appx.dll mspatcha.dll vbscript.dll scrrun.dll wshom.ocx jscript.dll msado15.dll raven-html.dll mshtml.dll)
+                raven-appx.dll raven-shelldisp.dll mspatcha.dll vbscript.dll scrrun.dll wshom.ocx msscript.ocx jscript.dll msado15.dll raven-html.dll mshtml.dll)
                 if(NOT EXISTS "${installer_dir}/${component}")
                     message(FATAL_ERROR "Configured installer component does not exist: ${installer_dir}/${component}")
                 endif()
@@ -2416,8 +2447,25 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/vbscript_client.c ${PROJECT_SOURCE_DIR}/testdata/native_loader/vbscript_tests.vbs
                     VERBATIM)
                 add_custom_target(vbscript_fixture_${installer_arch} ALL DEPENDS ${vbscript_fixture}/vbscript-client.exe ${vbscript_fixture}/vbscript_tests.vbs)
-                add_test(NAME native_vbscript_${installer_arch} COMMAND raven --run-process --execution=native ${vbscript_fixture}/vbscript-client.exe)
-                set_tests_properties(native_vbscript_${installer_arch} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                add_test(NAME native_vbscript_${installer_arch} COMMAND raven --run-process --execution=native --stdio=inherit ${vbscript_fixture}/vbscript-client.exe)
+                set_tests_properties(native_vbscript_${installer_arch} PROPERTIES TIMEOUT 60)
+                # What the engines tell of a script through type information, and the script control over them: its modules, procedures, errors,
+                # events and the time a script may take.
+                foreach(script_client types control time)
+                    set(script_program ${CMAKE_CURRENT_BINARY_DIR}/script-${script_client}-${installer_arch}.exe)
+                    set(script_source ${PROJECT_SOURCE_DIR}/testdata/native_loader/script_${script_client})
+                    add_custom_command(OUTPUT ${script_program}
+                        COMMAND ${installer_compiler} -O1 -nostdlib -fno-stack-protector -fno-builtin -Wl,--entry,${installer_entry},--no-insert-timestamp
+                            -o ${script_program} ${script_source}_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                            -lole32 -loleaut32 -luuid -luser32 -lkernel32 -lgcc
+                        DEPENDS ${script_source}_client.c ${script_source}_answers.inc ${PROJECT_SOURCE_DIR}/testdata/native_loader/measured_lines.h
+                        VERBATIM)
+                    add_custom_target(script_${script_client}_fixture_${installer_arch} ALL DEPENDS ${script_program})
+                    add_test(NAME native_script_${script_client}_${installer_arch} COMMAND raven --run-process --execution=native --stdio=inherit
+                        --timeout-ms=40000 ${script_program})
+                    set_tests_properties(native_script_${script_client}_${installer_arch} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "checks passed"
+                        FAIL_REGULAR_EXPRESSION "FAIL ")
+                endforeach()
                 # The script host runs scrrun_tests.vbs: the WScript object, the Dictionary and the file system through the scripting runtime;
                 # then wshom_tests.vbs: the shell and network objects. Each prints how many checks passed, or which failed.
                 if(installer_arch STREQUAL "x86")
@@ -2439,6 +2487,14 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 add_test(NAME native_wshom_${installer_arch} COMMAND raven --run-process --execution=native --stdio=inherit ${script_host} --
                     //nologo Z:${vbscript_fixture}/wshom_tests.vbs)
                 set_tests_properties(native_wshom_${installer_arch} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "[0-9]+ checks passed" FAIL_REGULAR_EXPRESSION "FAIL|failed")
+                # The management instrumentation as scripts use it: queries, methods, events, paths, times and the winmgmts names.
+                add_custom_command(OUTPUT ${vbscript_fixture}/wbem_tests.vbs
+                    COMMAND ${CMAKE_COMMAND} -E copy ${PROJECT_SOURCE_DIR}/testdata/native_loader/wbem_tests.vbs ${vbscript_fixture}/wbem_tests.vbs
+                    DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/wbem_tests.vbs VERBATIM)
+                add_custom_target(wbem_fixture_${installer_arch} ALL DEPENDS ${vbscript_fixture}/wbem_tests.vbs)
+                add_test(NAME native_wbem_script_${installer_arch} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=80000 ${script_host} --
+                    //nologo Z:${vbscript_fixture}/wbem_tests.vbs)
+                set_tests_properties(native_wbem_script_${installer_arch} PROPERTIES TIMEOUT 90 PASS_REGULAR_EXPRESSION "[0-9]+ checks passed" FAIL_REGULAR_EXPRESSION "FAIL|failed")
                 # The JScript engine under the same host: the language, its built-in objects and the host's objects.
                 add_custom_command(OUTPUT ${vbscript_fixture}/jscript_tests.js
                     COMMAND ${CMAKE_COMMAND} -E copy ${PROJECT_SOURCE_DIR}/testdata/native_loader/jscript_tests.js ${vbscript_fixture}/jscript_tests.js
@@ -3186,6 +3242,19 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 COMMAND ${CMAKE_COMMAND} -E copy_if_different ${RAVEN_CONTROLS_COMPONENT_DIR}/ucrtbase.dll $<TARGET_FILE_DIR:raven>/ucrtbase.dll)
             # Run at every build, so a component provisioned again reaches the runtime without relinking it.
             add_dependencies(raven raven_controls_components)
+            # The runtime libraries of Visual C++ for 64-bit programs that bring none: each passes every name on to the C runtime component.
+            find_package(Python3 REQUIRED COMPONENTS Interpreter)
+            add_custom_command(OUTPUT ${RAVEN_VISUAL_RUNTIME64}
+                COMMAND ${Python3_EXECUTABLE} -I ${PROJECT_SOURCE_DIR}/scripts/forward-library.py ${RAVEN_CONTROLS_COMPONENT_DIR}/ucrtbase.dll msvcrt
+                    ${CMAKE_CURRENT_BINARY_DIR} ${RAVEN_VISUAL_OLDER}
+                COMMAND ${Python3_EXECUTABLE} -I ${PROJECT_SOURCE_DIR}/scripts/forward-library.py ${RAVEN_CONCURRENT_NAMES64}
+                    ${RAVEN_CONTROLS_COMPONENT_DIR}/ucrtbase.dll msvcrt ${CMAKE_CURRENT_BINARY_DIR} ${RAVEN_VISUAL_CONCURRENT}
+                COMMAND ${Python3_EXECUTABLE} -I ${PROJECT_SOURCE_DIR}/scripts/forward-library.py ${RAVEN_CONTROLS_COMPONENT_DIR}/ucrtbase.dll ucrtbase
+                    ${CMAKE_CURRENT_BINARY_DIR} ${RAVEN_VISUAL_LATER}
+                DEPENDS ${PROJECT_SOURCE_DIR}/scripts/forward-library.py ${RAVEN_CONTROLS_COMPONENT_DIR}/ucrtbase.dll
+                    ${RAVEN_CONCURRENT_LIBRARY64} VERBATIM)
+            add_custom_target(visual_runtime64 ALL DEPENDS ${RAVEN_VISUAL_RUNTIME64})
+            set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${RAVEN_VISUAL_RUNTIME64})
             # The file dialog's picker and the program it runs the host's side through ship with the runtime, as the copies above put them.
             set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/raven-picker.exe ${CMAKE_CURRENT_BINARY_DIR}/raven-host.exe)
             set(EDIT_TEXT_CLIENT ${CMAKE_CURRENT_BINARY_DIR}/edit-text.exe)
@@ -3790,6 +3859,16 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_test(NAME native_printing_x${width} COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/native-printing.py
                         $<TARGET_FILE:raven> ${printing_client} ${CMAKE_CURRENT_BINARY_DIR}/printing${width})
                     set_tests_properties(native_printing_x${width} PROPERTIES TIMEOUT 90)
+                    set(print_dialogs_client ${CMAKE_CURRENT_BINARY_DIR}/print-dialogs${width}.exe)
+                    add_custom_command(OUTPUT ${print_dialogs_client}
+                        COMMAND ${remote_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector
+                            -Wl,--entry,${remote_entry},--no-insert-timestamp
+                            -o ${print_dialogs_client} ${PROJECT_SOURCE_DIR}/testdata/native_loader/print_dialogs_client.c -lcomdlg32 -lgdi32 -luser32 -lkernel32 -lgcc
+                        DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/print_dialogs_client.c VERBATIM)
+                    add_custom_target(print_dialogs_fixture_x${width} ALL DEPENDS ${print_dialogs_client})
+                    add_test(NAME native_print_dialogs_x${width} COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/native-printing.py
+                        $<TARGET_FILE:raven> ${print_dialogs_client} ${CMAKE_CURRENT_BINARY_DIR}/print-dialogs${width} dialogs)
+                    set_tests_properties(native_print_dialogs_x${width} PROPERTIES TIMEOUT 90)
                     set(registry_branch_client ${CMAKE_CURRENT_BINARY_DIR}/registry-branch${width}.exe)
                     add_custom_command(OUTPUT ${registry_branch_client}
                         COMMAND ${remote_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector
@@ -3857,7 +3936,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                             -o ${computer_settings_client} ${PROJECT_SOURCE_DIR}/testdata/native_loader/computer_settings_client.c -lsecur32 -lpowrprof -luserenv -lbcrypt -ldbghelp -ladvapi32 -lkernel32 -lgcc
                         DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/computer_settings_client.c VERBATIM)
                     add_custom_target(computer_settings_fixture_x${width} ALL DEPENDS ${computer_settings_client})
-                    add_test(NAME native_computer_settings_x${width} COMMAND raven --run-process --execution=native ${computer_settings_client})
+                    add_test(NAME native_computer_settings_x${width} COMMAND raven --run-process --execution=native --timeout-ms=25000 ${computer_settings_client})
                     set_tests_properties(native_computer_settings_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                         ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/computer-settings-prefix${width})
                     set(device_tree_client ${CMAKE_CURRENT_BINARY_DIR}/device-tree${width}.exe)
@@ -4734,6 +4813,11 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_test(NAME native_ucrt_intmax_x${width} COMMAND raven --run-process --execution=native ${ucrt_intmax_client})
                     set_tests_properties(native_ucrt_intmax_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                         ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/ucrt-intmax-prefix${width})
+                    # The same program with a ucrtbase.dll of Microsoft's beside it, and with one in the system directory.
+                    add_test(NAME native_ucrt_copies_x${width} COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/native-ucrt-copy.py
+                        $<TARGET_FILE:raven> ${ucrt_intmax_client} ${CMAKE_CURRENT_BINARY_DIR}/ucrt-copies${width}
+                        $<IF:$<EQUAL:${width},64>,system32,syswow64>)
+                    set_tests_properties(native_ucrt_copies_x${width} PROPERTIES TIMEOUT 130)
                     # The msvcrt.dll entry points the games of Windows 7 import.
                     set(msvcrt_games_client ${CMAKE_CURRENT_BINARY_DIR}/msvcrt-games${width}.exe)
                     add_custom_command(OUTPUT ${msvcrt_games_client}
@@ -4860,6 +4944,17 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_test(NAME native_shell_items_x${width} COMMAND raven --run-process --execution=native ${shell_items_client})
                     set_tests_properties(native_shell_items_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                         ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/shell-items-prefix${width})
+                    # What programs create by class from the shell and COM, and the property values they hand around.
+                    set(shell_objects_client ${CMAKE_CURRENT_BINARY_DIR}/shell-objects${width}.exe)
+                    add_custom_command(OUTPUT ${shell_objects_client}
+                        COMMAND ${crt_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector
+                            -Wl,--entry,${crt_entry},--no-insert-timestamp
+                            -o ${shell_objects_client} ${PROJECT_SOURCE_DIR}/testdata/native_loader/shell_objects_client.c -lshell32 -lshlwapi -lole32 -luser32 -ladvapi32 -lkernel32 -luuid
+                        DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/shell_objects_client.c VERBATIM)
+                    add_custom_target(shell_objects_fixture${width} ALL DEPENDS ${shell_objects_client})
+                    add_test(NAME native_shell_objects_x${width} COMMAND raven --run-process --execution=native ${shell_objects_client})
+                    set_tests_properties(native_shell_objects_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                        ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/shell-objects-prefix${width})
                     # The stream helpers of shcore, which read and write whole amounts or fail.
                     set(shell_streams_client ${CMAKE_CURRENT_BINARY_DIR}/shell-streams${width}.exe)
                     add_custom_command(OUTPUT ${shell_streams_client}
@@ -4880,6 +4975,217 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_test(NAME native_ole_clipboard_x${width} COMMAND raven --run-process --execution=native ${ole_clipboard_client})
                     set_tests_properties(native_ole_clipboard_x${width} PROPERTIES TIMEOUT 15 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                         ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/ole-clipboard-prefix${width})
+                    # The clipboard among windows, threads and processes, held against what Windows answered.
+                    set(clipboard_share_client ${CMAKE_CURRENT_BINARY_DIR}/clipboard-share${width}.exe)
+                    set(clipboard_share_source ${PROJECT_SOURCE_DIR}/testdata/native_loader)
+                    add_custom_command(OUTPUT ${clipboard_share_client}
+                        COMMAND ${crt_compiler} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                            -Wl,--entry,${crt_entry},--no-insert-timestamp
+                            -o ${clipboard_share_client} ${clipboard_share_source}/clipboard_share_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                            -lgdi32 -luser32 -lkernel32 -lgcc
+                        DEPENDS ${clipboard_share_source}/clipboard_share_client.c ${clipboard_share_source}/clipboard_share_answers.inc
+                            ${clipboard_share_source}/measured_lines.h ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                    add_custom_target(clipboard_share_fixture${width} ALL DEPENDS ${clipboard_share_client})
+                    add_test(NAME native_clipboard_share_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=80000 ${clipboard_share_client})
+                    set_tests_properties(native_clipboard_share_x${width} PROPERTIES TIMEOUT 100 PASS_REGULAR_EXPRESSION "checks passed"
+                        FAIL_REGULAR_EXPRESSION "FAIL " ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/clipboard-share-prefix${width})
+                    # What menus answer of their items after each way of making and changing them, held against what Windows answered.
+                    set(menu_items_client ${CMAKE_CURRENT_BINARY_DIR}/menu-items${width}.exe)
+                    set(menu_items_source ${PROJECT_SOURCE_DIR}/testdata/native_loader)
+                    add_custom_command(OUTPUT ${menu_items_client}
+                        COMMAND ${crt_compiler} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                            -Wl,--entry,${crt_entry},--no-insert-timestamp
+                            -o ${menu_items_client} ${menu_items_source}/menu_items_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                            -lgdi32 -luser32 -lkernel32 -lgcc
+                        DEPENDS ${menu_items_source}/menu_items_client.c ${menu_items_source}/menu_items_answers.inc
+                            ${menu_items_source}/measured_lines.h ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                    add_custom_target(menu_items_fixture${width} ALL DEPENDS ${menu_items_client})
+                    add_test(NAME native_menu_items_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=80000 ${menu_items_client})
+                    set_tests_properties(native_menu_items_x${width} PROPERTIES TIMEOUT 100 PASS_REGULAR_EXPRESSION "checks passed"
+                        FAIL_REGULAR_EXPRESSION "FAIL " ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/menu-items-prefix${width})
+                    # The questions and changes of SystemParametersInfo with what is stored and told of them, held against what Windows answered.
+                    set(system_values_client ${CMAKE_CURRENT_BINARY_DIR}/system-values${width}.exe)
+                    set(system_values_source ${PROJECT_SOURCE_DIR}/testdata/native_loader)
+                    add_custom_command(OUTPUT ${system_values_client}
+                        COMMAND ${crt_compiler} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                            -Wl,--entry,${crt_entry},--no-insert-timestamp
+                            -o ${system_values_client} ${system_values_source}/system_values_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                            -ladvapi32 -lgdi32 -luser32 -lkernel32 -lgcc
+                        DEPENDS ${system_values_source}/system_values_client.c ${system_values_source}/system_values_answers.inc
+                            ${system_values_source}/measured_lines.h ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                    add_custom_target(system_values_fixture${width} ALL DEPENDS ${system_values_client})
+                    add_test(NAME native_system_values_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=240000 ${system_values_client})
+                    set_tests_properties(native_system_values_x${width} PROPERTIES TIMEOUT 300 PASS_REGULAR_EXPRESSION "checks passed"
+                        FAIL_REGULAR_EXPRESSION "FAIL " ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/system-values-prefix${width})
+                    set(ansi_windows_source ${PROJECT_SOURCE_DIR}/testdata/native_loader)
+                    set(ansi_windows_client ${CMAKE_CURRENT_BINARY_DIR}/ansi-windows${width}.exe)
+                    add_custom_command(OUTPUT ${ansi_windows_client}
+                        COMMAND ${crt_compiler} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                            -Wl,--entry,${crt_entry},--no-insert-timestamp
+                            -o ${ansi_windows_client} ${ansi_windows_source}/ansi_windows_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                             -lgdi32 -luser32 -lkernel32 -lgcc
+                        DEPENDS ${ansi_windows_source}/ansi_windows_client.c ${ansi_windows_source}/ansi_windows_answers.inc
+                            ${ansi_windows_source}/measured_lines.h ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                    add_custom_target(ansi_windows_fixture${width} ALL DEPENDS ${ansi_windows_client})
+                    add_test(NAME native_ansi_windows_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=80000 ${ansi_windows_client})
+                    set_tests_properties(native_ansi_windows_x${width} PROPERTIES TIMEOUT 100 PASS_REGULAR_EXPRESSION "checks passed"
+                        FAIL_REGULAR_EXPRESSION "FAIL " ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/ansi-windows-prefix${width})
+                    set(dpi_contexts_source ${PROJECT_SOURCE_DIR}/testdata/native_loader)
+                    set(dpi_contexts_client ${CMAKE_CURRENT_BINARY_DIR}/dpi-contexts${width}.exe)
+                    add_custom_command(OUTPUT ${dpi_contexts_client}
+                        COMMAND ${crt_compiler} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                            -Wl,--entry,${crt_entry},--no-insert-timestamp
+                            -o ${dpi_contexts_client} ${dpi_contexts_source}/dpi_contexts_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                             -lgdi32 -luser32 -lkernel32 -lgcc
+                        DEPENDS ${dpi_contexts_source}/dpi_contexts_client.c ${dpi_contexts_source}/dpi_contexts_answers.inc
+                            ${dpi_contexts_source}/measured_lines.h ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                    add_custom_target(dpi_contexts_fixture${width} ALL DEPENDS ${dpi_contexts_client})
+                    add_test(NAME native_dpi_contexts_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=80000 ${dpi_contexts_client})
+                    set_tests_properties(native_dpi_contexts_x${width} PROPERTIES TIMEOUT 100 PASS_REGULAR_EXPRESSION "checks passed"
+                        FAIL_REGULAR_EXPRESSION "FAIL " ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/dpi-contexts-prefix${width})
+                    set(copy_image_source ${PROJECT_SOURCE_DIR}/testdata/native_loader)
+                    set(copy_image_client ${CMAKE_CURRENT_BINARY_DIR}/copy-image${width}.exe)
+                    add_custom_command(OUTPUT ${copy_image_client}
+                        COMMAND ${crt_compiler} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                            -Wl,--entry,${crt_entry},--no-insert-timestamp
+                            -o ${copy_image_client} ${copy_image_source}/copy_image_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                             -lgdi32 -luser32 -lkernel32 -lgcc
+                        DEPENDS ${copy_image_source}/copy_image_client.c ${copy_image_source}/copy_image_answers.inc
+                            ${copy_image_source}/measured_lines.h ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                    add_custom_target(copy_image_fixture${width} ALL DEPENDS ${copy_image_client})
+                    add_test(NAME native_copy_image_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=80000 ${copy_image_client})
+                    set_tests_properties(native_copy_image_x${width} PROPERTIES TIMEOUT 100 PASS_REGULAR_EXPRESSION "checks passed"
+                        FAIL_REGULAR_EXPRESSION "FAIL " ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/copy-image-prefix${width})
+                    set(ole_manners_source ${PROJECT_SOURCE_DIR}/testdata/native_loader)
+                    set(ole_manners_client ${CMAKE_CURRENT_BINARY_DIR}/ole-manners${width}.exe)
+                    add_custom_command(OUTPUT ${ole_manners_client}
+                        COMMAND ${crt_compiler} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                            -Wl,--entry,${crt_entry},--no-insert-timestamp
+                            -o ${ole_manners_client} ${ole_manners_source}/ole_manners_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                             -lole32 -loleaut32 -luuid -lgdi32 -luser32 -lkernel32 -lgcc
+                        DEPENDS ${ole_manners_source}/ole_manners_client.c ${ole_manners_source}/ole_manners_answers.inc
+                            ${ole_manners_source}/measured_lines.h ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                    add_custom_target(ole_manners_fixture${width} ALL DEPENDS ${ole_manners_client})
+                    add_test(NAME native_ole_manners_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=80000 ${ole_manners_client})
+                    set_tests_properties(native_ole_manners_x${width} PROPERTIES TIMEOUT 100 PASS_REGULAR_EXPRESSION "checks passed"
+                        FAIL_REGULAR_EXPRESSION "FAIL " ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/ole-manners-prefix${width})
+                    set(time_zones_source ${PROJECT_SOURCE_DIR}/testdata/native_loader)
+                    set(time_zones_client ${CMAKE_CURRENT_BINARY_DIR}/time-zones${width}.exe)
+                    add_custom_command(OUTPUT ${time_zones_client}
+                        COMMAND ${crt_compiler} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                            -Wl,--entry,${crt_entry},--no-insert-timestamp
+                            -o ${time_zones_client} ${time_zones_source}/time_zones_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                            -ladvapi32 -luser32 -lkernel32 -lgcc
+                        DEPENDS ${time_zones_source}/time_zones_client.c ${time_zones_source}/time_zones_answers.inc
+                            ${time_zones_source}/measured_lines.h ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                    add_custom_target(time_zones_fixture${width} ALL DEPENDS ${time_zones_client})
+                    add_test(NAME native_time_zones_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=80000 ${time_zones_client})
+                    set_tests_properties(native_time_zones_x${width} PROPERTIES TIMEOUT 100 PASS_REGULAR_EXPRESSION "checks passed"
+                        FAIL_REGULAR_EXPRESSION "FAIL " ENVIRONMENT "RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/time-zones-prefix${width};TZ=UTC")
+                    set(shlwapi_lists_source ${PROJECT_SOURCE_DIR}/testdata/native_loader)
+                    set(shlwapi_lists_client ${CMAKE_CURRENT_BINARY_DIR}/shlwapi-lists${width}.exe)
+                    add_custom_command(OUTPUT ${shlwapi_lists_client}
+                        COMMAND ${crt_compiler} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                            -Wl,--entry,${crt_entry},--no-insert-timestamp
+                            -o ${shlwapi_lists_client} ${shlwapi_lists_source}/shlwapi_lists_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                            -lshlwapi -lole32 -luuid -luser32 -lkernel32 -lgcc
+                        DEPENDS ${shlwapi_lists_source}/shlwapi_lists_client.c ${shlwapi_lists_source}/shlwapi_lists_answers.inc
+                            ${shlwapi_lists_source}/measured_lines.h ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                    add_custom_target(shlwapi_lists_fixture${width} ALL DEPENDS ${shlwapi_lists_client})
+                    add_test(NAME native_shlwapi_lists_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=80000 ${shlwapi_lists_client})
+                    set_tests_properties(native_shlwapi_lists_x${width} PROPERTIES TIMEOUT 100 PASS_REGULAR_EXPRESSION "checks passed"
+                        FAIL_REGULAR_EXPRESSION "FAIL " ENVIRONMENT "RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/shlwapi-lists-prefix${width}")
+                    set(memory_locks_source ${PROJECT_SOURCE_DIR}/testdata/native_loader)
+                    set(memory_locks_client ${CMAKE_CURRENT_BINARY_DIR}/memory-locks${width}.exe)
+                    add_custom_command(OUTPUT ${memory_locks_client}
+                        COMMAND ${crt_compiler} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                            -Wl,--entry,${crt_entry},--no-insert-timestamp
+                            -o ${memory_locks_client} ${memory_locks_source}/memory_locks_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                            -luser32 -lkernel32 -lgcc
+                        DEPENDS ${memory_locks_source}/memory_locks_client.c ${memory_locks_source}/memory_locks_answers.inc
+                            ${memory_locks_source}/measured_lines.h ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                    add_custom_target(memory_locks_fixture${width} ALL DEPENDS ${memory_locks_client})
+                    add_test(NAME native_memory_locks_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=80000 ${memory_locks_client})
+                    set_tests_properties(native_memory_locks_x${width} PROPERTIES TIMEOUT 100 PASS_REGULAR_EXPRESSION "checks passed"
+                        FAIL_REGULAR_EXPRESSION "FAIL " ENVIRONMENT "RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/memory-locks-prefix${width}")
+                    set(small_calls_source ${PROJECT_SOURCE_DIR}/testdata/native_loader)
+                    set(small_calls_client ${CMAKE_CURRENT_BINARY_DIR}/small-calls${width}.exe)
+                    add_custom_command(OUTPUT ${small_calls_client}
+                        COMMAND ${crt_compiler} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                            -Wl,--entry,${crt_entry},--no-insert-timestamp
+                            -o ${small_calls_client} ${small_calls_source}/small_calls_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                            -lnetapi32 -ldnsapi -lole32 -loleaut32 -loledlg -lmscms -lpdh -lgdi32 -luser32 -ladvapi32 -lkernel32 -lgcc
+                        DEPENDS ${small_calls_source}/small_calls_client.c ${small_calls_source}/small_calls_answers.inc
+                            ${small_calls_source}/measured_lines.h ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                    add_custom_target(small_calls_fixture${width} ALL DEPENDS ${small_calls_client})
+                    add_test(NAME native_small_calls_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=80000 ${small_calls_client})
+                    set_tests_properties(native_small_calls_x${width} PROPERTIES TIMEOUT 100 PASS_REGULAR_EXPRESSION "checks passed"
+                        FAIL_REGULAR_EXPRESSION "FAIL " ENVIRONMENT "RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/small-calls-prefix${width};LIBGL_ALWAYS_SOFTWARE=1")
+                    set(font_files_source ${PROJECT_SOURCE_DIR}/testdata/native_loader)
+                    set(font_files_client ${CMAKE_CURRENT_BINARY_DIR}/font-files${width}.exe)
+                    add_custom_command(OUTPUT ${font_files_client}
+                        COMMAND ${crt_compiler} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                            -Wl,--entry,${crt_entry},--no-insert-timestamp
+                            -o ${font_files_client} ${font_files_source}/font_files_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                            -lgdi32 -luser32 -lkernel32 -lgcc
+                        DEPENDS ${font_files_source}/font_files_client.c ${font_files_source}/font_files_answers.inc
+                            ${font_files_source}/measured_lines.h ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                    add_custom_target(font_files_fixture${width} ALL DEPENDS ${font_files_client})
+                    add_test(NAME native_font_files_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=80000 ${font_files_client})
+                    set_tests_properties(native_font_files_x${width} PROPERTIES TIMEOUT 100 PASS_REGULAR_EXPRESSION "checks passed"
+                        FAIL_REGULAR_EXPRESSION "FAIL " ENVIRONMENT "RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/font-files-prefix${width}")
+                    set(trust_providers_source ${PROJECT_SOURCE_DIR}/testdata/native_loader)
+                    set(trust_providers_client ${CMAKE_CURRENT_BINARY_DIR}/trust-providers${width}.exe)
+                    add_custom_command(OUTPUT ${trust_providers_client}
+                        COMMAND ${crt_compiler} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                            -Wl,--entry,${crt_entry},--no-insert-timestamp
+                            -o ${trust_providers_client} ${trust_providers_source}/trust_providers_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                            -lwintrust -lcrypt32 -ladvapi32 -luser32 -lkernel32 -lgcc
+                        DEPENDS ${trust_providers_source}/trust_providers_client.c ${trust_providers_source}/trust_providers_answers.inc
+                            ${trust_providers_source}/measured_lines.h ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                    add_custom_target(trust_providers_fixture${width} ALL DEPENDS ${trust_providers_client})
+                    add_test(NAME native_trust_providers_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=80000 ${trust_providers_client})
+                    set_tests_properties(native_trust_providers_x${width} PROPERTIES TIMEOUT 100 PASS_REGULAR_EXPRESSION "checks passed"
+                        FAIL_REGULAR_EXPRESSION "FAIL " ENVIRONMENT "RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/trust-providers-prefix${width}")
+                    set(object_queries_source ${PROJECT_SOURCE_DIR}/testdata/native_loader)
+                    set(object_queries_client ${CMAKE_CURRENT_BINARY_DIR}/object-queries${width}.exe)
+                    add_custom_command(OUTPUT ${object_queries_client}
+                        COMMAND ${crt_compiler} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                            -Wl,--entry,${crt_entry},--no-insert-timestamp
+                            -o ${object_queries_client} ${object_queries_source}/object_queries_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                            -lcrypt32 -ladvapi32 -luser32 -lkernel32 -lgcc
+                        DEPENDS ${object_queries_source}/object_queries_client.c ${object_queries_source}/object_queries_answers.inc
+                            ${object_queries_source}/measured_lines.h ${object_queries_source}/trust_lists_certificate.h ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                    add_custom_target(object_queries_fixture${width} ALL DEPENDS ${object_queries_client})
+                    add_test(NAME native_object_queries_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=80000 ${object_queries_client})
+                    set_tests_properties(native_object_queries_x${width} PROPERTIES TIMEOUT 100 PASS_REGULAR_EXPRESSION "checks passed"
+                        FAIL_REGULAR_EXPRESSION "FAIL " ENVIRONMENT "RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/object-queries-prefix${width}")
+                    set(trust_lists_source ${PROJECT_SOURCE_DIR}/testdata/native_loader)
+                    set(trust_lists_client ${CMAKE_CURRENT_BINARY_DIR}/trust-lists${width}.exe)
+                    add_custom_command(OUTPUT ${trust_lists_client}
+                        COMMAND ${crt_compiler} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                            -Wl,--entry,${crt_entry},--no-insert-timestamp
+                            -o ${trust_lists_client} ${trust_lists_source}/trust_lists_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                            -lcrypt32 -ladvapi32 -luser32 -lkernel32 -lgcc
+                        DEPENDS ${trust_lists_source}/trust_lists_client.c ${trust_lists_source}/trust_lists_answers.inc
+                            ${trust_lists_source}/measured_lines.h ${trust_lists_source}/trust_lists_certificate.h ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                    add_custom_target(trust_lists_fixture${width} ALL DEPENDS ${trust_lists_client})
+                    add_test(NAME native_trust_lists_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=80000 ${trust_lists_client})
+                    set_tests_properties(native_trust_lists_x${width} PROPERTIES TIMEOUT 100 PASS_REGULAR_EXPRESSION "checks passed"
+                        FAIL_REGULAR_EXPRESSION "FAIL " ENVIRONMENT "RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/trust-lists-prefix${width}")
+                    set(store_order_source ${PROJECT_SOURCE_DIR}/testdata/native_loader)
+                    set(store_order_client ${CMAKE_CURRENT_BINARY_DIR}/store-order${width}.exe)
+                    add_custom_command(OUTPUT ${store_order_client}
+                        COMMAND ${crt_compiler} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                            -Wl,--entry,${crt_entry},--no-insert-timestamp
+                            -o ${store_order_client} ${store_order_source}/store_order_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                            -lcrypt32 -ladvapi32 -luser32 -lkernel32 -lgcc
+                        DEPENDS ${store_order_source}/store_order_client.c ${store_order_source}/store_order_answers.inc
+                            ${store_order_source}/measured_lines.h ${store_order_source}/trust_lists_certificate.h ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                    add_custom_target(store_order_fixture${width} ALL DEPENDS ${store_order_client})
+                    add_test(NAME native_store_order_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=80000 ${store_order_client})
+                    set_tests_properties(native_store_order_x${width} PROPERTIES TIMEOUT 100 PASS_REGULAR_EXPRESSION "checks passed"
+                        FAIL_REGULAR_EXPRESSION "FAIL " ENVIRONMENT "RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/store-order-prefix${width}")
                     set(snapshot_client ${CMAKE_CURRENT_BINARY_DIR}/thread-snapshot${width}.exe)
                     add_custom_command(OUTPUT ${snapshot_client}
                         COMMAND ${crt_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector
@@ -5371,6 +5677,17 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                                 PASS_REGULAR_EXPRESSION "Vulkan in the program's process: [1-9][0-9]* commands.*Native entry returned 0 "
                                 FAIL_REGULAR_EXPRESSION "Validation Error:|VUID-")
                         endforeach()
+                    endforeach()
+                    # Images drawn on one queue and presented on another. Code 45 means the device has one queue.
+                    foreach(threads serial parallel)
+                        string(TOUPPER ${threads} threads_setting)
+                        add_test(NAME native_vulkan_inprocess_split-present_${threads}_x64
+                            COMMAND raven --run-process --execution=native --timeout-ms=20000 ${VULKAN_FIXTURES}/hidden-present64.exe -- split)
+                        set_tests_properties(native_vulkan_inprocess_split-present_${threads}_x64 PROPERTIES TIMEOUT 30
+                            ENVIRONMENT "RAVEN_VULKAN_INPROCESS=1;RAVEN_${threads_setting}=1;RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/inprocess-split-present-${threads}-prefix;${RAVEN_PRESENT_VALIDATION}"
+                            PASS_REGULAR_EXPRESSION "Vulkan in the program's process: [1-9][0-9]* commands.*Native entry returned 0 "
+                            FAIL_REGULAR_EXPRESSION "Validation Error:|VUID-"
+                            SKIP_REGULAR_EXPRESSION "Native entry returned 45 ")
                     endforeach()
                 endif()
                 if(TARGET vulkan_thunk32_generated)
@@ -6740,9 +7057,29 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase.c -o ${CMAKE_CURRENT_BINARY_DIR}/ucrtbase32.o
                     COMMAND ${RAVEN_MINGW32} -shared -nostdlib -Wl,--entry,_DllMain@12,--image-base,0x1fc00000,--no-insert-timestamp
                         -o ${CMAKE_CURRENT_BINARY_DIR}/ucrtbase32.dll ${CMAKE_CURRENT_BINARY_DIR}/ucrtbase32.o ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase32.def -lkernel32 -lgcc
-                    DEPENDS ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase32.def ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_float.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_io.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_legacy.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_msvcrt.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_cpp.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_cxx.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_more.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_fiber.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_office.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_vc2022.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_math.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_multibyte.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_names.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_process.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_rtti.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_text.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_scan.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_formats.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_older.c VERBATIM)
+                    DEPENDS ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase32.def ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_locale.h ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_locale.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_letters.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_float.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_io.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_legacy.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_msvcrt.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_cpp.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_cxx.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_compressed.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_visual.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_more.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_fiber.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_office.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_vc2022.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_math.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_multibyte.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_names.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_undecorate.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/undecorate.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/undecorate.h ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_process.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_rtti.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_text.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_scan.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_formats.c ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/ucrtbase_older.c VERBATIM)
                 add_custom_target(x86_ucrt_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/ucrtbase32.dll)
                 set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/ucrtbase32.dll)
+                # The runtime libraries of Visual C++ for 32-bit programs that bring none, as for 64-bit ones; msvcrt.dll's own handler of
+                # structured exceptions is the runtime's.
+                find_package(Python3 REQUIRED COMPONENTS Interpreter)
+                set(visual_runtime32 ${RAVEN_VISUAL_OLDER} ${RAVEN_VISUAL_LATER})
+                list(REMOVE_ITEM visual_runtime32 vcruntime140_1.dll)
+                list(TRANSFORM visual_runtime32 PREPEND ${CMAKE_CURRENT_BINARY_DIR}/x86/)
+                add_custom_command(OUTPUT ${visual_runtime32}
+                    COMMAND ${Python3_EXECUTABLE} -I ${PROJECT_SOURCE_DIR}/scripts/forward-library.py --also _except_handler3=msvcrt._except_handler3
+                        ${CMAKE_CURRENT_BINARY_DIR}/ucrtbase32.dll msvcrt ${CMAKE_CURRENT_BINARY_DIR}/x86 ${RAVEN_VISUAL_OLDER}
+                    COMMAND ${Python3_EXECUTABLE} -I ${PROJECT_SOURCE_DIR}/scripts/forward-library.py --also _except_handler3=msvcrt._except_handler3
+                        ${RAVEN_CONCURRENT_NAMES32} ${CMAKE_CURRENT_BINARY_DIR}/ucrtbase32.dll msvcrt ${CMAKE_CURRENT_BINARY_DIR}/x86
+                        ${RAVEN_VISUAL_CONCURRENT}
+                    COMMAND ${Python3_EXECUTABLE} -I ${PROJECT_SOURCE_DIR}/scripts/forward-library.py --also _except_handler3=msvcrt._except_handler3
+                        ${CMAKE_CURRENT_BINARY_DIR}/ucrtbase32.dll ucrtbase ${CMAKE_CURRENT_BINARY_DIR}/x86 vcruntime140.dll
+                    DEPENDS ${PROJECT_SOURCE_DIR}/scripts/forward-library.py ${CMAKE_CURRENT_BINARY_DIR}/ucrtbase32.dll
+                        ${RAVEN_CONCURRENT_LIBRARY32} VERBATIM)
+                add_custom_target(visual_runtime32 ALL DEPENDS ${visual_runtime32})
+                # Two targets making one file must not do it at the same time.
+                add_dependencies(visual_runtime32 x86_ucrt_component)
+                set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${visual_runtime32})
                 # mscoree.dll, the system's entry to the .NET Framework, for each width: it hands every call to the shim implementation the
                 # installed Framework brings.
                 set(mscoree_source ${PROJECT_SOURCE_DIR}/native/guest/raven-mscoree)
@@ -6776,6 +7113,50 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         ${taskschd_source}/ravenhost64.def ${taskschd_source}/ravenhost32.def VERBATIM)
                 add_custom_target(taskschd_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/taskschd.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/taskschd.dll)
                 set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/taskschd.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/taskschd.dll)
+                # mstask.dll, the first Task Scheduler, for each width: Raven code on the public headers that keeps tasks as files of the folder Tasks.
+                set(mstask_source ${PROJECT_SOURCE_DIR}/native/guest/raven-mstask)
+                set(mstask_files ${mstask_source}/main.c ${mstask_source}/task.c ${mstask_source}/when.c ${mstask_source}/job.c)
+                set(mstask_flags -O2 -Wall -Wno-unused-parameter -ffreestanding -fno-builtin -shared -nostdlib -ffile-prefix-map=${PROJECT_SOURCE_DIR}=raven)
+                add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/mstask.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/mstask.dll
+                    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
+                    COMMAND ${RAVEN_MINGW64} ${mstask_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/mstask.dll
+                        ${mstask_source}/mstask.def ${mstask_files} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                        -lole32 -luuid -ladvapi32 -luser32 -lkernel32 -lgcc
+                    COMMAND ${RAVEN_MINGW32} ${mstask_flags} -Wl,--entry,_DllMain@12,--kill-at,--enable-stdcall-fixup,--no-insert-timestamp
+                        -o ${CMAKE_CURRENT_BINARY_DIR}/x86/mstask.dll
+                        ${mstask_source}/mstask.def ${mstask_files} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                        -lole32 -luuid -ladvapi32 -luser32 -lkernel32 -lgcc
+                    DEPENDS ${mstask_files} ${mstask_source}/mstask.h ${mstask_source}/mstask.def ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                add_custom_target(mstask_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/mstask.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/mstask.dll)
+                set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/mstask.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/mstask.dll)
+                # dsdmo.dll, the effects of DirectSound, for each width: Raven code on the public headers.
+                set(dsdmo_source ${PROJECT_SOURCE_DIR}/native/guest/raven-dsdmo)
+                set(dsdmo_flags -O2 -Wall -Wno-unused-parameter -ffreestanding -fno-builtin -shared -nostdlib -ffile-prefix-map=${PROJECT_SOURCE_DIR}=raven)
+                add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/dsdmo.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/dsdmo.dll
+                    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
+                    COMMAND ${RAVEN_MINGW64} ${dsdmo_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/dsdmo.dll
+                        ${dsdmo_source}/dsdmo.def ${dsdmo_source}/object.c ${dsdmo_source}/effects.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lole32 -luuid -lucrtbase -lkernel32 -lgcc
+                    COMMAND ${RAVEN_MINGW32} ${dsdmo_flags} -Wl,--entry,_DllMain@12,--kill-at,--enable-stdcall-fixup,--no-insert-timestamp
+                        -o ${CMAKE_CURRENT_BINARY_DIR}/x86/dsdmo.dll
+                        ${dsdmo_source}/dsdmo.def ${dsdmo_source}/object.c ${dsdmo_source}/effects.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lole32 -luuid -lucrtbase -lkernel32 -lgcc
+                    DEPENDS ${dsdmo_source}/object.c ${dsdmo_source}/effects.c ${dsdmo_source}/effects.h ${dsdmo_source}/dsdmo.def
+                        ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                add_custom_target(dsdmo_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/dsdmo.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/dsdmo.dll)
+                set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/dsdmo.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/dsdmo.dll)
+                # dxcore.dll, the adapters without what draws on them, for each width: Raven code on what DXGI and Direct3D 12 tell.
+                set(dxcore_source ${PROJECT_SOURCE_DIR}/native/guest/raven-dxcore)
+                set(dxcore_flags -O2 -Wall -Wno-unused-parameter -ffreestanding -fno-builtin -shared -nostdlib -ffile-prefix-map=${PROJECT_SOURCE_DIR}=raven)
+                add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/dxcore.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/dxcore.dll
+                    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
+                    COMMAND ${RAVEN_MINGW64} ${dxcore_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/dxcore.dll
+                        ${dxcore_source}/dxcore.def ${dxcore_source}/dxcore.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -luuid -lkernel32 -lgcc
+                    COMMAND ${RAVEN_MINGW32} ${dxcore_flags} -Wl,--entry,_DllMain@12,--kill-at,--enable-stdcall-fixup,--no-insert-timestamp
+                        -o ${CMAKE_CURRENT_BINARY_DIR}/x86/dxcore.dll
+                        ${dxcore_source}/dxcore.def ${dxcore_source}/dxcore.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -luuid -lkernel32 -lgcc
+                    DEPENDS ${dxcore_source}/dxcore.c ${dxcore_source}/dxcore_types.h ${dxcore_source}/dxcore.def
+                        ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                add_custom_target(dxcore_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/dxcore.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/dxcore.dll)
+                set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/dxcore.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/dxcore.dll)
                 # webservices.dll, the XML reading of the Web Services API, for each width: Raven code on the public headers.
                 set(webservices_source ${PROJECT_SOURCE_DIR}/native/guest/raven-webservices)
                 set(webservices_flags -O2 -Wall -Wno-unused-parameter -ffreestanding -fno-builtin -shared -nostdlib -ffile-prefix-map=${PROJECT_SOURCE_DIR}=raven)
@@ -7182,6 +7563,218 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         add_custom_target(font_memory_fixture${width} ALL DEPENDS ${font_memory_client})
                         add_test(NAME native_font_memory_x${width} COMMAND raven --run-process --execution=native --timeout-ms=20000 ${font_memory_client})
                         set_tests_properties(native_font_memory_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                        set(own_font_dir ${CMAKE_CURRENT_BINARY_DIR}/own-font${width})
+                        set(own_font_client ${own_font_dir}/own-font.exe)
+                        add_custom_command(OUTPUT ${own_font_client}
+                            COMMAND ${CMAKE_COMMAND} -E make_directory ${own_font_dir}
+                            COMMAND ${CMAKE_COMMAND} -E copy ${RAVEN_FONT_DIRECTORY}/LiberationMono-Regular.ttf ${own_font_dir}/font.ttf
+                            COMMAND ${webservices_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${webservices_entry},--no-insert-timestamp
+                                -o ${own_font_client} ${LOADER_SOURCES}/own_font_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lgdi32 -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/own_font_client.c VERBATIM)
+                        add_custom_target(own_font_fixture${width} ALL DEPENDS ${own_font_client})
+                        add_test(NAME native_own_font_x${width} COMMAND raven --run-process --execution=native --timeout-ms=20000 ${own_font_client})
+                        set_tests_properties(native_own_font_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                        set(context_state_client ${CMAKE_CURRENT_BINARY_DIR}/context-state${width}.exe)
+                        add_custom_command(OUTPUT ${context_state_client}
+                            COMMAND ${webservices_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${webservices_entry},--no-insert-timestamp
+                                -o ${context_state_client} ${LOADER_SOURCES}/context_state_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                                -lusp10 -lgdi32 -luser32 -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/context_state_client.c VERBATIM)
+                        add_custom_target(context_state_fixture${width} ALL DEPENDS ${context_state_client})
+                        add_test(NAME native_context_state_x${width} COMMAND raven --run-process --execution=native --timeout-ms=20000 ${context_state_client})
+                        set_tests_properties(native_context_state_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native (entry returned|process exited with status) 0")
+                        set(buffered_paint_client ${CMAKE_CURRENT_BINARY_DIR}/buffered-paint${width}.exe)
+                        add_custom_command(OUTPUT ${buffered_paint_client}
+                            COMMAND ${webservices_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${webservices_entry},--no-insert-timestamp
+                                -o ${buffered_paint_client} ${LOADER_SOURCES}/buffered_paint_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -luxtheme -lgdi32 -luser32 -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/buffered_paint_client.c VERBATIM)
+                        add_custom_target(buffered_paint_fixture${width} ALL DEPENDS ${buffered_paint_client})
+                        add_test(NAME native_buffered_paint_x${width} COMMAND raven --run-process --execution=native --timeout-ms=20000 ${buffered_paint_client})
+                        set_tests_properties(native_buffered_paint_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native (entry returned|process exited with status) 0")
+                        set(shell_misc_client ${CMAKE_CURRENT_BINARY_DIR}/shell-misc${width}.exe)
+                        add_custom_command(OUTPUT ${shell_misc_client}
+                            COMMAND ${webservices_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${webservices_entry},--no-insert-timestamp
+                                -o ${shell_misc_client} ${LOADER_SOURCES}/shell_misc_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                                -lshell32 -lole32 -lgdi32 -luser32 -luuid -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/shell_misc_client.c ${LOADER_SOURCES}/shell_misc_answers.inc ${LOADER_SOURCES}/measured_lines.h VERBATIM)
+                        add_custom_target(shell_misc_fixture${width} ALL DEPENDS ${shell_misc_client})
+                        add_test(NAME native_shell_misc_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=20000 ${shell_misc_client})
+                        set_tests_properties(native_shell_misc_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "checks passed" FAIL_REGULAR_EXPRESSION "FAIL ")
+                        set(shell_parts_client ${CMAKE_CURRENT_BINARY_DIR}/shell-parts${width}.exe)
+                        add_custom_command(OUTPUT ${shell_parts_client}
+                            COMMAND ${webservices_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${webservices_entry},--no-insert-timestamp
+                                -o ${shell_parts_client} ${LOADER_SOURCES}/shell_parts_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                                -lshell32 -lshlwapi -lole32 -loleaut32 -ladvapi32 -lgdi32 -luser32 -luuid -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/shell_parts_client.c ${LOADER_SOURCES}/shell_parts_answers.inc ${LOADER_SOURCES}/measured_lines.h VERBATIM)
+                        add_custom_target(shell_parts_fixture${width} ALL DEPENDS ${shell_parts_client})
+                        add_test(NAME native_shell_parts_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=20000 ${shell_parts_client})
+                        set_tests_properties(native_shell_parts_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "checks passed" FAIL_REGULAR_EXPRESSION "FAIL ")
+                        set(shell_runs_client ${CMAKE_CURRENT_BINARY_DIR}/shell-runs${width}.exe)
+                        add_custom_command(OUTPUT ${shell_runs_client}
+                            COMMAND ${webservices_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${webservices_entry},--no-insert-timestamp
+                                -o ${shell_runs_client} ${LOADER_SOURCES}/shell_runs_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                                -lshell32 -lshlwapi -lole32 -loleaut32 -ladvapi32 -lgdi32 -luser32 -luuid -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/shell_runs_client.c ${LOADER_SOURCES}/shell_runs_answers.inc ${LOADER_SOURCES}/measured_lines.h VERBATIM)
+                        add_custom_target(shell_runs_fixture${width} ALL DEPENDS ${shell_runs_client})
+                        add_test(NAME native_shell_runs_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=20000 ${shell_runs_client})
+                        set_tests_properties(native_shell_runs_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "checks passed" FAIL_REGULAR_EXPRESSION "FAIL ")
+                        # The numbers and dates msvcrt.dll and the Universal CRT write and read.
+                        set(crt_numbers_client ${CMAKE_CURRENT_BINARY_DIR}/crt-numbers${width}.exe)
+                        add_custom_command(OUTPUT ${crt_numbers_client}
+                            COMMAND ${webservices_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${webservices_entry},--no-insert-timestamp
+                                -o ${crt_numbers_client} ${LOADER_SOURCES}/crt_numbers_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                                -luser32 -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/crt_numbers_client.c ${LOADER_SOURCES}/crt_numbers_answers.inc ${LOADER_SOURCES}/measured_lines.h VERBATIM)
+                        add_custom_target(crt_numbers_fixture${width} ALL DEPENDS ${crt_numbers_client})
+                        add_test(NAME native_crt_numbers_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=20000 ${crt_numbers_client})
+                        set_tests_properties(native_crt_numbers_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "checks passed" FAIL_REGULAR_EXPRESSION "FAIL ")
+                        # The surfaces, palettes and clippers of DirectDraw, and Direct3D up to its seventh version, which draws on them.
+                        foreach(client draw_surfaces old_direct3d)
+                            # What draws takes its Direct3D from the folders of the build and its Vulkan driver from Mesa.
+                            set(drawing_environment RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/${client}-x${width}-prefix "RAVEN_D3D_DIRECTORY=${RAVEN_DXVK_PE${width}_DIR}:${RAVEN_VKD3D_PE${width}_DIR}")
+                            if(RAVEN_LAVAPIPE_ICD)
+                                list(APPEND drawing_environment VK_DRIVER_FILES=${RAVEN_LAVAPIPE_ICD})
+                            endif()
+                            string(REPLACE "_" "-" client_program ${client})
+                            set(client_program ${CMAKE_CURRENT_BINARY_DIR}/${client_program}${width}.exe)
+                            add_custom_command(OUTPUT ${client_program}
+                                COMMAND ${webservices_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${webservices_entry},--no-insert-timestamp
+                                    -o ${client_program} ${LOADER_SOURCES}/${client}_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                                    -lddraw -ldxguid -lgdi32 -luser32 -lkernel32 -lgcc
+                                DEPENDS ${LOADER_SOURCES}/${client}_client.c ${LOADER_SOURCES}/${client}_answers.inc ${LOADER_SOURCES}/measured_lines.h VERBATIM)
+                            add_custom_target(${client}_fixture${width} ALL DEPENDS ${client_program})
+                            if(client STREQUAL draw_surfaces OR (RAVEN_DXVK_PE${width}_DIR AND EXISTS ${RAVEN_DXVK_PE${width}_DIR}/d3d9.dll))
+                                add_test(NAME native_${client}_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=40000 ${client_program})
+                                set_tests_properties(native_${client}_x${width} PROPERTIES TIMEOUT 120 ENVIRONMENT "${drawing_environment}" PASS_REGULAR_EXPRESSION "checks passed" FAIL_REGULAR_EXPRESSION "FAIL ")
+                            endif()
+                        endforeach()
+                        set(spooler_lists_client ${CMAKE_CURRENT_BINARY_DIR}/spooler-lists${width}.exe)
+                        add_custom_command(OUTPUT ${spooler_lists_client}
+                            COMMAND ${webservices_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${webservices_entry},--no-insert-timestamp
+                                -o ${spooler_lists_client} ${LOADER_SOURCES}/spooler_lists_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                                -lwinspool -lgdi32 -luser32 -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/spooler_lists_client.c ${LOADER_SOURCES}/spooler_lists_answers.inc ${LOADER_SOURCES}/measured_lines.h VERBATIM)
+                        add_custom_target(spooler_lists_fixture${width} ALL DEPENDS ${spooler_lists_client})
+                        add_test(NAME native_spooler_lists_x${width} COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/native-printing.py
+                            $<TARGET_FILE:raven> ${spooler_lists_client} ${CMAKE_CURRENT_BINARY_DIR}/spooler-lists${width} lists)
+                        set_tests_properties(native_spooler_lists_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "checks passed" FAIL_REGULAR_EXPRESSION "FAIL ")
+                        set(print_tickets_client ${CMAKE_CURRENT_BINARY_DIR}/print-tickets${width}.exe)
+                        add_custom_command(OUTPUT ${print_tickets_client}
+                            COMMAND ${webservices_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${webservices_entry},--no-insert-timestamp
+                                -o ${print_tickets_client} ${LOADER_SOURCES}/print_tickets_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                                -lprntvpt -lwinspool -lole32 -loleaut32 -luuid -lgdi32 -luser32 -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/print_tickets_client.c ${LOADER_SOURCES}/print_tickets_answers.inc ${LOADER_SOURCES}/measured_lines.h VERBATIM)
+                        add_custom_target(print_tickets_fixture${width} ALL DEPENDS ${print_tickets_client})
+                        add_test(NAME native_print_tickets_x${width} COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/native-printing.py
+                            $<TARGET_FILE:raven> ${print_tickets_client} ${CMAKE_CURRENT_BINARY_DIR}/print-tickets${width} lists)
+                        set_tests_properties(native_print_tickets_x${width} PROPERTIES TIMEOUT 70 PASS_REGULAR_EXPRESSION "checks passed" FAIL_REGULAR_EXPRESSION "FAIL ")
+                        set(rare_kernel_client ${CMAKE_CURRENT_BINARY_DIR}/rare-kernel${width}.exe)
+                        add_custom_command(OUTPUT ${rare_kernel_client}
+                            COMMAND ${webservices_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${webservices_entry},--no-insert-timestamp
+                                -o ${rare_kernel_client} ${LOADER_SOURCES}/rare_kernel_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                                -luser32 -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/rare_kernel_client.c ${LOADER_SOURCES}/rare_kernel_answers.inc ${LOADER_SOURCES}/measured_lines.h VERBATIM)
+                        add_custom_target(rare_kernel_fixture${width} ALL DEPENDS ${rare_kernel_client})
+                        add_test(NAME native_rare_kernel_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=20000 ${rare_kernel_client})
+                        set_tests_properties(native_rare_kernel_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "checks passed" FAIL_REGULAR_EXPRESSION "FAIL ")
+                        set(counter_info_client ${CMAKE_CURRENT_BINARY_DIR}/counter-info${width}.exe)
+                        add_custom_command(OUTPUT ${counter_info_client}
+                            COMMAND ${webservices_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${webservices_entry},--no-insert-timestamp
+                                -o ${counter_info_client} ${LOADER_SOURCES}/counter_info_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                                -lpdh -luser32 -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/counter_info_client.c ${LOADER_SOURCES}/counter_info_answers.inc ${LOADER_SOURCES}/measured_lines.h VERBATIM)
+                        add_custom_target(counter_info_fixture${width} ALL DEPENDS ${counter_info_client})
+                        add_test(NAME native_counter_info_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=20000 ${counter_info_client})
+                        set_tests_properties(native_counter_info_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "checks passed" FAIL_REGULAR_EXPRESSION "FAIL ")
+                        set(device_settings_client ${CMAKE_CURRENT_BINARY_DIR}/device-settings${width}.exe)
+                        add_custom_command(OUTPUT ${device_settings_client}
+                            COMMAND ${webservices_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${webservices_entry},--no-insert-timestamp
+                                -o ${device_settings_client} ${LOADER_SOURCES}/device_settings_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                                -ladvapi32 -luuid -luser32 -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/device_settings_client.c ${LOADER_SOURCES}/device_settings_answers.inc ${LOADER_SOURCES}/measured_lines.h VERBATIM)
+                        add_custom_target(device_settings_fixture${width} ALL DEPENDS ${device_settings_client})
+                        add_test(NAME native_device_settings_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=20000 ${device_settings_client})
+                        set_tests_properties(native_device_settings_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "checks passed" FAIL_REGULAR_EXPRESSION "FAIL ")
+                        set(tree_security_client ${CMAKE_CURRENT_BINARY_DIR}/tree-security${width}.exe)
+                        add_custom_command(OUTPUT ${tree_security_client}
+                            COMMAND ${webservices_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${webservices_entry},--no-insert-timestamp
+                                -o ${tree_security_client} ${LOADER_SOURCES}/tree_security_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                                -ladvapi32 -luuid -luser32 -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/tree_security_client.c ${LOADER_SOURCES}/tree_security_answers.inc ${LOADER_SOURCES}/measured_lines.h VERBATIM)
+                        add_custom_target(tree_security_fixture${width} ALL DEPENDS ${tree_security_client})
+                        add_test(NAME native_tree_security_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=20000 ${tree_security_client})
+                        set_tests_properties(native_tree_security_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "checks passed" FAIL_REGULAR_EXPRESSION "FAIL ")
+                        set(atl_client ${CMAKE_CURRENT_BINARY_DIR}/atl${width}.exe)
+                        add_custom_command(OUTPUT ${atl_client}
+                            COMMAND ${webservices_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${webservices_entry},--no-insert-timestamp
+                                -o ${atl_client} ${LOADER_SOURCES}/atl_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                                -lole32 -loleaut32 -luuid -luser32 -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/atl_client.c ${LOADER_SOURCES}/atl_answers.inc ${LOADER_SOURCES}/measured_lines.h VERBATIM)
+                        add_custom_target(atl_fixture${width} ALL DEPENDS ${atl_client})
+                        add_test(NAME native_atl_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=20000 ${atl_client})
+                        set_tests_properties(native_atl_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "checks passed" FAIL_REGULAR_EXPRESSION "FAIL ")
+                        set(web_names_client ${CMAKE_CURRENT_BINARY_DIR}/web-names${width}.exe)
+                        add_custom_command(OUTPUT ${web_names_client}
+                            COMMAND ${webservices_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${webservices_entry},--no-insert-timestamp
+                                -o ${web_names_client} ${LOADER_SOURCES}/web_names_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                                -lwinhttp -luser32 -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/web_names_client.c ${LOADER_SOURCES}/web_names_answers.inc ${LOADER_SOURCES}/measured_lines.h VERBATIM)
+                        add_custom_target(web_names_fixture${width} ALL DEPENDS ${web_names_client})
+                        add_test(NAME native_web_names_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=20000 ${web_names_client})
+                        set_tests_properties(native_web_names_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "checks passed" FAIL_REGULAR_EXPRESSION "FAIL ")
+                        set(rare_services_client ${CMAKE_CURRENT_BINARY_DIR}/rare-services${width}.exe)
+                        add_custom_command(OUTPUT ${rare_services_client}
+                            COMMAND ${webservices_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${webservices_entry},--no-insert-timestamp
+                                -o ${rare_services_client} ${LOADER_SOURCES}/rare_services_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                                -lole32 -loleaut32 -luuid -ladvapi32 -liphlpapi -lws2_32 -luser32 -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/rare_services_client.c ${LOADER_SOURCES}/rare_services_answers.inc ${LOADER_SOURCES}/measured_lines.h VERBATIM)
+                        add_custom_target(rare_services_fixture${width} ALL DEPENDS ${rare_services_client})
+                        add_test(NAME native_rare_services_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=20000 ${rare_services_client})
+                        set_tests_properties(native_rare_services_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "checks passed" FAIL_REGULAR_EXPRESSION "FAIL ")
+                        set(shell_choice_client ${CMAKE_CURRENT_BINARY_DIR}/shell-choice${width}.exe)
+                        add_custom_command(OUTPUT ${shell_choice_client}
+                            COMMAND ${webservices_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${webservices_entry},--no-insert-timestamp
+                                -o ${shell_choice_client} ${LOADER_SOURCES}/shell_choice_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                                -lole32 -loleaut32 -luuid -ladvapi32 -lshell32 -lshlwapi -luser32 -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/shell_choice_client.c ${LOADER_SOURCES}/shell_choice_answers.inc ${LOADER_SOURCES}/measured_lines.h VERBATIM)
+                        add_custom_target(shell_choice_fixture${width} ALL DEPENDS ${shell_choice_client})
+                        add_test(NAME native_shell_choice_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=20000 ${shell_choice_client})
+                        set_tests_properties(native_shell_choice_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "checks passed" FAIL_REGULAR_EXPRESSION "FAIL ")
+                        set(memory_dc_client ${CMAKE_CURRENT_BINARY_DIR}/memory-dc${width}.exe)
+                        add_custom_command(OUTPUT ${memory_dc_client}
+                            COMMAND ${webservices_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${webservices_entry},--no-insert-timestamp
+                                -o ${memory_dc_client} ${LOADER_SOURCES}/memory_dc_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                                -lgdi32 -luser32 -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/memory_dc_client.c ${LOADER_SOURCES}/memory_dc_answers.inc ${LOADER_SOURCES}/measured_lines.h VERBATIM)
+                        add_custom_target(memory_dc_fixture${width} ALL DEPENDS ${memory_dc_client})
+                        add_test(NAME native_memory_dc_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=20000 ${memory_dc_client})
+                        set_tests_properties(native_memory_dc_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "checks passed" FAIL_REGULAR_EXPRESSION "FAIL ")
+                        set(pseudo_console_client ${CMAKE_CURRENT_BINARY_DIR}/pseudo-console${width}.exe)
+                        add_custom_command(OUTPUT ${pseudo_console_client}
+                            COMMAND ${webservices_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${webservices_entry},--no-insert-timestamp
+                                -o ${pseudo_console_client} ${LOADER_SOURCES}/pseudo_console_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                                -luser32 -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/pseudo_console_client.c ${LOADER_SOURCES}/pseudo_console_answers.inc ${LOADER_SOURCES}/measured_lines.h VERBATIM)
+                        add_custom_target(pseudo_console_fixture${width} ALL DEPENDS ${pseudo_console_client})
+                        add_test(NAME native_pseudo_console_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=20000 ${pseudo_console_client})
+                        set_tests_properties(native_pseudo_console_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "checks passed" FAIL_REGULAR_EXPRESSION "FAIL ")
+                        set(language_kernel_client ${CMAKE_CURRENT_BINARY_DIR}/language-kernel${width}.exe)
+                        add_custom_command(OUTPUT ${language_kernel_client}
+                            COMMAND ${webservices_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${webservices_entry},--no-insert-timestamp
+                                -o ${language_kernel_client} ${LOADER_SOURCES}/language_kernel_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                                -luser32 -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/language_kernel_client.c ${LOADER_SOURCES}/language_kernel_answers.inc ${LOADER_SOURCES}/measured_lines.h VERBATIM)
+                        add_custom_target(language_kernel_fixture${width} ALL DEPENDS ${language_kernel_client})
+                        add_test(NAME native_language_kernel_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=20000 ${language_kernel_client})
+                        set_tests_properties(native_language_kernel_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "checks passed" FAIL_REGULAR_EXPRESSION "FAIL ")
+                        set(install_file_client ${CMAKE_CURRENT_BINARY_DIR}/install-file${width}.exe)
+                        add_custom_command(OUTPUT ${install_file_client}
+                            COMMAND ${webservices_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${webservices_entry},--no-insert-timestamp
+                                -o ${install_file_client} ${LOADER_SOURCES}/install_file_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lversion -lpsapi -ladvapi32 -luser32 -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/install_file_client.c VERBATIM)
+                        add_custom_target(install_file_fixture${width} ALL DEPENDS ${install_file_client})
+                        add_test(NAME native_install_file_x${width} COMMAND raven --run-process --execution=native --timeout-ms=20000 ${install_file_client})
+                        set_tests_properties(native_install_file_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native (entry returned|process exited with status) 0")
                     endif()
                     set(slow_start_dir ${CMAKE_CURRENT_BINARY_DIR}/slow-start-${width})
                     add_custom_command(OUTPUT ${slow_start_dir}/client.exe ${slow_start_dir}/slow-start.dll
@@ -7235,7 +7828,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     # processor longer than it runs, and the setter still goes on only once it has ended.
                     add_test(NAME native_event_wakes_loaded_x${width} COMMAND sh -c "for hog in 1 2 3 4 5 6; do taskset -c 0 sh -c 'while :; do :; done' & done; status=0; for run in $(seq 80); do out=$(taskset -c 0 \"$1\" --run-process --execution=native --timeout-ms=20000 \"$2\" 2>&1); echo \"$out\" | grep -q \"Native entry returned 0 \" || { status=1; echo FAIL: run $run; echo \"$out\" | tail -3; break; }; done; kill $(jobs -p); echo runs: $run; [ $status = 0 ] && echo PASS: woken threads ended before their setters went on; exit $status" loaded $<TARGET_FILE:raven> ${event_wakes_client})
                     # The two widths take turns: at once on that processor, each would run under twice the load it asks for.
-                    set_tests_properties(native_event_wakes_loaded_x${width} PROPERTIES RESOURCE_LOCK raven_first_processor TIMEOUT 400 PASS_REGULAR_EXPRESSION "PASS: woken"
+                    set_tests_properties(native_event_wakes_loaded_x${width} PROPERTIES RESOURCE_LOCK raven_first_processor TIMEOUT 800 PASS_REGULAR_EXPRESSION "PASS: woken"
                         ENVIRONMENT RAVEN_PARALLEL=1)
                     add_test(NAME native_event_wakes_table_x${width} COMMAND raven --run-process --execution=native --timeout-ms=20000 ${event_wakes_client})
                     set_tests_properties(native_event_wakes_table_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
@@ -7518,6 +8111,21 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     DEPENDS ${accprop_source}/accprop.c VERBATIM)
                 add_custom_target(accprop_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/raven-accprop.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-accprop.dll)
                 set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/raven-accprop.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-accprop.dll)
+                # ddraw.dll, the surfaces that programs before Direct3D 8 draw on, for each width.
+                set(ddraw_source ${PROJECT_SOURCE_DIR}/native/guest/raven-ddraw)
+                set(ddraw_sources ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c)
+                foreach(part card clippers commands convert device draw draw_on faces main mirror names objects palettes pixels screen show space states surface textures vertices)
+                    list(APPEND ddraw_sources ${ddraw_source}/${part}.c)
+                endforeach()
+                set(ddraw_libraries -ldxguid -luuid -lgdi32 -luser32 -lkernel32 -lgcc)
+                add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/ddraw.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/ddraw.dll
+                    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
+                    COMMAND ${RAVEN_MINGW64} ${accprop_flags} -fno-strict-aliasing -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/ddraw.dll ${ddraw_sources} ${ddraw_libraries}
+                    COMMAND ${RAVEN_MINGW32} ${accprop_flags} -fno-strict-aliasing -Wl,--entry,_DllMain@12,--kill-at,--no-insert-timestamp
+                        -o ${CMAKE_CURRENT_BINARY_DIR}/x86/ddraw.dll ${ddraw_sources} ${ddraw_libraries}
+                    DEPENDS ${ddraw_sources} ${ddraw_source}/directdraw.h ${ddraw_source}/direct3d.h ${ddraw_source}/card.h VERBATIM)
+                add_custom_target(ddraw_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/ddraw.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/ddraw.dll)
+                set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/ddraw.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/ddraw.dll)
                 # icu.dll with icuuc.dll and icuin.dll forwarding to it, for each width: Raven code on the public documentation and the system's text functions.
                 # The 32-bit forwarders have no relocations, and the linker's default base for icuin.dll falls where images cannot be placed: both bases are fixed.
                 set(icu_source ${PROJECT_SOURCE_DIR}/native/guest/raven-icu)
@@ -7590,8 +8198,8 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/wininet.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/wininet.dll)
                 # raven-crypt32.dll for each width: the cryptographic messages and the certificates crypt32.dll makes, in front of the host's part.
                 set(crypt32_source ${PROJECT_SOURCE_DIR}/native/guest/raven-crypt32)
-                set(crypt32_sources ${crypt32_source}/check.c ${crypt32_source}/der.c ${crypt32_source}/envelope.c ${crypt32_source}/functions.c ${crypt32_source}/identifiers.c ${crypt32_source}/issue.c ${crypt32_source}/keys.c ${crypt32_source}/message.c ${crypt32_source}/parameters.c ${crypt32_source}/private.c ${crypt32_source}/query.c ${crypt32_source}/read.c ${crypt32_source}/simple.c ${crypt32_source}/store.c ${crypt32_source}/write.c ${crypt32_source}/crypt32.def ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c)
-                set(crypt32_libraries -lcrypt32 -lbcrypt -ladvapi32 -lkernel32 -lgcc)
+                set(crypt32_sources ${crypt32_source}/actions.c ${crypt32_source}/check.c ${crypt32_source}/der.c ${crypt32_source}/envelope.c ${crypt32_source}/functions.c ${crypt32_source}/identifiers.c ${crypt32_source}/issue.c ${crypt32_source}/keys.c ${crypt32_source}/message.c ${crypt32_source}/parameters.c ${crypt32_source}/private.c ${crypt32_source}/query.c ${crypt32_source}/read.c ${crypt32_source}/simple.c ${crypt32_source}/store.c ${crypt32_source}/subjects.c ${crypt32_source}/trust.c ${crypt32_source}/write.c ${crypt32_source}/crypt32.def ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c)
+                set(crypt32_libraries -lcrypt32 -lbcrypt -ladvapi32 -luser32 -lkernel32 -lgcc)
                 add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/raven-crypt32.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-crypt32.dll
                     COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
                     COMMAND ${RAVEN_DLLTOOL} -d ${crypt32_source}/ravenhost64.def -l ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-crypt64.a
@@ -7644,11 +8252,11 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/raven-d3d10_1.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-d3d10_1.dll
                     COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
                     COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/raven-d3d10_1.dll
-                        ${d3d10_source}/d3d10_1.c -lkernel32 -lgcc
-                    COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--kill-at,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-d3d10_1.dll
-                        ${d3d10_source}/d3d10_1.c -lkernel32 -lgcc
-                    DEPENDS ${d3d10_source}/d3d10_1.c VERBATIM)
-                add_custom_target(d3d10_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/raven-d3d10_1.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-d3d10_1.dll)
+                        ${d3d10_source}/d3d10_1.def ${d3d10_source}/d3d10_1.c ${d3d10_source}/device.c -lkernel32 -lgcc
+                    COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--kill-at,--enable-stdcall-fixup,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-d3d10_1.dll
+                        ${d3d10_source}/d3d10_1.def ${d3d10_source}/d3d10_1.c ${d3d10_source}/device.c -lkernel32 -lgcc
+                    DEPENDS ${d3d10_source}/d3d10_1.def ${d3d10_source}/d3d10_1.c ${d3d10_source}/device.c ${d3d10_source}/device.h VERBATIM)
+                add_custom_target(d3d10_1_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/raven-d3d10_1.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-d3d10_1.dll)
                 set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/raven-d3d10_1.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-d3d10_1.dll)
                 foreach(width 64 32)
                     set(d3d10_client ${CMAKE_CURRENT_BINARY_DIR}/d3d10-client${width}.exe)
@@ -7663,7 +8271,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         COMMAND ${d3d10_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${d3d10_entry},--no-insert-timestamp
                             -o ${d3d10_client} ${LOADER_SOURCES}/d3d10_client.c -lkernel32
                         DEPENDS ${LOADER_SOURCES}/d3d10_client.c VERBATIM)
-                    add_custom_target(d3d10_fixture${width} ALL DEPENDS ${d3d10_client} d3d10_component)
+                    add_custom_target(d3d10_fixture${width} ALL DEPENDS ${d3d10_client} d3d10_1_component)
                     add_test(NAME native_d3d10_1_x${width} COMMAND raven --run-process --execution=native ${d3d10_client})
                     set_tests_properties(native_d3d10_1_x${width} PROPERTIES TIMEOUT 20 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                 endforeach()
@@ -8810,17 +9418,20 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 # raven-wmi.dll, the object path parser of wmiutils and the locator of wbemprox with the classes of root\cimv2, for each
                 # width: Raven code on the public headers.
                 set(wmi_source ${PROJECT_SOURCE_DIR}/native/guest/raven-wmi)
+                file(GLOB wmi_sources CONFIGURE_DEPENDS ${wmi_source}/*.c)
+                file(GLOB wmi_headers CONFIGURE_DEPENDS ${wmi_source}/*.h)
+                set(wmi_libraries -lsetupapi -lwinspool -lwinmm -lversion -lpsapi -liphlpapi -lws2_32 -lgdi32 -lshlwapi)
                 add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/raven-wmi.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-wmi.dll
                     COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
                     COMMAND ${RAVEN_DLLTOOL} -d ${taskschd_source}/ravenhost64.def -l ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-wmi64.a
                     COMMAND ${RAVEN_DLLTOOL32} -k -d ${taskschd_source}/ravenhost32.def -l ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-wmi32.a
                     COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/raven-wmi.dll
-                        ${wmi_source}/wmi.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-wmi64.a
-                        -loleaut32 -lole32 -ladvapi32 -luser32 -lkernel32 -lgcc
+                        ${wmi_sources} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-wmi64.a
+                        ${wmi_libraries} -loleaut32 -lole32 -ladvapi32 -luser32 -lkernel32 -lgcc
                     COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--kill-at,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-wmi.dll
-                        ${wmi_source}/wmi.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-wmi32.a
-                        -loleaut32 -lole32 -ladvapi32 -luser32 -lkernel32 -lgcc
-                    DEPENDS ${wmi_source}/wmi.c ${taskschd_source}/ravenhost64.def ${taskschd_source}/ravenhost32.def VERBATIM)
+                        ${wmi_sources} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-wmi32.a
+                        ${wmi_libraries} -loleaut32 -lole32 -ladvapi32 -luser32 -lkernel32 -lgcc
+                    DEPENDS ${wmi_sources} ${wmi_headers} ${taskschd_source}/ravenhost64.def ${taskschd_source}/ravenhost32.def VERBATIM)
                 add_custom_target(wmi_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/raven-wmi.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-wmi.dll)
                 set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/raven-wmi.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-wmi.dll)
                 foreach(width 64 32)
@@ -8840,6 +9451,16 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_custom_target(wmi_fixture${width} ALL DEPENDS ${wmi_client} wmi_component)
                     add_test(NAME native_wmi_x${width} COMMAND raven --run-process --execution=native ${wmi_client})
                     set_tests_properties(native_wmi_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                    set(management_client ${CMAKE_CURRENT_BINARY_DIR}/management-client${width}.exe)
+                    add_custom_command(OUTPUT ${management_client}
+                        COMMAND ${wmi_compiler} -nostdlib -O2 -fno-builtin -fno-stack-protector -Wl,--entry,${wmi_entry},--no-insert-timestamp
+                            -o ${management_client} ${LOADER_SOURCES}/management_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                            -loleaut32 -lole32 -lpsapi -ladvapi32 -luser32 -lwbemuuid -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/management_client.c VERBATIM)
+                    add_custom_target(management_fixture${width} ALL DEPENDS ${management_client} wmi_component)
+                    add_test(NAME native_management_x${width} COMMAND raven --run-process --execution=native ${management_client})
+                    set_tests_properties(native_management_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native process exited with status 0"
+                        ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/management-prefix${width})
                 endforeach()
                 # raven-webengine.dll, the page engine of the runtime's web controls, and raven-cefhost.exe, its subprocess, built when
                 # RAVEN_CEF_DIRECTORY names the output of scripts/provision-cef.py: the Chromium Embedded Framework's runtime stands
@@ -8904,7 +9525,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 # Pages are documents of mshtml.dll; the web is drawn by raven-webengine.dll when the runtime has it.
                 set(ieframe_source ${PROJECT_SOURCE_DIR}/native/guest/raven-ieframe)
                 set(ieframe_sources ${ieframe_source}/ieframe.c ${ieframe_source}/engine.c ${ieframe_source}/members.c ${ieframe_source}/page.c
-                    ${ieframe_source}/request.c ${ieframe_source}/guids.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c)
+                    ${ieframe_source}/request.c ${ieframe_source}/shortcut.c ${ieframe_source}/guids.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c)
                 add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/raven-ieframe.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-ieframe.dll
                     COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
                     COMMAND ${RAVEN_DLLTOOL} -d ${taskschd_source}/ravenhost64.def -l ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-ieframe64.a
@@ -8937,43 +9558,124 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_test(NAME native_ieframe_x${width} COMMAND raven --run-process --execution=native ${ieframe_client})
                     set_tests_properties(native_ieframe_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                 endforeach()
+                # dbghelp.dll, which names a program's functions and source lines, walks its stack and writes dumps of it; imagehlp.dll, which
+                # changes image files; and dbgcore.dll, the dumps under the library that newer programs import them from.
+                set(symbols_source ${PROJECT_SOURCE_DIR}/native/guest/raven-dbghelp)
+                set(symbols_sources ${symbols_source}/memory.c ${symbols_source}/image.c ${symbols_source}/module.c ${symbols_source}/pdb.c ${symbols_source}/query.c
+                    ${symbols_source}/walk.c ${symbols_source}/files.c ${symbols_source}/dump.c ${symbols_source}/extras.c
+                    ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/undecorate.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c)
+                set(symbols_components)
+                foreach(width 64 32)
+                    set(symbols_folder ${CMAKE_CURRENT_BINARY_DIR})
+                    set(symbols_compiler ${RAVEN_MINGW64})
+                    set(symbols_entry DllMain,--no-insert-timestamp)
+                    set(symbols_static_entry 0,--no-insert-timestamp)
+                    if(width EQUAL 32)
+                        set(symbols_folder ${CMAKE_CURRENT_BINARY_DIR}/x86)
+                        set(symbols_compiler ${RAVEN_MINGW32})
+                        set(symbols_entry _DllMain@12,--kill-at,--no-insert-timestamp)
+                        set(symbols_static_entry 0,--kill-at,--no-insert-timestamp)
+                    endif()
+                    add_custom_command(OUTPUT ${symbols_folder}/dbghelp.dll ${symbols_folder}/imagehlp.dll ${symbols_folder}/dbgcore.dll
+                        COMMAND ${CMAKE_COMMAND} -E make_directory ${symbols_folder}
+                        COMMAND ${symbols_compiler} ${accprop_flags} -Wl,--entry,${symbols_entry} -o ${symbols_folder}/dbghelp.dll
+                            ${symbols_sources} -lntdll -luser32 -lkernel32 -lgcc
+                        COMMAND ${symbols_compiler} ${accprop_flags} -Wl,--entry,${symbols_static_entry} -o ${symbols_folder}/imagehlp.dll
+                            ${symbols_source}/imagehlp.c ${symbols_source}/memory.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c ${symbols_source}/imagehlp.def
+                            -lkernel32 -lgcc
+                        COMMAND ${symbols_compiler} ${accprop_flags} -Wl,--entry,${symbols_static_entry} -o ${symbols_folder}/dbgcore.dll ${symbols_source}/dbgcore.def
+                        DEPENDS ${symbols_sources} ${symbols_source}/imagehlp.c ${symbols_source}/imagehlp.def ${symbols_source}/dbgcore.def ${symbols_source}/dbghelp.h
+                            ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/undecorate.h VERBATIM)
+                    list(APPEND symbols_components ${symbols_folder}/dbghelp.dll ${symbols_folder}/imagehlp.dll ${symbols_folder}/dbgcore.dll)
+                endforeach()
+                add_custom_target(symbols_component ALL DEPENDS ${symbols_components})
+                set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${symbols_components})
+                # The library over a program with a database of its own: names, lines, the calls that led here, dumps and certificates of images. The
+                # functions it asks about are a file apart, the only one described in the database.
+                foreach(width 64 32)
+                    set(symbols_compiler ${RAVEN_MINGW${width}})
+                    set(symbols_entry $<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>)
+                    set(symbols_fixture ${CMAKE_CURRENT_BINARY_DIR}/symbol-files${width})
+                    set(symbols_flags -fno-omit-frame-pointer -nostdlib -fno-builtin -fno-stack-protector)
+                    add_custom_command(OUTPUT ${symbols_fixture}/client.exe
+                        COMMAND ${CMAKE_COMMAND} -E make_directory ${symbols_fixture}
+                        COMMAND ${symbols_compiler} -O1 -g -gcodeview -Wall ${symbols_flags} -c -o ${symbols_fixture}/functions.o
+                            ${LOADER_SOURCES}/symbol_files_functions.c
+                        COMMAND ${symbols_compiler} -O1 -Wall ${symbols_flags} -Wl,--pdb=${symbols_fixture}/client.pdb -Wl,--entry,${symbols_entry}
+                            -o ${symbols_fixture}/client.exe ${LOADER_SOURCES}/symbol_files_client.c ${symbols_fixture}/functions.o
+                            ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -limagehlp -ldbghelp -luser32 -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/symbol_files_client.c ${LOADER_SOURCES}/symbol_files_functions.c VERBATIM)
+                    add_custom_target(symbol_files_fixture${width} ALL DEPENDS ${symbols_fixture}/client.exe)
+                    add_test(NAME native_symbol_files_x${width} COMMAND raven --run-process --execution=native --timeout-ms=20000 ${symbols_fixture}/client.exe)
+                    set_tests_properties(native_symbol_files_x${width} PROPERTIES TIMEOUT 60 WORKING_DIRECTORY ${symbols_fixture}
+                        PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                endforeach()
                 # avrt.dll and mfplat.dll: the multimedia scheduler a media library registers its threads with, and the Media Foundation
                 # factories it makes its samples, types and buffers with, for each width; mmdevapi.dll, the audio endpoints and the
                 # streams programs play sound with.
                 set(media_source ${PROJECT_SOURCE_DIR}/native/guest/raven-media)
-                set(mfplat_sources ${media_source}/mfplat.c ${media_source}/mfqueue.c ${media_source}/mfevents.c ${media_source}/mfdescriptors.c
+                set(mfplat_sources ${media_source}/mfplat.c ${media_source}/mfqueue.c ${media_source}/mfscheduler.c ${media_source}/mfevents.c ${media_source}/mfdescriptors.c
                     ${media_source}/mfdevice.c ${media_source}/mfimage.c ${media_source}/mftypes.c ${media_source}/mfbytes.c ${media_source}/mfclock.c
                     ${media_source}/mfactivate.c ${media_source}/mftransforms.c ${media_source}/mfformats.c ${media_source}/mfsource.c ${media_source}/mfresolver.c)
+                # The audio compression manager, and the codecs it comes with, each a driver in a library of its own.
+                set(msacm_source ${PROJECT_SOURCE_DIR}/native/guest/raven-msacm)
+                set(msacm_sources ${msacm_source}/manager.c ${msacm_source}/formats.c ${msacm_source}/filters.c ${msacm_source}/streams.c ${msacm_source}/choose.c ${msacm_source}/pcm.c)
+                set(acm_source ${PROJECT_SOURCE_DIR}/native/guest/raven-acm)
+                set(acm_codecs)
+                foreach(codec imaadp32=ima msadp32=adpcm msg711=g711 msgsm32=gsm l3codeca=mpeg)
+                    string(REPLACE "=" ";" codec ${codec})
+                    list(GET codec 0 codec_library)
+                    list(GET codec 1 codec_part)
+                    set(codec_files ${acm_source}/driver.c ${acm_source}/${codec_part}.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c)
+                    if(codec_part STREQUAL "mpeg")
+                        list(APPEND codec_files ${acm_source}/layer3.c)
+                    endif()
+                    set(codec_outputs ${CMAKE_CURRENT_BINARY_DIR}/${codec_library}.acm ${CMAKE_CURRENT_BINARY_DIR}/x86/${codec_library}.acm)
+                    add_custom_command(OUTPUT ${codec_outputs}
+                        COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
+                        COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/${codec_library}.acm
+                            ${codec_files} -lwinmm -luser32 -lkernel32 -lgcc
+                        COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--kill-at,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/x86/${codec_library}.acm
+                            ${codec_files} -lwinmm -luser32 -lkernel32 -lgcc
+                        DEPENDS ${codec_files} ${acm_source}/codec.h ${acm_source}/layer3.h ${msacm_source}/driver.h VERBATIM)
+                    list(APPEND acm_codecs ${codec_outputs})
+                endforeach()
+                set(layer3_object_sources ${media_source}/mp3dmod.c ${PROJECT_SOURCE_DIR}/native/guest/raven-acm/layer3.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c)
                 set(media_components ${CMAKE_CURRENT_BINARY_DIR}/avrt.dll ${CMAKE_CURRENT_BINARY_DIR}/mfplat.dll
                     ${CMAKE_CURRENT_BINARY_DIR}/x86/avrt.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/mfplat.dll
                     ${CMAKE_CURRENT_BINARY_DIR}/mmdevapi.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/mmdevapi.dll
-                    ${CMAKE_CURRENT_BINARY_DIR}/raven-msacm32.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-msacm32.dll
-                    ${CMAKE_CURRENT_BINARY_DIR}/resampledmo.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/resampledmo.dll)
+                    ${CMAKE_CURRENT_BINARY_DIR}/raven-msacm32.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-msacm32.dll ${acm_codecs}
+                    ${CMAKE_CURRENT_BINARY_DIR}/resampledmo.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/resampledmo.dll
+                    ${CMAKE_CURRENT_BINARY_DIR}/mp3dmod.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/mp3dmod.dll)
                 add_custom_command(OUTPUT ${media_components}
                     COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
                     COMMAND ${RAVEN_DLLTOOL} -d ${media_source}/ravenhost64.def -l ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-media64.a
                     COMMAND ${RAVEN_DLLTOOL32} -k -d ${media_source}/ravenhost32.def -l ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-media32.a
                     COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/avrt.dll
-                        ${media_source}/avrt.c -lkernel32
+                        ${media_source}/avrt.c -ladvapi32 -lkernel32
                     COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/mfplat.dll
-                        ${mfplat_sources} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-media64.a -ladvapi32 -lshlwapi -lole32 -luser32 -luuid -lkernel32 -lgcc
+                        ${mfplat_sources} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-media64.a -lavrt -ladvapi32 -lshlwapi -lole32 -luser32 -luuid -lkernel32 -lgcc
                     COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--kill-at,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/x86/avrt.dll
-                        ${media_source}/avrt.c -lkernel32
+                        ${media_source}/avrt.c -ladvapi32 -lkernel32
                     COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--kill-at,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/x86/mfplat.dll
-                        ${mfplat_sources} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-media32.a -ladvapi32 -lshlwapi -lole32 -luser32 -luuid -lkernel32 -lgcc
+                        ${mfplat_sources} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-media32.a -lavrt -ladvapi32 -lshlwapi -lole32 -luser32 -luuid -lkernel32 -lgcc
                     COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/mmdevapi.dll
                         ${media_source}/mmdevapi.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c ${media_source}/mmdevapi64.def -lole32 -lwinmm -luuid -lkernel32 -lgcc
                     COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--kill-at,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/x86/mmdevapi.dll
                         ${media_source}/mmdevapi.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c ${media_source}/mmdevapi32.def -lole32 -lwinmm -luuid -lkernel32 -lgcc
                     COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/raven-msacm32.dll
-                        ${media_source}/msacm32.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lkernel32
+                        ${msacm_sources} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -ladvapi32 -luser32 -lkernel32 -lgcc
                     COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--kill-at,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-msacm32.dll
-                        ${media_source}/msacm32.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lkernel32
+                        ${msacm_sources} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -ladvapi32 -luser32 -lkernel32 -lgcc
                     COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/resampledmo.dll
                         ${media_source}/resampledmo.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lmfplat -luuid -lkernel32 -lgcc
                     COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--kill-at,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/x86/resampledmo.dll
                         ${media_source}/resampledmo.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lmfplat -luuid -lkernel32 -lgcc
-                    DEPENDS ${media_source}/avrt.c ${mfplat_sources} ${media_source}/mfplat.h ${media_source}/mfactivate.h ${media_source}/mfattributes.h ${media_source}/mfclock.h ${media_source}/mfformats.h ${media_source}/mfsource.h ${media_source}/ravenhost64.def ${media_source}/ravenhost32.def ${PROJECT_SOURCE_DIR}/native/nt/raven_media.h ${media_source}/mmdevapi.c ${PROJECT_SOURCE_DIR}/native/guest/raven-media/endpoint_path.h ${media_source}/mmdevapi64.def ${media_source}/mmdevapi32.def ${media_source}/msacm32.c ${media_source}/resampledmo.c
+                    COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/mp3dmod.dll
+                        ${layer3_object_sources} -lmsdmo -lole32 -luuid -lkernel32 -lgcc
+                    COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--kill-at,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/x86/mp3dmod.dll
+                        ${layer3_object_sources} -lmsdmo -lole32 -luuid -lkernel32 -lgcc
+                    DEPENDS ${layer3_object_sources} ${media_source}/avrt.c ${msacm_sources} ${msacm_source}/manager.h ${msacm_source}/driver.h ${mfplat_sources} ${media_source}/mfplat.h ${media_source}/mfactivate.h ${media_source}/mfattributes.h ${media_source}/mfclock.h ${media_source}/mfformats.h ${media_source}/mfsource.h ${media_source}/ravenhost64.def ${media_source}/ravenhost32.def ${PROJECT_SOURCE_DIR}/native/nt/raven_media.h ${media_source}/mmdevapi.c ${PROJECT_SOURCE_DIR}/native/guest/raven-media/endpoint_path.h ${media_source}/mmdevapi64.def ${media_source}/mmdevapi32.def ${media_source}/resampledmo.c
                         ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
                 add_custom_target(media_component ALL DEPENDS ${media_components})
                 set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${media_components})
@@ -9025,6 +9727,34 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_custom_target(acm_fixture${width} ALL DEPENDS ${acm_client} media_component)
                     add_test(NAME native_acm_x${width} COMMAND raven --run-process --execution=native ${acm_client})
                     set_tests_properties(native_acm_x${width} PROPERTIES TIMEOUT 20 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                    # The manager's lists, the codecs' bits, drivers of a program's own and what is refused, as measured on Windows.
+                    set(audio_codecs_client ${CMAKE_CURRENT_BINARY_DIR}/audio-codecs${width}.exe)
+                    add_custom_command(OUTPUT ${audio_codecs_client}
+                        COMMAND ${media_compiler} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                            -Wl,--entry,${media_entry},--no-insert-timestamp
+                            -o ${audio_codecs_client} ${LOADER_SOURCES}/audio_codecs_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lmsacm32 -lwinmm -luser32 -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/audio_codecs_client.c ${LOADER_SOURCES}/audio_codecs_answers.inc ${LOADER_SOURCES}/measured_lines.h VERBATIM)
+                    add_custom_target(audio_codecs_fixture${width} ALL DEPENDS ${audio_codecs_client} media_component)
+                    add_test(NAME native_audio_codecs_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=60000 ${audio_codecs_client})
+                    set_tests_properties(native_audio_codecs_x${width} PROPERTIES TIMEOUT 90 PASS_REGULAR_EXPRESSION "checks passed" FAIL_REGULAR_EXPRESSION "FAIL ")
+                    set(layer3_codec_client ${CMAKE_CURRENT_BINARY_DIR}/layer3-codec${width}.exe)
+                    add_custom_command(OUTPUT ${layer3_codec_client}
+                        COMMAND ${media_compiler} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                            -Wl,--entry,${media_entry},--no-insert-timestamp
+                            "-DLAYER3_SOUNDS=\"${LOADER_SOURCES}/layer3_sounds.bin\"" -o ${layer3_codec_client} ${LOADER_SOURCES}/layer3_codec_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lmsacm32 -lwinmm -luser32 -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/layer3_codec_client.c ${LOADER_SOURCES}/layer3_codec_answers.inc ${LOADER_SOURCES}/layer3_sounds.bin ${LOADER_SOURCES}/measured_lines.h VERBATIM)
+                    add_custom_target(layer3_codec_fixture${width} ALL DEPENDS ${layer3_codec_client} media_component)
+                    add_test(NAME native_layer3_codec_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=30000 ${layer3_codec_client})
+                    set_tests_properties(native_layer3_codec_x${width} PROPERTIES TIMEOUT 45 PASS_REGULAR_EXPRESSION "checks passed" FAIL_REGULAR_EXPRESSION "FAIL ")
+                    set(layer3_object_client ${CMAKE_CURRENT_BINARY_DIR}/layer3-object${width}.exe)
+                    add_custom_command(OUTPUT ${layer3_object_client}
+                        COMMAND ${media_compiler} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                            -Wl,--entry,${media_entry},--no-insert-timestamp
+                            "-DLAYER3_SOUNDS=\"${LOADER_SOURCES}/layer3_sounds.bin\"" -o ${layer3_object_client} ${LOADER_SOURCES}/layer3_object_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lmsdmo -lole32 -luuid -luser32 -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/layer3_object_client.c ${LOADER_SOURCES}/layer3_object_answers.inc ${LOADER_SOURCES}/layer3_sounds.bin ${LOADER_SOURCES}/measured_lines.h VERBATIM)
+                    add_custom_target(layer3_object_fixture${width} ALL DEPENDS ${layer3_object_client} media_component)
+                    add_test(NAME native_layer3_object_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=30000 ${layer3_object_client})
+                    set_tests_properties(native_layer3_object_x${width} PROPERTIES TIMEOUT 45 PASS_REGULAR_EXPRESSION "checks passed" FAIL_REGULAR_EXPRESSION "FAIL ")
                 endforeach()
                 # What mmdevapi.dll answers to calls out of order and arguments out of range. COM finds its class through raven-shell.dll,
                 # which comes with the controls, and a 32-bit program has no wave output for a stream to play through yet.
@@ -9272,6 +10002,200 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     DEPENDS ${authz_sources} ${authz_source}/authz.h VERBATIM)
                 add_custom_target(authz_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/authz.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/authz.dll)
                 set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/authz.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/authz.dll)
+                # Names, questions and answers of the network management protocol.
+                foreach(width 64 32)
+                    set(network_management_client ${CMAKE_CURRENT_BINARY_DIR}/network-management${width}.exe)
+                    add_custom_command(OUTPUT ${network_management_client}
+                        COMMAND ${RAVEN_MINGW${width}} -O2 -ffreestanding -fno-stack-protector -fno-builtin -nostdlib
+                            -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                            -o ${network_management_client} ${LOADER_SOURCES}/network_management_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lws2_32 -luser32 -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/network_management_client.c ${LOADER_SOURCES}/network_management_answers.inc ${LOADER_SOURCES}/measured_lines.h VERBATIM)
+                    add_custom_target(network_management_fixture${width} ALL DEPENDS ${network_management_client})
+                    add_test(NAME native_network_management_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=40000 ${network_management_client})
+                    set_tests_properties(native_network_management_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "checks passed" FAIL_REGULAR_EXPRESSION "FAIL ")
+                endforeach()
+                # Calls that wait on a socket another thread closes.
+                foreach(width 64 32)
+                    set(closed_socket_client ${CMAKE_CURRENT_BINARY_DIR}/closed-socket${width}.exe)
+                    add_custom_command(OUTPUT ${closed_socket_client}
+                        COMMAND ${RAVEN_MINGW${width}} -O2 -ffreestanding -fno-stack-protector -fno-builtin -nostdlib
+                            -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                            -o ${closed_socket_client} ${LOADER_SOURCES}/closed_socket_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lws2_32 -luser32 -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/closed_socket_client.c VERBATIM)
+                    add_custom_target(closed_socket_fixture${width} ALL DEPENDS ${closed_socket_client})
+                    add_test(NAME native_closed_socket_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=40000 ${closed_socket_client})
+                    set_tests_properties(native_closed_socket_x${width} PROPERTIES TIMEOUT 60)
+                endforeach()
+                # Sessions, messages and names of the library for managers of the network.
+                foreach(width 64 32)
+                    set(winsnmp_client ${CMAKE_CURRENT_BINARY_DIR}/winsnmp${width}.exe)
+                    add_custom_command(OUTPUT ${winsnmp_client}
+                        COMMAND ${RAVEN_MINGW${width}} -O2 -ffreestanding -fno-stack-protector -fno-builtin -nostdlib
+                            -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                            -o ${winsnmp_client} ${LOADER_SOURCES}/winsnmp_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lws2_32 -luser32 -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/winsnmp_client.c ${LOADER_SOURCES}/winsnmp_answers.inc ${LOADER_SOURCES}/measured_lines.h VERBATIM)
+                    add_custom_target(winsnmp_fixture${width} ALL DEPENDS ${winsnmp_client})
+                    add_test(NAME native_winsnmp_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=40000 ${winsnmp_client})
+                    set_tests_properties(native_winsnmp_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "checks passed" FAIL_REGULAR_EXPRESSION "FAIL ")
+                endforeach()
+                # Messages of ASN.1, written and read.
+                foreach(width 64 32)
+                    set(asn1_messages_client ${CMAKE_CURRENT_BINARY_DIR}/asn1_messages${width}.exe)
+                    add_custom_command(OUTPUT ${asn1_messages_client}
+                        COMMAND ${RAVEN_MINGW${width}} -O2 -ffreestanding -fno-stack-protector -fno-builtin -nostdlib
+                            -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                            -o ${asn1_messages_client} ${LOADER_SOURCES}/asn1_messages_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -luser32 -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/asn1_messages_client.c ${LOADER_SOURCES}/asn1_messages_answers.inc ${LOADER_SOURCES}/measured_lines.h VERBATIM)
+                    add_custom_target(asn1_messages_fixture${width} ALL DEPENDS ${asn1_messages_client})
+                    add_test(NAME native_asn1_messages_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=40000 ${asn1_messages_client})
+                    set_tests_properties(native_asn1_messages_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "checks passed" FAIL_REGULAR_EXPRESSION "FAIL ")
+                endforeach()
+                # The library of component categories that old installers register, the update agent, what the system's libraries tell of their
+                # version, how the C runtime refuses what it cannot take, and both generations of DirectInput.
+                foreach(width 64 32)
+                    foreach(client category_library update_agent library_versions crt_refusals input_devices)
+                        set(class_client ${CMAKE_CURRENT_BINARY_DIR}/${client}${width}.exe)
+                        add_custom_command(OUTPUT ${class_client}
+                            COMMAND ${RAVEN_MINGW${width}} -O2 -ffreestanding -fno-stack-protector -fno-builtin -nostdlib
+                                -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                                -o ${class_client} ${LOADER_SOURCES}/${client}_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                                -lole32 -loleaut32 -luser32 -luuid -ldinput8 -ldxguid -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/${client}_client.c ${LOADER_SOURCES}/${client}_answers.inc ${LOADER_SOURCES}/measured_lines.h VERBATIM)
+                        add_custom_target(${client}_fixture${width} ALL DEPENDS ${class_client})
+                        add_test(NAME native_${client}_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=40000 ${class_client})
+                        set_tests_properties(native_${client}_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "checks passed" FAIL_REGULAR_EXPRESSION "FAIL ")
+                    endforeach()
+                endforeach()
+                # Where a shortcut's file was, and the calls of ksuser.dll.
+                foreach(width 64 32)
+                    set(link_places_client ${CMAKE_CURRENT_BINARY_DIR}/link-places${width}.exe)
+                    add_custom_command(OUTPUT ${link_places_client}
+                        COMMAND ${RAVEN_MINGW${width}} -O2 -ffreestanding -fno-stack-protector -fno-builtin -nostdlib
+                            -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                            -o ${link_places_client} ${LOADER_SOURCES}/link_places_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -luser32 -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/link_places_client.c ${LOADER_SOURCES}/link_places_answers.inc ${LOADER_SOURCES}/measured_lines.h VERBATIM)
+                    add_custom_target(link_places_fixture${width} ALL DEPENDS ${link_places_client})
+                    add_test(NAME native_link_places_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=40000 ${link_places_client})
+                    set_tests_properties(native_link_places_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "checks passed" FAIL_REGULAR_EXPRESSION "FAIL ")
+                endforeach()
+                # The Concurrency Runtime of the C runtimes of Visual C++ 2010 to 2013.
+                foreach(width 64 32)
+                    set(runtime_concurrency_client ${CMAKE_CURRENT_BINARY_DIR}/runtime-concurrency${width}.exe)
+                    add_custom_command(OUTPUT ${runtime_concurrency_client}
+                        COMMAND ${RAVEN_MINGW${width}} -O2 -ffreestanding -fno-stack-protector -fno-builtin -nostdlib
+                            -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                            -o ${runtime_concurrency_client} ${LOADER_SOURCES}/runtime_concurrency_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -luser32 -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/runtime_concurrency_client.c ${LOADER_SOURCES}/runtime_concurrency_answers.inc ${LOADER_SOURCES}/measured_lines.h VERBATIM)
+                    add_custom_target(runtime_concurrency_fixture${width} ALL DEPENDS ${runtime_concurrency_client})
+                    add_test(NAME native_runtime_concurrency_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=40000 ${runtime_concurrency_client})
+                    set_tests_properties(native_runtime_concurrency_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "checks passed" FAIL_REGULAR_EXPRESSION "FAIL ")
+                endforeach()
+                # Fonts put into documents and used from there, against the answers of Windows.
+                foreach(width 64 32)
+                    set(embedded_fonts_client ${CMAKE_CURRENT_BINARY_DIR}/embedded-fonts${width}.exe)
+                    add_custom_command(OUTPUT ${embedded_fonts_client}
+                        COMMAND ${RAVEN_MINGW${width}} -O2 -ffreestanding -fno-stack-protector -fno-builtin -nostdlib
+                            -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                            -o ${embedded_fonts_client} ${LOADER_SOURCES}/embedded_fonts_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lgdi32 -luser32 -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/embedded_fonts_client.c ${LOADER_SOURCES}/embedded_fonts_answers.inc ${LOADER_SOURCES}/measured_lines.h ${LOADER_SOURCES}/made_font.h ${LOADER_SOURCES}/embedded_by_windows.h VERBATIM)
+                    add_custom_target(embedded_fonts_fixture${width} ALL DEPENDS ${embedded_fonts_client})
+                    add_test(NAME native_embedded_fonts_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=40000 ${embedded_fonts_client})
+                    set_tests_properties(native_embedded_fonts_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "checks passed" FAIL_REGULAR_EXPRESSION "FAIL ")
+                endforeach()
+                # The languages of the C runtime: classes, conversions, printing, reading and streams.
+                foreach(width 64 32)
+                    set(runtime_locales_client ${CMAKE_CURRENT_BINARY_DIR}/runtime-locales${width}.exe)
+                    add_custom_command(OUTPUT ${runtime_locales_client}
+                        COMMAND ${RAVEN_MINGW${width}} -O2 -ffreestanding -fno-stack-protector -fno-builtin -nostdlib
+                            -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                            -o ${runtime_locales_client} ${LOADER_SOURCES}/runtime_locales_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -luser32 -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/runtime_locales_client.c ${LOADER_SOURCES}/runtime_locales_answers.inc ${LOADER_SOURCES}/measured_lines.h VERBATIM)
+                    add_custom_target(runtime_locales_fixture${width} ALL DEPENDS ${runtime_locales_client})
+                    add_test(NAME native_runtime_locales_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=40000 ${runtime_locales_client})
+                    set_tests_properties(native_runtime_locales_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "checks passed" FAIL_REGULAR_EXPRESSION "FAIL ")
+                endforeach()
+                # The tables of characters, the weights that texts are sorted by and the order that comes of them, and the runs, glyphs and places of texts.
+                foreach(client text_tables text_weights text_order refused_bytes byte_pages text_items text_shapes)
+                    string(REPLACE "_" "-" program ${client})
+                    foreach(width 64 32)
+                        set(text_client ${CMAKE_CURRENT_BINARY_DIR}/${program}${width}.exe)
+                        add_custom_command(OUTPUT ${text_client}
+                            COMMAND ${RAVEN_MINGW${width}} -O2 -ffreestanding -fno-stack-protector -fno-builtin -nostdlib
+                                -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                                -o ${text_client} ${LOADER_SOURCES}/${client}_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lusp10 -lgdi32 -luser32 -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/${client}_client.c ${LOADER_SOURCES}/${client}_answers.inc ${LOADER_SOURCES}/measured_lines.h VERBATIM)
+                        add_custom_target(${client}_fixture${width} ALL DEPENDS ${text_client})
+                        add_test(NAME native_${client}_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=170000 ${text_client})
+                        set_tests_properties(native_${client}_x${width} PROPERTIES TIMEOUT 180 PASS_REGULAR_EXPRESSION "checks passed" FAIL_REGULAR_EXPRESSION "FAIL ")
+                    endforeach()
+                endforeach()
+                # The work queues of rtworkq.dll.
+                foreach(width 64 32)
+                    set(work_queues_client ${CMAKE_CURRENT_BINARY_DIR}/work-queues${width}.exe)
+                    add_custom_command(OUTPUT ${work_queues_client}
+                        COMMAND ${RAVEN_MINGW${width}} -O2 -ffreestanding -fno-stack-protector -fno-builtin -nostdlib
+                            -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                            -o ${work_queues_client} ${LOADER_SOURCES}/work_queues_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lole32 -luuid -luser32 -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/work_queues_client.c ${LOADER_SOURCES}/work_queues_answers.inc ${LOADER_SOURCES}/measured_lines.h VERBATIM)
+                    add_custom_target(work_queues_fixture${width} ALL DEPENDS ${work_queues_client})
+                    add_test(NAME native_work_queues_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=40000 ${work_queues_client})
+                    set_tests_properties(native_work_queues_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "checks passed" FAIL_REGULAR_EXPRESSION "FAIL ")
+                endforeach()
+                # Threads and queues in the tasks of the multimedia scheduler.
+                foreach(width 64 32)
+                    set(media_threads_client ${CMAKE_CURRENT_BINARY_DIR}/media-threads${width}.exe)
+                    add_custom_command(OUTPUT ${media_threads_client}
+                        COMMAND ${RAVEN_MINGW${width}} -O2 -ffreestanding -fno-stack-protector -fno-builtin -nostdlib
+                            -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                            -o ${media_threads_client} ${LOADER_SOURCES}/media_threads_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lole32 -luuid -luser32 -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/media_threads_client.c ${LOADER_SOURCES}/media_threads_answers.inc ${LOADER_SOURCES}/measured_lines.h VERBATIM)
+                    add_custom_target(media_threads_fixture${width} ALL DEPENDS ${media_threads_client})
+                    add_test(NAME native_media_threads_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=40000 ${media_threads_client})
+                    set_tests_properties(native_media_threads_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "checks passed" FAIL_REGULAR_EXPRESSION "FAIL ")
+                endforeach()
+                # What libraries hear when their process returns, exits or is terminated.
+                foreach(width 64 32)
+                    set(leaving_dir ${CMAKE_CURRENT_BINARY_DIR}/leaving${width})
+                    set(leaving_files)
+                    foreach(library 1 2 3)
+                        add_custom_command(OUTPUT ${leaving_dir}/leaving${library}.dll
+                            COMMAND ${CMAKE_COMMAND} -E make_directory ${leaving_dir}
+                            COMMAND ${RAVEN_MINGW${width}} -O2 -shared -nostdlib -DLIBRARY=${library}
+                                -Wl,--entry,$<IF:$<EQUAL:${width},32>,_DllMain@12,DllMain>,--no-insert-timestamp
+                                -o ${leaving_dir}/leaving${library}.dll ${LOADER_SOURCES}/leaving_library.c -luser32 -lkernel32
+                            DEPENDS ${LOADER_SOURCES}/leaving_library.c VERBATIM)
+                        list(APPEND leaving_files ${leaving_dir}/leaving${library}.dll)
+                    endforeach()
+                    foreach(ending 0 1 2)
+                        add_custom_command(OUTPUT ${leaving_dir}/leaving${ending}.exe
+                            COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -DENDING=${ending}
+                                -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                                -o ${leaving_dir}/leaving${ending}.exe ${LOADER_SOURCES}/leaving_client.c ${leaving_dir}/leaving1.dll -lkernel32
+                            DEPENDS ${LOADER_SOURCES}/leaving_client.c ${leaving_dir}/leaving1.dll VERBATIM)
+                        list(APPEND leaving_files ${leaving_dir}/leaving${ending}.exe)
+                        add_test(NAME native_leaving${ending}_x${width} COMMAND raven --run-process --execution=native --stdio=inherit ${leaving_dir}/leaving${ending}.exe)
+                    endforeach()
+                    add_custom_target(leaving_fixture${width} ALL DEPENDS ${leaving_files})
+                    set(leaving_text "library 1 starts 1[\r\n]+library 3 starts 0[\r\n]+library 2 starts 0[\r\n]+library 3 leaves 0[\r\n]+the program ends[\r\n]+")
+                    set_tests_properties(native_leaving0_x${width} native_leaving1_x${width} PROPERTIES TIMEOUT 30
+                        PASS_REGULAR_EXPRESSION "${leaving_text}library 2 leaves 1[\r\n]+library 1 leaves 1")
+                    set_tests_properties(native_leaving2_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "${leaving_text}"
+                        FAIL_REGULAR_EXPRESSION "leaves 1")
+                endforeach()
+                # The trees, contexts and sums of ntdll, and the registers of a thread as another one and its own handlers see them.
+                foreach(client native_structures thread_registers loaded_libraries native_texts native_objects)
+                    foreach(width 64 32)
+                        set(measured_client ${CMAKE_CURRENT_BINARY_DIR}/${client}${width}.exe)
+                        add_custom_command(OUTPUT ${measured_client}
+                            COMMAND ${RAVEN_MINGW${width}} -O2 -ffreestanding -fno-stack-protector -fno-builtin -nostdlib
+                                -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                                -o ${measured_client} ${LOADER_SOURCES}/${client}_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -ladvapi32 -luser32 -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/${client}_client.c ${LOADER_SOURCES}/${client}_answers.inc ${LOADER_SOURCES}/measured_lines.h VERBATIM)
+                        add_custom_target(${client}_fixture${width} ALL DEPENDS ${measured_client})
+                        add_test(NAME native_${client}_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=40000 ${measured_client})
+                        set_tests_properties(native_${client}_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "checks passed" FAIL_REGULAR_EXPRESSION "FAIL ")
+                    endforeach()
+                endforeach()
                 foreach(width 64 32)
                     set(authz_client ${CMAKE_CURRENT_BINARY_DIR}/authz-client${width}.exe)
                     add_custom_command(OUTPUT ${authz_client}
@@ -9290,6 +10214,18 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 set(msdmo_libraries -lole32 -ladvapi32 -luuid)
                 set(rtutils_libraries -ladvapi32 -luser32)
                 set(snmpapi_libraries -luser32)
+                set(snmpapi_parts ${small_source}/snmpvalues.h)
+                set(inetmib1_libraries -liphlpapi -lws2_32 -lsnmpapi -luser32)
+                set(inetmib1_parts ${small_source}/snmpvalues.h)
+                set(mgmtapi_libraries -lsnmpapi -lws2_32 -luser32)
+                set(mgmtapi_parts ${small_source}/snmpmessage.c ${small_source}/snmpmessage.h ${small_source}/snmpvalues.h ${small_source}/mgmtnames.inc)
+                set(wsnmp32_libraries -lsnmpapi -lws2_32 -luser32)
+                set(wsnmp32_parts ${small_source}/snmpmessage.c ${small_source}/snmpmessage.h ${small_source}/snmpvalues.h)
+                set(ksuser_libraries -lole32 -lntdll)
+                set(linkinfo_libraries -lmpr -luser32)
+                set(msasn1_libraries -luser32)
+                set(comcat_libraries -lole32 -luuid)
+                set(msasn1_parts ${small_source}/msasn1_encode.c ${small_source}/msasn1_decode.c ${small_source}/msasn1_values.c ${small_source}/msasn1.h)
                 set(qwave_libraries -lws2_32)
                 set(newdev_libraries -lsetupapi)
                 set(fwpuclnt_libraries -luser32)
@@ -9297,20 +10233,44 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 set(magnification_libraries -lgdi32 -luser32)
                 set(cryptnet_libraries -lcrypt32 -lwininet)
                 set(wtsapi32_libraries -luser32 -ladvapi32)
+                set(wing32_libraries -lgdi32 -luser32)
+                set(url_libraries -lshell32)
+                set(winnls32_libraries -limm32)
+                set(dciman32_libraries -lgdi32)
+                set(riched32_libraries -luser32)
+                set(cards_libraries -lgdi32 -luser32)
+                set(ctl3d32_libraries -luser32)
+                set(faultrep_libraries -ladvapi32)
+                set(twain_32_libraries -luser32)
                 set(powrprof_libraries -lntdll -ladvapi32 -luser32)
+                set(rtworkq_libraries -lmfplat)
+                set(prntvpt_libraries -lwinspool -lxmllite -lole32 -loleaut32 -lgdi32 -luser32)
+                set(t2embed_libraries -lfontsub -lgdi32 -ladvapi32)
+                set(t2embed_parts ${small_source}/microtype.c ${small_source}/microtype.h)
                 set(small_programs fontsub lz32 dhcpcsvc dhcpcsvc6 avicap32 ndfapi tdh msdmo rtutils snmpapi wlanapi qwave virtdisk newdev fltlib
-                    clusapi wimgapi mprapi davclnt fwpuclnt rasdlg amsi wldp wofutil winbrand magnification cryptnet wtsapi32 powrprof)
+                    clusapi wimgapi mprapi davclnt fwpuclnt rasdlg amsi wldp wofutil winbrand magnification cryptnet wtsapi32 powrprof
+                    wing32 url winnls32 dciman32 vdmdbg nddeapi sfc_os riched32 cards ctl3d32 faultrep xolehlp twain_32 initpki rtworkq t2embed prntvpt
+                    inetmib1 mgmtapi wsnmp32 ksuser linkinfo msasn1 comcat actxprxy)
                 # Libraries whose functions are those of another one.
-                set(small_names cryptbase cryptsp sechost netutils srvcli wkscli samcli logoncli dsrole browcli schedcli mssip32 softpub olepro32 schannel)
+                set(small_names cryptbase cryptsp sechost netutils srvcli wkscli samcli logoncli dsrole browcli schedcli mssip32 softpub olepro32 schannel
+                    wmi icmp coml2 srclient mapistub ieframe explorerframe browseui shdocvw cryptdll mscat32 twaindsm)
+                # Libraries of services nobody runs here. Programs that import them start; what they would call is reported when they call it.
+                set(small_absent esent samlib regapi utildll resutils feclient sas scarddlg svrapi query traffic mssign32 acledit objsel aclui compstui serialui
+                    msident cryptdlg ntprint adsldp sti)
                 foreach(library ${small_programs})
-                    set(library_source ${small_source}/${library}.c)
+                    set(library_source ${small_source}/${library}.c ${${library}_parts})
+                    list(FILTER library_source EXCLUDE REGEX "[.](h|inc)$")
+                    # The ordinals of a library that programs import by them.
+                    if(EXISTS ${small_source}/${library}.def)
+                        list(APPEND library_source ${small_source}/${library}.def)
+                    endif()
                     add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/${library}.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/${library}.dll
                         COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
                         COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/${library}.dll
                             ${library_source} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c ${${library}_libraries} -lkernel32 -lgcc
                         COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--kill-at,--no-insert-timestamp
                             -o ${CMAKE_CURRENT_BINARY_DIR}/x86/${library}.dll ${library_source} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c ${${library}_libraries} -lkernel32 -lgcc
-                        DEPENDS ${library_source} ${small_source}/absent.h VERBATIM)
+                        DEPENDS ${library_source} ${${library}_parts} ${small_source}/absent.h VERBATIM)
                 endforeach()
                 foreach(library ${small_names})
                     add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/${library}.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/${library}.dll
@@ -9319,8 +10279,18 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         COMMAND ${RAVEN_MINGW32} -shared -nostdlib -Wl,--entry,0,--kill-at,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/x86/${library}.dll ${small_source}/${library}.def
                         DEPENDS ${small_source}/${library}.def VERBATIM)
                 endforeach()
+                foreach(library ${small_absent})
+                    file(GENERATE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/absent-libraries/${library}.def CONTENT "LIBRARY ${library}.dll\n")
+                    add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/${library}.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/${library}.dll
+                        COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
+                        COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/${library}.dll
+                            ${small_source}/empty.c ${CMAKE_CURRENT_BINARY_DIR}/absent-libraries/${library}.def
+                        COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/x86/${library}.dll
+                            ${small_source}/empty.c ${CMAKE_CURRENT_BINARY_DIR}/absent-libraries/${library}.def
+                        DEPENDS ${small_source}/empty.c ${CMAKE_CURRENT_BINARY_DIR}/absent-libraries/${library}.def VERBATIM)
+                endforeach()
                 set(small_components)
-                foreach(library ${small_programs} ${small_names})
+                foreach(library ${small_programs} ${small_names} ${small_absent})
                     list(APPEND small_components ${CMAKE_CURRENT_BINARY_DIR}/${library}.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/${library}.dll)
                 endforeach()
                 add_custom_target(small_components ALL DEPENDS ${small_components})
@@ -9342,13 +10312,15 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_custom_command(OUTPUT ${system_libraries_client}
                         COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -fno-builtin
                             -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
-                            -o ${system_libraries_client} ${LOADER_SOURCES}/system_libraries_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lole32 -lws2_32 -ladvapi32 -luser32 -lkernel32 -lgcc
+                            -o ${system_libraries_client} ${LOADER_SOURCES}/system_libraries_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lole32 -lws2_32 -lgdi32 -ladvapi32 -luser32 -lkernel32 -lgcc
                         DEPENDS ${LOADER_SOURCES}/system_libraries_client.c VERBATIM)
                     add_custom_target(small_fixtures${width} ALL DEPENDS ${fontsub_client} ${small_libraries_client} ${system_libraries_client})
                     add_test(NAME native_fontsub_x${width} COMMAND raven --run-process --execution=native ${fontsub_client})
                     add_test(NAME native_small_libraries_x${width} COMMAND raven --run-process --execution=native ${small_libraries_client})
-                    add_test(NAME native_system_libraries_x${width} COMMAND raven --run-process --execution=native ${system_libraries_client})
-                    set_tests_properties(native_fontsub_x${width} native_small_libraries_x${width} native_system_libraries_x${width} PROPERTIES TIMEOUT 20 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                    add_test(NAME native_system_libraries_x${width} COMMAND raven --run-process --execution=native --stdio=inherit ${system_libraries_client})
+                    set_tests_properties(native_fontsub_x${width} native_small_libraries_x${width} PROPERTIES TIMEOUT 20 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                    # Its output is the program's own, so the exit status tells.
+                    set_tests_properties(native_system_libraries_x${width} PROPERTIES TIMEOUT 20)
                 endforeach()
                 # avifil32.dll, AVI and WAV files and the streams in them, for each width.
                 set(avifil32_source ${PROJECT_SOURCE_DIR}/native/guest/raven-avifil32)
@@ -9373,6 +10345,56 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_custom_target(avi_fixture${width} ALL DEPENDS ${avi_client})
                     add_test(NAME native_avi_x${width} COMMAND raven --run-process --execution=native ${avi_client})
                     set_tests_properties(native_avi_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                endforeach()
+                # The codecs of Video for Windows that every program expects: runs of 256 colours, Video 1, Cinepak and the pictures in light and colour.
+                set(codecs_source ${PROJECT_SOURCE_DIR}/native/guest/raven-codecs)
+                set(codecs_libraries -lwinmm -luser32 -lkernel32 -lgcc)
+                foreach(codec msrle32:rle: msvidc32:video1: iccvid:cinepak: msyuv:yuv:-DCODEC_PACKED iyuv_32:yuv:-DCODEC_PLANES tsbyuv:yuv:)
+                    string(REPLACE ":" ";" codec_parts "${codec}")
+                    list(GET codec_parts 0 codec_library)
+                    list(GET codec_parts 1 codec_file)
+                    list(GET codec_parts 2 codec_flag)
+                    set(codec_sources ${codecs_source}/${codec_file}.c ${codecs_source}/driver.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c)
+                    add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/${codec_library}.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/${codec_library}.dll
+                        COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
+                        COMMAND ${RAVEN_MINGW64} ${accprop_flags} ${codec_flag} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/${codec_library}.dll
+                            ${codec_sources} ${codecs_libraries}
+                        COMMAND ${RAVEN_MINGW32} ${accprop_flags} ${codec_flag} -Wl,--entry,_DllMain@12,--kill-at,--no-insert-timestamp
+                            -o ${CMAKE_CURRENT_BINARY_DIR}/x86/${codec_library}.dll ${codec_sources} ${codecs_libraries}
+                        DEPENDS ${codec_sources} ${codecs_source}/codec.h VERBATIM)
+                    add_custom_target(${codec_library}_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/${codec_library}.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/${codec_library}.dll)
+                    set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/${codec_library}.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/${codec_library}.dll)
+                endforeach()
+                foreach(width 64 32)
+                    set(video_codecs_client ${CMAKE_CURRENT_BINARY_DIR}/video-codecs-client${width}.exe)
+                    add_custom_command(OUTPUT ${video_codecs_client}
+                        COMMAND ${RAVEN_MINGW${width}} -O1 -nostdlib -fno-stack-protector -fno-builtin
+                            -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                            -o ${video_codecs_client} ${LOADER_SOURCES}/video_codecs_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                            -lvfw32 -lwinmm -luser32 -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/video_codecs_client.c ${LOADER_SOURCES}/video_codecs_answers.inc ${LOADER_SOURCES}/measured_lines.h VERBATIM)
+                    add_custom_target(video_codecs_fixture${width} ALL DEPENDS ${video_codecs_client})
+                    add_test(NAME native_video_codecs_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=30000 ${video_codecs_client})
+                    set_tests_properties(native_video_codecs_x${width} PROPERTIES TIMEOUT 45 PASS_REGULAR_EXPRESSION "checks passed" FAIL_REGULAR_EXPRESSION "FAIL ")
+                endforeach()
+                # The MCI's drivers for films, "avivideo" and "mpegvideo", over the filter graphs of quartz.dll.
+                set(films_source ${PROJECT_SOURCE_DIR}/native/guest/raven-mcifilm)
+                set(films_files ${films_source}/commands.c ${films_source}/stage.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c)
+                set(films_libraries -lstrmiids -lole32 -luuid -lwinmm -lgdi32 -luser32 -lkernel32 -lgcc)
+                foreach(library mciavi32 mciqtz32)
+                    set(films_flag)
+                    if(library STREQUAL "mciavi32")
+                        set(films_flag -DFILM_AVI)
+                    endif()
+                    add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/${library}.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/${library}.dll
+                        COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
+                        COMMAND ${RAVEN_MINGW64} ${accprop_flags} ${films_flag} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/${library}.dll
+                            ${films_files} ${films_libraries}
+                        COMMAND ${RAVEN_MINGW32} ${accprop_flags} ${films_flag} -Wl,--entry,_DllMain@12,--kill-at,--no-insert-timestamp
+                            -o ${CMAKE_CURRENT_BINARY_DIR}/x86/${library}.dll ${films_files} ${films_libraries}
+                        DEPENDS ${films_files} ${films_source}/film.h VERBATIM)
+                    add_custom_target(${library}_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/${library}.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/${library}.dll)
+                    set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/${library}.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/${library}.dll)
                 endforeach()
                 # credui.dll, the questions for a user name and a password, for each width.
                 set(credui_source ${PROJECT_SOURCE_DIR}/native/guest/raven-credui)
@@ -9525,20 +10547,36 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     DEPENDS media_component ${mfreadwrite_source} ${PROJECT_SOURCE_DIR}/native/guest/raven-media/mfformats.h ${PROJECT_SOURCE_DIR}/native/guest/raven-media/mfplat.h ${PROJECT_SOURCE_DIR}/native/nt/raven_media.h ${PROJECT_SOURCE_DIR}/native/guest/raven-media/mfsource.h VERBATIM)
                 add_custom_target(mfreadwrite_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/mfreadwrite.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/mfreadwrite.dll)
                 set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/mfreadwrite.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/mfreadwrite.dll)
+                # wmvcore.dll, which reads Windows Media files, for each width.
+                set(wmvcore_source ${PROJECT_SOURCE_DIR}/native/guest/raven-wmvcore)
+                set(wmvcore_sources ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c)
+                foreach(part asf buffer editor film info main profile reader sync types)
+                    list(APPEND wmvcore_sources ${wmvcore_source}/${part}.c)
+                endforeach()
+                set(wmvcore_libraries -lshlwapi -lole32 -luuid -lkernel32 -lgcc)
+                add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/wmvcore.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/wmvcore.dll
+                    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
+                    COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/wmvcore.dll
+                        ${wmvcore_sources} ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-media64.a ${wmvcore_libraries}
+                    COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--kill-at,--no-insert-timestamp
+                        -o ${CMAKE_CURRENT_BINARY_DIR}/x86/wmvcore.dll ${wmvcore_sources} ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-media32.a ${wmvcore_libraries}
+                    DEPENDS media_component ${wmvcore_source}/wmvcore.h ${wmvcore_sources} ${PROJECT_SOURCE_DIR}/native/nt/raven_media.h VERBATIM)
+                add_custom_target(wmvcore_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/wmvcore.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/wmvcore.dll)
+                set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/wmvcore.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/wmvcore.dll)
                 # quartz.dll, the filters and the filter graph of DirectShow, devenum.dll, which lists them, and qedit.dll, which hands out samples, for each width.
                 set(quartz_source ${PROJECT_SOURCE_DIR}/native/guest/raven-quartz)
                 set(quartz_sources ${PROJECT_SOURCE_DIR}/native/guest/raven-evr/pixels.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c)
-                foreach(part audio classes clock control devices events filter forward graph main mapper pace pass pin plain position reader sample seek split types video window)
+                foreach(part audio classes clock colours control convert devices events filter filter_data forward frame graph joint main mapper pace pass pictures pin plain position reader sample seek sounds split types video window)
                     list(APPEND quartz_sources ${quartz_source}/${part}.c)
                 endforeach()
-                set(devenum_sources ${PROJECT_SOURCE_DIR}/native/guest/raven-devenum/devenum.c ${quartz_source}/classes.c ${quartz_source}/devices.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c)
+                set(devenum_sources ${PROJECT_SOURCE_DIR}/native/guest/raven-devenum/devenum.c ${quartz_source}/classes.c ${quartz_source}/devices.c ${quartz_source}/filter_data.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c)
                 set(qedit_sources ${PROJECT_SOURCE_DIR}/native/guest/raven-qedit/detector.c ${PROJECT_SOURCE_DIR}/native/guest/raven-qedit/qedit.c
                     ${PROJECT_SOURCE_DIR}/native/guest/raven-evr/pixels.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c)
-                foreach(part classes filter pace pass pin position sample types)
+                foreach(part classes filter joint pace pass pin position sample types)
                     list(APPEND qedit_sources ${quartz_source}/${part}.c)
                 endforeach()
-                set(quartz_libraries -lole32 -loleaut32 -lgdi32 -luser32 -ladvapi32 -luuid -lkernel32 -lgcc)
-                set(quartz_headers ${quartz_source}/quartz.h ${quartz_source}/classes.h ${quartz_source}/devices.h ${quartz_source}/graph.h ${quartz_source}/video.h ${PROJECT_SOURCE_DIR}/native/guest/raven-qedit/qedit.h
+                set(quartz_libraries -lole32 -loleaut32 -lmsacm32 -lmsvfw32 -lgdi32 -luser32 -ladvapi32 -luuid -lkernel32 -lgcc)
+                set(quartz_headers ${quartz_source}/quartz.h ${quartz_source}/classes.h ${quartz_source}/devices.h ${quartz_source}/convert.h ${quartz_source}/filter_data.h ${quartz_source}/frame.h ${quartz_source}/graph.h ${quartz_source}/video.h ${PROJECT_SOURCE_DIR}/native/guest/raven-qedit/qedit.h
                     ${PROJECT_SOURCE_DIR}/native/guest/raven-evr/pixels.h ${PROJECT_SOURCE_DIR}/native/nt/raven_media.h)
                 add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/quartz.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/quartz.dll ${CMAKE_CURRENT_BINARY_DIR}/devenum.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/devenum.dll
                         ${CMAKE_CURRENT_BINARY_DIR}/qedit.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/qedit.dll
@@ -9558,6 +10596,40 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     ${CMAKE_CURRENT_BINARY_DIR}/qedit.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/qedit.dll)
                 set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/quartz.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/quartz.dll
                     ${CMAKE_CURRENT_BINARY_DIR}/devenum.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/devenum.dll ${CMAKE_CURRENT_BINARY_DIR}/qedit.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/qedit.dll)
+                # qcap.dll: the builder of graphs, the filters that copy a stream, and those that write one to a file.
+                set(qcap_source ${PROJECT_SOURCE_DIR}/native/guest/raven-qcap)
+                set(qcap_sources ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c)
+                foreach(part builder main mixer tee writer)
+                    list(APPEND qcap_sources ${qcap_source}/${part}.c)
+                endforeach()
+                foreach(part classes filter joint pace pass pin position sample types)
+                    list(APPEND qcap_sources ${quartz_source}/${part}.c)
+                endforeach()
+                add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/qcap.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/qcap.dll
+                    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
+                    COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/qcap.dll ${qcap_sources} ${quartz_libraries}
+                    COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--kill-at,--no-insert-timestamp
+                        -o ${CMAKE_CURRENT_BINARY_DIR}/x86/qcap.dll ${qcap_sources} ${quartz_libraries}
+                    DEPENDS ${qcap_sources} ${qcap_source}/qcap.h ${quartz_headers} VERBATIM)
+                add_custom_target(qcap_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/qcap.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/qcap.dll)
+                set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/qcap.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/qcap.dll)
+                # amstream.dll, which hands the pictures and the sound of a film to surfaces and buffers of the program.
+                set(amstream_source ${PROJECT_SOURCE_DIR}/native/guest/raven-amstream)
+                set(amstream_sources ${PROJECT_SOURCE_DIR}/native/guest/raven-evr/pixels.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c)
+                foreach(part channel film hub main picture sound)
+                    list(APPEND amstream_sources ${amstream_source}/${part}.c)
+                endforeach()
+                foreach(part classes filter frame joint pace pass pin position sample types)
+                    list(APPEND amstream_sources ${quartz_source}/${part}.c)
+                endforeach()
+                add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/amstream.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/amstream.dll
+                    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
+                    COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/amstream.dll ${amstream_sources} ${quartz_libraries}
+                    COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--kill-at,--no-insert-timestamp
+                        -o ${CMAKE_CURRENT_BINARY_DIR}/x86/amstream.dll ${amstream_sources} ${quartz_libraries}
+                    DEPENDS ${amstream_sources} ${amstream_source}/amstream.h ${quartz_headers} VERBATIM)
+                add_custom_target(amstream_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/amstream.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/amstream.dll)
+                set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/amstream.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/amstream.dll)
                 # GStreamer reads media files on the host: the tests are registered only where it can also make the film they read.
                 find_program(RAVEN_GST_LAUNCH gst-launch-1.0)
                 find_program(RAVEN_GST_INSPECT gst-inspect-1.0)
@@ -9578,6 +10650,42 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                             videotestsrc num-buffers=10 ! video/x-raw,width=64,height=48,framerate=10/1 ! theoraenc ! mux.
                             audiotestsrc num-buffers=43 ! audio/x-raw,rate=44100,channels=1 ! audioconvert ! vorbisenc ! mux. VERBATIM)
                     add_custom_target(media_film_fixture ALL DEPENDS ${media_film})
+                    # The same as a Windows Media file, when the host can make one and read it again.
+                    set(wmv_muxer)
+                    foreach(element avmux_asf asfmux)
+                        execute_process(COMMAND ${RAVEN_GST_INSPECT} ${element} RESULT_VARIABLE element_missing OUTPUT_QUIET ERROR_QUIET)
+                        if(element_missing EQUAL 0)
+                            set(wmv_muxer ${element})
+                        endif()
+                    endforeach()
+                    foreach(element asfdemux avenc_wmv1 avdec_wmv1 avenc_wmav2 avdec_wmav2)
+                        execute_process(COMMAND ${RAVEN_GST_INSPECT} ${element} RESULT_VARIABLE element_missing OUTPUT_QUIET ERROR_QUIET)
+                        if(NOT element_missing EQUAL 0)
+                            message(STATUS "No Windows Media tests: GStreamer has no ${element}")
+                            set(wmv_muxer)
+                        endif()
+                    endforeach()
+                    if(wmv_muxer)
+                        set(wmv_film ${CMAKE_CURRENT_BINARY_DIR}/film.wmv)
+                        add_custom_command(OUTPUT ${wmv_film}
+                            COMMAND ${RAVEN_GST_LAUNCH} -q ${wmv_muxer} name=mux ! filesink location=${wmv_film}
+                                videotestsrc num-buffers=10 ! video/x-raw,width=64,height=48,framerate=10/1 ! videoconvert ! avenc_wmv1 bitrate=400000 ! identity single-segment=true ! mux.
+                                audiotestsrc num-buffers=43 ! audio/x-raw,rate=44100,channels=1 ! audioconvert ! avenc_wmav2 ! mux. VERBATIM)
+                        add_custom_target(wmv_film_fixture ALL DEPENDS ${wmv_film})
+                        string(REPLACE "/" "\\" wmv_path "Z:${wmv_film}")
+                        foreach(width 64 32)
+                            set(wmvcore_client ${CMAKE_CURRENT_BINARY_DIR}/wmvcore-client${width}.exe)
+                            add_custom_command(OUTPUT ${wmvcore_client}
+                                COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                                    -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                                    -o ${wmvcore_client} ${LOADER_SOURCES}/wmvcore_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                                    -lole32 -luuid -luser32 -lkernel32 -lgcc
+                                DEPENDS ${LOADER_SOURCES}/wmvcore_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                            add_custom_target(wmvcore_fixture${width} ALL DEPENDS ${wmvcore_client})
+                            add_test(NAME native_wmvcore_x${width} COMMAND raven --run-process --execution=native --timeout-ms=60000 ${wmvcore_client} -- ${wmv_path})
+                            set_tests_properties(native_wmvcore_x${width} PROPERTIES TIMEOUT 90 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                        endforeach()
+                    endif()
                     add_executable(media_decoder_test nt/media_decoder_test.cpp)
                     target_link_libraries(media_decoder_test PRIVATE raven_cpu)
                     add_test(NAME native_media_decoder COMMAND media_decoder_test ${media_film})
@@ -9649,6 +10757,149 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         add_custom_target(qedit_fixture${width} ALL DEPENDS ${qedit_client})
                         add_test(NAME native_qedit_x${width} COMMAND raven --run-process --execution=native --timeout-ms=60000 ${qedit_client} -- ${film_path})
                         set_tests_properties(native_qedit_x${width} PROPERTIES TIMEOUT 90 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                        # The objects of DirectShow as parts of others, the registration of filters, and the filters that convert.
+                        foreach(client joined_objects filter_mapper converter_filters)
+                            set(client_program ${CMAKE_CURRENT_BINARY_DIR}/${client}-client${width}.exe)
+                            add_custom_command(OUTPUT ${client_program}
+                                COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                                    -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                                    -o ${client_program} ${LOADER_SOURCES}/${client}_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                                    -lole32 -loleaut32 -lstrmiids -ladvapi32 -luser32 -luuid -lkernel32 -lgcc
+                                DEPENDS ${LOADER_SOURCES}/${client}_client.c ${LOADER_SOURCES}/${client}_answers.inc ${LOADER_SOURCES}/measured_lines.h
+                                    ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                            add_custom_target(${client}_fixture${width} ALL DEPENDS ${client_program})
+                            add_test(NAME native_${client}_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=60000 ${client_program})
+                            set_tests_properties(native_${client}_x${width} PROPERTIES TIMEOUT 90 PASS_REGULAR_EXPRESSION "checks passed" FAIL_REGULAR_EXPRESSION "FAIL "
+                                ENVIRONMENT "RAVEN_AUDIO=null;RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/${client}-prefix${width}")
+                        endforeach()
+                        set(amstream_client ${CMAKE_CURRENT_BINARY_DIR}/amstream-client${width}.exe)
+                        add_custom_command(OUTPUT ${amstream_client}
+                            COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                                -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                                -o ${amstream_client} ${LOADER_SOURCES}/amstream_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                                -lddraw -lole32 -luuid -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/amstream_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                        add_custom_target(amstream_fixture${width} ALL DEPENDS ${amstream_client})
+                        add_test(NAME native_amstream_x${width} COMMAND raven --run-process --execution=native --timeout-ms=60000 ${amstream_client} -- ${film_path})
+                        set_tests_properties(native_amstream_x${width} PROPERTIES TIMEOUT 90 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                        set(film_commands_client ${CMAKE_CURRENT_BINARY_DIR}/film-commands-client${width}.exe)
+                        add_custom_command(OUTPUT ${film_commands_client}
+                            COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                                -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                                -o ${film_commands_client} ${LOADER_SOURCES}/film_commands_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                                -lvfw32 -lwinmm -lgdi32 -luser32 -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/film_commands_client.c ${LOADER_SOURCES}/film_commands_answers.inc ${LOADER_SOURCES}/made_film.h
+                                ${LOADER_SOURCES}/measured_lines.h
+                                ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                        add_custom_target(film_commands_fixture${width} ALL DEPENDS ${film_commands_client})
+                        add_test(NAME native_film_commands_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=120000 ${film_commands_client})
+                        set_tests_properties(native_film_commands_x${width} PROPERTIES TIMEOUT 150 ENVIRONMENT RAVEN_AUDIO=null PASS_REGULAR_EXPRESSION "checks passed"
+                            FAIL_REGULAR_EXPRESSION "FAIL ")
+                        set(film_window_client ${CMAKE_CURRENT_BINARY_DIR}/film-window-client${width}.exe)
+                        add_custom_command(OUTPUT ${film_window_client}
+                            COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                                -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                                -o ${film_window_client} ${LOADER_SOURCES}/film_window_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                                -lvfw32 -lwinmm -lgdi32 -luser32 -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/film_window_client.c ${LOADER_SOURCES}/film_window_answers.inc ${LOADER_SOURCES}/made_film.h
+                                ${LOADER_SOURCES}/measured_lines.h
+                                ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                        add_custom_target(film_window_fixture${width} ALL DEPENDS ${film_window_client})
+                        add_test(NAME native_film_window_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=120000 ${film_window_client})
+                        set_tests_properties(native_film_window_x${width} PROPERTIES TIMEOUT 150 ENVIRONMENT RAVEN_AUDIO=null PASS_REGULAR_EXPRESSION "checks passed"
+                            FAIL_REGULAR_EXPRESSION "FAIL ")
+                        set(save_film_client ${CMAKE_CURRENT_BINARY_DIR}/save-film-client${width}.exe)
+                        add_custom_command(OUTPUT ${save_film_client}
+                            COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                                -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                                -o ${save_film_client} ${LOADER_SOURCES}/save_film_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                                -lavifil32 -lole32 -loleaut32 -lstrmiids -luuid -luser32 -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/save_film_client.c ${LOADER_SOURCES}/save_film_answers.inc ${LOADER_SOURCES}/made_film.h
+                                ${LOADER_SOURCES}/measured_lines.h
+                                ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                        add_custom_target(save_film_fixture${width} ALL DEPENDS ${save_film_client})
+                        add_test(NAME native_save_film_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=120000 ${save_film_client})
+                        set_tests_properties(native_save_film_x${width} PROPERTIES TIMEOUT 150 ENVIRONMENT RAVEN_AUDIO=null PASS_REGULAR_EXPRESSION "checks passed"
+                            FAIL_REGULAR_EXPRESSION "FAIL ")
+                        set(xact_client ${CMAKE_CURRENT_BINARY_DIR}/xact-client${width}.exe)
+                        add_custom_command(OUTPUT ${xact_client}
+                            COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                                -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                                -o ${xact_client} ${LOADER_SOURCES}/xact_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                                -lole32 -luuid -luser32 -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/xact_client.c ${LOADER_SOURCES}/xact_answers.inc ${LOADER_SOURCES}/made_sounds.h ${LOADER_SOURCES}/measured_lines.h
+                                ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                        add_custom_target(xact_fixture${width} ALL DEPENDS ${xact_client})
+                        add_test(NAME native_xact_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=120000 ${xact_client})
+                        set_tests_properties(native_xact_x${width} PROPERTIES TIMEOUT 150 ENVIRONMENT RAVEN_AUDIO=null PASS_REGULAR_EXPRESSION "checks passed"
+                            FAIL_REGULAR_EXPRESSION "FAIL ")
+                        set(mstask_client ${CMAKE_CURRENT_BINARY_DIR}/mstask-client${width}.exe)
+                        add_custom_command(OUTPUT ${mstask_client}
+                            COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                                -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                                -o ${mstask_client} ${LOADER_SOURCES}/mstask_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                                -lole32 -luuid -luser32 -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/mstask_client.c ${LOADER_SOURCES}/mstask_answers.inc ${LOADER_SOURCES}/measured_lines.h
+                                ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                        add_custom_target(mstask_fixture${width} ALL DEPENDS ${mstask_client})
+                        add_test(NAME native_mstask_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=120000 ${mstask_client})
+                        set_tests_properties(native_mstask_x${width} PROPERTIES TIMEOUT 150 ENVIRONMENT RAVEN_AUDIO=null PASS_REGULAR_EXPRESSION "checks passed"
+                            FAIL_REGULAR_EXPRESSION "FAIL ")
+                        set(dsdmo_client ${CMAKE_CURRENT_BINARY_DIR}/dsdmo-client${width}.exe)
+                        add_custom_command(OUTPUT ${dsdmo_client}
+                            COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                                -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                                -o ${dsdmo_client} ${LOADER_SOURCES}/dsdmo_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                                -ldsound -lole32 -luuid -luser32 -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/dsdmo_client.c ${LOADER_SOURCES}/dsdmo_answers.inc ${LOADER_SOURCES}/dsdmo_sounds.inc ${LOADER_SOURCES}/measured_lines.h
+                                ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                        add_custom_target(dsdmo_fixture${width} ALL DEPENDS ${dsdmo_client})
+                        add_test(NAME native_dsdmo_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=120000 ${dsdmo_client})
+                        set_tests_properties(native_dsdmo_x${width} PROPERTIES TIMEOUT 150 ENVIRONMENT RAVEN_AUDIO=null PASS_REGULAR_EXPRESSION "checks passed"
+                            FAIL_REGULAR_EXPRESSION "FAIL ")
+                        set(file_sharing_client ${CMAKE_CURRENT_BINARY_DIR}/file-sharing-client${width}.exe)
+                        add_custom_command(OUTPUT ${file_sharing_client}
+                            COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                                -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                                -o ${file_sharing_client} ${LOADER_SOURCES}/file_sharing_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                                -luser32 -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/file_sharing_client.c ${LOADER_SOURCES}/file_sharing_answers.inc ${LOADER_SOURCES}/measured_lines.h
+                                ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                        add_custom_target(file_sharing_fixture${width} ALL DEPENDS ${file_sharing_client})
+                        add_test(NAME native_file_sharing_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=120000 ${file_sharing_client})
+                        set_tests_properties(native_file_sharing_x${width} PROPERTIES TIMEOUT 150 ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/file-sharing-x${width}-prefix PASS_REGULAR_EXPRESSION "checks passed"
+                            FAIL_REGULAR_EXPRESSION "FAIL ")
+                        set(user_text_client ${CMAKE_CURRENT_BINARY_DIR}/user-text-client${width}.exe)
+                        add_custom_command(OUTPUT ${user_text_client}
+                            COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                                -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                                -o ${user_text_client} ${LOADER_SOURCES}/user_text_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                                -lshlwapi -luser32 -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/user_text_client.c ${LOADER_SOURCES}/user_text_answers.inc ${LOADER_SOURCES}/measured_lines.h
+                                ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                        add_custom_target(user_text_fixture${width} ALL DEPENDS ${user_text_client})
+                        add_test(NAME native_user_text_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=120000 ${user_text_client})
+                        set_tests_properties(native_user_text_x${width} PROPERTIES TIMEOUT 150 ENVIRONMENT RAVEN_AUDIO=null PASS_REGULAR_EXPRESSION "checks passed"
+                            FAIL_REGULAR_EXPRESSION "FAIL ")
+                        set(dxcore_client ${CMAKE_CURRENT_BINARY_DIR}/dxcore-client${width}.exe)
+                        add_custom_command(OUTPUT ${dxcore_client}
+                            COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                                -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                                -o ${dxcore_client} ${LOADER_SOURCES}/dxcore_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                                -lole32 -luuid -luser32 -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/dxcore_client.c ${LOADER_SOURCES}/dxcore_answers.inc ${PROJECT_SOURCE_DIR}/native/guest/raven-dxcore/dxcore_types.h ${LOADER_SOURCES}/measured_lines.h
+                                ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                        add_custom_target(dxcore_fixture${width} ALL DEPENDS ${dxcore_client})
+                        if(RAVEN_DXVK_PE${width}_DIR AND EXISTS ${RAVEN_DXVK_PE${width}_DIR}/dxgi.dll)
+                            # What draws takes its Direct3D from the folders of the build and its Vulkan driver from Mesa.
+                            set(drawing_environment RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/dxcore-x${width}-prefix "RAVEN_D3D_DIRECTORY=${RAVEN_DXVK_PE${width}_DIR}:${RAVEN_VKD3D_PE${width}_DIR}")
+                            if(RAVEN_LAVAPIPE_ICD)
+                                list(APPEND drawing_environment VK_DRIVER_FILES=${RAVEN_LAVAPIPE_ICD})
+                            endif()
+                            add_test(NAME native_dxcore_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=120000 ${dxcore_client})
+                            set_tests_properties(native_dxcore_x${width} PROPERTIES TIMEOUT 150 ENVIRONMENT "${drawing_environment}" PASS_REGULAR_EXPRESSION "checks passed"
+                                FAIL_REGULAR_EXPRESSION "FAIL ")
+                        endif()
                         set(mf_video_client ${CMAKE_CURRENT_BINARY_DIR}/mf-video-client${width}.exe)
                         add_custom_command(OUTPUT ${mf_video_client}
                             COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -fno-builtin
@@ -9672,7 +10923,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 # over the same streams.
                 set(winmm_files ${winmm_source}/main.c ${winmm_source}/timer.c ${winmm_source}/wave.c ${winmm_source}/mixer.c
                     ${winmm_source}/sound.c ${winmm_source}/joystick.c ${winmm_source}/synth.c ${winmm_source}/midi.c ${winmm_source}/midi_in.c
-                    ${winmm_source}/mci.c ${winmm_source}/mci_string.c ${winmm_source}/mci_wave.c ${winmm_source}/mci_sequencer.c
+                    ${winmm_source}/mci.c ${winmm_source}/mci_installed.c ${winmm_source}/mci_string.c ${winmm_source}/mci_wave.c ${winmm_source}/mci_sequencer.c
                     ${winmm_source}/driver.c)
                 add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/raven-winmm.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-winmm.dll
                     COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/raven-winmm.dll
@@ -9690,13 +10941,13 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 # advapi32.dll that go with it.
                 set(ntdll_source ${PROJECT_SOURCE_DIR}/native/guest/raven-ntdll)
                 set(ntdll_files ${ntdll_source}/acl.c ${ntdll_source}/address.c ${ntdll_source}/bits.c ${ntdll_source}/callback.c ${ntdll_source}/ciphers.c
-                    ${ntdll_source}/compress.c ${ntdll_source}/crt.c ${ntdll_source}/crt_narrow.c ${ntdll_source}/crt_wide.c ${ntdll_source}/debug.c
+                    ${ntdll_source}/compress.c ${ntdll_source}/contexts.c ${ntdll_source}/crt.c ${ntdll_source}/crt_narrow.c ${ntdll_source}/crt_wide.c ${ntdll_source}/debug.c
                     ${ntdll_source}/descriptor.c ${ntdll_source}/digest.c ${ntdll_source}/directory.c
                     ${ntdll_source}/environment.c ${ntdll_source}/files.c ${ntdll_source}/format.c ${ntdll_source}/later.c
                     ${ntdll_source}/loader.c ${ntdll_source}/locks.c ${ntdll_source}/memory.c ${ntdll_source}/narrow.c
-                    ${ntdll_source}/numbers.c ${ntdll_source}/objects.c ${ntdll_source}/paths.c ${ntdll_source}/pool.c
+                    ${ntdll_source}/numbers.c ${ntdll_source}/objects.c ${ntdll_source}/parameters.c ${ntdll_source}/paths.c ${ntdll_source}/pool.c
                     ${ntdll_source}/registry.c ${ntdll_source}/services.c ${ntdll_source}/status.c ${ntdll_source}/strings.c
-                    ${ntdll_source}/threads.c ${ntdll_source}/time.c ${ntdll_source}/language_groups.c ${ntdll_source}/package_names.c
+                    ${ntdll_source}/threads.c ${ntdll_source}/time.c ${ntdll_source}/trees.c ${ntdll_source}/language_groups.c ${ntdll_source}/package_names.c
                     ${ntdll_source}/resource_update.c ${ntdll_source}/resource_write.c ${ntdll_source}/serial.c ${ntdll_source}/streams.c)
                 # The functions of these libraries that the component has itself are its own, not imports.
                 set(ntdll_flags ${accprop_flags} -D_NTSYSTEM_= -D_KERNEL32_= -D_ADVAPI32_=)
@@ -9710,15 +10961,15 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/raven-ntdll.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-ntdll.dll)
                 # dsound.dll for each width: DirectSound's devices, buffers and capture, mixed by a guest thread into one stream of the engine.
                 set(dsound_source ${PROJECT_SOURCE_DIR}/native/guest/raven-dsound)
-                set(dsound_files ${dsound_source}/device.c ${dsound_source}/buffer.c ${dsound_source}/mixer.c ${dsound_source}/capture.c)
+                set(dsound_files ${dsound_source}/device.c ${dsound_source}/buffer.c ${dsound_source}/mixer.c ${dsound_source}/effects.c ${dsound_source}/capture.c)
                 add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/dsound.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/dsound.dll
                     COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/dsound.dll
                         ${dsound_source}/dsound.def ${dsound_files} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
-                        ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-audio64.a -luuid -lkernel32 -lgcc
+                        ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-audio64.a -lole32 -luuid -lkernel32 -lgcc
                     COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--kill-at,--enable-stdcall-fixup,--no-insert-timestamp
                         -o ${CMAKE_CURRENT_BINARY_DIR}/x86/dsound.dll
                         ${dsound_source}/dsound.def ${dsound_files} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
-                        ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-audio32.a -luuid -lkernel32 -lgcc
+                        ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-audio32.a -lole32 -luuid -lkernel32 -lgcc
                     DEPENDS ${dsound_files} ${dsound_source}/dsound_private.h ${dsound_source}/dsound.def ${PROJECT_SOURCE_DIR}/native/guest/raven-audio/samples.h
                         ${PROJECT_SOURCE_DIR}/native/nt/raven_audio.h audio_imports
                     VERBATIM)
@@ -10096,7 +11347,8 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${itss_outputs})
                 # hnetcfg.dll for each width: the firewall's rules, for setups that let their program through.
                 file(GLOB firewall_files CONFIGURE_DEPENDS ${help_sources}/raven-hnetcfg/*.c)
-                set(firewall_inputs ${firewall_files} ${help_sources}/raven-dwrite/crt.c ${help_sources}/raven-hnetcfg/hnetcfg.def -lshlwapi -lole32
+                set(dual_sources ${help_sources}/raven-dual/dual.c ${help_sources}/raven-dwrite/crt.c)
+                set(firewall_inputs ${firewall_files} ${dual_sources} ${help_sources}/raven-hnetcfg/hnetcfg.def -lshlwapi -lole32
                     -loleaut32 -luser32 -ladvapi32 -luuid -lkernel32 -lgcc)
                 set(firewall_outputs ${CMAKE_CURRENT_BINARY_DIR}/hnetcfg.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/hnetcfg.dll)
                 add_custom_command(OUTPUT ${firewall_outputs}
@@ -10105,24 +11357,181 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--no-insert-timestamp,--kill-at,--enable-stdcall-fixup
                         -o ${CMAKE_CURRENT_BINARY_DIR}/x86/hnetcfg.dll ${firewall_inputs}
                     DEPENDS ${firewall_files} ${help_sources}/raven-hnetcfg/hnetcfg.h ${help_sources}/raven-hnetcfg/members.h ${help_sources}/raven-hnetcfg/hnetcfg.def
-                        ${help_sources}/raven-dwrite/crt.c VERBATIM)
+                        ${help_sources}/raven-dual/dual.h ${dual_sources} VERBATIM)
                 add_custom_target(firewall_component ALL DEPENDS ${firewall_outputs})
                 set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${firewall_outputs})
+                # wuapi.dll for each width: the update agent as setups ask it.
+                file(GLOB update_agent_files CONFIGURE_DEPENDS ${help_sources}/raven-wuapi/*.c)
+                file(GLOB update_agent_headers CONFIGURE_DEPENDS ${help_sources}/raven-wuapi/*.h)
+                set(update_agent_inputs ${update_agent_files} ${dual_sources} ${help_sources}/raven-wuapi/wuapi.def -lshlwapi -lole32
+                    -loleaut32 -luser32 -ladvapi32 -luuid -lkernel32 -lgcc)
+                set(update_agent_outputs ${CMAKE_CURRENT_BINARY_DIR}/wuapi.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/wuapi.dll)
+                add_custom_command(OUTPUT ${update_agent_outputs}
+                    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
+                    COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/wuapi.dll ${update_agent_inputs}
+                    COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--no-insert-timestamp,--kill-at,--enable-stdcall-fixup
+                        -o ${CMAKE_CURRENT_BINARY_DIR}/x86/wuapi.dll ${update_agent_inputs}
+                    DEPENDS ${update_agent_files} ${update_agent_headers} ${help_sources}/raven-wuapi/wuapi.def ${help_sources}/raven-dual/dual.h
+                        ${help_sources}/raven-dual/type_name.h ${dual_sources} VERBATIM)
+                add_custom_target(update_agent_component ALL DEPENDS ${update_agent_outputs})
+                set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${update_agent_outputs})
+                # winhttpcom.dll for each width: the HTTP client of scripts.
+                file(GLOB http_request_files CONFIGURE_DEPENDS ${help_sources}/raven-winhttpcom/*.c)
+                set(http_request_inputs ${http_request_files} ${dual_sources} ${help_sources}/raven-winhttpcom/winhttpcom.def -lwinhttp -lshlwapi -lole32
+                    -loleaut32 -luser32 -luuid -lkernel32 -lgcc)
+                set(http_request_outputs ${CMAKE_CURRENT_BINARY_DIR}/winhttpcom.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/winhttpcom.dll)
+                add_custom_command(OUTPUT ${http_request_outputs}
+                    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
+                    COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/winhttpcom.dll ${http_request_inputs}
+                    COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--no-insert-timestamp,--kill-at,--enable-stdcall-fixup
+                        -o ${CMAKE_CURRENT_BINARY_DIR}/x86/winhttpcom.dll ${http_request_inputs}
+                    DEPENDS ${http_request_files} ${help_sources}/raven-winhttpcom/winhttpcom.h ${help_sources}/raven-winhttpcom/winhttpcom.def
+                        ${help_sources}/raven-dual/dual.h ${dual_sources} VERBATIM)
+                add_custom_target(http_request_component ALL DEPENDS ${http_request_outputs})
+                set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${http_request_outputs})
+                # Libraries of one folder each, for both widths: every source of raven-NAME, with what it links against.
+                set(folder_components dxdiagn wbemdisp d3dx9_43 d3dx10_43 d3dx11_43 d3dxof d3d10 vcomp140 msctf)
+                set(dxdiagn_libraries -lole32 -loleaut32 -lversion -luser32 -ladvapi32 -lstrmiids -luuid -ldxguid)
+                set(wbemdisp_sources ${help_sources}/raven-dual/dual.c ${help_sources}/raven-dual/events.c)
+                set(wbemdisp_libraries -lole32 -loleaut32 -lshlwapi -luser32 -ladvapi32 -lwbemuuid -luuid)
+                # The helper library of Direct3D 9, whose older versions are names for this one; it reads and writes .x files itself.
+                set(d3dx9_43_folder ${help_sources}/raven-d3dx9)
+                file(GLOB d3dx9_43_sources CONFIGURE_DEPENDS ${help_sources}/raven-xfile/*.c)
+                set(d3dx9_43_libraries -lwindowscodecs -lole32 -lusp10 -lgdi32 -luser32 -luuid -ldxguid -lucrtbase)
+                # The functions of the C runtime come from the universal one itself, not from the toolchain's own versions of them.
+                set(d3dx9_43_flags -D_UCRT -D__USE_MINGW_ANSI_STDIO=0)
+                set(d3dxof_sources ${d3dx9_43_sources})
+                set(d3dxof_libraries -luser32 -lole32 -luuid -lucrtbase)
+                set(d3dxof_flags ${d3dx9_43_flags})
+                # The helper libraries of Direct3D 10 and 11 are one source for both, over what they share with that of Direct3D 9.
+                foreach(version 10 11)
+                    set(d3dx${version}_43_folder ${help_sources}/raven-d3dx11)
+                    set(d3dx${version}_43_sources)
+                    foreach(part pixels blocks image math relief harmonics quaternion geometry)
+                        list(APPEND d3dx${version}_43_sources ${help_sources}/raven-d3dx9/${part}.c)
+                    endforeach()
+                    if(version EQUAL 10)
+                        # Fonts and effects belong to Direct3D 10 alone.
+                        list(APPEND d3dx10_43_sources ${help_sources}/raven-d3dx9/lettering.c)
+                        set(d3dx10_43_own_libraries -ld3d10 -lusp10)
+                    endif()
+                    set(d3dx${version}_43_libraries ${d3dx${version}_43_own_libraries} -lwindowscodecs -ld3dcompiler_43 -lole32 -lgdi32 -luser32 -luuid -ldxguid -lucrtbase)
+                    set(d3dx${version}_43_flags ${d3dx9_43_flags} -DDIRECT3D=${version})
+                endforeach()
+                # Direct3D 10: effects, state blocks and the compiler's functions under their first names. d3d10_1.dll is a library of its own.
+                set(d3d10_excluded ${help_sources}/raven-d3d10/d3d10_1.c)
+                set(d3d10_libraries -ld3dcompiler_47 -luser32 -luuid -ldxguid -lucrtbase)
+                set(d3d10_flags ${d3dx9_43_flags})
+                # The text services, which write what one composes on the desktop into the documents of programs.
+                set(msctf_libraries -lole32 -loleaut32 -limm32 -luser32 -ladvapi32 -luuid)
+                set(vcomp140_folder ${help_sources}/raven-vcomp)
+                set(vcomp140_libraries -lsynchronization)
+                file(GLOB dual_headers CONFIGURE_DEPENDS ${help_sources}/raven-dual/*.h ${help_sources}/raven-xfile/*.h ${help_sources}/raven-d3dx9/*.h)
+                foreach(library ${folder_components})
+                    set(folder ${help_sources}/raven-${library})
+                    if(${library}_folder)
+                        set(folder ${${library}_folder})
+                    endif()
+                    file(GLOB folder_files CONFIGURE_DEPENDS ${folder}/*.c)
+                    if(${library}_excluded)
+                        list(REMOVE_ITEM folder_files ${${library}_excluded})
+                    endif()
+                    file(GLOB folder_headers CONFIGURE_DEPENDS ${folder}/*.h)
+                    set(folder_inputs ${folder}/${library}.def ${folder_files} ${${library}_sources} ${help_sources}/raven-dwrite/crt.c ${${library}_libraries} -lkernel32 -lgcc)
+                    set(folder_outputs ${CMAKE_CURRENT_BINARY_DIR}/${library}.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/${library}.dll)
+                    add_custom_command(OUTPUT ${folder_outputs}
+                        COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
+                        COMMAND ${RAVEN_MINGW64} ${accprop_flags} ${${library}_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/${library}.dll ${folder_inputs}
+                        COMMAND ${RAVEN_MINGW32} ${accprop_flags} ${${library}_flags} -Wl,--entry,_DllMain@12,--kill-at,--enable-stdcall-fixup,--no-insert-timestamp
+                            -o ${CMAKE_CURRENT_BINARY_DIR}/x86/${library}.dll ${folder_inputs}
+                        DEPENDS ${folder_files} ${folder_headers} ${dual_headers} ${${library}_sources} ${folder}/${library}.def VERBATIM)
+                    add_custom_target(${library}_component ALL DEPENDS ${folder_outputs})
+                    set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${folder_outputs})
+                endforeach()
                 # Calls of the system few programs make, the functions of user32 few call, what the shell says of kinds of files, and OpenCL.
                 foreach(width 64 32)
-                    foreach(client system_calls window_functions association compute http_server)
+                    foreach(client system_calls window_functions association compute http_server http_request shell_automation directx_names dxdiag internet_shortcut system_files d3dxof linked_letters openmp text_framework)
                         set(client_program ${CMAKE_CURRENT_BINARY_DIR}/${client}-client${width}.exe)
+                        # The toolchain has no import library of the OpenMP runtime; the linker takes the library itself.
+                        set(client_library)
+                        if(client STREQUAL openmp)
+                            set(client_library ${CMAKE_CURRENT_BINARY_DIR}/$<$<EQUAL:${width},32>:x86/>vcomp140.dll)
+                        endif()
                         add_custom_command(OUTPUT ${client_program}
                             COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -fno-builtin
                                 -Wl,--no-insert-timestamp,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry> -o ${client_program}
-                                ${LOADER_SOURCES}/${client}_client.c ${help_sources}/raven-dwrite/crt.c -lntdsapi -lshlwapi -lshell32 -lole32
-                                -lhttpapi -lmswsock -lws2_32 -lgdi32 -luser32 -ladvapi32 -luuid -lkernel32 -lgcc
-                            DEPENDS ${LOADER_SOURCES}/${client}_client.c ${help_sources}/raven-dwrite/crt.c COMMAND_EXPAND_LISTS VERBATIM)
+                                ${LOADER_SOURCES}/${client}_client.c ${help_sources}/raven-dwrite/crt.c ${client_library} -lntdsapi -lshlwapi -lshell32 -loleaut32 -lole32
+                                -ld3dxof -lhttpapi -lmswsock -lws2_32 -lversion -lgdi32 -luser32 -ladvapi32 -luuid -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/${client}_client.c ${LOADER_SOURCES}/made_font.h ${LOADER_SOURCES}/text_document.h ${help_sources}/raven-dwrite/crt.c ${client_library} COMMAND_EXPAND_LISTS VERBATIM)
                         add_custom_target(${client}_fixture${width} ALL DEPENDS ${client_program})
+                        if(client_library)
+                            add_dependencies(${client}_fixture${width} vcomp140_component)
+                        endif()
                         add_test(NAME native_${client}_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=60000 ${client_program})
                         set_tests_properties(native_${client}_x${width} PROPERTIES TIMEOUT 90 PASS_REGULAR_EXPRESSION "[0-9]+ checks passed" FAIL_REGULAR_EXPRESSION "FAIL"
                             SKIP_REGULAR_EXPRESSION "no OpenCL on this host"
-                            ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/${client}-prefix${width})
+                            ENVIRONMENT "RAVEN_AUDIO=null;RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/${client}-prefix${width}")
+                    endforeach()
+                endforeach()
+                # The helper libraries of Direct3D and its effects, on a device of the Direct3D the tests of graphics use.
+                set(d3dx9_test_source d3dx9_client.c)
+                set(d3dx9_test_libraries -ld3dx9_43 -ld3d9 -lgdi32)
+                set(d3dx9_test_needs d3d9)
+                foreach(version 10 11)
+                    set(d3dx${version}_test_source d3dx11_client.c)
+                    set(d3dx${version}_test_needs d3d11)
+                    set(d3dx${version}_test_flags -DDIRECT3D=${version})
+                endforeach()
+                set(d3dx10_test_libraries -ld3dx10_43 -lole32)
+                set(d3dx11_test_libraries -ld3dx11_43 -ld3d11 -lole32)
+                set(d3d10_effect_test_source d3d10_effect_client.c)
+                set(d3d10_effect_test_libraries -ld3d10)
+                set(d3d10_effect_test_needs d3d10core)
+                # Text and sprites, as Windows lays them out and draws them.
+                foreach(version 9 10)
+                    set(helper_text${version}_test_source helper_text_client.c)
+                    set(helper_text${version}_test_libraries -ld3dx${version}_43 -lgdi32 -ldxguid)
+                    set(helper_text${version}_test_flags -DDIRECT3D=${version})
+                endforeach()
+                list(PREPEND helper_text9_test_libraries -ld3d9)
+                set(helper_text9_test_needs d3d9)
+                set(helper_text10_test_needs d3d10core)
+                set(d3dx10_drawing_test_source d3dx10_drawing_client.c)
+                set(d3dx10_drawing_test_libraries -ld3dx10_43 -ldxguid)
+                set(d3dx10_drawing_test_flags -DDIRECT3D=10)
+                set(d3dx10_drawing_test_needs d3d10core)
+                set(texture_files_test_source texture_files_client.c)
+                set(texture_files_test_libraries -ld3dx9_43 -ld3d9)
+                set(texture_files_test_needs d3d9)
+                # Against a device of its own, and against none.
+                set(texture_rules_test_source texture_rules_client.c)
+                set(texture_rules_test_needs d3d9)
+                set(shader_reflection_test_source shader_reflection_client.c)
+                set(shader_reflection_test_needs d3d11)
+                set(shader_reflection10_test_source shader_reflection10_client.c)
+                set(shader_reflection10_test_needs d3d11)
+                foreach(client d3dx9 d3dx10 d3dx11 d3d10_effect helper_text9 helper_text10 d3dx10_drawing
+                    texture_files texture_rules shader_reflection shader_reflection10)
+                    foreach(width 64 32)
+                        set(client_direct3d ${RAVEN_DXVK_PE${width}_DIR})
+                        if(client_direct3d AND EXISTS ${client_direct3d}/${${client}_test_needs}.dll)
+                            set(client_environment RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/${client}-prefix${width} RAVEN_D3D_DIRECTORY=${client_direct3d})
+                            if(RAVEN_LAVAPIPE_ICD)
+                                list(APPEND client_environment VK_DRIVER_FILES=${RAVEN_LAVAPIPE_ICD})
+                            endif()
+                            set(client_program ${CMAKE_CURRENT_BINARY_DIR}/${client}-client${width}.exe)
+                            file(GLOB client_headers CONFIGURE_DEPENDS ${LOADER_SOURCES}/measured_lines.h ${LOADER_SOURCES}/made_font.h
+                                ${LOADER_SOURCES}/${client}_answers.inc ${help_sources}/raven-d3dx11/drawing.h)
+                            add_custom_command(OUTPUT ${client_program}
+                                COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -fno-builtin ${${client}_test_flags}
+                                    -Wl,--no-insert-timestamp,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry> -o ${client_program}
+                                    ${LOADER_SOURCES}/${${client}_test_source} ${help_sources}/raven-dwrite/crt.c ${${client}_test_libraries} -luser32 -luuid -lkernel32 -lgcc
+                                DEPENDS ${LOADER_SOURCES}/${${client}_test_source} ${client_headers} ${help_sources}/raven-dwrite/crt.c COMMAND_EXPAND_LISTS VERBATIM)
+                            add_custom_target(${client}_fixture${width} ALL DEPENDS ${client_program})
+                            add_test(NAME native_${client}_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=240000 ${client_program})
+                            set_tests_properties(native_${client}_x${width} PROPERTIES TIMEOUT 300 PASS_REGULAR_EXPRESSION "[0-9]+ checks passed" FAIL_REGULAR_EXPRESSION "FAIL"
+                                ENVIRONMENT "${client_environment}")
+                        endif()
                     endforeach()
                 endforeach()
                 # The tools setups run, through the command line they give: services, access lists, the firewall, tasks and compressed files.
@@ -10209,7 +11618,9 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 set(xaudio2_source ${PROJECT_SOURCE_DIR}/native/guest/raven-xaudio2)
                 set(xaudio2_files ${xaudio2_source}/engine.c ${xaudio2_source}/voice.c ${xaudio2_source}/source.c ${xaudio2_source}/mix.c
                     ${xaudio2_source}/stream.c ${xaudio2_source}/effects.c ${xaudio2_source}/xapo.c ${xaudio2_source}/meter.c
-                    ${xaudio2_source}/reverb.c ${xaudio2_source}/fx.c ${xaudio2_source}/x3daudio.c)
+                    ${xaudio2_source}/reverb.c ${xaudio2_source}/fx.c ${xaudio2_source}/x3daudio.c ${xaudio2_source}/older.c
+                    ${xaudio2_source}/xact_engine.c ${xaudio2_source}/xact_settings.c ${xaudio2_source}/xact_sounds.c ${xaudio2_source}/xact_banks.c
+                    ${xaudio2_source}/xact_waves.c ${xaudio2_source}/xact_cues.c)
                 add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/xaudio2_9.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/xaudio2_9.dll
                     COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/xaudio2_9.dll
                         ${xaudio2_source}/xaudio2_9.def ${xaudio2_files} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
@@ -10218,30 +11629,130 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         -o ${CMAKE_CURRENT_BINARY_DIR}/x86/xaudio2_9.dll
                         ${xaudio2_source}/xaudio2_9.def ${xaudio2_files} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
                         ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-audio32.a -luuid -lole32 -lucrtbase -lkernel32 -lgcc
-                    DEPENDS ${xaudio2_files} ${xaudio2_source}/xaudio2_private.h ${xaudio2_source}/xaudio2_9.def
+                    DEPENDS ${xaudio2_files} ${xaudio2_source}/xaudio2_private.h ${xaudio2_source}/xact_private.h ${xaudio2_source}/xact_types.h ${xaudio2_source}/xaudio2_9.def
                         ${PROJECT_SOURCE_DIR}/native/guest/raven-audio/samples.h ${PROJECT_SOURCE_DIR}/native/nt/raven_audio.h audio_imports
                     VERBATIM)
                 add_custom_target(xaudio2_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/xaudio2_9.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/xaudio2_9.dll)
                 set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/xaudio2_9.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/xaudio2_9.dll)
-                # dinput8.dll for each width: DirectInput 8 with the system mouse and keyboard, read from the runtime's record of the input.
+                # The DirectX libraries that programs name by the version of the redistributable they were built for: names for what the last ones do.
+                # A library is given as NAME:SOURCE and then its functions, each with the one it stands for where that has another name.
+                set(directx_names)
+                foreach(version RANGE 0 7)
+                    list(APPEND directx_names "xaudio2_${version}:xaudio2_9 DllGetClassObject=raven_older_class_object DllCanUnloadNow=raven_can_unload DllRegisterServer=raven_registered DllUnregisterServer=raven_registered")
+                endforeach()
+                foreach(version 2_0 2_1 2_2 2_3 2_4 2_5 2_6 2_7 2_8 2_9 2_10 3_0 3_1 3_2 3_3 3_4 3_5 3_6 3_7)
+                    list(APPEND directx_names "xactengine${version}:xaudio2_9 DllGetClassObject=raven_xact_class_object DllCanUnloadNow=raven_can_unload DllRegisterServer=raven_registered DllUnregisterServer=raven_registered")
+                endforeach()
+                list(APPEND directx_names "xaudio2_8:xaudio2_9 XAudio2Create CreateAudioReverb CreateAudioVolumeMeter CreateFX X3DAudioCalculate X3DAudioInitialize XAudio2CreateWithVersionInfo")
+                foreach(version RANGE 3 7)
+                    list(APPEND directx_names "x3daudio1_${version}:xaudio2_9 X3DAudioCalculate X3DAudioInitialize")
+                endforeach()
+                foreach(version RANGE 1 5)
+                    list(APPEND directx_names "xapofx1_${version}:xaudio2_9 CreateFX=raven_older_fx")
+                endforeach()
+                set(compiler_signatures "D3DGetInputAndOutputSignatureBlob D3DGetInputSignatureBlob D3DGetOutputSignatureBlob DebugSetMute")
+                foreach(version RANGE 33 39)
+                    list(APPEND directx_names "d3dcompiler_${version}:d3dcompiler_47 D3DCompileFromMemory=D3DCompile D3DDisassembleCode=D3DDisassemble D3DDisassembleEffect=D3DDisassemble10Effect D3DGetCodeDebugInfo=D3DGetDebugInfo D3DPreprocessFromMemory=D3DPreprocess D3DReflectCode=raven_reflect_42 D3DReturnFailure1 ${compiler_signatures}")
+                endforeach()
+                set(compiler_functions "D3DAssemble D3DCompile D3DDisassemble D3DDisassemble10Effect D3DGetDebugInfo D3DPreprocess D3DReturnFailure1 D3DStripShader ${compiler_signatures}")
+                foreach(version RANGE 40 42)
+                    list(APPEND directx_names "d3dcompiler_${version}:d3dcompiler_47 ${compiler_functions} D3DReflect=raven_reflect_42")
+                endforeach()
+                list(APPEND directx_names "d3dcompiler_43:d3dcompiler_47 ${compiler_functions} D3DReflect=raven_reflect_43 D3DCompressShaders D3DCreateBlob D3DDecompressShaders D3DGetBlobPart")
+                list(APPEND directx_names "d3dcompiler_46:d3dcompiler_47 ${compiler_functions} D3DReflect D3DCompressShaders D3DCreateBlob D3DDecompressShaders D3DGetBlobPart D3DCompile2 D3DCompileFromFile D3DDisassemble11Trace D3DDisassembleRegion D3DGetTraceInstructionOffsets D3DReadFileToBlob D3DSetBlobPart D3DWriteBlobToFile")
+                file(STRINGS ${help_sources}/raven-d3dx9/d3dx9_43.def d3dx_functions REGEX "^\t")
+                list(TRANSFORM d3dx_functions STRIP)
+                list(JOIN d3dx_functions " " d3dx_functions)
+                foreach(version 10 11)
+                    file(STRINGS ${help_sources}/raven-d3dx11/d3dx${version}_43.def d3dx${version}_functions REGEX "^\t")
+                    list(TRANSFORM d3dx${version}_functions STRIP)
+                    list(JOIN d3dx${version}_functions " " d3dx${version}_functions)
+                endforeach()
+                foreach(version RANGE 24 42)
+                    list(APPEND directx_names "d3dx9_${version}:d3dx9_43 ${d3dx_functions}")
+                endforeach()
+                foreach(version RANGE 33 42)
+                    list(APPEND directx_names "d3dx10_${version}:d3dx10_43 ${d3dx10_functions}")
+                endforeach()
+                list(APPEND directx_names "d3dx11_42:d3dx11_43 ${d3dx11_functions}")
+                # The OpenMP runtime of every Visual C++ has the same functions.
+                file(STRINGS ${help_sources}/raven-vcomp/vcomp140.def openmp_functions REGEX "^\t")
+                list(TRANSFORM openmp_functions STRIP)
+                list(JOIN openmp_functions " " openmp_functions)
+                foreach(version "" 90 100 110 120)
+                    list(APPEND directx_names "vcomp${version}:vcomp140 ${openmp_functions}")
+                endforeach()
+                # X3DAudio up to 1.2 took its arguments off the stack itself, and its functions' names said so for 32-bit programs.
+                foreach(version RANGE 0 2)
+                    list(APPEND directx_names "x3daudio1_${version}:xaudio2_9 X3DAudioCalculate=raven_older_x3daudio_calculate=20 X3DAudioInitialize=raven_older_x3daudio_initialize=12")
+                endforeach()
+                set(directx_name_components)
+                foreach(described ${directx_names})
+                    string(REGEX MATCH "^([^:]+):([^ ]+) (.*)$" described "${described}")
+                    set(library ${CMAKE_MATCH_1})
+                    set(implementation ${CMAKE_MATCH_2})
+                    string(REPLACE " " ";" functions "${CMAKE_MATCH_3}")
+                    foreach(width 64 32)
+                        set(definition "LIBRARY ${library}.dll\nEXPORTS\n")
+                        foreach(function ${functions})
+                            string(REPLACE "=" ";" function "${function}")
+                            list(GET function 0 exported)
+                            list(GET function -1 target)
+                            list(LENGTH function parts)
+                            if(parts EQUAL 3)
+                                list(GET function 1 target)
+                                if(width EQUAL 32)
+                                    list(GET function 2 bytes)
+                                    set(exported "_${exported}@${bytes}")
+                                endif()
+                            endif()
+                            string(APPEND definition "\t${exported} = ${implementation}.${target}\n")
+                        endforeach()
+                        file(GENERATE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/directx-names/${library}-${width}.def CONTENT "${definition}")
+                    endforeach()
+                    add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/${library}.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/${library}.dll
+                        COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
+                        COMMAND ${RAVEN_MINGW64} -shared -nostdlib -Wl,--entry,0,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/${library}.dll
+                            ${CMAKE_CURRENT_BINARY_DIR}/directx-names/${library}-64.def
+                        COMMAND ${RAVEN_MINGW32} -shared -nostdlib -Wl,--entry,0,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/x86/${library}.dll
+                            ${CMAKE_CURRENT_BINARY_DIR}/directx-names/${library}-32.def
+                        DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/directx-names/${library}-64.def ${CMAKE_CURRENT_BINARY_DIR}/directx-names/${library}-32.def VERBATIM)
+                    list(APPEND directx_name_components ${CMAKE_CURRENT_BINARY_DIR}/${library}.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/${library}.dll)
+                endforeach()
+                add_custom_target(directx_name_components ALL DEPENDS ${directx_name_components})
+                set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${directx_name_components})
+                # dinput8.dll and dinput.dll for each width: DirectInput with the system mouse and keyboard, read from the runtime's record of
+                # the input. The library of the versions before the eighth is the same code with OLDER.
                 set(dinput8_source ${PROJECT_SOURCE_DIR}/native/guest/raven-dinput8)
                 set(dinput8_files ${dinput8_source}/dinput.c ${dinput8_source}/device.c ${dinput8_source}/pad.c)
-                add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/dinput8.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/dinput8.dll
+                add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-input64.a ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-input32.a
                     COMMAND ${RAVEN_DLLTOOL} -d ${dinput8_source}/ravenhost64.def -l ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-input64.a
                     COMMAND ${RAVEN_DLLTOOL32} -k -d ${dinput8_source}/ravenhost32.def -l ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-input32.a
-                    COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/dinput8.dll
-                        ${dinput8_source}/dinput8.def ${dinput8_files} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
-                        ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-input64.a -luuid -ldxguid -luser32 -lkernel32 -lgcc
-                    COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--kill-at,--enable-stdcall-fixup,--no-insert-timestamp
-                        -o ${CMAKE_CURRENT_BINARY_DIR}/x86/dinput8.dll
-                        ${dinput8_source}/dinput8.def ${dinput8_files} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
-                        ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-input32.a -luuid -ldxguid -luser32 -lkernel32 -lgcc
-                    DEPENDS ${dinput8_files} ${dinput8_source}/dinput_private.h ${dinput8_source}/dinput8.def ${dinput8_source}/ravenhost64.def
-                        ${dinput8_source}/ravenhost32.def ${PROJECT_SOURCE_DIR}/native/nt/raven_input.h
-                        ${PROJECT_SOURCE_DIR}/native/nt/raven_gamepad.h
-                    VERBATIM)
-                add_custom_target(dinput8_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/dinput8.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/dinput8.dll)
-                set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/dinput8.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/dinput8.dll)
+                    DEPENDS ${dinput8_source}/ravenhost64.def ${dinput8_source}/ravenhost32.def VERBATIM)
+                set(dinput_components "")
+                foreach(library dinput8 dinput)
+                    set(dinput_generation "")
+                    if(library STREQUAL "dinput")
+                        set(dinput_generation -DOLDER)
+                    endif()
+                    add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/${library}.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/${library}.dll
+                        COMMAND ${RAVEN_MINGW64} ${accprop_flags} ${dinput_generation} -Wl,--entry,DllMain,--no-insert-timestamp
+                            -o ${CMAKE_CURRENT_BINARY_DIR}/${library}.dll
+                            ${dinput8_source}/${library}.def ${dinput8_files} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                            ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-input64.a -luuid -ldxguid -luser32 -lkernel32 -lgcc
+                        COMMAND ${RAVEN_MINGW32} ${accprop_flags} ${dinput_generation}
+                            -Wl,--entry,_DllMain@12,--kill-at,--enable-stdcall-fixup,--no-insert-timestamp
+                            -o ${CMAKE_CURRENT_BINARY_DIR}/x86/${library}.dll
+                            ${dinput8_source}/${library}.def ${dinput8_files} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                            ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-input32.a -luuid -ldxguid -luser32 -lkernel32 -lgcc
+                        DEPENDS ${dinput8_files} ${dinput8_source}/dinput_private.h ${dinput8_source}/${library}.def
+                            ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-input64.a ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-input32.a
+                            ${PROJECT_SOURCE_DIR}/native/nt/raven_input.h ${PROJECT_SOURCE_DIR}/native/nt/raven_gamepad.h
+                        VERBATIM)
+                    list(APPEND dinput_components ${CMAKE_CURRENT_BINARY_DIR}/${library}.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/${library}.dll)
+                endforeach()
+                add_custom_target(dinput8_component ALL DEPENDS ${dinput_components})
+                set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${dinput_components})
                 if(XKBCOMMON_FOUND)
                     # The host types and moves the mouse once the fixture is ready; the fixture reads it all through DirectInput.
                     add_executable(dinput_test desktop/dinput_test.cpp)
@@ -10975,6 +12486,24 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
             set_tests_properties(native_open_handles PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                 ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/open-handles-prefix)
             set(RAVEN_OPENGL_PE64_DIR "" CACHE PATH "Directory holding Mesa opengl32.dll and its dependencies for 64-bit programs")
+            if(HOST_OPENGL_FOUND)
+                foreach(width 64 32)
+                    if(RAVEN_MINGW${width})
+                        set(OPENGL_CONTEXTS ${CMAKE_CURRENT_BINARY_DIR}/opengl-contexts-x${width}.exe)
+                        add_custom_command(OUTPUT ${OPENGL_CONTEXTS}
+                            COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-builtin -fno-stack-protector
+                                -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp -o ${OPENGL_CONTEXTS}
+                                ${PROJECT_SOURCE_DIR}/testdata/native_cpu/opengl_contexts_client.c -lopengl32 -lgdi32 -luser32 -lkernel32 -lgcc
+                            DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_cpu/opengl_contexts_client.c VERBATIM)
+                        add_custom_target(opengl_contexts_x${width}_fixture ALL DEPENDS ${OPENGL_CONTEXTS})
+                        add_test(NAME native_opengl_contexts_x${width}
+                            COMMAND $<TARGET_FILE:raven> --run-process --execution=native --stdio=inherit --timeout-ms=60000 ${OPENGL_CONTEXTS})
+                        set_tests_properties(native_opengl_contexts_x${width} PROPERTIES TIMEOUT 90
+                            PASS_REGULAR_EXPRESSION "checks passed" FAIL_REGULAR_EXPRESSION "FAIL "
+                            ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/opengl-contexts-x${width}-prefix)
+                    endif()
+                endforeach()
+            endif()
             if(HOST_OPENGL_FOUND AND (TARGET raven_wayland OR RAVEN_X11_TESTS))
                 add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/opengl-host.exe
                     COMMAND ${RAVEN_MINGW64} -O2 -nostdlib -fno-builtin -fno-stack-protector
@@ -10990,6 +12519,15 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         -lopengl32 -lgdi32 -luser32 -lkernel32
                     DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_cpu/opengl_hidden_start_client.c VERBATIM)
                 add_custom_target(opengl_hidden_start_fixture ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/opengl-hidden-start.exe)
+                if(RAVEN_MINGW32)
+                    add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/opengl-host32.exe
+                        COMMAND ${RAVEN_MINGW32} -O2 -nostdlib -fno-builtin -fno-stack-protector
+                            -Wl,--entry,_raven_entry,--no-insert-timestamp
+                            -o ${CMAKE_CURRENT_BINARY_DIR}/opengl-host32.exe ${PROJECT_SOURCE_DIR}/testdata/native_cpu/opengl_host_client.c
+                            -lopengl32 -lglu32 -lgdi32 -luser32 -lkernel32 -lgcc
+                        DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_cpu/opengl_host_client.c VERBATIM)
+                    add_custom_target(opengl_host32_fixture ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/opengl-host32.exe)
+                endif()
                 if(RAVEN_X11_TESTS)
                     foreach(mode opengl opengl-maximized)
                         add_test(NAME native_x11_${mode} COMMAND ${RAVEN_PIL_PYTHON} ${PROJECT_SOURCE_DIR}/scripts/native-x11.py
@@ -11022,6 +12560,14 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     set_tests_properties(native_opengl_host_parallel_sync PROPERTIES ENVIRONMENT "RAVEN_PARALLEL=1;RAVEN_SYNC_INDEXED_GL=1")
                     set_tests_properties(native_opengl_host_parallel_graphics PROPERTIES ENVIRONMENT "RAVEN_PARALLEL=1;RAVEN_QUEUED_GRAPHICS=1;RAVEN_PROFILE=1")
                     set_tests_properties(native_opengl_host_queued PROPERTIES ENVIRONMENT "RAVEN_PARALLEL=1;RAVEN_QUEUED_GRAPHICS=1;RAVEN_QUEUED_OPENGL=1;RAVEN_PROFILE=1")
+                    if(RAVEN_MINGW32)
+                        foreach(mode default maximize)
+                            add_test(NAME native_opengl_host_x32_${mode} COMMAND ${RAVEN_PIL_PYTHON} ${PROJECT_SOURCE_DIR}/scripts/native-opengl.py
+                                $<TARGET_FILE:raven> ${CMAKE_CURRENT_BINARY_DIR}/opengl-host32.exe native
+                                ${CMAKE_CURRENT_BINARY_DIR}/opengl-host-x32-${mode} ${mode})
+                            set_tests_properties(native_opengl_host_x32_${mode} PROPERTIES TIMEOUT 60)
+                        endforeach()
+                    endif()
                     add_test(NAME native_opengl_host_maximized COMMAND ${RAVEN_PIL_PYTHON} ${PROJECT_SOURCE_DIR}/scripts/native-opengl.py
                         $<TARGET_FILE:raven> ${CMAKE_CURRENT_BINARY_DIR}/opengl-host.exe native
                         ${CMAKE_CURRENT_BINARY_DIR}/opengl-host-maximized maximize)
@@ -11120,13 +12666,26 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         $<TARGET_FILE:raven> ${input_method_client} $<TARGET_FILE:raven_virtual_input_method>
                         ${CMAKE_CURRENT_BINARY_DIR}/input-method${width})
                     set_tests_properties(native_input_method_x${width} PROPERTIES TIMEOUT 90 PASS_REGULAR_EXPRESSION "Composed text reached the program")
+                    # The same into a document of the text services.
+                    set(composed_document_client ${CMAKE_CURRENT_BINARY_DIR}/composed-document${width}.exe)
+                    add_custom_command(OUTPUT ${composed_document_client}
+                        COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-builtin -fno-stack-protector
+                            -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                            -o ${composed_document_client} ${LOADER_SOURCES}/composed_document_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                            -lole32 -luser32 -luuid -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/composed_document_client.c ${LOADER_SOURCES}/text_document.h VERBATIM)
+                    add_custom_target(composed_document_fixture${width} ALL DEPENDS ${composed_document_client})
+                    add_test(NAME native_composed_document_x${width} COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/native-input-method.py
+                        $<TARGET_FILE:raven> ${composed_document_client} $<TARGET_FILE:raven_virtual_input_method>
+                        ${CMAKE_CURRENT_BINARY_DIR}/composed-document${width} on compose=3:3:に compose=0:6:日本 settle=日本語)
+                    set_tests_properties(native_composed_document_x${width} PROPERTIES TIMEOUT 90 PASS_REGULAR_EXPRESSION "Composed text reached the program")
                 endforeach()
                 foreach(mode shown hidden blur)
                     add_test(NAME native_layered_window_${mode} COMMAND ${RAVEN_PIL_PYTHON} ${PROJECT_SOURCE_DIR}/scripts/native-layered-window.py
                         $<TARGET_FILE:raven> ${CMAKE_CURRENT_BINARY_DIR}/layered-window.exe ${CMAKE_CURRENT_BINARY_DIR}/layered-window-${mode} ${mode})
                     set_tests_properties(native_layered_window_${mode} PROPERTIES TIMEOUT 45)
                 endforeach()
-                foreach(mode normal scaled rotated resize dark frames colored)
+                foreach(mode normal scaled rotated beside resize dark frames colored)
                     add_test(NAME native_screen_metrics_${mode} COMMAND ${RAVEN_PIL_PYTHON} ${PROJECT_SOURCE_DIR}/scripts/native-screen-metrics.py
                         $<TARGET_FILE:raven> ${CMAKE_CURRENT_BINARY_DIR}/screen-metrics.exe ${mode}
                         ${CMAKE_CURRENT_BINARY_DIR}/screen-metrics-${mode})
@@ -11212,6 +12771,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 endif()
                 # Direct3D 12 through vkd3d-proton: device creation only (dependency path); needs its own DLL directory.
                 set(RAVEN_VKD3D_PE64_DIR "" CACHE PATH "Directory holding vkd3d-proton d3d12.dll and d3d12core.dll for 64-bit programs")
+                set(RAVEN_VKD3D_PE32_DIR "" CACHE PATH "Directory holding vkd3d-proton d3d12.dll and d3d12core.dll for 32-bit programs")
                 if(RAVEN_VKD3D_PE64_DIR AND EXISTS ${RAVEN_VKD3D_PE64_DIR}/d3d12core.dll)
                     add_test(NAME native_d3d12_device COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/native-d3d12.py
                         $<TARGET_FILE:raven> ${RAVEN_TESTDATA_DIR}/d3d12/device.exe ${RAVEN_VKD3D_PE64_DIR} ${RAVEN_DXVK_PE64_DIR}
@@ -11625,12 +13185,150 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         /out:${CXX_FIXTURES}/cxx-exceptions32.exe ${CXX_FIXTURES}/client32.obj ${CXX_FIXTURES}/msvcrt32.lib ${RAVEN_KERNEL32_IMPORT32}
                     DEPENDS ${LOADER_SOURCES}/cxx_exceptions_client.cpp ${LOADER_SOURCES}/cxx_msvcrt32.def VERBATIM)
                 add_custom_target(cxx_exception_fixtures ALL DEPENDS ${CXX_FIXTURES}/cxx-exceptions64.exe ${CXX_FIXTURES}/cxx-exceptions32.exe)
+                # The C++ libraries of Visual C++ 6: msvcp60.dll, and msvcirt.dll with the streams from before the standard. Their names and tables
+                # are those that compiler gave, so clang makes them for its target; each is then called through what it exports, by a program
+                # compiled without optimization so that no member of a class stays inside it.
+                find_program(RAVEN_DLLTOOL x86_64-w64-mingw32-dlltool)
+                set(old_cxx_flags -std=c++20 -fno-builtin -Xclang -fno-wchar -fexceptions -fcxx-exceptions -fno-threadsafe-statics -Wall -Wno-microsoft
+                    -Wno-inconsistent-dllimport -Wno-overloaded-virtual -Wno-undefined-var-template -ffile-prefix-map=${PROJECT_SOURCE_DIR}=raven)
+                set(old_cxx_throw ${PROJECT_SOURCE_DIR}/native/guest/raven-msvcp60/imports32.def)
+                foreach(library msvcp60 msvcirt)
+                    set(old_cxx_source ${PROJECT_SOURCE_DIR}/native/guest/raven-${library})
+                    file(GLOB old_cxx_files CONFIGURE_DEPENDS ${old_cxx_source}/*.cpp)
+                    file(GLOB old_cxx_headers CONFIGURE_DEPENDS ${old_cxx_source}/*.h ${old_cxx_source}/*.def)
+                    foreach(width 64 32)
+                        set(old_cxx_objects ${CMAKE_CURRENT_BINARY_DIR}/${library}-objects${width})
+                        set(old_cxx_links ${old_cxx_objects}/msvcrt.lib)
+                        set(old_cxx_names)
+                        if(EXISTS ${old_cxx_source}/exports${width}.def)
+                            set(old_cxx_names /def:${old_cxx_source}/exports${width}.def)
+                        endif()
+                        if(width EQUAL 64)
+                            set(old_cxx_target x86_64-pc-windows-msvc)
+                            set(old_cxx_library ${CMAKE_CURRENT_BINARY_DIR}/${library}.dll)
+                            set(old_cxx_tool ${RAVEN_DLLTOOL})
+                            set(old_cxx_options)
+                            set(old_cxx_kernel ${RAVEN_KERNEL32_IMPORT})
+                        else()
+                            set(old_cxx_target i686-pc-windows-msvc)
+                            set(old_cxx_library ${CMAKE_CURRENT_BINARY_DIR}/x86/${library}.dll)
+                            set(old_cxx_tool ${RAVEN_DLLTOOL32})
+                            set(old_cxx_options /safeseh:no)
+                            list(APPEND old_cxx_links ${old_cxx_objects}/throw.lib)
+                            set(old_cxx_kernel ${RAVEN_KERNEL32_IMPORT32})
+                        endif()
+                        set(old_cxx_parts)
+                        foreach(file IN LISTS old_cxx_files)
+                            get_filename_component(part ${file} NAME_WE)
+                            add_custom_command(OUTPUT ${old_cxx_objects}/${part}.obj
+                                COMMAND ${CMAKE_COMMAND} -E make_directory ${old_cxx_objects}
+                                COMMAND ${RAVEN_CLANG} --target=${old_cxx_target} ${old_cxx_flags} -O2 -c ${file} -o ${old_cxx_objects}/${part}.obj
+                                DEPENDS ${old_cxx_files} ${old_cxx_headers} VERBATIM)
+                            list(APPEND old_cxx_parts ${old_cxx_objects}/${part}.obj)
+                        endforeach()
+                        set(old_cxx_program ${CXX_FIXTURES}/${library}-client${width}.exe)
+                        if(library STREQUAL "msvcp60")
+                            set(old_cxx_client ${LOADER_SOURCES}/cxx6_library)
+                        else()
+                            set(old_cxx_client ${LOADER_SOURCES}/old_streams)
+                        endif()
+                        add_custom_command(OUTPUT ${old_cxx_library}
+                            COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
+                            COMMAND ${old_cxx_tool} -d ${old_cxx_source}/imports.def -l ${old_cxx_objects}/msvcrt.lib
+                            COMMAND ${RAVEN_DLLTOOL32} -k -d ${old_cxx_throw} -l ${old_cxx_objects}/throw.lib
+                            COMMAND ${RAVEN_LLD_LINK} /dll /nologo /entry:raven_main /nodefaultlib /subsystem:windows ${old_cxx_options} ${old_cxx_names}
+                                /out:${old_cxx_library} /implib:${old_cxx_objects}/${library}.lib ${old_cxx_parts} ${old_cxx_links} ${old_cxx_kernel}
+                            DEPENDS ${old_cxx_parts} ${old_cxx_headers} ${old_cxx_throw} VERBATIM)
+                        add_custom_target(${library}_component_${width} ALL DEPENDS ${old_cxx_library})
+                        set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${old_cxx_library})
+                        add_custom_command(OUTPUT ${old_cxx_program}
+                            COMMAND ${CMAKE_COMMAND} -E make_directory ${CXX_FIXTURES}
+                            COMMAND ${RAVEN_CLANG} --target=${old_cxx_target} ${old_cxx_flags} -O0 -I${old_cxx_source} -c ${old_cxx_client}_client.cpp
+                                -o ${old_cxx_objects}/client.object
+                            COMMAND ${old_cxx_tool} -d ${old_cxx_client}_imports.def -l ${old_cxx_objects}/client.lib
+                            COMMAND ${RAVEN_LLD_LINK} /nologo /entry:mainCRTStartup /nodefaultlib /subsystem:console ${old_cxx_options}
+                                /out:${old_cxx_program} ${old_cxx_objects}/client.object ${old_cxx_objects}/${library}.lib ${old_cxx_objects}/client.lib
+                                ${old_cxx_links} ${old_cxx_kernel}
+                            DEPENDS ${old_cxx_library} ${old_cxx_client}_client.cpp ${old_cxx_client}_answers.inc ${old_cxx_client}_imports.def VERBATIM)
+                        add_custom_target(${library}_client_${width} ALL DEPENDS ${old_cxx_program})
+                        add_dependencies(${library}_client_${width} ${library}_component_${width})
+                        add_test(NAME native_${library}_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=50000
+                            ${old_cxx_program})
+                        set_tests_properties(native_${library}_x${width} PROPERTIES TIMEOUT 70 PASS_REGULAR_EXPRESSION "checks passed"
+                            FAIL_REGULAR_EXPRESSION "FAIL ")
+                    endforeach()
+                endforeach()
+                # The runtime libraries of Visual C++ for a program that brings none, and the packed exception tables of its later versions.
+                add_custom_command(OUTPUT ${CXX_FIXTURES}/visual-runtime64.exe ${CXX_FIXTURES}/visual-runtime32.exe
+                    COMMAND ${RAVEN_CLANG} --target=x86_64-pc-windows-msvc -O1 -fexceptions -fcxx-exceptions -c
+                        ${LOADER_SOURCES}/visual_runtime_client.cpp -o ${CXX_FIXTURES}/visual64.obj
+                    COMMAND ${RAVEN_LLD_LINK} /nologo /entry:raven_entry /subsystem:console /nodefaultlib /out:${CXX_FIXTURES}/visual-runtime64.exe
+                        ${CXX_FIXTURES}/visual64.obj ${RAVEN_MSVCRT_IMPORT} ${RAVEN_KERNEL32_IMPORT}
+                    COMMAND ${RAVEN_CLANG} --target=i686-pc-windows-msvc -O1 -fexceptions -fcxx-exceptions -c
+                        ${LOADER_SOURCES}/visual_runtime_client.cpp -o ${CXX_FIXTURES}/visual32.obj
+                    COMMAND ${RAVEN_LLD_LINK} /nologo /entry:raven_entry /subsystem:console /nodefaultlib /safeseh:no
+                        /out:${CXX_FIXTURES}/visual-runtime32.exe ${CXX_FIXTURES}/visual32.obj ${CXX_FIXTURES}/msvcrt32.lib ${RAVEN_KERNEL32_IMPORT32}
+                    DEPENDS ${LOADER_SOURCES}/visual_runtime_client.cpp ${CXX_FIXTURES}/cxx-exceptions32.exe VERBATIM)
+                add_custom_target(visual_runtime_fixtures ALL DEPENDS ${CXX_FIXTURES}/visual-runtime64.exe ${CXX_FIXTURES}/visual-runtime32.exe)
+                # Both are linked with one import library, which must not be made twice at once.
+                add_dependencies(visual_runtime_fixtures cxx_exception_fixtures)
+                foreach(width 64 32)
+                    if(width EQUAL 64 AND NOT RAVEN_CONTROLS_COMPONENT_DIR)
+                        continue()
+                    endif()
+                    add_test(NAME native_visual_runtime_x${width} COMMAND raven --run-process --execution=native ${CXX_FIXTURES}/visual-runtime${width}.exe)
+                    set_tests_properties(native_visual_runtime_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                        ENVIRONMENT RAVEN_PREFIX=${KERNEL_PREFIX})
+                endforeach()
                 foreach(width 64 32)
                     add_test(NAME native_cxx_exceptions_x${width} COMMAND raven --run-process --execution=native ${CXX_FIXTURES}/cxx-exceptions${width}.exe)
                     set_tests_properties(native_cxx_exceptions_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                         ENVIRONMENT RAVEN_PREFIX=${KERNEL_PREFIX})
                 endforeach()
             endif()
+            # msvcp140.dll and its satellites, Microsoft's C++ library built from its public source (scripts/provision-cxx.py), msvcp120.dll,
+            # msvcp110.dll, msvcp100.dll, msvcp90.dll and msvcp80.dll from the same source, and Raven's own concrt140.dll, for programs that bring none, and
+            # programs of Visual C++ that need them.
+            foreach(width 64 32)
+                set(cxx_component ${RAVEN_CXX_COMPONENT_DIR})
+                set(cxx_target ${CMAKE_CURRENT_BINARY_DIR})
+                if(width EQUAL 32)
+                    set(cxx_component ${RAVEN_CXX32_COMPONENT_DIR})
+                    set(cxx_target ${CMAKE_CURRENT_BINARY_DIR}/x86)
+                endif()
+                if(NOT cxx_component)
+                    continue()
+                endif()
+                set(cxx_outputs)
+                foreach(library msvcp140 msvcp140_1 msvcp140_2 msvcp140_atomic_wait msvcp140_codecvt_ids msvcp120 msvcp110 msvcp100 msvcp90 msvcp80 concrt140)
+                    add_custom_command(OUTPUT ${cxx_target}/${library}.dll
+                        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${cxx_component}/${library}.dll ${cxx_target}/${library}.dll
+                        DEPENDS ${cxx_component}/${library}.dll VERBATIM)
+                    list(APPEND cxx_outputs ${cxx_target}/${library}.dll)
+                endforeach()
+                if(width EQUAL 64)
+                    foreach(notice LICENSE.txt NOTICE.txt)
+                        add_custom_command(OUTPUT ${cxx_target}/raven-cxx/${notice}
+                            COMMAND ${CMAKE_COMMAND} -E make_directory ${cxx_target}/raven-cxx
+                            COMMAND ${CMAKE_COMMAND} -E copy_if_different ${cxx_component}/${notice} ${cxx_target}/raven-cxx/${notice}
+                            DEPENDS ${cxx_component}/${notice} VERBATIM)
+                        list(APPEND cxx_outputs ${cxx_target}/raven-cxx/${notice})
+                    endforeach()
+                endif()
+                add_custom_target(cxx_library${width} ALL DEPENDS ${cxx_outputs})
+                set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${cxx_outputs})
+                foreach(program cxx-library cxx-2013 cxx-2012 cxx-2010 cxx-2008 cxx-2005 concurrency older-agents)
+                    string(REPLACE - _ cxx_name ${program})
+                    set(cxx_client ${CMAKE_CURRENT_BINARY_DIR}/${program}-x${width}.exe)
+                    add_custom_command(OUTPUT ${cxx_client}
+                        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${cxx_component}/test/${program}.exe ${cxx_client}
+                        DEPENDS ${cxx_component}/test/${program}.exe VERBATIM)
+                    add_custom_target(${cxx_name}_client${width} ALL DEPENDS ${cxx_client})
+                    add_test(NAME native_${cxx_name}_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=60000 ${cxx_client})
+                    set_tests_properties(native_${cxx_name}_x${width} PROPERTIES TIMEOUT 90 PASS_REGULAR_EXPRESSION "C\\+\\+ library ok|checks passed"
+                        ENVIRONMENT RAVEN_PREFIX=${KERNEL_PREFIX})
+                endforeach()
+            endforeach()
             # The same through GCC's exceptions, which resume the unwind with a new exception at each frame that has locals to destroy.
             find_program(RAVEN_MINGW64_CXX x86_64-w64-mingw32-g++)
             if(RAVEN_MINGW64_CXX)
@@ -11825,6 +13523,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         ${LOADER_SOURCES}/resource_module.c ${RESOURCE_FIXTURES}/resources32.o
                     DEPENDS ${RESOURCE_FIXTURES}/resources32.o ${LOADER_SOURCES}/resource_module.c VERBATIM)
                 add_custom_target(resource_pe32_fixture ALL DEPENDS ${RESOURCE_FIXTURES}/client32.exe ${RESOURCE_FIXTURES}/x86/resources.dll)
+                add_dependencies(resource_pe32_fixture resource_pe_fixtures)
                 add_test(NAME native_x86_resource_cli COMMAND raven --run-process --execution=native
                     ${RESOURCE_FIXTURES}/client32.exe ${RESOURCE_FIXTURES}/x86/resources.dll)
                 set_tests_properties(native_x86_resource_cli PROPERTIES TIMEOUT 15 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")

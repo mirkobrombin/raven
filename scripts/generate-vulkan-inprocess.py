@@ -23,6 +23,7 @@ HAND = {
     "vkGetDeviceQueue", "vkGetDeviceQueue2", "vkDestroyDevice",
     "vkCreateSwapchainKHR", "vkDestroySwapchainKHR", "vkGetSwapchainImagesKHR", "vkAcquireNextImageKHR", "vkAcquireNextImage2KHR",
     "vkQueuePresentKHR", "vkGetDeviceGroupPresentCapabilitiesKHR",
+    "vkGetPhysicalDeviceProperties2", "vkGetPhysicalDeviceProperties2KHR",
     "vkCreateImage", "vkBindImageMemory2", "vkBindImageMemory2KHR",
 }
 

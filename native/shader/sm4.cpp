@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <map>
+#include <set>
 
 namespace raven::shader::sm4 {
 
@@ -416,6 +417,162 @@ std::string disassemble(const std::vector<uint32_t> &tokens)
 		at = next;
 	}
 	return text;
+}
+
+namespace {
+
+// The operands of an instruction, as far as counting needs them: their types, and the register of those with one.
+struct CountedOperand {
+	uint32_t type = 0;
+	uint32_t number = 0;
+};
+
+size_t skip_operand(const std::vector<uint32_t> &tokens, size_t at, size_t end, CountedOperand *out)
+{
+	const uint32_t token = tokens[at++];
+	const uint32_t type = token >> 12 & 0xff, dimension = token >> 20 & 3, count = token & 3;
+	if (token >> 31)
+		++at;
+	if (out)
+		*out = {type, at < end && dimension ? tokens[at] : 0};
+	if (type == immediate32)
+		return at + (count == 2 ? 4 : 1);
+	if (type == 5)
+		return at + (count == 2 ? 8 : 2);
+	for (uint32_t index = 0; index < dimension && at < end; ++index) {
+		// Immediate 32 and 64 bits, relative, and the two sums.
+		const uint32_t kind = token >> (22 + 3 * index) & 7;
+		at += kind == 0 || kind == 3 ? 1 : kind == 1 || kind == 4 ? 2 : 0;
+		if (kind >= 2 && at < end)
+			at = skip_operand(tokens, at, end, nullptr);
+	}
+	return at;
+}
+
+bool is_declaration(uint32_t opcode)
+{
+	// 44 is a label, which starts a function.
+	return opcode == customdata || opcode == 44 || (opcode >= dcl_resource && opcode <= dcl_global_flags) || (opcode >= hs_decls && opcode <= hs_join_phase) ||
+		(opcode >= dcl_stream && opcode <= dcl_resource_structured) || opcode == dcl_gs_instance_count;
+}
+
+// The places of the numbers in the chunk.
+enum Count : size_t {
+	instructions, temp_registers, definitions, declared, floats, integers, unsigneds, static_flow, dynamic_flow, macros, temp_array, array_moves,
+	cuts, emits, samples, loads, comparing_samples, biased_samples, gradient_samples, moves, conditional_moves, conversions, bitwise,
+	input_primitive, output_topology, output_vertices, gathers, unused, per_sample, instances, control_points, output_primitive, partitioning,
+	domain, barriers, interlocked, stores, all_counts
+};
+
+Count count_of(uint32_t opcode)
+{
+	switch (opcode) {
+	case mov: return moves;
+	case movc: return conditional_moves;
+	case ftoi: case ftou: case itof: case utof: case dtof: case ftod: case dtoi: case dtou: case itod: case utod: return conversions;
+	case iadd: case ieq: case ige: case ilt: case imad: case imax: case imin: case imul: case ine: case ineg: case ishl: case ishr: return integers;
+	case op_and: case op_or: case op_xor: case op_not: case udiv: case ult: case uge: case umul: case umad: case umax: case umin: case ushr: case bfi: return unsigneds;
+	case ret: case op_else: case op_break: case op_continue: return static_flow;
+	case op_if: case breakc: case continuec: case retc: case op_switch: return dynamic_flow;
+	case cut: case cut_stream: return cuts;
+	case emit: case emit_stream: return emits;
+	case sample: case sample_cl_feedback: return samples;
+	case ld: case ld_ms: case sample_l: case ld_uav_typed: case ld_structured: case ld_feedback: case ld_ms_feedback: case sample_l_feedback:
+	case ld_uav_typed_feedback: case ld_structured_feedback: return loads;
+	case sample_c: case sample_c_lz: case sample_c_lz_feedback: case sample_c_cl_feedback: return comparing_samples;
+	case sample_b: case sample_b_cl_feedback: return biased_samples;
+	case sample_d: case sample_d_cl_feedback: return gradient_samples;
+	case gather4: case gather4_c: case gather4_po: case gather4_po_c: case gather4_feedback: case gather4_c_feedback: case gather4_po_feedback:
+	case gather4_po_c_feedback: return gathers;
+	case sync: return barriers;
+	case store_uav_typed: case store_structured: return stores;
+	case add: case div: case dp2: case dp3: case dp4: case eq: case exp: case frc: case ge: case log: case lt: case mad: case min: case max: case mul:
+	case ne: case round_ne: case round_ni: case round_pi: case round_z: case rsq: case sqrt: case sincos: case rcp: case deriv_rtx: case deriv_rty:
+	case deriv_rtx_coarse: case deriv_rtx_fine: case deriv_rty_coarse: case deriv_rty_fine: return floats;
+	default: return opcode >= atomic_and && opcode <= imm_atomic_umin ? interlocked : all_counts;
+	}
+}
+
+}
+
+std::vector<uint32_t> statistics(const std::vector<uint32_t> &tokens)
+{
+	std::vector<uint32_t> counts(all_counts);
+	if (tokens.size() < 2)
+		return counts;
+	// D3D10_SB_TOKENIZED_PROGRAM_TYPE.
+	const uint32_t kind = tokens[0] >> 16;
+	const bool geometry = kind == 2, hull = kind == 3;
+	std::set<std::pair<uint32_t, uint32_t>> hull_inputs;
+	const size_t whole = std::min<size_t>(tokens[1], tokens.size());
+	for (size_t at = 2; at < whole;) {
+		const uint32_t token = tokens[at], opcode = token & 0x7ff, controls = token >> 11 & 0x1fff;
+		const size_t length = opcode == customdata ? at + 1 < whole ? tokens[at + 1] : 0 : token >> 24 & 0x7f, end = at + length;
+		if (!length || end > whole)
+			break;
+		size_t place = at + 1;
+		for (uint32_t extended = token; extended >> 31 && opcode != customdata && place < end; ++place)
+			extended = tokens[place];
+		const uint32_t first = at + 1 < end ? tokens[at + 1] : 0;
+		switch (opcode) {
+		case dcl_input: case dcl_input_sgv: case dcl_input_siv: case dcl_input_ps: case dcl_input_ps_sgv: case dcl_input_ps_siv:
+			// Every phase of a hull shader declares what it reads.
+			if (hull) {
+				hull_inputs.insert({first >> 12 & 0xff, (first >> 20 & 3) == 1 && at + 2 < end ? tokens[at + 2] : 0});
+				break;
+			}
+			++counts[declared];
+			// Interpolation at every sample, or an input that numbers the sample.
+			if ((opcode == dcl_input_ps && (controls & 15) >= 6) || (opcode == dcl_input_ps_siv && (controls & 15) >= 6) ||
+				(opcode == dcl_input_ps_sgv && tokens[end - 1] == 10))
+				counts[per_sample] = 1;
+			break;
+		case dcl_output: case dcl_output_sgv: case dcl_output_siv: counts[declared] += !hull; break;
+		case dcl_temps: counts[temp_registers] = std::max(counts[temp_registers], first); break;
+		case dcl_indexable_temp: counts[temp_array] += at + 2 < end ? tokens[at + 2] : 0; break;
+		case dcl_gs_input_primitive: counts[input_primitive] = controls & 0x3f; break;
+		case dcl_gs_output_topology: counts[output_topology] = controls & 0x7f; break;
+		case dcl_max_output_vertex_count: counts[output_vertices] = first; break;
+		case dcl_gs_instance_count: counts[instances] = first; break;
+		case dcl_input_control_point_count:
+			// D3D_PRIMITIVE_1_CONTROL_POINT_PATCH is 8. A domain shader has no other number of points.
+			if (hull)
+				counts[input_primitive] = 7 + (controls & 0x3f);
+			else
+				counts[control_points] = controls & 0x3f;
+			break;
+		case dcl_output_control_point_count: counts[control_points] = controls & 0x3f; break;
+		case dcl_tess_domain: counts[domain] = controls & 3; break;
+		case dcl_tess_partitioning: counts[partitioning] = controls & 7; break;
+		case dcl_tess_output_primitive: counts[output_primitive] = controls & 7; break;
+		default: break;
+		}
+		if (!is_declaration(opcode)) {
+			++counts[instructions];
+			Count which = count_of(opcode);
+			if (opcode == mov) {
+				CountedOperand target;
+				bool array = false;
+				for (bool written = true; place < end; written = false) {
+					CountedOperand operand;
+					place = skip_operand(tokens, place, end, &operand);
+					array |= operand.type == indexable_temp;
+					if (written)
+						target = operand;
+				}
+				// What a geometry shader puts out is told by its vertices alone.
+				which = array ? array_moves : geometry && target.type == output ? all_counts : moves;
+			}
+			if (which != all_counts)
+				++counts[which];
+		}
+		at = end;
+	}
+	counts[declared] += uint32_t(hull_inputs.size());
+	// Shader model 4 ends before what came later.
+	if ((tokens[0] >> 4 & 15) < 5)
+		counts.resize(per_sample + 1);
+	return counts;
 }
 
 }

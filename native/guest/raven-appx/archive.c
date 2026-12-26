@@ -8,6 +8,17 @@
 #include "appx.h"
 #include <zlib.h>
 
+WCHAR *appx_strdup_utf8(const char *text, int length)
+{
+	const int wide = length ? MultiByteToWideChar(CP_UTF8, 0, text, length, NULL, 0) : 0;
+	if (length && !wide)
+		return NULL;
+	WCHAR *copy = ALLOC((wide + 1) * sizeof(WCHAR));
+	if (copy && wide)
+		MultiByteToWideChar(CP_UTF8, 0, text, length, copy, wide);
+	return copy;
+}
+
 static UINT16 u16(const BYTE *at) { return (UINT16)(at[0] | at[1] << 8); }
 static UINT32 u32(const BYTE *at) { return (UINT32)at[0] | (UINT32)at[1] << 8 | (UINT32)at[2] << 16 | (UINT32)at[3] << 24; }
 static UINT64 u64(const BYTE *at) { return u32(at) | (UINT64)u32(at + 4) << 32; }

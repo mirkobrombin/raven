@@ -155,6 +155,8 @@ const std::map<uint32_t, Schema> &schemas()
 			{34, list(any)},
 			{35, list(record({Schema{Op::point_name, context(0, true), {names}, true}, bits.maybe(context(1, false)), names.maybe(context(2, true))}))},
 			{36, list(identifier)},
+			{37, record({number.maybe(), list(identifier), octets.maybe(), integer.maybe(), moment, moment.maybe(), algorithm,
+				list(record({octets, list(attribute, tag_set).maybe()})).maybe(), wrapped(context(0, true), extensions)})},
 			{38, natural},
 			{39, record({natural, natural, natural})},
 			{44, record({number, algorithm, octets, Schema{Op::pointer, context(0, true), {list(attribute, context(0, true))}, true}})},
@@ -766,7 +768,7 @@ uint32_t structure_of(std::string_view name)
 {
 	static const std::map<std::string_view, uint32_t> known{
 		{"1.2.840.113549.1.1.1", 19}, {"1.2.840.113549.1.9.4", 25}, {"1.2.840.113549.1.9.5", 17}, {"1.2.840.113549.1.9.6", 500}, {"1.2.840.113549.1.9.14", 5},
-		{"1.3.6.1.4.1.311.2.1.14", 5}, {"1.3.6.1.4.1.311.20.2", 24}, {"1.3.6.1.4.1.311.21.1", 27}, {"1.3.6.1.4.1.311.21.7", 64}, {"1.3.6.1.4.1.311.21.10", 16},
+		{"1.3.6.1.4.1.311.2.1.14", 5}, {"1.3.6.1.4.1.311.10.1", 37}, {"1.3.6.1.4.1.311.20.2", 24}, {"1.3.6.1.4.1.311.21.1", 27}, {"1.3.6.1.4.1.311.21.7", 64}, {"1.3.6.1.4.1.311.21.10", 16},
 		{"1.3.6.1.5.5.7.1.1", 32}, {"1.3.6.1.5.5.7.1.11", 32}, {"2.5.29.1", 9}, {"2.5.29.7", 12}, {"2.5.29.8", 12}, {"2.5.29.10", 13}, {"2.5.29.14", 25}, {"2.5.29.15", 14},
 		{"2.5.29.17", 12}, {"2.5.29.18", 12}, {"2.5.29.19", 15}, {"2.5.29.20", 27}, {"2.5.29.21", 29}, {"2.5.29.27", 27}, {"2.5.29.31", 35}, {"2.5.29.32", 16}, {"2.5.29.33", 56},
 		{"2.5.29.35", 31}, {"2.5.29.37", 36}, {"2.5.29.46", 35},

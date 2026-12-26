@@ -1,5 +1,6 @@
 #include "hlsl_compile.h"
 
+#include "d3dbc.h"
 #include "dxbc.h"
 #include "hlsl_codegen.h"
 #include "hlsl_effect.h"
@@ -8,11 +9,13 @@
 
 #include <atomic>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <functional>
-#include <unistd.h>
+#include <algorithm>
 #include <map>
+#include <unistd.h>
 
 namespace raven::shader {
 
@@ -49,7 +52,8 @@ private:
 
 }
 
-std::vector<uint8_t> signature(const std::vector<SignatureElement> &elements, bool streams)
+// The second mask of an element: the components read of an input, those never written of an output.
+std::vector<uint8_t> signature(const std::vector<SignatureElement> &elements, bool streams, bool written)
 {
 	const size_t entry = streams ? 28 : 24;
 	Strings names(8 + entry * elements.size());
@@ -68,7 +72,7 @@ std::vector<uint8_t> signature(const std::vector<SignatureElement> &elements, bo
 		out.u32(element.system_value);
 		out.u32(element.component_type);
 		out.u32(element.reg);
-		out.u32(uint32_t(element.mask) | uint32_t(element.used) << 8);
+		out.u32(uint32_t(element.mask) | (written ? ~uint32_t(element.mask) & 15 : uint32_t(element.used)) << 8);
 	}
 	names.write(out);
 	return out.take();
@@ -120,7 +124,8 @@ std::vector<uint8_t> resource_definitions(const Generated &generated, uint32_t f
 		if (sm5) {
 			for (int i = 0; i < 4; ++i)
 				types.u32(0);
-			type_names.emplace_back(types.size(), type.name);
+			// A lone unsigned number goes by its older name.
+			type_names.emplace_back(types.size(), type.type_class == 0 && type.type == 19 ? "dword" : type.name);
 			types.u32(0);
 		}
 		if (!type.members.empty()) {
@@ -146,6 +151,18 @@ std::vector<uint8_t> resource_definitions(const Generated &generated, uint32_t f
 			type_offsets.back().push_back(put_type(variable.type));
 	}
 	at += types.size();
+	Writer defaults;
+	std::vector<std::vector<uint32_t>> default_offsets;
+	for (const auto &buffer : generated.buffers) {
+		default_offsets.emplace_back();
+		for (const auto &variable : buffer.variables) {
+			const auto registers = default_registers(variable, false);
+			default_offsets.back().push_back(registers.empty() ? 0 : uint32_t(at + defaults.size()));
+			for (const uint32_t value : registers)
+				defaults.u32(value);
+		}
+	}
+	at += defaults.size();
 	Strings strings(at);
 	const uint32_t creator = strings.add("Raven HLSL Compiler");
 	for (auto &[field, name] : type_names)
@@ -157,7 +174,9 @@ std::vector<uint8_t> resource_definitions(const Generated &generated, uint32_t f
 	out.u32(uint32_t(generated.bindings.size()));
 	out.u32(generated.bindings.empty() ? 0 : uint32_t(bindings_at));
 	out.u32(generated.minor | generated.major << 8 | program_type(generated.stage) << 16);
-	out.u32(flags);
+	// Windows' compiler always notes that no part of the shader was moved to the processor.
+	constexpr uint32_t no_preshader = 1 << 8;
+	out.u32(flags | no_preshader);
 	out.u32(creator);
 	if (sm5) {
 		// Shader model 5.1 marks its larger bindings, which add the space and range, with a different tag.
@@ -199,7 +218,7 @@ std::vector<uint8_t> resource_definitions(const Generated &generated, uint32_t f
 			out.u32(variable.size);
 			out.u32(variable.used ? 2 : 0);
 			out.u32(type_offsets[i][k]);
-			out.u32(0);
+			out.u32(default_offsets[i][k]);
 			if (sm5) {
 				out.u32(~0u);
 				out.u32(0);
@@ -209,28 +228,28 @@ std::vector<uint8_t> resource_definitions(const Generated &generated, uint32_t f
 		}
 	auto type_bytes = types.take();
 	out.bytes(type_bytes);
+	const auto default_bytes = defaults.take();
+	out.bytes(default_bytes);
 	strings.write(out);
 	return out.take();
 }
 
 namespace {
 
-std::vector<uint8_t> statistics(const Generated &generated)
+std::vector<uint8_t> statistics(const std::vector<uint32_t> &program)
 {
 	Writer out;
-	const size_t count = generated.major >= 5 ? 37 : 29;
-	std::vector<uint32_t> values(count);
-	values[0] = generated.instruction_count;
-	values[1] = generated.temp_count;
-	values[3] = uint32_t(generated.instructions.size() - generated.instruction_count);
-	for (const auto value : values)
+	for (const auto value : sm4::statistics(program))
 		out.u32(value);
 	return out.take();
 }
 
 std::string message(const std::string &name, uint32_t line, const std::string &text)
 {
-	return (name.empty() ? std::string("memory") : name) + "(" + std::to_string(line) + ",1): error X3000: " + text + "\n";
+	// A text may begin with a number of its own, as "X3025: ..."; one without a line is about the whole source.
+	const bool numbered = text.size() > 6 && text[0] == 'X' && text[5] == ':';
+	const std::string place = line ? (name.empty() ? std::string("memory") : name) + "(" + std::to_string(line) + ",1): " : std::string();
+	return place + (numbered ? "error " : "error X3000: ") + text + "\n";
 }
 
 }
@@ -260,7 +279,8 @@ CompileResult compile(const CompileRequest &request)
 CompileResult compile_source(const CompileRequest &request)
 {
 	CompileResult result;
-	const auto preprocessed = preprocess(request.source, request.name, request.macros, request.include);
+	// The first zero ends a source, whatever its size.
+	const auto preprocessed = preprocess(request.source.substr(0, request.source.find('\0')), request.name, request.macros, request.include);
 	if (preprocessed.failed) {
 		result.messages = preprocessed.errors;
 		result.failed = true;
@@ -281,11 +301,18 @@ CompileResult compile_source(const CompileRequest &request)
 				result.messages += generated.warnings;
 				return bytecode(generated, request.flags);
 			};
+			// Pools of effects ended with version 4: a later effect is the same with the flag as without it.
+			const bool child = request.child_effect && (request.target == "fx_4_0" || request.target == "fx_4_1");
 			if (request.target == "fx_2_0") {
+				if (parsed.program.techniques.empty()) {
+					result.messages += "ID3DXEffectCompiler: There were no techniques\n";
+					result.failed = true;
+					return result;
+				}
 				result.code = effect9_binary(parsed.program, request.flags, shader);
 				return result;
 			}
-			auto effect = effect_binary(parsed.program, request.target, request.flags, shader);
+			auto effect = effect_binary(parsed.program, request.target, request.flags, child, shader);
 			// Direct3D 10 effects come in a container; the Direct3D 11 effect runtime reads fx_5_0 bytes as they are.
 			if (request.target == "fx_5_0")
 				result.code = std::move(effect);
@@ -324,23 +351,34 @@ std::vector<uint8_t> bytecode(const Generated &generated, uint32_t flags)
 	const bool streams = generated.stage == Stage::geometry && generated.major >= 5;
 	std::vector<Chunk> chunks;
 	chunks.push_back({{'R', 'D', 'E', 'F'}, resource_definitions(generated, flags)});
-	chunks.push_back({{'I', 'S', 'G', 'N'}, signature(generated.inputs, false)});
+	chunks.push_back({{'I', 'S', 'G', 'N'}, signature(generated.inputs, false, false)});
 	// The patch constants a hull shader writes and a domain shader reads, after the outputs of the one and before those of the other.
 	const bool patches = generated.stage == Stage::hull || generated.stage == Stage::domain;
 	if (patches && generated.stage == Stage::domain)
-		chunks.push_back({{'P', 'C', 'S', 'G'}, signature(generated.patch_constants, false)});
-	chunks.push_back({streams ? std::array<char, 4>{'O', 'S', 'G', '5'} : std::array<char, 4>{'O', 'S', 'G', 'N'}, signature(generated.outputs, streams)});
+		chunks.push_back({{'P', 'C', 'S', 'G'}, signature(generated.patch_constants, false, false)});
+	chunks.push_back({streams ? std::array<char, 4>{'O', 'S', 'G', '5'} : std::array<char, 4>{'O', 'S', 'G', 'N'}, signature(generated.outputs, streams, true)});
 	if (patches && generated.stage == Stage::hull)
-		chunks.push_back({{'P', 'C', 'S', 'G'}, signature(generated.patch_constants, false)});
-	chunks.push_back({generated.major >= 5 ? std::array<char, 4>{'S', 'H', 'E', 'X'} : std::array<char, 4>{'S', 'H', 'D', 'R'}, std::move(tokens)});
-	chunks.push_back({{'S', 'T', 'A', 'T'}, statistics(generated)});
+		chunks.push_back({{'P', 'C', 'S', 'G'}, signature(generated.patch_constants, false, true)});
+	// Shader model 4 has what it borrowed from model 5 in a part of the newer name.
+	const bool extended = generated.major >= 5 || std::any_of(generated.bindings.begin(), generated.bindings.end(), [](const ReflectedBinding &binding) {
+		return binding.input_type >= 4;
+	});
+	chunks.push_back({extended ? std::array<char, 4>{'S', 'H', 'E', 'X'} : std::array<char, 4>{'S', 'H', 'D', 'R'}, std::move(tokens)});
+	if (generated.needs) {
+		Writer needs;
+		needs.u32(generated.needs);
+		needs.u32(0);
+		chunks.push_back({{'S', 'F', 'I', '0'}, needs.take()});
+	}
+	chunks.push_back({{'S', 'T', 'A', 'T'}, statistics(program)});
 	return container(chunks);
 }
 
 CompileResult preprocess_text(const CompileRequest &request)
 {
 	CompileResult result;
-	const auto preprocessed = preprocess(request.source, request.name, request.macros, request.include);
+	// The first zero ends a source, whatever its size.
+	const auto preprocessed = preprocess(request.source.substr(0, request.source.find('\0')), request.name, request.macros, request.include);
 	if (preprocessed.failed) {
 		result.messages = preprocessed.errors;
 		result.failed = true;
@@ -360,6 +398,34 @@ CompileResult preprocess_text(const CompileRequest &request)
 	}
 	text += '\n';
 	result.code.assign(text.begin(), text.end());
+	return result;
+}
+
+CompileResult assemble_text(const CompileRequest &request)
+{
+	CompileResult result;
+	// A semicolon starts a comment, which may hold what no token does.
+	std::string source;
+	for (size_t at = 0; at < request.source.size(); ++at) {
+		if (request.source[at] == ';')
+			at = std::min(request.source.find('\n', at), request.source.size());
+		if (at < request.source.size())
+			source += request.source[at];
+	}
+	const auto preprocessed = preprocess(source, request.name, request.macros, request.include);
+	if (preprocessed.failed) {
+		result.messages = preprocessed.errors;
+		result.failed = true;
+		return result;
+	}
+	const auto program = d3dbc::assemble(preprocessed.tokens);
+	if (!program.error.empty()) {
+		result.messages = request.name + "(" + std::to_string(program.line) + "): error X5000: " + program.error + "\n";
+		result.failed = true;
+		return result;
+	}
+	result.code.resize(program.tokens.size() * 4);
+	std::memcpy(result.code.data(), program.tokens.data(), result.code.size());
 	return result;
 }
 

@@ -7,7 +7,6 @@
 #include "metafile.h"
 
 /* The table with the kerning pairs, as GetFontData names it. */
-#define KERNING_TABLE 0x6e72656b
 
 BOOL WINAPI LineDDA(int x, int y, int end_x, int end_y, LINEDDAPROC callback, LPARAM data)
 {
@@ -217,104 +216,6 @@ BOOL WINAPI GetTextExtentExPointI(HDC dc, LPWORD glyphs, int count, int most, LP
 BOOL WINAPI GetTextExtentPointI(HDC dc, LPWORD glyphs, int count, LPSIZE size)
 {
 	return GetTextExtentExPointI(dc, glyphs, count, 0, NULL, NULL, size);
-}
-
-static WORD big(const BYTE *bytes) { return (WORD)(bytes[0] << 8 | bytes[1]); }
-
-/* The pairs of the horizontal subtable of format 0, whose glyphs are named by the characters that lead to them. */
-static DWORD kerning_pairs(HDC dc, DWORD capacity, KERNINGPAIR *pairs)
-{
-	const DWORD size = GetFontData(dc, KERNING_TABLE, 0, NULL, 0);
-	DWORD found = 0;
-	if (size == GDI_ERROR || size < 18)
-		return 0;
-	OUTLINETEXTMETRICW outline;
-	BYTE *table = gdi_allocate(size);
-	/* The character of every glyph; the first one that leads there names it. */
-	WCHAR *characters = gdi_allocate(0x10000 * sizeof(WCHAR));
-	const DWORD ranges_size = GetFontUnicodeRanges(dc, NULL);
-	GLYPHSET *ranges = ranges_size ? gdi_allocate(ranges_size) : NULL;
-	outline.otmSize = sizeof outline;
-	if (!table || !characters || !ranges || GetFontData(dc, KERNING_TABLE, 0, table, size) != size || !GetFontUnicodeRanges(dc, ranges) ||
-		!GetOutlineTextMetricsW(dc, sizeof outline, &outline) || !outline.otmEMSquare)
-		goto done;
-	for (DWORD i = 0; i < ranges->cRanges; ++i)
-		for (UINT at = 0; at < ranges->ranges[i].cGlyphs; ++at) {
-			WCHAR character = ranges->ranges[i].wcLow + at;
-			WORD glyph;
-			if (GetGlyphIndicesW(dc, &character, 1, &glyph, GGI_MARK_NONEXISTING_GLYPHS) == 1 && glyph != 0xffff && !characters[glyph])
-				characters[glyph] = character;
-		}
-	const int em = outline.otmTextMetrics.tmHeight - outline.otmTextMetrics.tmInternalLeading;
-	const UINT subtables = big(table) ? 0 : big(table + 2);
-	DWORD at = 4;
-	for (UINT i = 0; i < subtables && at + 14 <= size; ++i) {
-		const WORD coverage = big(table + at + 4), count = big(table + at + 6);
-		if (coverage >> 8 == 0 && (coverage & 7) == 1)
-			for (UINT pair = 0; pair < count && at + 14 + pair * 6 + 6 <= size; ++pair) {
-				const BYTE *entry = table + at + 14 + pair * 6;
-				const WCHAR first = characters[big(entry)], second = characters[big(entry + 2)];
-				const int amount = MulDiv((SHORT)big(entry + 4), em, outline.otmEMSquare);
-				if (!first || !second)
-					continue;
-				if (pairs) {
-					if (found >= capacity)
-						goto done;
-					pairs[found].wFirst = first;
-					pairs[found].wSecond = second;
-					pairs[found].iKernAmount = amount;
-				}
-				++found;
-			}
-		if (!big(table + at + 2))
-			break;
-		at += big(table + at + 2);
-	}
-done:
-	gdi_free(ranges);
-	gdi_free(characters);
-	gdi_free(table);
-	return found;
-}
-
-DWORD WINAPI GetKerningPairsW(HDC dc, DWORD count, LPKERNINGPAIR pairs)
-{
-	if (pairs && !count) {
-		SetLastError(ERROR_INVALID_PARAMETER);
-		return 0;
-	}
-	return kerning_pairs(dc, count, pairs);
-}
-
-DWORD WINAPI GetKerningPairsA(HDC dc, DWORD count, LPKERNINGPAIR pairs)
-{
-	/* Only the pairs whose characters the code page of the font has. */
-	CHARSETINFO charset;
-	DWORD total = GetKerningPairsW(dc, 0, NULL), found = 0;
-	if (!total || (pairs && !count))
-		return 0;
-	if (!TranslateCharsetInfo((DWORD *)(ULONG_PTR)GetTextCharset(dc), &charset, TCI_SRCCHARSET))
-		charset.ciACP = CP_ACP;
-	KERNINGPAIR *wide = gdi_allocate((SIZE_T)total * sizeof(KERNINGPAIR));
-	total = wide ? GetKerningPairsW(dc, total, wide) : 0;
-	for (DWORD i = 0; i < total; ++i) {
-		BYTE first[2] = {0}, second[2] = {0};
-		BOOL lost = FALSE, missing = FALSE;
-		BOOL *used = charset.ciACP == CP_UTF8 ? NULL : &lost, *used_too = charset.ciACP == CP_UTF8 ? NULL : &missing;
-		if (WideCharToMultiByte(charset.ciACP, 0, &wide[i].wFirst, 1, (char *)first, 2, NULL, used) != 1 ||
-			WideCharToMultiByte(charset.ciACP, 0, &wide[i].wSecond, 1, (char *)second, 2, NULL, used_too) != 1 || lost || missing)
-			continue;
-		if (pairs) {
-			if (found >= count)
-				break;
-			pairs[found].wFirst = first[0];
-			pairs[found].wSecond = second[0];
-			pairs[found].iKernAmount = wide[i].iKernAmount;
-		}
-		++found;
-	}
-	gdi_free(wide);
-	return found;
 }
 
 int WINAPI GetTextFaceA(HDC dc, int count, LPSTR name)
@@ -530,4 +431,26 @@ BOOL WINAPI CheckColorsInGamut(HDC dc, LPVOID colors, LPVOID result, DWORD count
 		return FALSE;
 	ZeroMemory(result, count);
 	return TRUE;
+}
+
+/* The wide form of a narrow DEVMODE, with its driver's part behind it, in the process heap. The names are longer in it, so what follows
+ * them moves; the form's name counts only in a structure that holds all of it. */
+DEVMODEW *WINAPI GdiConvertToDevmodeW(const DEVMODEA *from)
+{
+	enum { NAMED = FIELD_OFFSET(DEVMODEA, dmSpecVersion), FORM = FIELD_OFFSET(DEVMODEA, dmFormName), LATER = FIELD_OFFSET(DEVMODEA, dmLogPixels) };
+	const DWORD size = min(from->dmSize, sizeof *from);
+	if (size < NAMED)
+		return NULL;
+	DEVMODEW *const to = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *to + from->dmDriverExtra);
+	if (!to)
+		return NULL;
+	MultiByteToWideChar(CP_ACP, 0, (const char *)from->dmDeviceName, CCHDEVICENAME, to->dmDeviceName, CCHDEVICENAME);
+	CopyMemory(&to->dmSpecVersion, &from->dmSpecVersion, min(size, FORM) - NAMED);
+	if (size >= LATER) {
+		MultiByteToWideChar(CP_ACP, 0, (const char *)from->dmFormName, CCHFORMNAME, to->dmFormName, CCHFORMNAME);
+		CopyMemory(&to->dmLogPixels, &from->dmLogPixels, size - LATER);
+	}
+	to->dmSize = (WORD)(size + (sizeof to->dmDeviceName - sizeof from->dmDeviceName) + (size >= LATER ? sizeof to->dmFormName - sizeof from->dmFormName : 0));
+	CopyMemory((BYTE *)to + to->dmSize, (const BYTE *)from + from->dmSize, from->dmDriverExtra);
+	return to;
 }

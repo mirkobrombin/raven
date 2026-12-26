@@ -1,5 +1,6 @@
 #pragma once
 
+#include "drawn_memory.h"
 #include "objects.h"
 #include "nt/api.h"
 #include "nt/environment.h"
@@ -33,12 +34,20 @@ public:
 	void register_context_api(ApiRegistry &registry);
 	// The transfers with a transparent colour or a mask.
 	void register_placed_images(ApiRegistry &registry);
+	void register_image_copies(ApiRegistry &registry);
+	void register_font_files(ApiRegistry &registry);
 	// Metafiles, and the recording put in front of every drawing call registered so far for the contexts that make them.
 	void register_metafile_api(ApiRegistry &registry);
 	void register_metafile_records(ApiRegistry &registry);
+	// The drawing off the screen that uxtheme offers.
+	void register_buffered_paint(ApiRegistry &registry);
+	// The contexts Direct3D asks for to draw in the memory of a surface.
+	void register_memory_dc(ApiRegistry &registry);
 	// The contexts that print, and the documents made with them.
 	void register_printer_api(ApiRegistry &registry);
 	void set_host_files(std::function<std::optional<std::vector<uint8_t>>(std::u16string_view)> read) { read_host_file=std::move(read); }
+	// How a program names a host file.
+	void set_dos_paths(std::function<std::u16string(const std::string &)> name) { dos_path=std::move(name); }
 	static std::span<const std::string_view> user_exports();
 	static std::span<const std::string_view> gdi_exports();
 	static std::span<const std::string_view> control_exports();
@@ -79,6 +88,7 @@ private:
 	std::function<void(uint64_t,const DesktopRect *)> updated;
 	std::function<NativeResult(uint64_t,std::span<const uint64_t>)> invoke;
 	std::function<std::optional<std::vector<uint8_t>>(std::u16string_view)> read_host_file;
+	std::function<std::u16string(const std::string &)> dos_path;
 	uint64_t oem_module=0;
 	// The metafile contexts that are recording.
 	std::set<uint64_t> recording_contexts;
@@ -98,6 +108,8 @@ private:
 	uint64_t text_output(std::span<const uint64_t> arguments);
 #endif
 	uint64_t load_icon(std::span<const uint64_t> arguments);
+	// Where a module keeps the string of a number, and its length in characters.
+	std::optional<std::pair<uint64_t, uint16_t>> string_resource(uint64_t module, uint16_t id);
 	uint64_t load_string(std::span<const uint64_t> arguments);
 	bool menu_dispatch(std::string_view name);
 	bool color_dispatch(std::string_view name);
@@ -133,6 +145,9 @@ private:
 	uint64_t get_object(std::span<const uint64_t> arguments, bool ansi);
 	uint64_t create_font(uint64_t definition);
 	uint64_t get_bits(std::span<const uint64_t> arguments);
+	// The bitmaps that are copies of the program's memory, by handle.
+	std::map<uint64_t,DrawnMemory> drawn_memory;
+	void flush_drawn_memory();
 	uint64_t create_dc(uint64_t source);
 	bool delete_dc(uint64_t handle);
 	uint64_t open_device(ApiCall &call, bool wide);
@@ -140,6 +155,9 @@ private:
 	void drop_page(uint64_t handle);
 	uint64_t select(uint64_t dc, uint64_t bitmap);
 	uint64_t create_section(std::span<const uint64_t> arguments);
+	// The size 0 is that of the original; these throw the error of the call.
+	uint64_t copy_bitmap(uint64_t handle, uint32_t width, uint32_t height, uint32_t flags);
+	uint64_t copy_icon(uint64_t handle, uint32_t width, uint32_t height, uint32_t flags);
 	uint64_t compatible_bitmap(std::span<const uint64_t> arguments);
 	uint64_t allocate_bitmap(uint32_t width,uint32_t height,uint32_t depth,bool section,bool top_down);
 	uint64_t allocate_dib(uint32_t width,uint32_t height,uint32_t bits,bool top_down,std::vector<uint32_t> palette,uint64_t section=0,uint64_t section_offset=0);

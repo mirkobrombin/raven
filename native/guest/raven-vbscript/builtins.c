@@ -1471,7 +1471,26 @@ static BOOL fn_createobject(builtin_call *c)
 
 static BOOL fn_getobject(builtin_call *c)
 {
-	return vbs_raise(c->failure, VBS_E_CANNOT_CREATE, NULL);
+	BSTR name = NULL, program = NULL;
+	IDispatch *object = NULL;
+	if (given(c, 0) && !text_arg(c, 0, &name))
+		return FALSE;
+	if (given(c, 1) && !text_arg(c, 1, &program)) {
+		SysFreeString(name);
+		return FALSE;
+	}
+	const HRESULT hr = vbs_find_object(c->en, given(c, 0) ? name ? name : L"" : NULL, given(c, 1) ? program ? program : L"" : NULL, &object);
+	SysFreeString(name);
+	SysFreeString(program);
+	if (FAILED(hr)) {
+		/* Without a class no part of the name says what to make. */
+		const BOOL unknown = hr == MK_E_SYNTAX || hr == MK_E_CANTOPENFILE || hr == MK_E_UNAVAILABLE;
+		return !given(c, 0) || hr == CO_E_CLASSSTRING ? vbs_raise(c->failure, VBS_E_CANNOT_CREATE, NULL) :
+			unknown ? vbs_raise(c->failure, VBS_E_NAME_NOT_FOUND, NULL) : failed(c, hr);
+	}
+	V_VT(c->result) = VT_DISPATCH;
+	V_DISPATCH(c->result) = object;
+	return TRUE;
 }
 
 static BOOL fn_getref(builtin_call *c)

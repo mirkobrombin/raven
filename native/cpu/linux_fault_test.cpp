@@ -24,6 +24,7 @@ struct Stop {
 	bool wide = true;
 	std::optional<raven::ProcessorTrap> trap{};
 	std::vector<uint8_t> data{};
+	uint16_t vector_state = 0x1f80;
 
 	raven::ProcessorFault fault() const
 	{
@@ -40,10 +41,10 @@ struct Stop {
 				}
 			return std::vector<uint8_t>();
 		};
-		const auto state = [] {
+		const auto state = [this] {
 			std::vector<uint8_t> area(512);
 			area[0] = 0x7b, area[1] = 3, area[2] = 0x24;
-			area[24] = 0x80, area[25] = 0x1f;
+			area[24] = uint8_t(vector_state), area[25] = uint8_t(vector_state >> 8);
 			return area;
 		};
 		return raven::linux_processor_fault({signal, information, at, wide, trap, read, state});
@@ -118,6 +119,13 @@ static void others()
 	check(floating.fault().kind == FaultKind::x87 && floating.fault().x87_status == 0x24 && floating.fault().mxcsr == 0x1f80, "an x87 exception");
 	floating.trap = raven::ProcessorTrap{19, 0};
 	check(floating.fault().kind == FaultKind::sse, "an SSE exception");
+	// Without the processor's number, a division by zero unmasked in both units.
+	floating.trap.reset();
+	floating.vector_state = 0x1d84;
+	floating.code = {0xf3, 0x0f, 0x5e, 0xc1};
+	check(floating.fault().kind == FaultKind::sse, "a vector division beside a waiting x87 exception");
+	floating.code = {0x9b};
+	check(floating.fault().kind == FaultKind::x87, "fwait beside the flags of a vector division");
 	check(Stop{.signal = SIGBUS, .reason = SI_KERNEL}.fault().kind == FaultKind::protection, "a stack address that is not canonical");
 }
 

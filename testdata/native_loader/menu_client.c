@@ -56,15 +56,19 @@ int raven_entry(void)
 		if (!DestroyWindow(named) || !DestroyWindow(bare)) return 26;
 	}
 #ifdef MENU_BOUNDARY
-	SetLastError(71);
-	if (DestroyMenu(levels) || GetLastError()!=ERROR_CALL_NOT_IMPLEMENTED || !IsMenu(levels) || GetMenuItemCount(game)!=3) return 11;
+	{
+		/* A popup may go before the menu it hangs from, whose item keeps the handle. */
+		HMENU bar=CreateMenu(),inner=CreatePopupMenu();
+		if (!AppendMenuW(bar,MF_POPUP,(UINT_PTR)inner,L"inner") || !DestroyMenu(inner) || IsMenu(inner) || GetSubMenu(bar,0)!=inner ||
+			GetMenuItemCount(bar)!=1 || !DestroyMenu(bar)) return 11;
+	}
 #endif
 	if (!FreeLibrary(module) || !IsMenu(menu) || !IsMenu(game) || GetMenuItemCount(levels)!=2 || GetMenuItemID(wide,0)!=0x12345678) return 6;
 	if (!DestroyMenu(menu) || IsMenu(menu) || IsMenu(game) || IsMenu(levels) || !IsMenu(second) || !IsMenu(extended)) return 7;
 	SetLastError(71);
-	if (DestroyMenu(menu) || GetLastError()!=71) return 8;
+	if (DestroyMenu(menu) || GetLastError()!=ERROR_INVALID_MENU_HANDLE) return 8;
 	SetLastError(71);
-	if (GetMenuItemCount(menu)!=-1 || GetLastError()!=71) return 9;
+	if (GetMenuItemCount(menu)!=-1 || GetLastError()!=ERROR_INVALID_MENU_HANDLE) return 9;
 	if (!DestroyMenu(second) || !DestroyMenu(extended) || IsMenu(wide)) return 10;
 	return 0;
 }

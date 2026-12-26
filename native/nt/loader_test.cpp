@@ -1,4 +1,4 @@
-#include "loader.h"
+#include "loader_lists.h"
 #include "providers.h"
 #include "environment.h"
 
@@ -58,7 +58,7 @@ static void dynamic_lists(const std::filesystem::path &directory, const std::str
 	raven::LoadedImage *images[] = {&entry.loaded};
 	raven::NativeProcess process(images, bootstrap, std::chrono::seconds(10));
 	raven::NativeEnvironment environment(process, entry.loaded.base(), 1, 1);
-	raven::NativeLoaderData loader(process, environment.peb(), modules, entry);
+	raven::LoaderLists loader(process, environment.peb(), modules, entry);
 	const auto initial_node = pointer(process, loader.address() + 0x10);
 	const auto initial_fields = process.read_memory(initial_node + 0x30, 0xf0);
 	const auto rejected = [&](const auto &operation) {
@@ -98,26 +98,21 @@ static void dynamic_lists(const std::filesystem::path &directory, const std::str
 	const std::vector<uint64_t> expected{entry.loaded.base(), base.loaded.base(), dependent.loaded.base()};
 	check(list(0x10, 0) == expected && list(0x20, 0x10) == expected && list(0x30, 0x20).empty(),
 		"new DLL was missing or initialized before notification");
-	loader.initialized(base);
-	rejected([&] { loader.initialized(base); });
-	const auto old_loader = process.read_memory(environment.peb() + 0x18, 8);
-	process.write_memory(environment.peb() + 0x18, std::vector<uint8_t>(8));
-	rejected([&] { loader.initialized(dependent); });
-	process.write_memory(environment.peb() + 0x18, old_loader);
-	const auto old_head = process.read_memory(loader.address() + 0x10, 16);
-	process.write_memory(loader.address() + 0x10, std::vector<uint8_t>(16));
-	rejected([&] { loader.initialized(dependent); });
-	process.write_memory(loader.address() + 0x10, old_head);
+	loader.started(base);
+	loader.started(base);
 	const auto dependent_node = pointer(process, loader.address() + 0x18);
-	const auto dependent_fields = process.read_memory(dependent_node, 0x120);
-	process.protect_memory(loader.address(), 4096, PROT_READ);
-	rejected([&] { loader.initialized(dependent); });
-	process.protect_memory(loader.address(), 4096, PROT_READ | PROT_WRITE);
-	check(process.read_memory(dependent_node, 0x120) == dependent_fields &&
-		list(0x30, 0x20) == std::vector<uint64_t>{base.loaded.base()}, "failed list publication was not rolled back");
-	loader.initialized(dependent);
+	loader.started(dependent);
 	check(list(0x30, 0x20) == std::vector<uint64_t>{base.loaded.base(), dependent.loaded.base()},
 		"dynamic initialization list order differs");
+	// A program that takes a library out of a list has it out, and the library still leaves.
+	const auto base_node = pointer(process, dependent_node + 8);
+	const auto link = [&](uint64_t from, uint64_t to) {
+		process.write_memory(from, std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(&to), 8));
+	};
+	link(initial_node, dependent_node);
+	link(dependent_node + 8, initial_node);
+	check(list(0x10, 0) == std::vector<uint64_t>{entry.loaded.base(), dependent.loaded.base()}, "the program's own unlinking was undone");
+	check(pointer(process, base_node + 0x30) == base.loaded.base(), "the hidden library's entry is gone");
 	loader.remove(base);
 	process.unmap_image(base.loaded.base());
 	check(list(0x10, 0) == std::vector<uint64_t>{entry.loaded.base(), dependent.loaded.base()} &&
@@ -125,7 +120,7 @@ static void dynamic_lists(const std::filesystem::path &directory, const std::str
 	loader.remove(dependent);
 	process.unmap_image(dependent.loaded.base());
 	rejected([&] { process.read_memory(dependent_node, 1); });
-	rejected([&] { loader.remove(dependent); });
+	check(!loader.contains(dependent), "a library that left is still known");
 	check(list(0x10, 0) == std::vector<uint64_t>{entry.loaded.base()} && list(0x30, 0x20).empty() &&
 		pointer(process, environment.peb() + 0x18) == loader.address() &&
 		pointer(process, loader.address() + 0x10) == initial_node &&

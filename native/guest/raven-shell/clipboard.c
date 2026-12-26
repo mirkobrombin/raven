@@ -9,6 +9,8 @@
 #include <objbase.h>
 #include <objidl.h>
 
+#include "ownclasses.h"
+
 /* The data object OleGetClipboard hands out: a view of the clipboard as it is when the object is asked, so every call opens the
  * clipboard, takes what it holds in the format asked for and closes it again. Data is given as global memory the caller owns. */
 
@@ -386,6 +388,9 @@ HRESULT WINAPI OleSetClipboard(IDataObject *object)
 	IEnumFORMATETC *formats = NULL;
 	FORMATETC format;
 	ULONG fetched = 0;
+	const HRESULT ready = raven_com_ready();
+	if (FAILED(ready))
+		return ready;
 	if (!OpenClipboard(NULL))
 		return CLIPBOARD_CANT_OPEN;
 	EmptyClipboard();

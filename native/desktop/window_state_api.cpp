@@ -9,8 +9,6 @@ namespace raven {
 
 namespace {
 
-using Names = std::initializer_list<std::pair<const char *, uint32_t>>;
-
 constexpr uint32_t error_access_denied = 5, error_invalid_parameter = 87, error_invalid_window = 1400;
 constexpr uint32_t copy_pixels = 0x00cc0020;
 
@@ -92,8 +90,14 @@ void NativeWindows::broadcast(ApiCall &call)
 {
 	constexpr uint32_t query = 0x1, ignore_current = 0x2, post_only = 0x10, send_notify = 0x100, deny = 0x424d5144, applications = 0x8;
 	const uint32_t flags = call.u32(0), recipients = call[1] ? call.load<uint32_t>(call[1]) : 0;
+	// Flags and components nobody knows are refused.
+	if ((flags & ~0x1ffU) || (recipients & ~0x1fU)) {
+		call.fail(87);
+		return;
+	}
+	// Only drivers asked for: there are none that programs could reach.
 	if (recipients && !(recipients & applications)) {
-		call.ret(1);
+		call.ret(uint32_t(-1));
 		return;
 	}
 	if (!(flags & ignore_current))
@@ -157,7 +161,22 @@ void NativeWindows::register_state_api(ApiRegistry &registry)
 	}
 	registry.add("BroadcastSystemMessage", 5, [this](ApiCall &call) { broadcast(call); });
 	// Messages sent between threads run the window procedure on the sender's thread, so none waits for a reply.
-	registry.add("ReplyMessage", 1, [](ApiCall &call) { call.ret(0); });
+	// ReplyMessage: the thread that sent the message being handled goes on with this answer while the window is still at it.
+	registry.add("ReplyMessage", 1, [this](ApiCall &call) {
+		const auto found = handled.find(environment.thread_id());
+		const auto item = found == handled.end() || found->second.empty() ? nullptr : found->second.back();
+		if (!item || item->replied) {
+			call.ret(0);
+			return;
+		}
+		item->result = call[0];
+		item->replied = item->done = true;
+		tell(item->from);
+		call.ret(1);
+	});
+	// Where the message being handled came from: ISMEX_SEND 1, ISMEX_NOTIFY 2, ISMEX_CALLBACK 4 and ISMEX_REPLIED 8.
+	registry.add("InSendMessageEx", 1, [this](ApiCall &call) { call.ret(sent_state(environment.thread_id())); });
+	registry.add("InSendMessage", 0, [this](ApiCall &call) { call.ret((sent_state(environment.thread_id()) & 9) == 1); });
 	// The colours are the desktop theme's, not one program's to change.
 	registry.add("SetSysColors", 3, [](ApiCall &call) { call.fail(error_access_denied); });
 	// The shell tells no window of the others that come and go.
@@ -168,11 +187,6 @@ void NativeWindows::register_state_api(ApiRegistry &registry)
 			else
 				call.fail(error_invalid_window);
 		});
-	// A mode change is accepted without changing anything: the host shows the program's window at its own size.
-	for (const auto &[name, words] : Names{{"ChangeDisplaySettingsW", 2}, {"ChangeDisplaySettingsA", 2}, {"ChangeDisplaySettingsExW", 5},
-			{"ChangeDisplaySettingsExA", 5}})
-		if (!registry.has(name))
-			registry.add(name, words, [](ApiCall &call) { call.ret(0); });
 	registry.add("DrawAnimatedRects", 4, [](ApiCall &call) { call.ret(1); });
 	registry.add("GetProcessDefaultLayout", 1, [this](ApiCall &call) {
 		if (!call[0]) {
@@ -202,10 +216,7 @@ void NativeWindows::register_state_api(ApiRegistry &registry)
 		call.store<uint32_t>(call[0], rotation_preferences);
 		call.ret(1);
 	});
-	registry.add("GetClipboardViewer", 0, [](ApiCall &call) { call.ret(0); });
-	registry.add("GetOpenClipboardWindow", 0, [this](ApiCall &call) {
-		call.ret(clipboard_window == UINT64_MAX || clipboard_window == UINT64_MAX - 1 ? 0 : clipboard_window);
-	});
+
 	// Whether touch input was asked for, and how (TWF_FINETOUCH, TWF_WANTPALM).
 	registry.add("RegisterTouchWindow", 2, [this](ApiCall &call) {
 		if (!std::as_const(objects).window(call[0])) {
@@ -234,6 +245,7 @@ void NativeWindows::register_state_api(ApiRegistry &registry)
 	// The one layout there is, US English, is what any name loads, and it cannot be unloaded.
 	for (const char *name : {"LoadKeyboardLayoutW", "LoadKeyboardLayoutA"})
 		registry.add(name, 2, [](ApiCall &call) { call.ret(0x04090409); });
+	registry.add("LoadKeyboardLayoutEx", 3, [](ApiCall &call) { call.ret(0x04090409); });
 	registry.add("UnloadKeyboardLayout", 1, [](ApiCall &call) { call.fail(error_invalid_parameter); });
 	// DefRawInputProc(reports, count, header size): nothing is done by default.
 	registry.add("DefRawInputProc", 3, [](ApiCall &call) { call.ret(call.u32(2) == (call.pointer_width() == 4 ? 16 : 24) ? 0 : UINT32_MAX); });

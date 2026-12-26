@@ -9,7 +9,7 @@
 #include <objidl.h>
 
 /* The running object table of this process. Nothing outside the process looks into it here, so it stays a plain object with no
- * marshalling. */
+ * marshalling. Names are the same when their comparison data is, which they give through IROTData or else is their text and class. */
 
 typedef struct rot_entry
 {
@@ -18,7 +18,13 @@ typedef struct rot_entry
 	IUnknown *object;
 	IMoniker *moniker;
 	FILETIME changed;
+	/* The object is told of its registration when that is to keep it alive. */
+	IExternalConnection *connection;
+	ULONG size;
+	BYTE data[];
 } rot_entry;
+
+#define LONGEST_DATA 2048
 
 static rot_entry *entries;
 static DWORD next_cookie = 1;
@@ -136,7 +142,7 @@ HRESULT raven_list_monikers(IMoniker **items, ULONG count, ULONG at, IEnumMonike
 		self->items[index] = items[index];
 		IMoniker_AddRef(items[index]);
 	}
-	self->iface.lpVtbl = &list_vtbl;
+	self->iface.lpVtbl = (IEnumMonikerVtbl *)&list_vtbl;
 	self->refs = 1;
 	self->count = count;
 	self->at = at;
@@ -167,31 +173,125 @@ static ULONG WINAPI table_Release(IRunningObjectTable *iface)
 	return 1;
 }
 
-static rot_entry *find_entry(IMoniker *moniker)
+/* The simplest form of a name, which is the one compared. */
+static HRESULT reduce(IMoniker *moniker, IMoniker **out)
+{
+	IBindCtx *context;
+	HRESULT status = CreateBindCtx(0, &context);
+	*out = NULL;
+	if (FAILED(status))
+		return status;
+	status = IMoniker_Reduce(moniker, context, MKRREDUCE_ALL, NULL, out);
+	IBindCtx_Release(context);
+	if (SUCCEEDED(status) && !*out) {
+		IMoniker_AddRef(moniker);
+		*out = moniker;
+	}
+	return SUCCEEDED(status) ? S_OK : status;
+}
+
+/* The comparison data of a reduced name, in memory for LONGEST_DATA bytes. */
+static HRESULT compare_by(IMoniker *moniker, BYTE *data, ULONG *size)
+{
+	IROTData *own;
+	IBindCtx *context;
+	WCHAR *text = NULL;
+	HRESULT status = IMoniker_QueryInterface(moniker, &IID_IROTData, (void **)&own);
+	if (SUCCEEDED(status))
+	{
+		status = IROTData_GetComparisonData(own, data, LONGEST_DATA, size);
+		IROTData_Release(own);
+		return status;
+	}
+	if (FAILED(status = CreateBindCtx(0, &context)))
+		return status;
+	status = IMoniker_GetDisplayName(moniker, context, NULL, &text);
+	IBindCtx_Release(context);
+	if (FAILED(status))
+		return status;
+	*size = sizeof(CLSID) + (ULONG)(lstrlenW(text) + 1) * sizeof(WCHAR);
+	if (*size > LONGEST_DATA)
+		status = E_OUTOFMEMORY;
+	else if (SUCCEEDED(status = IMoniker_GetClassID(moniker, (CLSID *)data)))
+	{
+		memcpy(data + sizeof(CLSID), text, *size - sizeof(CLSID));
+		CharUpperW((WCHAR *)(data + sizeof(CLSID)));
+	}
+	CoTaskMemFree(text);
+	return status;
+}
+
+/* What a name is looked up by, which the caller frees. */
+static HRESULT data_of(IMoniker *moniker, BYTE **data, ULONG *size)
+{
+	IMoniker *reduced;
+	HRESULT status;
+	if (!(*data = HeapAlloc(GetProcessHeap(), 0, LONGEST_DATA)))
+		return E_OUTOFMEMORY;
+	if (SUCCEEDED(status = reduce(moniker, &reduced)))
+	{
+		status = compare_by(reduced, *data, size);
+		IMoniker_Release(reduced);
+	}
+	if (FAILED(status))
+		HeapFree(GetProcessHeap(), 0, *data);
+	return status;
+}
+
+static rot_entry *find_entry(const BYTE *data, ULONG size)
 {
 	rot_entry *entry;
 	for (entry = entries; entry; entry = entry->next)
-		if (IMoniker_IsEqual(entry->moniker, moniker) == S_OK)
+		if (entry->size == size && !memcmp(entry->data, data, size))
 			return entry;
 	return NULL;
+}
+
+static HRESULT make_entry(IMoniker *moniker, rot_entry **out)
+{
+	rot_entry *entry;
+	IMoniker *reduced;
+	HRESULT status = reduce(moniker, &reduced);
+	if (FAILED(status))
+		return status;
+	entry = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *entry + LONGEST_DATA);
+	if (!entry)
+		status = E_OUTOFMEMORY;
+	else
+	{
+		if (FAILED(IMoniker_GetTimeOfLastChange(reduced, NULL, NULL, &entry->changed)))
+			GetSystemTimeAsFileTime(&entry->changed);
+		if (FAILED(status = compare_by(reduced, entry->data, &entry->size)))
+			HeapFree(GetProcessHeap(), 0, entry);
+	}
+	if (FAILED(status))
+	{
+		IMoniker_Release(reduced);
+		return status;
+	}
+	entry->moniker = reduced;
+	*out = entry;
+	return S_OK;
 }
 
 static HRESULT WINAPI table_Register(IRunningObjectTable *iface, DWORD flags, IUnknown *object, IMoniker *moniker, DWORD *cookie)
 {
 	rot_entry *entry;
+	HRESULT status;
 	BOOL taken;
-	if (!object || !moniker || !cookie)
+	if (!object || !moniker || !cookie || (flags & ~(ROTFLAGS_REGISTRATIONKEEPSALIVE | ROTFLAGS_ALLOWANYCLIENT)))
 		return E_INVALIDARG;
-	entry = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *entry);
-	if (!entry)
-		return E_OUTOFMEMORY;
+	/* Only a server the system started for a named account may let any client in. */
+	if (flags & ROTFLAGS_ALLOWANYCLIENT)
+		return CO_E_WRONG_SERVER_IDENTITY;
+	if (FAILED(status = make_entry(moniker, &entry)))
+		return status;
 	IUnknown_AddRef(object);
-	IMoniker_AddRef(moniker);
 	entry->object = object;
-	entry->moniker = moniker;
-	GetSystemTimeAsFileTime(&entry->changed);
+	if ((flags & ROTFLAGS_REGISTRATIONKEEPSALIVE) && SUCCEEDED(IUnknown_QueryInterface(object, &IID_IExternalConnection, (void **)&entry->connection)))
+		IExternalConnection_AddConnection(entry->connection, EXTCONN_STRONG, 0);
 	AcquireSRWLockExclusive(&entries_lock);
-	taken = find_entry(moniker) != NULL;
+	taken = find_entry(entry->data, entry->size) != NULL;
 	entry->cookie = next_cookie++;
 	entry->next = entries;
 	entries = entry;
@@ -214,6 +314,11 @@ static HRESULT WINAPI table_Revoke(IRunningObjectTable *iface, DWORD cookie)
 	ReleaseSRWLockExclusive(&entries_lock);
 	if (!found)
 		return E_INVALIDARG;
+	if (found->connection)
+	{
+		IExternalConnection_ReleaseConnection(found->connection, EXTCONN_STRONG, 0, TRUE);
+		IExternalConnection_Release(found->connection);
+	}
 	IMoniker_Release(found->moniker);
 	IUnknown_Release(found->object);
 	HeapFree(GetProcessHeap(), 0, found);
@@ -222,29 +327,40 @@ static HRESULT WINAPI table_Revoke(IRunningObjectTable *iface, DWORD cookie)
 
 static HRESULT WINAPI table_IsRunning(IRunningObjectTable *iface, IMoniker *moniker)
 {
+	BYTE *data;
+	ULONG size;
 	HRESULT status;
 	if (!moniker)
 		return E_INVALIDARG;
+	if (FAILED(status = data_of(moniker, &data, &size)))
+		return status;
 	AcquireSRWLockShared(&entries_lock);
-	status = find_entry(moniker) ? S_OK : S_FALSE;
+	status = find_entry(data, size) ? S_OK : S_FALSE;
 	ReleaseSRWLockShared(&entries_lock);
+	HeapFree(GetProcessHeap(), 0, data);
 	return status;
 }
 
 static HRESULT WINAPI table_GetObject(IRunningObjectTable *iface, IMoniker *moniker, IUnknown **out)
 {
 	rot_entry *entry;
+	BYTE *data;
+	ULONG size;
+	HRESULT status;
 	if (!moniker || !out)
 		return E_INVALIDARG;
 	*out = NULL;
+	if (FAILED(status = data_of(moniker, &data, &size)))
+		return status;
 	AcquireSRWLockShared(&entries_lock);
-	entry = find_entry(moniker);
+	entry = find_entry(data, size);
 	if (entry)
 	{
 		*out = entry->object;
 		IUnknown_AddRef(*out);
 	}
 	ReleaseSRWLockShared(&entries_lock);
+	HeapFree(GetProcessHeap(), 0, data);
 	return entry ? S_OK : MK_E_UNAVAILABLE;
 }
 
@@ -269,13 +385,19 @@ static HRESULT WINAPI table_NoteChangeTime(IRunningObjectTable *iface, DWORD coo
 static HRESULT WINAPI table_GetTimeOfLastChange(IRunningObjectTable *iface, IMoniker *moniker, FILETIME *when)
 {
 	rot_entry *entry;
+	BYTE *data;
+	ULONG size;
+	HRESULT status;
 	if (!moniker || !when)
 		return E_INVALIDARG;
+	if (FAILED(status = data_of(moniker, &data, &size)))
+		return status;
 	AcquireSRWLockShared(&entries_lock);
-	entry = find_entry(moniker);
+	entry = find_entry(data, size);
 	if (entry)
 		*when = entry->changed;
 	ReleaseSRWLockShared(&entries_lock);
+	HeapFree(GetProcessHeap(), 0, data);
 	return entry ? S_OK : MK_E_UNAVAILABLE;
 }
 
@@ -302,7 +424,7 @@ static HRESULT WINAPI table_EnumRunning(IRunningObjectTable *iface, IEnumMoniker
 
 static const IRunningObjectTableVtbl table_vtbl = {table_QueryInterface, table_AddRef, table_Release, table_Register, table_Revoke,
 	table_IsRunning, table_GetObject, table_NoteChangeTime, table_GetTimeOfLastChange, table_EnumRunning};
-static IRunningObjectTable table = {&table_vtbl};
+static IRunningObjectTable table = {(IRunningObjectTableVtbl *)&table_vtbl};
 
 HRESULT WINAPI GetRunningObjectTable(DWORD reserved, IRunningObjectTable **out)
 {

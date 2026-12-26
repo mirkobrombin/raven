@@ -1,0 +1,15 @@
+LIBRARY mstask.dll
+EXPORTS
+	ConvertAtJobsToTasks
+	DllCanUnloadNow PRIVATE
+	DllGetClassObject PRIVATE
+	GetNetScheduleAccountInformation
+	NetrJobAdd
+	NetrJobDel
+	NetrJobEnum
+	NetrJobGetInfo
+	SAGetAccountInformation
+	SAGetNSAccountInformation
+	SASetAccountInformation
+	SASetNSAccountInformation
+	SetNetScheduleAccountInformation

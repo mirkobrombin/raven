@@ -7,12 +7,17 @@
 
 namespace raven {
 
+uint32_t menu_item_state(const DesktopMenuItem &item)
+{
+	return item.state | item.type | (item.bitmap_item && !item.texted ? 4U : 0U);
+}
+
 namespace {
 
 constexpr uint32_t by_position = 0x400, popup_flag = 0x10;
-constexpr uint32_t type_string = 0, type_bitmap = 4, type_menubar_break = 0x20, type_menu_break = 0x40, type_owner_draw = 0x100,
-	type_radio = 0x200, type_separator = 0x800, type_right_justify = 0x4000, type_mask = type_bitmap | type_menubar_break | type_menu_break |
-	type_owner_draw | type_radio | type_separator | type_right_justify;
+constexpr uint32_t type_bitmap = 4, type_owner_draw = 0x100, type_radio = 0x200, type_separator = 0x800, type_right_justify = 0x4000;
+// The bits an item's type has, and those programs may give it (two more of the system's own); and those of its state.
+constexpr uint32_t type_mask = 0x6b64, type_given = type_mask | 0x30000, state_given = 0x108b;
 constexpr uint32_t state_grayed = 3, state_disabled = 2, state_checked = 8, state_hilite = 0x80, state_default = 0x1000;
 
 // MENUITEMINFOW: size, mask, type, state, id, submenu, bitmaps, item data, type data, length, item bitmap.
@@ -54,6 +59,35 @@ ItemInfo read_item_info(ApiCall &call, uint64_t address)
 	return info;
 }
 
+// What an item was given as its type, text and bitmap settles what it is: one with nothing to show and nobody to draw it is a separator, and
+// a separator can never be chosen.
+void settle(DesktopMenuItem &item)
+{
+	if (!(item.type & (type_owner_draw | type_separator)) && !item.texted && !item.bitmap_item)
+		item.type = type_separator;
+	if (item.type & type_separator)
+		item.state |= state_grayed;
+}
+
+void set_text(DesktopMenuItem &item, ApiCall &call, uint64_t text)
+{
+	item.text = text ? call.wide(text, 4096) : std::u16string();
+	item.texted = text != 0;
+}
+
+// The type and what goes with it in one argument: a bitmap, or text; what is only drawn by the program or separates keeps what there was.
+void set_type(DesktopMenuItem &item, ApiCall &call, uint32_t type, uint64_t data)
+{
+	item.type = type & type_mask;
+	if (type & type_bitmap) {
+		item.bitmap_item = data;
+		set_text(item, call, 0);
+	} else if (!(type & (type_separator | type_owner_draw))) {
+		item.bitmap_item = 0;
+		set_text(item, call, data);
+	}
+}
+
 void write_item_info(ApiCall &call, uint64_t address, const ItemInfo &info)
 {
 	const auto layout = item_layout(call);
@@ -77,54 +111,20 @@ void write_item_info(ApiCall &call, uint64_t address, const ItemInfo &info)
 
 void NativeWindows::register_menu_api(ApiRegistry &registry)
 {
-	// An item is found by command id (searching submenus too) or by position in one menu.
-	struct Location {
-		uint64_t menu = 0;
-		size_t index = 0;
-		bool found = false;
-	};
-	const auto locate = [this](uint64_t menu, uint32_t id, uint32_t flags) -> Location {
-		const auto *top = objects.menu(menu);
-		if (!top)
-			return {};
-		if (flags & by_position)
-			return id < top->items.size() ? Location{menu, id, true} : Location{};
-		const auto search = [&](auto &&self, uint64_t handle) -> Location {
-			const auto *level = objects.menu(handle);
-			if (!level)
-				return {};
-			for (size_t index = 0; index < level->items.size(); ++index)
-				if (!level->items[index].submenu && level->items[index].id == id)
-					return {handle, index, true};
-			for (const auto &item : level->items)
-				if (item.submenu)
-					if (const auto inner = self(self, item.submenu); inner.found)
-						return inner;
-			return {};
-		};
-		return search(search, menu);
-	};
-	// Builds an item from AppendMenu/InsertMenu/ModifyMenu arguments.
-	const auto make_item = [this](ApiCall &call, uint32_t flags, uint64_t id, uint64_t data) -> std::optional<DesktopMenuItem> {
-		DesktopMenuItem item{};
-		item.type = flags & type_mask;
-		item.state = (flags & 1 ? state_grayed : 0) | (flags & 2 ? state_disabled : 0) | (flags & state_checked) | (flags & state_hilite) | (flags & state_default);
+	const auto locate = [this](uint64_t menu, uint32_t id, uint32_t flags) { return objects.find_item(menu, id, flags & by_position); };
+	// What AppendMenu, InsertMenu and ModifyMenu give an item. A popup that is no menu leaves an item without one, and the error says so.
+	const auto fill_item = [this](ApiCall &call, DesktopMenuItem &item, uint32_t flags, uint64_t id, uint64_t data) {
+		item.state = flags & (state_grayed | state_checked | state_hilite);
+		item.id = uint32_t(id);
 		if (flags & popup_flag) {
-			if (!objects.menu(id))
-				return std::nullopt;
-			item.submenu = id;
-		} else {
-			item.id = uint32_t(id);
+			item.submenu = objects.menu(id) ? id : 0;
+			if (!item.submenu)
+				call.set_last_error(1401);
 		}
-		if (item.type & type_separator)
-			item.state = 0;
-		else if (item.type & type_owner_draw)
+		set_type(item, call, flags, data);
+		if (flags & type_owner_draw)
 			item.data = data;
-		else if (item.type & type_bitmap)
-			item.bitmap_item = data;
-		else if (data)
-			item.text = call.wide(data, 4096);
-		return item;
+		settle(item);
 	};
 	const auto adopt = [this](uint64_t parent, const DesktopMenuItem &item) {
 		if (item.submenu)
@@ -147,66 +147,26 @@ void NativeWindows::register_menu_api(ApiRegistry &registry)
 		}
 		call.ret(handle);
 	});
-	const auto append = [this, make_item, adopt](ApiCall &call) {
-		auto *menu = objects.edit_menu(call[0]);
-		if (!menu) {
+	registry.add("AppendMenuW", 4, [this, fill_item, adopt](ApiCall &call) {
+		if (!objects.menu(call[0])) {
 			call.fail(1401);
 			return;
 		}
-		const auto item = make_item(call, call.u32(1), call[2], call[3]);
-		if (!item) {
-			call.fail(1401);
-			return;
-		}
-		menu->items.push_back(*item);
-		adopt(call[0], *item);
-		call.ret(1);
-	};
-	registry.add("AppendMenuW", 4, append);
-	registry.add("AppendMenuA", 4, [this, make_item, adopt](ApiCall &call) {
-		auto *menu = objects.edit_menu(call[0]);
-		if (!menu) {
-			call.fail(1401);
-			return;
-		}
-		const uint32_t flags = call.u32(1);
 		DesktopMenuItem item{};
-		if (!(flags & (type_separator | type_owner_draw | type_bitmap)) && call[3]) {
-			// ANSI item text is widened through the Windows code page.
-			const auto text = from_ansi(call.narrow(call[3], 4096), system_ansi_page());
-			const auto stored = objects.add(DesktopMenu{});
-			objects.erase(stored);
-			const auto made = make_item(call, flags, call[2], 0);
-			if (!made) {
-				call.fail(1401);
-				return;
-			}
-			item = *made;
-			item.text = text;
-		} else {
-			const auto made = make_item(call, flags, call[2], call[3]);
-			if (!made) {
-				call.fail(1401);
-				return;
-			}
-			item = *made;
-		}
-		menu->items.push_back(item);
+		fill_item(call, item, call.u32(1), call[2], call[3]);
+		objects.edit_menu(call[0])->items.push_back(item);
 		adopt(call[0], item);
 		call.ret(1);
 	});
-	registry.add("InsertMenuW", 5, [this, locate, make_item, adopt](ApiCall &call) {
+	registry.add("InsertMenuW", 5, [this, locate, fill_item, adopt](ApiCall &call) {
 		auto *menu = objects.edit_menu(call[0]);
 		if (!menu) {
 			call.fail(1401);
 			return;
 		}
 		const uint32_t flags = call.u32(2);
-		const auto item = make_item(call, flags, call[3], call[4]);
-		if (!item) {
-			call.fail(1401);
-			return;
-		}
+		DesktopMenuItem item{};
+		fill_item(call, item, flags, call[3], call[4]);
 		// The item goes before the one named, in whichever menu holds it; past the end, or before a command no menu has, it goes last.
 		uint64_t target = call[0];
 		size_t position = menu->items.size();
@@ -215,42 +175,46 @@ void NativeWindows::register_menu_api(ApiRegistry &registry)
 			menu = objects.edit_menu(target);
 			position = where.index;
 		}
-		menu->items.insert(menu->items.begin() + ptrdiff_t(position), *item);
-		adopt(target, *item);
+		menu->items.insert(menu->items.begin() + ptrdiff_t(position), item);
+		adopt(target, item);
 		call.ret(1);
 	});
-	registry.add("ModifyMenuW", 5, [this, locate, make_item, adopt](ApiCall &call) {
+	// A submenu that another one, or none, takes the place of goes with everything in it.
+	const auto let_go = [this](uint64_t previous, const DesktopMenuItem &item, uint64_t holder) {
+		if (!previous || previous == item.submenu || previous == holder)
+			return;
+		if (auto *old = objects.edit_menu(previous); old && old->parent == holder) {
+			old->parent = 0;
+			objects.erase(previous);
+		}
+	};
+	registry.add("ModifyMenuW", 5, [this, locate, fill_item, adopt, let_go](ApiCall &call) {
 		const uint32_t flags = call.u32(2);
 		const auto where = locate(call[0], call.u32(1), flags);
 		if (!where.found) {
 			call.fail(1456);
 			return;
 		}
-		auto *menu = objects.edit_menu(where.menu);
-		const auto item = make_item(call, flags, call[3], call[4]);
-		if (!item) {
-			call.fail(1401);
-			return;
-		}
 		// Without MF_POPUP the item keeps its submenu and only its text, look and id change, as on Windows, where programs rewrite a
-		// submenu's title this way. A new popup replaces the old one, which stays alive as a free menu.
-		auto replacement = *item;
-		const auto previous = menu->items[where.index].submenu;
-		if (!(flags & popup_flag))
-			replacement.submenu = previous;
-		else if (previous && previous != replacement.submenu)
-			if (auto *old = objects.edit_menu(previous))
-				old->parent = 0;
+		// submenu's title this way.
+		auto &item = objects.edit_menu(where.menu)->items[where.index];
+		const auto previous = item.submenu;
 		// Replacing an item's text, bitmap or owner keeps its placement at the right edge of the menu bar; only a new MF_HELP adds it.
-		replacement.type |= menu->items[where.index].type & type_right_justify;
-		menu->items[where.index] = replacement;
-		adopt(where.menu, replacement);
+		const uint32_t placed = item.type & type_right_justify;
+		fill_item(call, item, flags, call[3], call[4]);
+		if (!(item.type & type_separator))
+			item.type |= placed;
+		const auto now = item;
+		adopt(where.menu, now);
+		let_go(previous, now, where.menu);
 		call.ret(1);
 	});
 	const auto remove = [this, locate](ApiCall &call, bool destroy) {
 		const auto where = locate(call[0], call.u32(1), call.u32(2));
 		if (!where.found) {
-			call.fail(1456);
+			if (!objects.menu(call[0]))
+				call.set_last_error(1401);
+			call.ret(0);
 			return;
 		}
 		auto *menu = objects.edit_menu(where.menu);
@@ -270,13 +234,14 @@ void NativeWindows::register_menu_api(ApiRegistry &registry)
 		const uint32_t flags = call.u32(2);
 		const auto where = locate(call[0], call.u32(1), flags);
 		if (!where.found) {
+			if (!objects.menu(call[0]))
+				call.set_last_error(1401);
 			call.ret(UINT32_MAX);
 			return;
 		}
 		auto &item = objects.edit_menu(where.menu)->items[where.index];
-		const uint32_t previous = (item.state & state_grayed) == state_grayed ? 1 : (item.state & state_disabled) ? 2 : 0;
-		item.state &= ~state_grayed;
-		item.state |= (flags & 1 ? state_grayed : 0) | (flags & 2 ? state_disabled : 0);
+		const uint32_t previous = item.state & state_grayed;
+		item.state = (item.state & ~state_grayed) | (flags & state_grayed);
 		call.ret(previous);
 	});
 	registry.add("CheckMenuRadioItem", 5, [this, locate](ApiCall &call) {
@@ -284,22 +249,23 @@ void NativeWindows::register_menu_api(ApiRegistry &registry)
 		// call succeeds when the one to check is among them.
 		const uint32_t flags = call.u32(4), from = call.u32(1), to = call.u32(2), wanted = call.u32(3);
 		const auto first = locate(call[0], from, flags);
-		if (!first.found) {
-			call.fail(1456);
-			return;
-		}
-		auto *menu = objects.edit_menu(first.menu);
-		bool done = false;
-		for (size_t index = 0; index < menu->items.size(); ++index) {
+		auto *menu = first.found && from <= to ? objects.edit_menu(first.menu) : nullptr;
+		bool done = false, any = false;
+		for (size_t index = 0; menu && index < menu->items.size(); ++index) {
 			auto &item = menu->items[index];
 			const uint32_t key = flags & by_position ? uint32_t(index) : item.id;
-			if (key < from || key > to || (!(flags & by_position) && item.submenu))
+			if (key < from || key > to || (item.type & type_separator) || (!(flags & by_position) && item.submenu))
 				continue;
 			const bool selected = key == wanted;
 			item.state = selected ? item.state | state_checked : item.state & ~state_checked;
 			if (selected)
 				item.type |= type_radio;
+			any = true;
 			done = done || selected;
+		}
+		if (!any) {
+			call.fail(1456);
+			return;
 		}
 		call.ret(done ? 1 : 0);
 	});
@@ -310,9 +276,9 @@ void NativeWindows::register_menu_api(ApiRegistry &registry)
 			call.fail(1401);
 			return;
 		}
-		const auto where = call.u32(1) == UINT32_MAX ? Location{} : locate(call[0], call.u32(1), call.u32(2) ? by_position : 0);
+		const auto where = call.u32(1) == UINT32_MAX ? MenuPlace{} : locate(call[0], call.u32(1), call.u32(2) ? by_position : 0);
 		if (call.u32(1) != UINT32_MAX && (!where.found || where.menu != call[0])) {
-			call.fail(1456);
+			call.ret(0);
 			return;
 		}
 		for (auto &item : menu->items)
@@ -341,11 +307,13 @@ void NativeWindows::register_menu_api(ApiRegistry &registry)
 	registry.add("GetMenuState", 3, [this, locate](ApiCall &call) {
 		const auto where = locate(call[0], call.u32(1), call.u32(2));
 		if (!where.found) {
+			if (!objects.menu(call[0]))
+				call.set_last_error(1401);
 			call.ret(UINT32_MAX);
 			return;
 		}
 		const auto &item = objects.menu(where.menu)->items[where.index];
-		uint32_t value = item.state | (item.type & (type_separator | type_menu_break | type_menubar_break | type_owner_draw | type_bitmap));
+		uint32_t value = menu_item_state(item);
 		if (item.submenu) {
 			const auto *child = objects.menu(item.submenu);
 			value = (value & 0xff) | popup_flag | (uint32_t(child ? child->items.size() : 0) << 8);
@@ -355,7 +323,9 @@ void NativeWindows::register_menu_api(ApiRegistry &registry)
 	registry.add("GetMenuStringW", 5, [this, locate](ApiCall &call) {
 		const auto where = locate(call[0], call.u32(1), call.u32(4));
 		if (!where.found) {
-			call.ret(0);
+			if (call[2] && call.i32(3) > 0)
+				call.put_wide(call[2], {}, size_t(call.i32(3)));
+			call.fail(objects.menu(call[0]) ? 1456 : 87);
 			return;
 		}
 		const auto &text = objects.menu(where.menu)->items[where.index].text;
@@ -387,34 +357,45 @@ void NativeWindows::register_menu_api(ApiRegistry &registry)
 		item.bitmap_checked = call[4];
 		call.ret(1);
 	});
-	const auto to_item = [this, adopt](ApiCall &call, const ItemInfo &info, DesktopMenuItem &item, uint64_t owner) {
-		if (info.mask & 0x100) item.type = (item.type & ~type_mask) | (info.type & type_mask);
-		if (info.mask & 0x10) item.type = (item.type & ~type_mask) | (info.type & type_mask);
+	// A structure is right when its size is that of this version or of the one before the last field, the type is not asked for in both ways at
+	// once, and no bit is unknown; the bitmaps the system has go up to 11.
+	const auto check_item = [this](ApiCall &call, const ItemInfo &info, bool given) {
+		const size_t size = item_layout(call).size;
+		if ((info.size != size && info.size != size - call.pointer_width()) || info.mask & ~0x1ffU || (info.mask & 0x10 && info.mask & 0x1c0))
+			return false;
+		if (!given)
+			return true;
+		if ((info.mask & 0x110 && info.type & ~type_given) || (info.mask & 0x100 && info.type & type_bitmap) || (info.mask & 1 && info.state & ~state_given))
+			return false;
+		const auto small = call.pointer_width() == 4 ? int64_t(int32_t(uint32_t(info.bitmap_item))) : int64_t(info.bitmap_item);
+		if (info.mask & 0x80 && (small < -1 || small > 11) && !std::as_const(objects).bitmap(info.bitmap_item))
+			return false;
+		return !(info.mask & 4) || !info.submenu || objects.menu(info.submenu);
+	};
+	const auto to_item = [](ApiCall &call, const ItemInfo &info, DesktopMenuItem &item) {
+		if (info.mask & 0x100) item.type = info.type & type_mask;
+		if (info.mask & 0x10) set_type(item, call, info.type, info.type_data);
+		if (info.mask & 0x40) set_text(item, call, info.type_data);
+		if (info.mask & 0x80) item.bitmap_item = info.bitmap_item;
 		if (info.mask & 1) item.state = info.state;
 		if (info.mask & 2) item.id = info.id;
-		if (info.mask & 4) {
-			item.submenu = info.submenu;
-			adopt(owner, item);
-		}
+		if (info.mask & 4) item.submenu = info.submenu;
 		if (info.mask & 8) {
 			item.bitmap_checked = info.bitmap_checked;
 			item.bitmap_unchecked = info.bitmap_unchecked;
 		}
 		if (info.mask & 0x20) item.data = info.data;
-		if (info.mask & 0x80) item.bitmap_item = info.bitmap_item;
-		if ((info.mask & 0x40) || ((info.mask & 0x10) && !(item.type & (type_separator | type_bitmap | type_owner_draw))))
-			if (info.type_data && !(item.type & (type_separator | type_bitmap | type_owner_draw)))
-				item.text = call.wide(info.type_data, 4096);
+		settle(item);
 	};
-	registry.add("InsertMenuItemW", 4, [this, locate, to_item](ApiCall &call) {
+	registry.add("InsertMenuItemW", 4, [this, locate, check_item, to_item, adopt](ApiCall &call) {
+		const auto info = call[3] ? read_item_info(call, call[3]) : ItemInfo{};
+		if (!check_item(call, info, true)) {
+			call.fail(87);
+			return;
+		}
 		auto *menu = objects.edit_menu(call[0]);
 		if (!menu) {
 			call.fail(1401);
-			return;
-		}
-		const auto info = read_item_info(call, call[3]);
-		if (info.size < 48) {
-			call.fail(87);
 			return;
 		}
 		// As InsertMenu: before the item named, wherever it is, otherwise last.
@@ -426,45 +407,71 @@ void NativeWindows::register_menu_api(ApiRegistry &registry)
 			position = where.index;
 		}
 		DesktopMenuItem item{};
-		to_item(call, info, item, target);
+		to_item(call, info, item);
 		menu->items.insert(menu->items.begin() + ptrdiff_t(position), item);
+		adopt(target, item);
 		call.ret(1);
 	});
-	registry.add("SetMenuItemInfoW", 4, [this, locate, to_item](ApiCall &call) {
-		const auto where = locate(call[0], call.u32(1), call.u32(2) ? by_position : 0);
-		if (!where.found) {
-			call.fail(1456);
+	registry.add("SetMenuItemInfoW", 4, [this, locate, check_item, to_item, adopt, let_go](ApiCall &call) {
+		const auto info = call[3] ? read_item_info(call, call[3]) : ItemInfo{};
+		if (!check_item(call, info, true)) {
+			call.fail(87);
 			return;
 		}
-		to_item(call, read_item_info(call, call[3]), objects.edit_menu(where.menu)->items[where.index], where.menu);
+		const auto where = locate(call[0], call.u32(1), call.u32(2) ? by_position : 0);
+		if (!where.found) {
+			call.fail(objects.menu(call[0]) ? 1456 : 1401);
+			return;
+		}
+		auto &item = objects.edit_menu(where.menu)->items[where.index];
+		const auto previous = item.submenu;
+		to_item(call, info, item);
+		const auto now = item;
+		adopt(where.menu, now);
+		let_go(previous, now, where.menu);
 		call.ret(1);
 	});
-	registry.add("GetMenuItemInfoW", 4, [this, locate](ApiCall &call) {
-		const auto where = locate(call[0], call.u32(1), call.u32(2) ? by_position : 0);
-		if (!where.found) {
-			call.fail(1456);
+	registry.add("GetMenuItemInfoW", 4, [this, locate, check_item](ApiCall &call) {
+		auto info = call[3] ? read_item_info(call, call[3]) : ItemInfo{};
+		if (!check_item(call, info, false)) {
+			call.fail(87);
 			return;
 		}
-		auto info = read_item_info(call, call[3]);
+		const auto where = locate(call[0], call.u32(1), call.u32(2) ? by_position : 0);
+		if (!where.found) {
+			call.fail(objects.menu(call[0]) ? 1456 : 1401);
+			return;
+		}
 		const auto &item = objects.menu(where.menu)->items[where.index];
 		if (info.mask & 0x100) info.type = item.type;
-		if (info.mask & 0x10) info.type = item.type;
+		if (info.mask & 0x10) {
+			info.type = item.type | (item.bitmap_item ? type_bitmap : 0);
+			info.bitmap_item = item.bitmap_item;
+		}
 		if (info.mask & 1) info.state = item.state;
 		if (info.mask & 2) info.id = item.id;
-		if (info.mask & 4) info.submenu = item.submenu;
+		// The submenu field is written even when nobody asks for it: it is then empty.
+		info.submenu = info.mask & 4 ? item.submenu : 0;
 		if (info.mask & 8) {
 			info.bitmap_checked = item.bitmap_checked;
 			info.bitmap_unchecked = item.bitmap_unchecked;
 		}
 		if (info.mask & 0x20) info.data = item.data;
 		if (info.mask & 0x80) info.bitmap_item = item.bitmap_item;
-		if (info.mask & 0x40) {
-			if (info.type_data) {
-				const size_t capacity = info.length;
-				call.put_wide(info.type_data, item.text.substr(0, capacity ? capacity - 1 : 0), capacity);
-				info.length = uint32_t(std::min(item.text.size(), capacity ? capacity - 1 : 0));
+		const auto length = uint32_t(item.text.size());
+		if (info.mask & 0x10 && info.type & (type_bitmap | type_separator | type_owner_draw)) {
+			info.type_data = item.bitmap_item;
+			info.length = length;
+		} else if (info.mask & 0x50) {
+			const uint32_t room = info.length;
+			if (!info.type_data || !room) {
+				info.type_data = 0;
+				info.length = length;
 			} else {
-				info.length = uint32_t(item.text.size());
+				info.length = std::min(length, room - 1);
+				call.put_wide(info.type_data, item.text.substr(0, info.length), room);
+				if (info.mask & 0x10 && !info.length)
+					info.type_data = 0;
 			}
 		}
 		write_item_info(call, call[3], info);
@@ -493,6 +500,11 @@ void NativeWindows::register_menu_api(ApiRegistry &registry)
 			return;
 		}
 		const uint32_t mask = call.load<uint32_t>(call[1] + 4);
+		// The styles are the six highest bits.
+		if (mask & 0x10 && call.load<uint32_t>(call[1] + 8) & 0x03ffffffU) {
+			call.fail(87);
+			return;
+		}
 		std::vector<uint64_t> wanted{call[0]};
 		for (size_t at = 0; at < wanted.size() && at < 10000; ++at) {
 			auto *menu = objects.edit_menu(wanted[at]);

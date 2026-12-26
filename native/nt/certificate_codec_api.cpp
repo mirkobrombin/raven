@@ -130,19 +130,33 @@ void answer(ApiCall &call, KernelContext &context, bool allocate, uint64_t param
 	call.ret(1);
 }
 
+constexpr uint32_t trust_list = 37;
+
 void encode(ApiCall &call, KernelContext &context, uint32_t flags, uint64_t parameters, uint64_t out, uint64_t size_at)
 {
-	const auto type = structure_type(call, call[1]);
+	constexpr uint32_t sorted_trust = 49;
+	const auto asked = structure_type(call, call[1]), type = asked == sorted_trust ? trust_list : asked;
 	if (!holds_key(type) && !has_structure(type)) {
 		call.fail(error_file_not_found);
 		return;
 	}
-	const auto encoded = holds_key(type) ? encode_key(key_at(call, type, call[2]), type == capi_private)
+	auto encoded = holds_key(type) ? encode_key(key_at(call, type, call[2]), type == capi_private)
 										 : encode_structure(type, call[2], call.pointer_width(), flags & 8, [&call](uint64_t at, size_t size) { return call.read(at, size); }).value_or(Bytes());
-	if (encoded.empty())
+	if (asked == sorted_trust && !encoded.empty()) {
+		auto sorted = sorted_trust_list(encoded);
+		if (!sorted) {
+			call.fail(0x80070057);
+			return;
+		}
+		encoded = std::move(*sorted);
+	}
+	if (encoded.empty()) {
 		call.fail(error_not_encoded);
-	else
-		answer(call, context, flags & 0x8000, parameters, out, size_at, [&](uint64_t) { return encoded; }, encoded.size());
+		return;
+	}
+	if (asked == trust_list)
+		call.set_last_error(0);
+	answer(call, context, flags & 0x8000, parameters, out, size_at, [&](uint64_t) { return encoded; }, encoded.size());
 }
 
 void decode(ApiCall &call, KernelContext &context, uint64_t parameters, uint64_t out, uint64_t size_at)
@@ -169,10 +183,13 @@ void decode(ApiCall &call, KernelContext &context, uint64_t parameters, uint64_t
 		if (const auto whole = decode_structure(certificate, encoded, 8, false))
 			encoded = HostStructure(*whole).blob(0);
 	const auto image = decode_structure(type, encoded, width, flags & 8);
-	if (image)
-		answer(call, context, flags & 0x8000, parameters, out, size_at, [&](uint64_t at) { return image->placed(at, width); }, image->bytes.size());
-	else
+	if (!image) {
 		call.fail(error_bad_tag);
+		return;
+	}
+	if (type == trust_list)
+		call.set_last_error(0);
+	answer(call, context, flags & 0x8000, parameters, out, size_at, [&](uint64_t at) { return image->placed(at, width); }, image->bytes.size());
 }
 
 // The lines CryptFormatObject writes about an extension; none for one it does not know.

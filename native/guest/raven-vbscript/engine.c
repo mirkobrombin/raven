@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "vbs.h"
+#include "typeinfo.h"
 #include "../raven-jscript/host_safety.h"
 #include <objsafe.h>
 
@@ -83,8 +84,8 @@ static HRESULT WINAPI error_GetSourceLineText(IActiveScriptError *iface, BSTR *t
 	script_error *error = error_impl(iface);
 	if (!text)
 		return E_POINTER;
-	*text = SysAllocString(error->line_text ? error->line_text : L"");
-	return S_OK;
+	*text = SysAllocString(error->line_text);
+	return *text ? S_OK : E_FAIL;
 }
 
 static IActiveScriptErrorVtbl error_vtbl = {
@@ -106,7 +107,8 @@ static BSTR source_line(const WCHAR *source, UINT line)
 	return SysAllocStringLen(at, (UINT)(end - at));
 }
 
-HRESULT vbs_report(engine *en, const script_failure *failure)
+/* Only an error of the text itself, met before any of it ran, gives the line it is in. */
+HRESULT vbs_report(engine *en, const script_failure *failure, BOOL of_text)
 {
 	if (!en->site)
 		return SCRIPT_E_REPORTED;
@@ -120,10 +122,26 @@ HRESULT vbs_report(engine *en, const script_failure *failure)
 	error->context = en->context;
 	/* Lines go to the site counted from zero and from the start line the host gave the code. */
 	error->line = en->start_line + (failure->line ? failure->line - 1 : 0);
-	error->line_text = source_line(en->running ? en->running->source : NULL, failure->line);
+	if (of_text)
+		error->line_text = source_line(en->running ? en->running->source : NULL, failure->line);
 	IActiveScriptSite_OnScriptError(en->site, &error->IActiveScriptError_iface);
 	IActiveScriptError_Release(&error->IActiveScriptError_iface);
 	return SCRIPT_E_REPORTED;
+}
+
+BOOL vbs_interrupt(engine *en, script_failure *failure)
+{
+	vbs_failure_clear(failure);
+	failure->number = en->interruption.number;
+	failure->description = SysAllocString(en->interruption.description);
+	failure->source = SysAllocString(en->interruption.source);
+	return FALSE;
+}
+
+void vbs_leave(engine *en)
+{
+	if (!en->running && !en->depth && InterlockedExchange(&en->interrupted, FALSE))
+		vbs_failure_clear(&en->interruption);
 }
 
 /* Code and named items. */
@@ -134,8 +152,10 @@ void vbs_add_code(engine *en, script_code *code)
 	en->kept[en->kept_count++] = code;
 	if (code->procedure_count) {
 		en->procedures = vbs_grow(en->procedures, (en->procedure_count + code->procedure_count) * sizeof(procedure *));
-		for (UINT i = 0; i < code->procedure_count; i++)
+		for (UINT i = 0; i < code->procedure_count; i++) {
+			code->procedures[i]->id = ++en->last_id;
 			en->procedures[en->procedure_count++] = code->procedures[i];
+		}
 	}
 	if (code->class_count) {
 		en->classes = vbs_grow(en->classes, (en->class_count + code->class_count) * sizeof(class_def *));
@@ -168,6 +188,11 @@ HRESULT vbs_create_object(engine *en, const WCHAR *name, IDispatch **out)
 	if (FAILED(hr))
 		return hr;
 	return create_for_host(en->site, en->safety, &clsid, out);
+}
+
+HRESULT vbs_find_object(engine *en, const WCHAR *name, const WCHAR *program, IDispatch **out)
+{
+	return object_for_host(en->site, en->safety, name, program, out);
 }
 
 static BOOL syntax_failure(const parse_error *error, script_failure *failure)
@@ -207,11 +232,12 @@ static HRESULT run_code(engine *en, script_code *code, script_context context, U
 	BOOL fine = result ? vbs_evaluate(en, code, result, &failure) : vbs_run(en, code, &failure);
 	if (en->site)
 		IActiveScriptSite_OnLeaveScript(en->site);
-	HRESULT hr = fine ? S_OK : vbs_report(en, &failure);
+	HRESULT hr = fine ? S_OK : en->interrupted && !en->interruption_told ? E_ABORT : vbs_report(en, &failure, FALSE);
 	vbs_failure_clear(&failure);
 	en->running = outer;
 	en->context = outer_context;
 	en->start_line = outer_line;
+	vbs_leave(en);
 	return hr;
 }
 
@@ -235,9 +261,6 @@ static void change_state(engine *en, SCRIPTSTATE state)
 }
 
 /* The script's globals as an IDispatch: procedures and variables by name. */
-
-#define GLOBAL_PROCEDURE_IDS 0x10000
-#define GLOBAL_VARIABLE_IDS 0x20000
 
 typedef struct {
 	IDispatch IDispatch_iface;
@@ -289,17 +312,12 @@ static HRESULT WINAPI global_GetTypeInfo(IDispatch *iface, UINT index, LCID lcid
 	return DISP_E_BADINDEX;
 }
 
-/* A global variable's place counted from the oldest, which stays the same as new ones come in front of the list. */
 static variable *variable_at(engine *en, DISPID id)
 {
-	UINT total = 0;
-	for (variable *v = en->globals; v; v = v->next)
-		total++;
-	UINT index = 0;
-	for (variable *v = en->globals; v; v = v->next, index++)
-		if ((UINT)(id - GLOBAL_VARIABLE_IDS) == total - 1 - index)
-			return v;
-	return NULL;
+	variable *v = en->globals;
+	while (v && v->id != id)
+		v = v->next;
+	return v;
 }
 
 static HRESULT WINAPI global_GetIDsOfNames(IDispatch *iface, REFIID riid, LPOLESTR *names, UINT count, LCID lcid, DISPID *ids)
@@ -311,16 +329,12 @@ static HRESULT WINAPI global_GetIDsOfNames(IDispatch *iface, REFIID riid, LPOLES
 		return S_OK;
 	for (UINT i = en->procedure_count; i-- > 0;)
 		if (vbs_same(en->procedures[i]->name, names[0])) {
-			ids[0] = GLOBAL_PROCEDURE_IDS + i;
+			ids[0] = en->procedures[i]->id;
 			return count == 1 ? S_OK : DISP_E_UNKNOWNNAME;
 		}
-	UINT total = 0;
 	for (variable *v = en->globals; v; v = v->next)
-		total++;
-	UINT index = 0;
-	for (variable *v = en->globals; v; v = v->next, index++)
 		if (vbs_same(v->name, names[0])) {
-			ids[0] = GLOBAL_VARIABLE_IDS + (total - 1 - index);
+			ids[0] = v->id;
 			return count == 1 ? S_OK : DISP_E_UNKNOWNNAME;
 		}
 	return DISP_E_UNKNOWNNAME;
@@ -333,10 +347,8 @@ static HRESULT WINAPI global_Invoke(IDispatch *iface, DISPID id, REFIID riid, LC
 	UINT count = params ? params->cArgs : 0;
 	if (result)
 		VariantInit(result);
-	if (id >= GLOBAL_VARIABLE_IDS) {
-		variable *v = variable_at(en, id);
-		if (!v)
-			return DISP_E_MEMBERNOTFOUND;
+	variable *const v = variable_at(en, id);
+	if (v) {
 		VARIANT *place = V_VT(&v->value) == (VT_BYREF | VT_VARIANT) ? V_VARIANTREF(&v->value) : &v->value;
 		if (flags & (DISPATCH_PROPERTYPUT | DISPATCH_PROPERTYPUTREF)) {
 			if (count != 1)
@@ -351,9 +363,12 @@ static HRESULT WINAPI global_Invoke(IDispatch *iface, DISPID id, REFIID riid, LC
 			return IDispatch_Invoke(V_DISPATCH(place), DISPID_VALUE, riid, lcid, flags, params, result, info, bad);
 		return result ? VariantCopy(result, place) : S_OK;
 	}
-	if (id < GLOBAL_PROCEDURE_IDS || (UINT)(id - GLOBAL_PROCEDURE_IDS) >= en->procedure_count)
+	UINT place = 0;
+	while (place < en->procedure_count && en->procedures[place]->id != id)
+		place++;
+	if (place == en->procedure_count)
 		return DISP_E_MEMBERNOTFOUND;
-	procedure *proc = en->procedures[id - GLOBAL_PROCEDURE_IDS];
+	procedure *proc = en->procedures[place];
 	VARIANT *args = count ? vbs_alloc(count * sizeof(VARIANT)) : NULL;
 	for (UINT i = 0; i < count; i++)
 		args[i] = params->rgvarg[count - 1 - i];
@@ -366,6 +381,7 @@ static HRESULT WINAPI global_Invoke(IDispatch *iface, DISPID id, REFIID riid, LC
 	if (en->site)
 		IActiveScriptSite_OnLeaveScript(en->site);
 	vbs_free(args);
+	vbs_leave(en);
 	if (!fine) {
 		if (info) {
 			memset(info, 0, sizeof(*info));
@@ -384,8 +400,46 @@ static HRESULT WINAPI global_Invoke(IDispatch *iface, DISPID id, REFIID riid, LC
 	return S_OK;
 }
 
+static HRESULT WINAPI script_GetTypeInfoCount(IDispatch *iface, UINT *count)
+{
+	*count = 1;
+	return S_OK;
+}
+
+/* The script's procedures and variables as they are now; the ones called again by the same name count once, and private ones not at all. */
+static HRESULT WINAPI script_GetTypeInfo(IDispatch *iface, UINT index, LCID lcid, ITypeInfo **info)
+{
+	engine *en = global_impl(iface)->en;
+	*info = NULL;
+	if (index)
+		return DISP_E_BADINDEX;
+	UINT variables = 0, count = 0;
+	for (variable *v = en->globals; v; v = v->next)
+		variables++;
+	script_member *members = vbs_alloc((en->procedure_count + variables) * sizeof(script_member));
+	for (UINT i = 0; i < en->procedure_count; i++) {
+		const procedure *proc = en->procedures[i];
+		BOOL replaced = proc->is_private;
+		for (UINT later = i + 1; later < en->procedure_count && !replaced; later++)
+			replaced = vbs_same(en->procedures[later]->name, proc->name);
+		if (!replaced)
+			members[count++] = (script_member){proc->name, proc->id, FALSE, proc->kind != P_SUB, proc->param_count, proc->params};
+	}
+	UINT place = variables;
+	const UINT functions = count;
+	for (variable *v = en->globals; v; v = v->next)
+		members[functions + --place] = (script_member){.name = v->is_private ? NULL : v->name, .id = v->id, .variable = TRUE};
+	for (UINT i = 0; i < variables; i++)
+		if (members[functions + i].name)
+			members[count++] = members[functions + i];
+	static const script_language language = {L"VBScriptTypeInfo", L"VBScriptTypeLib", 10, 8, TRUE};
+	*info = script_type_info(&language, members, count);
+	vbs_free(members);
+	return *info ? S_OK : E_OUTOFMEMORY;
+}
+
 static IDispatchVtbl global_vtbl = {
-	global_QueryInterface, global_AddRef, global_Release, global_GetTypeInfoCount, global_GetTypeInfo, global_GetIDsOfNames, global_Invoke,
+	global_QueryInterface, global_AddRef, global_Release, script_GetTypeInfoCount, script_GetTypeInfo, global_GetIDsOfNames, global_Invoke,
 };
 
 /* What GetRef hands out: an object whose default method calls one of the script's procedures, as an event handler is called. */
@@ -440,7 +494,7 @@ IDispatch *vbs_function_ref(engine *en, const WCHAR *name)
 			ref->IDispatch_iface.lpVtbl = &ref_vtbl;
 			ref->refs = 1;
 			ref->en = en;
-			ref->id = GLOBAL_PROCEDURE_IDS + i;
+			ref->id = en->procedures[i]->id;
 			IActiveScript_AddRef(&en->IActiveScript_iface);
 			return &ref->IDispatch_iface;
 		}
@@ -649,9 +703,23 @@ static HRESULT WINAPI script_GetScriptThreadState(IActiveScript *iface, SCRIPTTH
 	return S_OK;
 }
 
+/* Called from any thread. The engine looks at the flag before each statement, so one long call out of the script is not cut short. */
 static HRESULT WINAPI script_InterruptScriptThread(IActiveScript *iface, SCRIPTTHREADID id, const EXCEPINFO *info, DWORD flags)
 {
-	return E_NOTIMPL;
+	engine *en = script_impl(iface);
+	if (en->state == SCRIPTSTATE_CLOSED)
+		return E_UNEXPECTED;
+	if ((!en->running && !en->depth) || en->interrupted)
+		return S_OK;
+	vbs_failure_clear(&en->interruption);
+	en->interruption_told = info && (flags & SCRIPTINTERRUPT_RAISEEXCEPTION);
+	en->interruption.number = en->interruption_told ? info->scode ? info->scode : info->wCode : E_ABORT;
+	if (en->interruption_told) {
+		en->interruption.description = SysAllocString(info->bstrDescription);
+		en->interruption.source = SysAllocString(info->bstrSource);
+	}
+	InterlockedExchange(&en->interrupted, TRUE);
+	return S_OK;
 }
 
 static HRESULT WINAPI script_Clone(IActiveScript *iface, IActiveScript **out)
@@ -709,7 +777,7 @@ static HRESULT WINAPI parse_ParseScriptText(IActiveScriptParse *iface, LPCOLESTR
 		script_code source = { .source = (WCHAR *)text };
 		script_code *outer = en->running;
 		en->running = &source;
-		HRESULT hr = vbs_report(en, &failure);
+		HRESULT hr = vbs_report(en, &failure, TRUE);
 		en->running = outer;
 		vbs_failure_clear(&failure);
 		return hr;

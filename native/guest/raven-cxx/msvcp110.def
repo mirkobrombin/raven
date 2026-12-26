@@ -1,0 +1,5 @@
+; What msvcp110.dll has beside the names of msvcp120.dll.
+EXPORTS
+	towctrans=raven_towctrans
+	wctrans=raven_wctrans
+	wctype=raven_wctype

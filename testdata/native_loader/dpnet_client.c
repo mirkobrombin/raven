@@ -1,6 +1,6 @@
-/* Sessions of DirectPlay 8 on one machine: addresses, finding and joining, a wrong password, players and groups, short and long messages, one that
- * is answered when it was dealt with, the host that leaves, and a server with a client. Then a lobby starts this program again as a game, and the
- * two talk. The exit code is the line of the first check that failed; the game gives its own as a message. */
+/* Sessions of DirectPlay 8 on one machine: addresses, finding and joining, a wrong password and another try, players and groups, short and long
+ * messages, one that is answered when it was dealt with, the host that leaves, and a server with a client. Then a lobby starts this program again as
+ * a game, and the two talk. The exit code is the line of the first check that failed; the game gives its own as a message. */
 #define INITGUID
 #define COBJMACROS
 #include <winsock2.h>
@@ -14,7 +14,8 @@
 
 DEFINE_GUID(OUR_GAME, 0x6b1f3c12, 0x9d28, 0x4c1c, 0xa2, 0x03, 0x34, 0x45, 0x56, 0x67, 0x78, 0x89);
 
-enum { PATIENCE = 12000, PORT = 2345, LONG_MESSAGE = 100000, MOST_EVENTS = 64 };
+/* HESITATION is longer than a player waits before it repeats what the host did not answer. */
+enum { PATIENCE = 12000, HESITATION = 800, LEFT_BEHIND = 10000, PORT = 2345, LONG_MESSAGE = 100000, MOST_EVENTS = 64 };
 
 /* What one player hears. */
 typedef struct {
@@ -36,6 +37,7 @@ static ear ears[3], lobby_ear;
 static IDirectPlay8Peer *peers[3];
 static BYTE bytes[LONG_MESSAGE];
 static DPNHANDLE kept;
+static BOOL hesitates;
 static char greeting[] = "who hosts?", answer[] = "I do", hello[] = "let me in", welcome[] = "come in";
 static WCHAR session_name[] = L"The session", password[] = L"sesame", wrong[] = L"open";
 
@@ -141,6 +143,8 @@ static HRESULT WINAPI hear(void *context, DWORD kind, void *message)
 		DPNMSG_INDICATE_CONNECT *const one = message;
 		if (one->dwUserConnectDataSize != sizeof hello || lstrcmpA(one->pvUserConnectData, hello))
 			return DPNERR_GENERIC;
+		if (hesitates)
+			Sleep(HESITATION);
 		one->pvReplyData = welcome;
 		one->dwReplyDataSize = sizeof welcome;
 		break;
@@ -356,7 +360,7 @@ static int check_groups(void)
 static int check_peers(void)
 {
 	IDirectPlay8Address *device;
-	DWORD index, size = 0;
+	DWORD index, began, size = 0;
 	event one;
 	int line;
 	if ((line = make_peer(0, L"First")) || (line = make_peer(1, L"Second")) || (line = make_peer(2, L"Third")))
@@ -366,7 +370,13 @@ static int check_peers(void)
 	IDirectPlay8Address_Release(device);
 	CHECK(hears(&ears[0], DPN_MSGID_CREATE_PLAYER, &one));
 	ears[0].own = one.id;
-	if ((line = check_search()) || (line = join(1)) || (line = join(2)))
+	if ((line = check_search()))
+		return line;
+	/* While the host thinks about the second try, nothing of the refused one may end it. */
+	hesitates = TRUE;
+	line = join(1);
+	hesitates = FALSE;
+	if (line || (line = join(2)))
 		return line;
 	/* Each has heard of itself and of the other two. */
 	for (index = 0; index < 3; ++index)
@@ -376,6 +386,7 @@ static int check_peers(void)
 	if ((line = check_messages()) || (line = check_groups()))
 		return line;
 	/* The oldest of those who stay is the next host, who may then end everything; the group stays, since its owner does. */
+	began = GetTickCount();
 	CHECK(IDirectPlay8Peer_Close(peers[0], 0) == S_OK);
 	for (index = 1; index < 3; ++index) {
 		CHECK(hears(&ears[index], DPN_MSGID_DESTROY_PLAYER, &one) && one.id == ears[0].own && one.context == (void *)(ULONG_PTR)(ears[0].own ^ 0x55));
@@ -386,6 +397,8 @@ static int check_peers(void)
 	CHECK(hears(&ears[2], DPN_MSGID_TERMINATE_SESSION, &one) && one.status == DPNERR_HOSTTERMINATEDSESSION && one.size == 4 && !lstrcmpA(one.bytes, "bye"));
 	for (index = 0; index < 3; ++index)
 		CHECK(!IDirectPlay8Peer_Release(peers[index]));
+	/* A line that nobody answers any more holds its player for ten seconds. */
+	CHECK(GetTickCount() - began < LEFT_BEHIND);
 	return 0;
 }
 

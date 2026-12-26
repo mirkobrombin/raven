@@ -6,24 +6,16 @@
  * and the .NET Framework's System.Management read what the machine is made of.
  *
  * Windows serves the classes from a service of its own, with a repository of their schemas and providers for each; here the locator
- * hands out the root\cimv2 namespace in the program that asks, and its classes are filled from the system calls when a query runs:
- * Win32_OperatingSystem, Win32_Processor, Win32_ComputerSystem, Win32_Process, Win32_BIOS and Win32_BaseBoard (from the SMBIOS tables),
- * Win32_VideoController (one for each display adapter) and Win32_DiskDrive (the disk of the system drive). Queries are WQL's SELECT, with
- * a WHERE clause of comparisons joined by AND, OR and NOT. Values follow the conventions of the automation types: unsigned 16 and 32 bit integers travel as
- * VT_I4, 64 bit integers as decimal strings, dates as DMTF text. Methods, events, writes back to the namespace and other namespaces are
- * not provided. */
-#define CINTERFACE
-#define COBJMACROS
-#define CONST_VTABLE
-#define WIN32_LEAN_AND_MEAN
-#define WINVER 0x0A00
-#define _WIN32_WINNT 0x0A00
-#include <windows.h>
-#include <objbase.h>
-#include <oleauto.h>
+ * hands out the namespaces in the program that asks, and their classes are filled from the system calls when a query runs. Those of the
+ * system itself, its processor, processes, firmware, display and disk are here, the others in the files wmi.h names. Queries are WQL's
+ * SELECT, with a WHERE clause of comparisons joined by AND, OR and NOT, and its ASSOCIATORS OF and REFERENCES OF; those for events are in
+ * events.c. Values follow the conventions of the automation types: unsigned 16 and 32 bit integers travel as VT_I4, 64 bit integers as
+ * decimal strings, dates as DMTF text. The classes themselves cannot be changed. */
+#include "wmi.h"
 #include <tlhelp32.h>
-#include <wbemcli.h>
 #include <wmiutils.h>
+#include "events.h"
+#include <shlwapi.h>
 #include <cpuid.h>
 
 static const CLSID path_class = {0xcf4cc405, 0xe2c5, 0x4ddd, {0xb3, 0xce, 0x5e, 0x75, 0x82, 0xd8, 0xc9, 0xfa}};
@@ -54,23 +46,23 @@ static HRESULT unanswered(const char *object, REFIID iid, void **out)
 	return E_NOINTERFACE;
 }
 
-static void *wmi_alloc(SIZE_T size)
+void *wmi_alloc(SIZE_T size)
 {
 	return HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, size ? size : 1);
 }
 
-static void *wmi_grow(void *block, SIZE_T size)
+void *wmi_grow(void *block, SIZE_T size)
 {
 	return block ? HeapReAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, block, size) : wmi_alloc(size);
 }
 
-static void wmi_free(void *block)
+void wmi_free(void *block)
 {
 	if (block)
 		HeapFree(GetProcessHeap(), 0, block);
 }
 
-static WCHAR *wmi_copy(const WCHAR *text, int length)
+WCHAR *wmi_copy(const WCHAR *text, int length)
 {
 	if (!text)
 		return NULL;
@@ -82,7 +74,7 @@ static WCHAR *wmi_copy(const WCHAR *text, int length)
 	return copy;
 }
 
-static BOOL same_text(const WCHAR *left, const WCHAR *right)
+BOOL same_text(const WCHAR *left, const WCHAR *right)
 {
 	return left && right && CompareStringOrdinal(left, -1, right, -1, TRUE) == CSTR_EQUAL;
 }
@@ -112,13 +104,7 @@ static HRESULT give_text(const WCHAR *text, ULONG *length, WCHAR *buffer)
 	return S_OK;
 }
 
-/* A growing string for the text of paths, queries and objects. */
-typedef struct text_builder {
-	WCHAR *text;
-	int length, room;
-} text_builder;
-
-static void append(text_builder *builder, const WCHAR *text, int length)
+void append(text_builder *builder, const WCHAR *text, int length)
 {
 	if (length < 0)
 		length = lstrlenW(text);
@@ -137,7 +123,7 @@ static void append(text_builder *builder, const WCHAR *text, int length)
 	builder->text[builder->length] = 0;
 }
 
-static void append_number(text_builder *builder, ULONGLONG value, BOOL negative)
+void append_number(text_builder *builder, ULONGLONG value, BOOL negative)
 {
 	WCHAR digits[24];
 	int at = 23;
@@ -151,7 +137,7 @@ static void append_number(text_builder *builder, ULONGLONG value, BOOL negative)
 	append(builder, digits + at, -1);
 }
 
-static const WCHAR *built(text_builder *builder)
+const WCHAR *built(text_builder *builder)
 {
 	return builder->text ? builder->text : L"";
 }
@@ -369,10 +355,10 @@ static HRESULT parse_path(object_path *path, ULONG mode, const WCHAR *text)
 	}
 	/* The object part follows the namespace after a colon; quoted key values may hold colons and separators of their own. */
 	const WCHAR *colon = NULL, *separator = NULL;
-	BOOL quoted = FALSE;
+	WCHAR quoted = 0;
 	for (const WCHAR *scan = at; *scan; scan++) {
-		if (*scan == '"')
-			quoted = !quoted;
+		if ((*scan == '"' || *scan == '\'') && (!quoted || *scan == quoted))
+			quoted = quoted ? 0 : *scan;
 		else if (!quoted && *scan == ':' && !colon)
 			colon = scan;
 		else if (!quoted && is_separator(*scan) && !colon && !separator)
@@ -970,51 +956,19 @@ static HRESULT create_path(REFIID iid, void **out)
 	return status;
 }
 
-/* The classes of root\cimv2: each property's name and CIM type; the first property marked key names the instance. */
-typedef struct class_property {
-	const WCHAR *name;
-	CIMTYPE type;
-	BOOL key;
-} class_property;
-
-typedef struct class_object class_object;
-typedef struct instance_list instance_list;
-
-typedef struct class_schema {
-	const WCHAR *name;
-	const class_property *properties;
-	ULONG count;
-	void (*fill)(const struct class_schema *schema, instance_list *list);
-} class_schema;
-
-struct class_object {
-	IWbemClassObject IWbemClassObject_iface;
-	LONG refs;
-	const class_schema *schema;
-	VARIANT *values;
-	BOOL instance;
-	/* Where BeginEnumeration left the walk over the properties, the system ones first, and what it was asked for. */
-	LONG position, enumeration;
-};
-
-struct instance_list {
-	class_object **objects;
-	ULONG count;
-};
-
 static const WCHAR *system_names[] = {L"__GENUS", L"__CLASS", L"__SUPERCLASS", L"__DYNASTY", L"__RELPATH", L"__PROPERTY_COUNT", L"__DERIVATION",
 	L"__SERVER", L"__NAMESPACE", L"__PATH"};
 
 static const class_property operating_system_properties[] = {
 	{L"BootDevice", CIM_STRING}, {L"BuildNumber", CIM_STRING}, {L"BuildType", CIM_STRING}, {L"Caption", CIM_STRING}, {L"CodeSet", CIM_STRING},
-	{L"CountryCode", CIM_STRING}, {L"CreationClassName", CIM_STRING}, {L"CSCreationClassName", CIM_STRING}, {L"CSName", CIM_STRING},
+	{L"CountryCode", CIM_STRING}, {L"CreationClassName", CIM_STRING}, {L"CSCreationClassName", CIM_STRING}, {L"CSDVersion", CIM_STRING}, {L"CSName", CIM_STRING},
 	{L"CurrentTimeZone", CIM_SINT16}, {L"Description", CIM_STRING}, {L"FreePhysicalMemory", CIM_UINT64}, {L"FreeSpaceInPagingFiles", CIM_UINT64},
 	{L"FreeVirtualMemory", CIM_UINT64}, {L"InstallDate", CIM_DATETIME}, {L"LastBootUpTime", CIM_DATETIME}, {L"LocalDateTime", CIM_DATETIME},
 	{L"Locale", CIM_STRING}, {L"Manufacturer", CIM_STRING}, {L"MaxProcessMemorySize", CIM_UINT64}, {L"Name", CIM_STRING, TRUE},
-	{L"NumberOfProcesses", CIM_UINT32}, {L"NumberOfUsers", CIM_UINT32}, {L"OperatingSystemSKU", CIM_UINT32}, {L"OSArchitecture", CIM_STRING},
+	{L"NumberOfProcesses", CIM_UINT32}, {L"NumberOfUsers", CIM_UINT32}, {L"OperatingSystemSKU", CIM_UINT32}, {L"Organization", CIM_STRING}, {L"OSArchitecture", CIM_STRING},
 	{L"OSLanguage", CIM_UINT32}, {L"OSProductSuite", CIM_UINT32}, {L"OSType", CIM_UINT16}, {L"Primary", CIM_BOOLEAN}, {L"ProductType", CIM_UINT32},
-	{L"SerialNumber", CIM_STRING}, {L"ServicePackMajorVersion", CIM_UINT16}, {L"ServicePackMinorVersion", CIM_UINT16},
-	{L"SizeStoredInPagingFiles", CIM_UINT64}, {L"Status", CIM_STRING}, {L"SystemDirectory", CIM_STRING}, {L"SystemDrive", CIM_STRING},
+	{L"RegisteredUser", CIM_STRING}, {L"SerialNumber", CIM_STRING}, {L"ServicePackMajorVersion", CIM_UINT16}, {L"ServicePackMinorVersion", CIM_UINT16},
+	{L"SizeStoredInPagingFiles", CIM_UINT64}, {L"Status", CIM_STRING}, {L"SuiteMask", CIM_UINT32}, {L"SystemDirectory", CIM_STRING}, {L"SystemDrive", CIM_STRING},
 	{L"TotalVirtualMemorySize", CIM_UINT64}, {L"TotalVisibleMemorySize", CIM_UINT64}, {L"Version", CIM_STRING}, {L"WindowsDirectory", CIM_STRING},
 };
 
@@ -1031,7 +985,8 @@ static const class_property processor_properties[] = {
 };
 
 static const class_property computer_system_properties[] = {
-	{L"Caption", CIM_STRING}, {L"Description", CIM_STRING}, {L"Domain", CIM_STRING}, {L"Manufacturer", CIM_STRING}, {L"Model", CIM_STRING},
+	{L"Caption", CIM_STRING}, {L"Description", CIM_STRING}, {L"DNSHostName", CIM_STRING}, {L"Domain", CIM_STRING}, {L"DomainRole", CIM_UINT16},
+	{L"HypervisorPresent", CIM_BOOLEAN}, {L"Manufacturer", CIM_STRING}, {L"Model", CIM_STRING},
 	{L"Name", CIM_STRING, TRUE}, {L"NumberOfLogicalProcessors", CIM_UINT32}, {L"NumberOfProcessors", CIM_UINT32}, {L"PartOfDomain", CIM_BOOLEAN},
 	{L"PCSystemType", CIM_UINT16}, {L"Status", CIM_STRING}, {L"SystemType", CIM_STRING}, {L"TotalPhysicalMemory", CIM_UINT64},
 	{L"UserName", CIM_STRING}, {L"Workgroup", CIM_STRING},
@@ -1071,7 +1026,8 @@ static const class_property video_controller_properties[] = {
 static const class_property disk_drive_properties[] = {
 	{L"BytesPerSector", CIM_UINT32}, {L"Caption", CIM_STRING}, {L"Description", CIM_STRING}, {L"DeviceID", CIM_STRING, TRUE},
 	{L"Index", CIM_UINT32}, {L"InterfaceType", CIM_STRING}, {L"MediaType", CIM_STRING}, {L"Model", CIM_STRING}, {L"Name", CIM_STRING},
-	{L"Partitions", CIM_UINT32}, {L"SerialNumber", CIM_STRING}, {L"Size", CIM_UINT64}, {L"Status", CIM_STRING},
+	{L"Partitions", CIM_UINT32}, {L"SerialNumber", CIM_STRING}, {L"Signature", CIM_UINT32}, {L"Size", CIM_UINT64}, {L"Status", CIM_STRING}, {L"PNPDeviceID", CIM_STRING},
+	{L"Manufacturer", CIM_STRING}, {L"SectorsPerTrack", CIM_UINT32}, {L"TotalHeads", CIM_UINT32}, {L"FirmwareRevision", CIM_STRING},
 };
 
 static void fill_operating_system(const class_schema *schema, instance_list *list);
@@ -1087,18 +1043,55 @@ static const class_schema schemas[] = {
 	{L"Win32_OperatingSystem", operating_system_properties, ARRAYSIZE(operating_system_properties), fill_operating_system},
 	{L"Win32_Processor", processor_properties, ARRAYSIZE(processor_properties), fill_processor},
 	{L"Win32_ComputerSystem", computer_system_properties, ARRAYSIZE(computer_system_properties), fill_computer_system},
-	{L"Win32_Process", process_properties, ARRAYSIZE(process_properties), fill_process},
+	{L"Win32_Process", process_properties, ARRAYSIZE(process_properties), fill_process, process_methods, PROCESS_METHODS},
 	{L"Win32_BIOS", bios_properties, ARRAYSIZE(bios_properties), fill_bios},
 	{L"Win32_BaseBoard", base_board_properties, ARRAYSIZE(base_board_properties), fill_base_board},
 	{L"Win32_VideoController", video_controller_properties, ARRAYSIZE(video_controller_properties), fill_video_controller},
 	{L"Win32_DiskDrive", disk_drive_properties, ARRAYSIZE(disk_drive_properties), fill_disk_drive},
 };
 
-static const class_schema *find_schema(const WCHAR *name, int length)
+static const schema_table system_classes = {PROPERTIES(schemas)};
+static const schema_table *const tables[] = {&system_classes, &disk_classes, &network_classes, &hardware_classes, &software_classes, &method_classes, &event_classes};
+
+/* The namespaces below root, the first the one most classes are in. */
+static const WCHAR *const spaces[] = {NULL, L"default", L"wmi", L"SecurityCenter", L"SecurityCenter2", L"StandardCimv2", L"Microsoft\\Windows\\Storage"};
+
+static BOOL same_space(const WCHAR *left, const WCHAR *right)
 {
-	for (ULONG i = 0; i < ARRAYSIZE(schemas); i++)
-		if (CompareStringOrdinal(schemas[i].name, -1, name, length, TRUE) == CSTR_EQUAL)
-			return &schemas[i];
+	return left == right || same_text(left, right);
+}
+
+/* The classes of a namespace, one after another. */
+static const class_schema *next_schema(const WCHAR *space, ULONG *position)
+{
+	ULONG at = (*position)++;
+	for (ULONG t = 0; t < ARRAYSIZE(tables); t++) {
+		if (at >= tables[t]->count) {
+			at -= tables[t]->count;
+			continue;
+		}
+		if (same_space(tables[t]->schemas[at].space, space))
+			return &tables[t]->schemas[at];
+		return next_schema(space, position);
+	}
+	return NULL;
+}
+
+const class_schema *find_schema(const WCHAR *space, const WCHAR *name, int length)
+{
+	const class_schema *schema;
+	ULONG position = 0;
+	if (length < 0)
+		length = lstrlenW(name);
+	while ((schema = next_schema(space, &position)))
+		if (CompareStringOrdinal(schema->name, -1, name, length, TRUE) == CSTR_EQUAL)
+			return schema;
+	/* A class of the common model stands for the one of Windows that derives from it. */
+	if (length > 4 && CompareStringOrdinal(name, 4, L"CIM_", 4, TRUE) == CSTR_EQUAL)
+		for (position = 0; (schema = next_schema(space, &position));)
+			if (CompareStringOrdinal(schema->name, 6, L"Win32_", 6, TRUE) == CSTR_EQUAL &&
+				CompareStringOrdinal(schema->name + 6, -1, name + 4, length - 4, TRUE) == CSTR_EQUAL)
+				return schema;
 	return NULL;
 }
 
@@ -1120,7 +1113,7 @@ static LONG system_index(const WCHAR *name)
 
 static const IWbemClassObjectVtbl object_vtbl;
 
-static class_object *make_object(const class_schema *schema, BOOL instance)
+class_object *make_object(const class_schema *schema, BOOL instance)
 {
 	class_object *object = wmi_alloc(sizeof(*object));
 	if (!object)
@@ -1147,7 +1140,7 @@ static class_object *object_from(IWbemClassObject *iface)
 }
 
 /* Values in the conventions WMI hands them to automation in. */
-static void put_text(class_object *object, const WCHAR *name, const WCHAR *text)
+void put_text(class_object *object, const WCHAR *name, const WCHAR *text)
 {
 	const LONG index = property_index(object->schema, name);
 	if (index < 0 || !text)
@@ -1157,7 +1150,7 @@ static void put_text(class_object *object, const WCHAR *name, const WCHAR *text)
 	V_BSTR(&object->values[index]) = SysAllocString(text);
 }
 
-static void put_number(class_object *object, const WCHAR *name, ULONGLONG value)
+void put_number(class_object *object, const WCHAR *name, ULONGLONG value)
 {
 	const LONG index = property_index(object->schema, name);
 	if (index < 0)
@@ -1187,6 +1180,10 @@ static void put_number(class_object *object, const WCHAR *name, ULONGLONG value)
 		V_VT(slot) = VT_BOOL;
 		V_BOOL(slot) = value ? VARIANT_TRUE : VARIANT_FALSE;
 		break;
+	case CIM_REAL32:
+		V_VT(slot) = VT_R4;
+		V_R4(slot) = (FLOAT)(LONG)value;
+		break;
 	default:
 		V_VT(slot) = VT_I4;
 		V_I4(slot) = (LONG)value;
@@ -1195,7 +1192,7 @@ static void put_number(class_object *object, const WCHAR *name, ULONGLONG value)
 }
 
 /* yyyymmddHHMMSS.mmmmmm+UUU, the DMTF form of a moment, with the offset in minutes from UTC. */
-static void put_time(class_object *object, const WCHAR *name, const FILETIME *moment)
+void put_time(class_object *object, const WCHAR *name, const FILETIME *moment)
 {
 	FILETIME local;
 	SYSTEMTIME time;
@@ -1210,7 +1207,7 @@ static void put_time(class_object *object, const WCHAR *name, const FILETIME *mo
 	put_text(object, name, text);
 }
 
-static void add_instance(instance_list *list, class_object *object)
+void add_instance(instance_list *list, class_object *object)
 {
 	if (!object)
 		return;
@@ -1223,17 +1220,106 @@ static void add_instance(instance_list *list, class_object *object)
 	list->objects[list->count++] = object;
 }
 
-static void computer_name(WCHAR *name, DWORD size)
+void computer_name(WCHAR *name, DWORD size)
 {
 	if (!GetComputerNameW(name, &size))
 		lstrcpyW(name, L"RAVEN");
 }
 
-static void registry_text(HKEY root, const WCHAR *key, const WCHAR *value, WCHAR *out, DWORD size)
+void registry_text(HKEY root, const WCHAR *key, const WCHAR *value, WCHAR *out, DWORD size)
 {
 	DWORD bytes = size * sizeof(WCHAR);
 	if (RegGetValueW(root, key, value, RRF_RT_REG_SZ, NULL, out, &bytes))
 		*out = 0;
+}
+
+const VARIANT *value_of(const class_object *object, const WCHAR *name)
+{
+	const LONG index = object ? property_index(object->schema, name) : -1;
+	return index < 0 ? NULL : &object->values[index];
+}
+
+const WCHAR *text_of(const class_object *object, const WCHAR *name)
+{
+	const VARIANT *value = value_of(object, name);
+	return value && V_VT(value) == VT_BSTR ? V_BSTR(value) : NULL;
+}
+
+LONG number_of(const class_object *object, const WCHAR *name, LONG otherwise)
+{
+	const VARIANT *value = value_of(object, name);
+	VARIANT number;
+	VariantInit(&number);
+	if (!value || V_VT(value) == VT_NULL || V_VT(value) == VT_EMPTY)
+		return otherwise;
+	/* Callers give key handles and masks either signed or unsigned. */
+	if (SUCCEEDED(VariantChangeType(&number, (VARIANT *)value, 0, VT_UI4)))
+		return (LONG)V_UI4(&number);
+	return SUCCEEDED(VariantChangeType(&number, (VARIANT *)value, 0, VT_I4)) ? V_I4(&number) : otherwise;
+}
+
+void put_array(class_object *object, const WCHAR *name, SAFEARRAY *array, VARTYPE type)
+{
+	const LONG index = property_index(object->schema, name);
+	if (index < 0 || !array) {
+		SafeArrayDestroy(array);
+		return;
+	}
+	VariantClear(&object->values[index]);
+	V_VT(&object->values[index]) = VT_ARRAY | type;
+	V_ARRAY(&object->values[index]) = array;
+}
+
+void put_texts(class_object *object, const WCHAR *name, const WCHAR *const *texts, ULONG count)
+{
+	SAFEARRAY *array = SafeArrayCreateVector(VT_BSTR, 0, count);
+	for (LONG i = 0; array && i < (LONG)count; i++) {
+		BSTR text = SysAllocString(texts[i]);
+		SafeArrayPutElement(array, &i, text);
+		SysFreeString(text);
+	}
+	put_array(object, name, array, VT_BSTR);
+}
+
+static void put_block(class_object *object, const WCHAR *name, const void *block, ULONG count, VARTYPE type, ULONG size)
+{
+	SAFEARRAY *array = SafeArrayCreateVector(type, 0, count);
+	void *data;
+	if (array && SUCCEEDED(SafeArrayAccessData(array, &data))) {
+		CopyMemory(data, block, (SIZE_T)count * size);
+		SafeArrayUnaccessData(array);
+	}
+	put_array(object, name, array, type);
+}
+
+void put_bytes(class_object *object, const WCHAR *name, const void *bytes, ULONG count)
+{
+	put_block(object, name, bytes, count, VT_UI1, 1);
+}
+
+void put_numbers(class_object *object, const WCHAR *name, const LONG *numbers, ULONG count)
+{
+	put_block(object, name, numbers, count, VT_I4, sizeof(*numbers));
+}
+
+static WCHAR *full_path(const WCHAR *space, const WCHAR *relative);
+
+void put_reference(class_object *object, const WCHAR *name, const WCHAR *class_name, const WCHAR *key, const WCHAR *value)
+{
+	text_builder builder = {0};
+	BSTR text = SysAllocString(value);
+	path_key pair = {NULL, {{{VT_BSTR}}}, CIM_STRING};
+	V_BSTR(&pair.value) = text;
+	append(&builder, class_name, -1);
+	append(&builder, L".", 1);
+	append(&builder, key, -1);
+	append(&builder, L"=", 1);
+	append_key_value(&builder, &pair);
+	WCHAR *path = full_path(object->schema->space, built(&builder));
+	put_text(object, name, path);
+	wmi_free(path);
+	wmi_free(builder.text);
+	SysFreeString(text);
 }
 
 static void fill_operating_system(const class_schema *schema, instance_list *list)
@@ -1307,6 +1393,11 @@ static void fill_operating_system(const class_schema *schema, instance_list *lis
 	put_number(object, L"ProductType", 1);
 	put_number(object, L"OperatingSystemSKU", 48);
 	put_number(object, L"OSProductSuite", 256);
+	put_number(object, L"SuiteMask", 256);
+	registry_text(HKEY_LOCAL_MACHINE, version_key, L"RegisteredOwner", text, ARRAYSIZE(text));
+	put_text(object, L"RegisteredUser", text);
+	registry_text(HKEY_LOCAL_MACHINE, version_key, L"RegisteredOrganization", text, ARRAYSIZE(text));
+	put_text(object, L"Organization", text);
 	put_number(object, L"ServicePackMajorVersion", 0);
 	put_number(object, L"ServicePackMinorVersion", 0);
 	put_number(object, L"Primary", 1);
@@ -1463,12 +1554,34 @@ static void fill_computer_system(const class_schema *schema, instance_list *list
 	}
 	put_number(object, L"NumberOfLogicalProcessors", info.dwNumberOfProcessors);
 	put_number(object, L"NumberOfProcessors", 1);
+	put_text(object, L"DNSHostName", computer);
+	put_number(object, L"DomainRole", 0);
+	put_number(object, L"HypervisorPresent", 0);
 	put_number(object, L"PartOfDomain", 0);
 	put_number(object, L"PCSystemType", 1);
 	MEMORYSTATUSEX memory = {sizeof(memory)};
 	if (GlobalMemoryStatusEx(&memory))
 		put_number(object, L"TotalPhysicalMemory", memory.ullTotalPhys);
 	add_instance(list, object);
+}
+
+/* The command line the process was started with, which the kernel keeps. */
+static void put_command_line(class_object *object, HANDLE process)
+{
+	typedef struct { USHORT length, room; const WCHAR *text; } kernel_text;
+	LONG (WINAPI *ask)(HANDLE, int, void *, ULONG, ULONG *) = (void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationProcess");
+	const int command_line = 60;
+	ULONG size = 0;
+	if (ask)
+		ask(process, command_line, NULL, 0, &size);
+	kernel_text *line = size ? wmi_alloc(size + sizeof(WCHAR)) : NULL;
+	if (line && !ask(process, command_line, line, size, &size)) {
+		WCHAR *text = wmi_copy(line->text, line->length / (int)sizeof(WCHAR));
+		put_text(object, L"CommandLine", text);
+		wmi_free(text);
+	} else if (GetProcessId(process) == GetCurrentProcessId())
+		put_text(object, L"CommandLine", GetCommandLineW());
+	wmi_free(line);
 }
 
 static void fill_process(const class_schema *schema, instance_list *list)
@@ -1504,8 +1617,6 @@ static void fill_process(const class_schema *schema, instance_list *list)
 		put_number(object, L"ThreadCount", entry.cntThreads);
 		put_number(object, L"Priority", (ULONGLONG)entry.pcPriClassBase);
 		put_number(object, L"SessionId", 1);
-		if (entry.th32ProcessID == GetCurrentProcessId())
-			put_text(object, L"CommandLine", GetCommandLineW());
 		HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, entry.th32ProcessID);
 		if (process) {
 			DWORD size = ARRAYSIZE(path);
@@ -1517,6 +1628,7 @@ static void fill_process(const class_schema *schema, instance_list *list)
 				put_number(object, L"KernelModeTime", ((ULONGLONG)kernel.dwHighDateTime << 32) | kernel.dwLowDateTime);
 				put_number(object, L"UserModeTime", ((ULONGLONG)user.dwHighDateTime << 32) | user.dwLowDateTime);
 			}
+			put_command_line(object, process);
 			CloseHandle(process);
 		}
 		add_instance(list, object);
@@ -1524,15 +1636,7 @@ static void fill_process(const class_schema *schema, instance_list *list)
 	CloseHandle(snapshot);
 }
 
-/* The SMBIOS tables of the firmware, as GetSystemFirmwareTable gives them: a header of four bytes and the length, then the structures,
- * each a formatted part followed by its strings, the last string ended by two zero bytes. */
-typedef struct firmware_tables {
-	BYTE *raw;
-	const BYTE *data;
-	DWORD size;
-} firmware_tables;
-
-static void read_firmware(firmware_tables *tables)
+void read_firmware(firmware_tables *tables)
 {
 	tables->raw = NULL;
 	tables->data = NULL;
@@ -1550,8 +1654,7 @@ static void read_firmware(firmware_tables *tables)
 	tables->size = length <= size - 8 ? length : size - 8;
 }
 
-/* The first structure of a type, or NULL; *strings is where its strings begin. */
-static const BYTE *firmware_structure(const firmware_tables *tables, BYTE type, const BYTE **strings)
+const BYTE *firmware_next(const firmware_tables *tables, const BYTE *after, BYTE type, const BYTE **strings)
 {
 	DWORD at = 0;
 	while (tables->data && at + 4 <= tables->size) {
@@ -1561,7 +1664,7 @@ static const BYTE *firmware_structure(const firmware_tables *tables, BYTE type, 
 		DWORD end = at + structure[1];
 		while (end + 1 < tables->size && (tables->data[end] || tables->data[end + 1]))
 			end++;
-		if (structure[0] == type) {
+		if (structure[0] == type && (!after || structure > after)) {
 			*strings = tables->data + at + structure[1];
 			return structure;
 		}
@@ -1572,8 +1675,13 @@ static const BYTE *firmware_structure(const firmware_tables *tables, BYTE type, 
 	return NULL;
 }
 
+const BYTE *firmware_structure(const firmware_tables *tables, BYTE type, const BYTE **strings)
+{
+	return firmware_next(tables, NULL, type, strings);
+}
+
 /* String number index of a structure (1 the first, 0 none) into text, empty when it is absent. */
-static void firmware_string(const firmware_tables *tables, const BYTE *structure, const BYTE *strings, DWORD offset, WCHAR *text, int size)
+void firmware_string(const firmware_tables *tables, const BYTE *structure, const BYTE *strings, DWORD offset, WCHAR *text, int size)
 {
 	*text = 0;
 	if (!structure || offset >= structure[1])
@@ -1743,6 +1851,11 @@ static void fill_disk_drive(const class_schema *schema, instance_list *list)
 	put_text(object, L"Caption", L"Raven Virtual Disk");
 	put_text(object, L"Description", L"Disk drive");
 	put_text(object, L"InterfaceType", L"SCSI");
+	put_text(object, L"Manufacturer", L"(Standard disk drives)");
+	put_text(object, L"PNPDeviceID", L"SCSI\\DISK&VEN_RAVEN&PROD_VIRTUAL_DISK\\000000");
+	put_text(object, L"FirmwareRevision", L"1.0");
+	put_number(object, L"SectorsPerTrack", 63);
+	put_number(object, L"TotalHeads", 255);
 	put_text(object, L"MediaType", L"Fixed hard disk media");
 	put_text(object, L"Status", L"OK");
 	put_number(object, L"Index", 0);
@@ -1751,6 +1864,7 @@ static void fill_disk_drive(const class_schema *schema, instance_list *list)
 	if (GetVolumeInformationW(root, NULL, 0, &serial, NULL, NULL, NULL, 0)) {
 		wsprintfW(text, L"%08X", serial);
 		put_text(object, L"SerialNumber", text);
+		put_number(object, L"Signature", serial);
 	}
 	if (GetDiskFreeSpaceW(root, &sectors, &bytes, &free_clusters, &clusters))
 		put_number(object, L"BytesPerSector", bytes);
@@ -1761,30 +1875,54 @@ static void fill_disk_drive(const class_schema *schema, instance_list *list)
 }
 
 /* The relative path of an instance: its class and key; a class object's is its name. */
-static WCHAR *relative_path(const class_object *object)
+WCHAR *relative_path(const class_object *object)
 {
 	text_builder builder = {0};
 	append(&builder, object->schema->name, -1);
-	if (object->instance)
-		for (ULONG i = 0; i < object->schema->count; i++) {
-			if (!object->schema->properties[i].key)
-				continue;
-			append(&builder, L".", 1);
-			append(&builder, object->schema->properties[i].name, -1);
-			append(&builder, L"=", 1);
-			path_key key = {NULL, object->values[i], object->schema->properties[i].type};
-			if (V_VT(&key.value) == VT_NULL)
-				append(&builder, L"\"\"", 2);
-			else
-				append_key_value(&builder, &key);
-			break;
-		}
+	BOOL first = TRUE;
+	for (ULONG i = 0; object->instance && i < object->schema->count; i++) {
+		if (!object->schema->properties[i].key)
+			continue;
+		append(&builder, first ? L"." : L",", 1);
+		append(&builder, object->schema->properties[i].name, -1);
+		append(&builder, L"=", 1);
+		path_key key = {NULL, object->values[i], object->schema->properties[i].type};
+		if (V_VT(&key.value) == VT_NULL)
+			append(&builder, L"\"\"", 2);
+		else
+			append_key_value(&builder, &key);
+		first = FALSE;
+	}
+	/* The one instance of a class without a key. */
+	if (object->instance && first)
+		append(&builder, L"=@", 2);
+	return builder.text;
+}
+
+static void append_space(text_builder *builder, const WCHAR *space)
+{
+	append(builder, L"ROOT\\", 5);
+	append(builder, space ? space : L"CIMV2", -1);
+}
+
+static WCHAR *full_path(const WCHAR *space, const WCHAR *relative)
+{
+	WCHAR computer[MAX_COMPUTERNAME_LENGTH + 1];
+	text_builder builder = {0};
+	computer_name(computer, ARRAYSIZE(computer));
+	append(&builder, L"\\\\", 2);
+	append(&builder, computer, -1);
+	append(&builder, L"\\", 1);
+	append_space(&builder, space);
+	append(&builder, L":", 1);
+	append(&builder, relative ? relative : L"", -1);
 	return builder.text;
 }
 
 static HRESULT system_value(const class_object *object, LONG index, VARIANT *value, CIMTYPE *type)
 {
 	WCHAR computer[MAX_COMPUTERNAME_LENGTH + 1];
+	text_builder space = {0};
 	CIMTYPE kind = CIM_STRING;
 	VariantInit(value);
 	V_VT(value) = VT_BSTR;
@@ -1824,19 +1962,15 @@ static HRESULT system_value(const class_object *object, LONG index, VARIANT *val
 		V_BSTR(value) = SysAllocString(computer);
 		break;
 	case 8:
-		V_BSTR(value) = SysAllocString(L"ROOT\\CIMV2");
+		append_space(&space, object->schema->space);
+		V_BSTR(value) = SysAllocString(built(&space));
+		wmi_free(space.text);
 		break;
 	default: {
-		computer_name(computer, ARRAYSIZE(computer));
-		WCHAR *path = relative_path(object);
-		text_builder builder = {0};
-		append(&builder, L"\\\\", 2);
-		append(&builder, computer, -1);
-		append(&builder, L"\\ROOT\\CIMV2:", -1);
-		append(&builder, path ? path : L"", -1);
-		V_BSTR(value) = SysAllocString(built(&builder));
-		wmi_free(builder.text);
+		WCHAR *relative = relative_path(object), *path = full_path(object->schema->space, relative);
+		V_BSTR(value) = SysAllocString(path ? path : L"");
 		wmi_free(path);
+		wmi_free(relative);
 	}
 	}
 	if (type)
@@ -1874,6 +2008,9 @@ static ULONG WINAPI object_release(IWbemClassObject *iface)
 	}
 	return refs;
 }
+
+/* The qualifiers of a property by its index, of the class itself, or of a method by its index below the last of these. */
+enum { QUALIFIES_CLASS = -1, QUALIFIES_METHOD = -2 };
 
 static HRESULT create_qualifiers(const class_object *object, LONG property, IWbemQualifierSet **out);
 
@@ -1913,6 +2050,71 @@ static HRESULT WINAPI object_get(IWbemClassObject *iface, LPCWSTR name, LONG fla
 	return S_OK;
 }
 
+/* The kind of value a property of a type holds, or one of its elements. */
+static VARTYPE held_kind(CIMTYPE type)
+{
+	switch (type & ~CIM_FLAG_ARRAY) {
+	case CIM_UINT8: return VT_UI1;
+	case CIM_SINT8:
+	case CIM_SINT16:
+	case CIM_CHAR16: return VT_I2;
+	case CIM_BOOLEAN: return VT_BOOL;
+	case CIM_REAL32: return VT_R4;
+	case CIM_REAL64: return VT_R8;
+	case CIM_OBJECT: return VT_UNKNOWN;
+	case CIM_SINT64:
+	case CIM_UINT64:
+	case CIM_STRING:
+	case CIM_DATETIME:
+	case CIM_REFERENCE: return VT_BSTR;
+	default: return VT_I4;
+	}
+}
+
+static HRESULT hold_one(VARTYPE kind, VARIANT *value, VARIANT *out)
+{
+	VariantInit(out);
+	HRESULT status = VariantChangeType(out, value, 0, kind);
+	/* A number above the largest signed one keeps its bits. */
+	if (FAILED(status) && kind == VT_I4 && SUCCEEDED(status = VariantChangeType(out, value, 0, VT_UI4)))
+		V_VT(out) = VT_I4;
+	return FAILED(status) ? WBEM_E_TYPE_MISMATCH : S_OK;
+}
+
+/* An array of any kind as one of the kind the property holds; scripts give arrays of variants. */
+static HRESULT hold_array(VARTYPE kind, VARIANT *value, VARIANT *out)
+{
+	SAFEARRAY *given = V_VT(value) & VT_BYREF ? *V_ARRAYREF(value) : V_ARRAY(value), *made;
+	const VARTYPE from = V_VT(value) & VT_TYPEMASK;
+	HRESULT status = S_OK;
+	LONG low, high;
+	if (!given || SafeArrayGetDim(given) != 1 || FAILED(SafeArrayGetLBound(given, 1, &low)) || FAILED(SafeArrayGetUBound(given, 1, &high)))
+		return WBEM_E_TYPE_MISMATCH;
+	if (!(made = SafeArrayCreateVector(kind, 0, high - low + 1)))
+		return E_OUTOFMEMORY;
+	for (LONG i = low; i <= high && status == S_OK; i++) {
+		LONG at = i - low;
+		VARIANT one, held;
+		VariantInit(&one);
+		V_VT(&one) = from;
+		status = SafeArrayGetElement(given, &i, from == VT_VARIANT ? (void *)&one : (void *)&V_NONE(&one));
+		if (FAILED(status))
+			break;
+		if ((status = hold_one(kind, &one, &held)) == S_OK) {
+			status = SafeArrayPutElement(made, &at, kind == VT_BSTR ? (void *)V_BSTR(&held) : kind == VT_UNKNOWN ? (void *)V_UNKNOWN(&held) : (void *)&V_NONE(&held));
+			VariantClear(&held);
+		}
+		VariantClear(&one);
+	}
+	if (status != S_OK) {
+		SafeArrayDestroy(made);
+		return status;
+	}
+	V_VT(out) = VT_ARRAY | kind;
+	V_ARRAY(out) = made;
+	return S_OK;
+}
+
 static HRESULT WINAPI object_put(IWbemClassObject *iface, LPCWSTR name, LONG flags, VARIANT *value, CIMTYPE type)
 {
 	class_object *object = object_from(iface);
@@ -1923,12 +2125,21 @@ static HRESULT WINAPI object_put(IWbemClassObject *iface, LPCWSTR name, LONG fla
 	const LONG index = property_index(object->schema, name);
 	if (index < 0)
 		return WBEM_E_NOT_FOUND;
-	VariantClear(&object->values[index]);
-	if (!value || V_VT(value) == VT_EMPTY) {
-		V_VT(&object->values[index]) = VT_NULL;
-		return S_OK;
+	const CIMTYPE held = object->schema->properties[index].type;
+	VARIANT made;
+	VariantInit(&made);
+	V_VT(&made) = VT_NULL;
+	if (value && V_VT(value) != VT_EMPTY && V_VT(value) != VT_NULL) {
+		const BOOL array = (V_VT(value) & VT_ARRAY) != 0;
+		if (array != ((held & CIM_FLAG_ARRAY) != 0))
+			return WBEM_E_TYPE_MISMATCH;
+		const HRESULT status = array ? hold_array(held_kind(held), value, &made) : hold_one(held_kind(held), value, &made);
+		if (status != S_OK)
+			return status;
 	}
-	return VariantCopy(&object->values[index], value);
+	VariantClear(&object->values[index]);
+	object->values[index] = made;
+	return S_OK;
 }
 
 static HRESULT WINAPI object_delete(IWbemClassObject *iface, LPCWSTR name)
@@ -2162,13 +2373,34 @@ static HRESULT WINAPI object_inherits_from(IWbemClassObject *iface, LPCWSTR ance
 	return WBEM_S_FALSE;
 }
 
+static const class_method *find_method(const class_schema *schema, const WCHAR *name)
+{
+	for (ULONG i = 0; i < schema->method_count; i++)
+		if (same_text(schema->methods[i].name, name))
+			return &schema->methods[i];
+	return NULL;
+}
+
+static HRESULT give_parameters(const class_schema *schema, IWbemClassObject **out)
+{
+	if (!out)
+		return S_OK;
+	class_object *made = schema ? make_object(schema, FALSE) : NULL;
+	*out = made ? &made->IWbemClassObject_iface : NULL;
+	return schema && !made ? E_OUTOFMEMORY : S_OK;
+}
+
 static HRESULT WINAPI object_get_method(IWbemClassObject *iface, LPCWSTR name, LONG flags, IWbemClassObject **in, IWbemClassObject **out)
 {
+	const class_method *method = name ? find_method(object_from(iface)->schema, name) : NULL;
 	if (in)
 		*in = NULL;
 	if (out)
 		*out = NULL;
-	return WBEM_E_NOT_FOUND;
+	if (!method)
+		return name ? WBEM_E_NOT_FOUND : WBEM_E_INVALID_PARAMETER;
+	const HRESULT status = give_parameters(method->in, in);
+	return FAILED(status) ? status : give_parameters(method->out, out);
 }
 
 static HRESULT WINAPI object_put_method(IWbemClassObject *iface, LPCWSTR name, LONG flags, IWbemClassObject *in, IWbemClassObject *out)
@@ -2183,37 +2415,56 @@ static HRESULT WINAPI object_delete_method(IWbemClassObject *iface, LPCWSTR name
 
 static HRESULT WINAPI object_begin_method_enumeration(IWbemClassObject *iface, LONG flags)
 {
+	if (object_from(iface)->instance)
+		return WBEM_E_ILLEGAL_OPERATION;
+	object_from(iface)->method = 0;
 	return S_OK;
 }
 
 static HRESULT WINAPI object_next_method(IWbemClassObject *iface, LONG flags, BSTR *name, IWbemClassObject **in, IWbemClassObject **out)
 {
+	class_object *object = object_from(iface);
 	if (name)
 		*name = NULL;
-	if (in)
-		*in = NULL;
-	if (out)
-		*out = NULL;
-	return WBEM_S_NO_MORE_DATA;
+	if (object->method >= object->schema->method_count) {
+		if (in)
+			*in = NULL;
+		if (out)
+			*out = NULL;
+		return WBEM_S_NO_MORE_DATA;
+	}
+	const WCHAR *found = object->schema->methods[object->method++].name;
+	if (name)
+		*name = SysAllocString(found);
+	return object_get_method(iface, found, 0, in, out);
 }
 
 static HRESULT WINAPI object_end_method_enumeration(IWbemClassObject *iface)
 {
+	object_from(iface)->method = 0;
 	return S_OK;
 }
 
 static HRESULT WINAPI object_get_method_qualifier_set(IWbemClassObject *iface, LPCWSTR name, IWbemQualifierSet **out)
 {
+	const class_object *object = object_from(iface);
 	if (out)
 		*out = NULL;
-	return WBEM_E_NOT_FOUND;
+	if (!name || !find_method(object->schema, name))
+		return WBEM_E_NOT_FOUND;
+	return create_qualifiers(object, QUALIFIES_METHOD - (LONG)(find_method(object->schema, name) - object->schema->methods), out);
 }
 
 static HRESULT WINAPI object_get_method_origin(IWbemClassObject *iface, LPCWSTR name, BSTR *origin)
 {
 	if (origin)
 		*origin = NULL;
-	return WBEM_E_NOT_FOUND;
+	if (!name || !origin)
+		return WBEM_E_INVALID_PARAMETER;
+	if (!find_method(object_from(iface)->schema, name))
+		return WBEM_E_NOT_FOUND;
+	*origin = SysAllocString(object_from(iface)->schema->name);
+	return S_OK;
 }
 
 static const IWbemClassObjectVtbl object_vtbl = {
@@ -2224,7 +2475,8 @@ static const IWbemClassObjectVtbl object_vtbl = {
 	object_get_method_qualifier_set, object_get_method_origin,
 };
 
-/* The qualifiers of a class or one of its properties: CIMTYPE, key where it applies, and dynamic and provider for the class. */
+/* The qualifiers of a class, one of its properties or one of its methods: CIMTYPE, key where it applies, dynamic and provider for the class,
+ * and implemented for a method, with static for one of the class itself. */
 typedef struct qualifier_set {
 	IWbemQualifierSet IWbemQualifierSet_iface;
 	LONG refs;
@@ -2237,8 +2489,16 @@ static qualifier_set *qualifiers_from(IWbemQualifierSet *iface)
 	return CONTAINING_RECORD(iface, qualifier_set, IWbemQualifierSet_iface);
 }
 
+static const class_method *qualified_method(const qualifier_set *set)
+{
+	return set->property <= QUALIFIES_METHOD ? &set->object->schema->methods[QUALIFIES_METHOD - set->property] : NULL;
+}
+
 static const WCHAR *qualifier_name(const qualifier_set *set, LONG position)
 {
+	const class_method *method = qualified_method(set);
+	if (method)
+		return position == 0 ? L"Implemented" : position == 1 && method->fixed ? L"Static" : NULL;
 	if (set->property < 0)
 		return position == 0 ? L"dynamic" : position == 1 ? L"provider" : NULL;
 	if (position == 0)
@@ -2252,10 +2512,12 @@ static HRESULT qualifier_value(const qualifier_set *set, LPCWSTR name, VARIANT *
 {
 	VARIANT made;
 	VariantInit(&made);
-	if (set->property < 0 && same_text(name, L"dynamic")) {
+	const class_method *method = qualified_method(set);
+	if ((method && (same_text(name, L"Implemented") || (method->fixed && same_text(name, L"Static")))) ||
+		(set->property == QUALIFIES_CLASS && same_text(name, L"dynamic"))) {
 		V_VT(&made) = VT_BOOL;
 		V_BOOL(&made) = VARIANT_TRUE;
-	} else if (set->property < 0 && same_text(name, L"provider")) {
+	} else if (set->property == QUALIFIES_CLASS && same_text(name, L"provider")) {
 		V_VT(&made) = VT_BSTR;
 		V_BSTR(&made) = SysAllocString(L"CIMWin32");
 	} else if (set->property >= 0 && same_text(name, L"CIMTYPE")) {
@@ -2490,6 +2752,8 @@ typedef struct object_enumerator {
 	LONG refs;
 	result_set *results;
 	ULONG position;
+	/* What gives the objects of a query for events, instead of the results. */
+	event_watch *watch;
 } object_enumerator;
 
 static void release_results(result_set *results)
@@ -2531,7 +2795,9 @@ static ULONG WINAPI enumerator_release(IEnumWbemClassObject *iface)
 	object_enumerator *enumerator = enumerator_from(iface);
 	const LONG refs = InterlockedDecrement(&enumerator->refs);
 	if (!refs) {
-		release_results(enumerator->results);
+		if (enumerator->results)
+			release_results(enumerator->results);
+		watch_close(enumerator->watch);
 		wmi_free(enumerator);
 		InterlockedDecrement(&locks);
 	}
@@ -2540,6 +2806,8 @@ static ULONG WINAPI enumerator_release(IEnumWbemClassObject *iface)
 
 static HRESULT WINAPI enumerator_reset(IEnumWbemClassObject *iface)
 {
+	if (enumerator_from(iface)->watch)
+		return WBEM_E_INVALID_OPERATION;
 	enumerator_from(iface)->position = 0;
 	return S_OK;
 }
@@ -2550,7 +2818,17 @@ static HRESULT WINAPI enumerator_next(IEnumWbemClassObject *iface, LONG timeout,
 	if (!objects || !returned)
 		return WBEM_E_INVALID_PARAMETER;
 	ULONG given = 0;
-	while (given < count && enumerator->position < enumerator->results->list.count) {
+	while (enumerator->watch && given < count) {
+		class_object *event;
+		/* Once there is one, only those that are there already go with it. */
+		const HRESULT status = watch_next(enumerator->watch, given ? 0 : timeout, NULL, &event);
+		if (!event) {
+			*returned = given;
+			return given ? WBEM_S_FALSE : status;
+		}
+		objects[given++] = &event->IWbemClassObject_iface;
+	}
+	while (!enumerator->watch && given < count && enumerator->position < enumerator->results->list.count) {
 		objects[given] = &enumerator->results->list.objects[enumerator->position++]->IWbemClassObject_iface;
 		IWbemClassObject_AddRef(objects[given]);
 		given++;
@@ -2571,6 +2849,8 @@ static HRESULT WINAPI enumerator_clone(IEnumWbemClassObject *iface, IEnumWbemCla
 	object_enumerator *enumerator = enumerator_from(iface);
 	if (!out)
 		return WBEM_E_INVALID_PARAMETER;
+	if (enumerator->watch)
+		return WBEM_E_INVALID_OPERATION;
 	InterlockedIncrement(&enumerator->results->refs);
 	return make_enumerator(enumerator->results, enumerator->position, out);
 }
@@ -2578,6 +2858,8 @@ static HRESULT WINAPI enumerator_clone(IEnumWbemClassObject *iface, IEnumWbemCla
 static HRESULT WINAPI enumerator_skip(IEnumWbemClassObject *iface, LONG timeout, ULONG count)
 {
 	object_enumerator *enumerator = enumerator_from(iface);
+	if (enumerator->watch)
+		return WBEM_E_INVALID_OPERATION;
 	const ULONG left = enumerator->results->list.count - enumerator->position;
 	enumerator->position += count < left ? count : left;
 	return count <= left ? S_OK : WBEM_S_FALSE;
@@ -2593,7 +2875,8 @@ static HRESULT make_enumerator(result_set *results, ULONG position, IEnumWbemCla
 {
 	object_enumerator *enumerator = wmi_alloc(sizeof(*enumerator));
 	if (!enumerator) {
-		release_results(results);
+		if (results)
+			release_results(results);
 		return E_OUTOFMEMORY;
 	}
 	enumerator->IEnumWbemClassObject_iface.lpVtbl = &enumerator_vtbl;
@@ -2633,7 +2916,8 @@ static void next_token(query_parser *parser)
 		current->kind = token_end;
 		current->length = 0;
 	} else if (is_name_character(*at) && !(*at >= '0' && *at <= '9')) {
-		while (is_name_character(*at))
+		/* A property of an object within an event is named with a dot. */
+		while (is_name_character(*at) || (*at == '.' && is_name_character(at[1])))
 			at++;
 		current->kind = token_name;
 	} else if ((*at >= '0' && *at <= '9') || (*at == '-' && at[1] >= '0' && at[1] <= '9')) {
@@ -2767,10 +3051,25 @@ static BOOL compare(const VARIANT *property, const WCHAR *operation, const VARIA
 	return FALSE;
 }
 
+static class_object *object_within(const VARIANT *value)
+{
+	IUnknown *held = value && (V_VT(value) == VT_UNKNOWN || V_VT(value) == VT_DISPATCH) ? V_UNKNOWN(value) : NULL;
+	return held && ((IWbemClassObject *)held)->lpVtbl == &object_vtbl ? object_from((IWbemClassObject *)held) : NULL;
+}
+
 static BOOL row_value(query_parser *parser, const token *name, VARIANT *value)
 {
-	WCHAR *text = wmi_copy(name->start, name->length);
-	const HRESULT status = text ? object_get((IWbemClassObject *)&parser->row->IWbemClassObject_iface, text, 0, value, NULL, NULL) : E_OUTOFMEMORY;
+	const class_object *row = parser->row;
+	WCHAR *text = wmi_copy(name->start, name->length), *at = text;
+	HRESULT status = text ? S_OK : E_OUTOFMEMORY;
+	for (WCHAR *dot = text; dot && *dot && row; dot++)
+		if (*dot == '.') {
+			*dot = 0;
+			row = object_within(value_of(row, at));
+			at = dot + 1;
+		}
+	if (SUCCEEDED(status))
+		status = row ? object_get((IWbemClassObject *)&row->IWbemClassObject_iface, at, 0, value, NULL, NULL) : WBEM_E_NOT_FOUND;
 	wmi_free(text);
 	return SUCCEEDED(status);
 }
@@ -2809,6 +3108,23 @@ static BOOL parse_comparison(query_parser *parser)
 		const BOOL null = V_VT(&value) == VT_NULL;
 		VariantClear(&value);
 		return negated ? !null : null;
+	}
+	/* Whether the object within an event is of a class. */
+	if (left.kind == token_name && token_is(&parser->current, L"ISA")) {
+		VARIANT held, wanted;
+		BOOL result = FALSE;
+		next_token(parser);
+		if (parser->current.kind != token_text || !literal_value(&parser->current, &wanted) || !row_value(parser, &left, &held)) {
+			parser->failed = TRUE;
+			return FALSE;
+		}
+		next_token(parser);
+		const class_object *object = object_within(&held);
+		if (object)
+			result = find_schema(object->schema->space, V_BSTR(&wanted), -1) == object->schema;
+		VariantClear(&held);
+		VariantClear(&wanted);
+		return result;
 	}
 	WCHAR operation[8] = {0};
 	if (parser->current.kind != token_symbol && !token_is(&parser->current, L"LIKE")) {
@@ -2868,36 +3184,245 @@ static BOOL parse_or(query_parser *parser)
 	return result;
 }
 
-/* Runs a query: the class's instances now, those its condition keeps. */
-static HRESULT run_query(const WCHAR *query, result_set **out)
+HRESULT condition_holds(const class_object *row, const WCHAR *condition, BOOL *kept)
 {
-	query_parser parser = {query};
-	next_token(&parser);
-	if (!token_is(&parser.current, L"SELECT"))
-		return WBEM_E_INVALID_QUERY;
-	next_token(&parser);
-	const WCHAR *selected = parser.current.start;
-	while (parser.current.kind != token_end && !token_is(&parser.current, L"FROM")) {
-		if (parser.current.kind == token_bad)
-			return WBEM_E_INVALID_QUERY;
+	query_parser where = {condition};
+	where.row = row;
+	next_token(&where);
+	*kept = parse_or(&where);
+	return where.failed || where.current.kind != token_end ? WBEM_E_INVALID_QUERY : S_OK;
+}
+
+/* The key a condition asks for when it is met by one alone: the key's name, an equals sign and a text, with nothing that would let others in. */
+static WCHAR *wanted_key(const class_schema *schema, const WCHAR *condition)
+{
+	query_parser parser = {condition};
+	WCHAR *wanted = NULL;
+	for (next_token(&parser); parser.current.kind != token_end && parser.current.kind != token_bad; next_token(&parser)) {
+		if (token_is(&parser.current, L"OR") || token_is(&parser.current, L"NOT")) {
+			wmi_free(wanted);
+			return NULL;
+		}
+		if (parser.current.kind != token_name || wanted)
+			continue;
+		WCHAR *name = wmi_copy(parser.current.start, parser.current.length);
+		const LONG index = name ? property_index(schema, name) : -1;
+		wmi_free(name);
+		if (index < 0 || !schema->properties[index].key)
+			continue;
 		next_token(&parser);
+		if (!token_is(&parser.current, L"="))
+			continue;
+		next_token(&parser);
+		VARIANT value;
+		if (parser.current.kind == token_text && literal_value(&parser.current, &value)) {
+			wanted = wmi_copy(V_BSTR(&value), -1);
+			VariantClear(&value);
+		}
 	}
-	const WCHAR *selected_end = parser.current.start;
-	if (!token_is(&parser.current, L"FROM"))
+	return wanted;
+}
+
+static void list_instances(const class_schema *schema, instance_list *list)
+{
+	if (schema->fill)
+		schema->fill(schema, list);
+}
+
+static void clear_instances(instance_list *list)
+{
+	for (ULONG i = 0; i < list->count; i++)
+		IWbemClassObject_Release(&list->objects[i]->IWbemClassObject_iface);
+	wmi_free(list->objects);
+	list->objects = NULL;
+	list->count = 0;
+}
+
+/* Whether a path names an instance: by the keys it gives, a single value being the first key's. */
+static BOOL path_names(const object_path *path, const class_object *row)
+{
+	BOOL matched = path->key_count != 0;
+	for (ULONG k = 0; k < path->key_count && matched; k++) {
+		LONG index = -1;
+		for (ULONG p = 0; p < row->schema->count && index < 0; p++)
+			if (path->keys[k].name ? same_text(row->schema->properties[p].name, path->keys[k].name) : row->schema->properties[p].key)
+				index = (LONG)p;
+		matched = index >= 0 && compare(&row->values[index], L"=", &path->keys[k].value);
+	}
+	return matched;
+}
+
+/* The object a path names: a class, or an instance by its class and key. */
+static HRESULT object_by_path(const WCHAR *space, const WCHAR *text, class_object **out)
+{
+	object_path path = {0};
+	HRESULT status = parse_path(&path, WBEMPATH_CREATE_ACCEPT_ALL, text);
+	const class_schema *schema = SUCCEEDED(status) && path.class_name ? find_schema(space, path.class_name, -1) : NULL;
+	*out = NULL;
+	if (FAILED(status) || !path.class_name)
+		status = WBEM_E_INVALID_OBJECT_PATH;
+	else if (!schema)
+		status = path.key_count ? WBEM_E_INVALID_CLASS : WBEM_E_NOT_FOUND;
+	else if (!path.key_count && !path.singleton) {
+		*out = make_object(schema, FALSE);
+		status = *out ? S_OK : E_OUTOFMEMORY;
+	} else {
+		instance_list all = {0};
+		if (path.key_count == 1 && V_VT(&path.keys[0].value) == VT_BSTR)
+			all.wanted = V_BSTR(&path.keys[0].value);
+		list_instances(schema, &all);
+		status = WBEM_E_NOT_FOUND;
+		for (ULONG i = 0; i < all.count && !*out; i++)
+			if (path.singleton ? all.count == 1 : path_names(&path, all.objects[i])) {
+				*out = all.objects[i];
+				IWbemClassObject_AddRef(&(*out)->IWbemClassObject_iface);
+				status = S_OK;
+			}
+		clear_instances(&all);
+	}
+	clear_path(&path);
+	return status;
+}
+
+/* The words after WHERE in a query for associations. */
+typedef struct association_filter {
+	WCHAR *association, *result, *result_role, *role;
+	BOOL definitions;
+} association_filter;
+
+static HRESULT parse_filter(query_parser *parser, BOOL references, association_filter *filter)
+{
+	const struct { const WCHAR *word; WCHAR **place; } words[] = {{L"AssocClass", &filter->association}, {L"ResultClass", references ? &filter->association : &filter->result},
+		{L"ResultRole", &filter->result_role}, {L"Role", &filter->role}, {L"RequiredQualifier", NULL}, {L"RequiredAssocQualifier", NULL}};
+	if (parser->current.kind == token_end)
+		return S_OK;
+	if (!token_is(&parser->current, L"WHERE"))
 		return WBEM_E_INVALID_QUERY;
-	next_token(&parser);
-	if (parser.current.kind != token_name)
+	for (next_token(parser); parser->current.kind != token_end; next_token(parser)) {
+		ULONG i = 0;
+		if (token_is(&parser->current, L"ClassDefsOnly") || token_is(&parser->current, L"KeysOnly")) {
+			filter->definitions |= token_is(&parser->current, L"ClassDefsOnly");
+			continue;
+		}
+		while (i < ARRAYSIZE(words) && !token_is(&parser->current, words[i].word))
+			i++;
+		next_token(parser);
+		if (i == ARRAYSIZE(words) || !token_is(&parser->current, L"="))
+			return WBEM_E_INVALID_QUERY;
+		next_token(parser);
+		if (parser->current.kind != token_name)
+			return WBEM_E_INVALID_QUERY;
+		if (words[i].place && !*words[i].place)
+			*words[i].place = wmi_copy(parser->current.start, parser->current.length);
+	}
+	return S_OK;
+}
+
+/* Of one association instance: which reference is the object asked about, and which leads elsewhere. */
+static void associate(const class_object *link, const class_object *object, const association_filter *filter, BOOL references, instance_list *out)
+{
+	LONG here = -1;
+	for (ULONG i = 0; i < link->schema->count; i++) {
+		object_path path = {0};
+		if (link->schema->properties[i].type != CIM_REFERENCE || V_VT(&link->values[i]) != VT_BSTR || (filter->role && !same_text(filter->role, link->schema->properties[i].name)))
+			continue;
+		if (SUCCEEDED(parse_path(&path, WBEMPATH_CREATE_ACCEPT_ALL, V_BSTR(&link->values[i]))) && same_text(path.class_name, object->schema->name) && path_names(&path, object))
+			here = (LONG)i;
+		clear_path(&path);
+	}
+	if (here < 0)
+		return;
+	if (references) {
+		class_object *found = filter->definitions ? make_object(link->schema, FALSE) : (class_object *)link;
+		if (found == link)
+			IWbemClassObject_AddRef(&found->IWbemClassObject_iface);
+		add_instance(out, found);
+		return;
+	}
+	for (ULONG i = 0; i < link->schema->count; i++) {
+		class_object *found;
+		if ((LONG)i == here || link->schema->properties[i].type != CIM_REFERENCE || V_VT(&link->values[i]) != VT_BSTR ||
+			(filter->result_role && !same_text(filter->result_role, link->schema->properties[i].name)) ||
+			FAILED(object_by_path(link->schema->space, V_BSTR(&link->values[i]), &found)))
+			continue;
+		if (filter->result && find_schema(link->schema->space, filter->result, -1) != found->schema)
+			IWbemClassObject_Release(&found->IWbemClassObject_iface);
+		else
+			add_instance(out, found);
+	}
+}
+
+/* ASSOCIATORS OF {path} gives the objects tied to one, REFERENCES OF {path} the ties themselves. */
+static HRESULT run_association(const WCHAR *space, query_parser *parser, BOOL references, instance_list *out)
+{
+	association_filter filter = {0};
+	class_object *object = NULL;
+	const class_schema *schema;
+	ULONG position = 0;
+	HRESULT status = WBEM_E_INVALID_QUERY;
+	WCHAR *path = NULL;
+	next_token(parser);
+	const WCHAR *at = parser->at;
+	if (token_is(&parser->current, L"OF")) {
+		while (*at == ' ' || *at == '\t')
+			at++;
+		const WCHAR *end = *at == '{' ? StrChrW(at, '}') : NULL;
+		if (end) {
+			path = wmi_copy(at + 1, (int)(end - at - 1));
+			parser->at = end + 1;
+			next_token(parser);
+			status = parse_filter(parser, references, &filter);
+		}
+	}
+	if (status == S_OK)
+		status = object_by_path(space, path, &object);
+	while (status == S_OK && (schema = next_schema(space, &position))) {
+		instance_list links = {0};
+		ULONG ends = 0;
+		for (ULONG i = 0; i < schema->count; i++)
+			ends += schema->properties[i].type == CIM_REFERENCE;
+		if (ends < 2 || (filter.association && !same_text(filter.association, schema->name)))
+			continue;
+		list_instances(schema, &links);
+		for (ULONG i = 0; i < links.count; i++)
+			associate(links.objects[i], object, &filter, references, out);
+		clear_instances(&links);
+	}
+	if (object)
+		IWbemClassObject_Release(&object->IWbemClassObject_iface);
+	wmi_free(path);
+	wmi_free(filter.association);
+	wmi_free(filter.result);
+	wmi_free(filter.result_role);
+	wmi_free(filter.role);
+	return status;
+}
+
+/* SELECT, a list of properties, FROM and a class; the properties must be the class's. */
+static HRESULT parse_select(const WCHAR *space, query_parser *parser, const class_schema **out)
+{
+	next_token(parser);
+	const WCHAR *selected = parser->current.start;
+	while (parser->current.kind != token_end && !token_is(&parser->current, L"FROM")) {
+		if (parser->current.kind == token_bad)
+			return WBEM_E_INVALID_QUERY;
+		next_token(parser);
+	}
+	const WCHAR *selected_end = parser->current.start;
+	if (!token_is(&parser->current, L"FROM"))
 		return WBEM_E_INVALID_QUERY;
-	const class_schema *schema = find_schema(parser.current.start, parser.current.length);
+	next_token(parser);
+	if (parser->current.kind != token_name)
+		return WBEM_E_INVALID_QUERY;
+	const class_schema *schema = *out = find_schema(space, parser->current.start, parser->current.length);
 	if (!schema)
 		return WBEM_E_INVALID_CLASS;
-	next_token(&parser);
-	/* The properties a query names must be the class's. */
+	next_token(parser);
 	query_parser names = {selected};
 	for (next_token(&names); names.current.start < selected_end; next_token(&names)) {
 		if (names.current.kind == token_name) {
 			WCHAR *name = wmi_copy(names.current.start, names.current.length);
-			const BOOL known = name && (property_index(schema, name) >= 0 || system_index(name) >= 0);
+			const BOOL known = name && (property_index(schema, name) >= 0 || system_index(name) >= 0 || StrChrW(name, '.'));
 			wmi_free(name);
 			if (!known)
 				return WBEM_E_INVALID_QUERY;
@@ -2905,34 +3430,50 @@ static HRESULT run_query(const WCHAR *query, result_set **out)
 			return WBEM_E_INVALID_QUERY;
 		}
 	}
+	return S_OK;
+}
+
+/* Runs a query: the class's instances now, those its condition keeps. */
+static HRESULT run_query(const WCHAR *space, const WCHAR *query, result_set **out)
+{
+	query_parser parser = {query};
+	const class_schema *schema = NULL;
 	const WCHAR *condition = NULL;
-	if (token_is(&parser.current, L"WHERE"))
-		condition = parser.at;
-	else if (parser.current.kind != token_end)
-		return WBEM_E_INVALID_QUERY;
+	next_token(&parser);
+	const BOOL references = token_is(&parser.current, L"REFERENCES"), associators = token_is(&parser.current, L"ASSOCIATORS");
+	HRESULT status = S_OK;
+	if (!references && !associators) {
+		status = token_is(&parser.current, L"SELECT") ? parse_select(space, &parser, &schema) : WBEM_E_INVALID_QUERY;
+		if (status == S_OK && token_is(&parser.current, L"WHERE"))
+			condition = parser.at;
+		else if (status == S_OK && parser.current.kind != token_end)
+			status = WBEM_E_INVALID_QUERY;
+	}
+	if (status != S_OK)
+		return status;
 	result_set *results = wmi_alloc(sizeof(*results));
 	if (!results)
 		return E_OUTOFMEMORY;
 	results->refs = 1;
-	instance_list all = {0};
-	schema->fill(schema, &all);
-	HRESULT status = S_OK;
-	for (ULONG i = 0; i < all.count; i++) {
-		BOOL kept = TRUE;
-		if (condition) {
-			query_parser where = {condition};
-			where.row = all.objects[i];
-			next_token(&where);
-			kept = parse_or(&where);
-			if (where.failed || where.current.kind != token_end)
-				status = WBEM_E_INVALID_QUERY;
+	if (schema) {
+		instance_list all = {0};
+		WCHAR *wanted = condition ? wanted_key(schema, condition) : NULL;
+		all.wanted = wanted;
+		list_instances(schema, &all);
+		for (ULONG i = 0; i < all.count; i++) {
+			BOOL kept = TRUE;
+			if (condition && status == S_OK)
+				status = condition_holds(all.objects[i], condition, &kept);
+			if (kept && status == S_OK)
+				add_instance(&results->list, all.objects[i]);
+			else
+				IWbemClassObject_Release(&all.objects[i]->IWbemClassObject_iface);
 		}
-		if (kept && status == S_OK)
-			add_instance(&results->list, all.objects[i]);
-		else
-			IWbemClassObject_Release(&all.objects[i]->IWbemClassObject_iface);
+		wmi_free(all.objects);
+		wmi_free(wanted);
+	} else {
+		status = run_association(space, &parser, references, &results->list);
 	}
-	wmi_free(all.objects);
 	if (status != S_OK) {
 		release_results(results);
 		return status;
@@ -2941,12 +3482,96 @@ static HRESULT run_query(const WCHAR *query, result_set **out)
 	return S_OK;
 }
 
-/* The namespace root\cimv2, served in the program that connected to it. */
+/* A query for events: SELECT, FROM a class of events, WITHIN so many seconds, and WHERE. */
+static HRESULT parse_event_query(const WCHAR *space, const WCHAR *query, event_query *out)
+{
+	query_parser parser = {query};
+	VARIANT value;
+	HRESULT status;
+	ZeroMemory(out, sizeof(*out));
+	out->interval = 1000;
+	next_token(&parser);
+	if (!token_is(&parser.current, L"SELECT"))
+		return WBEM_E_UNPARSABLE_QUERY;
+	if ((status = parse_select(space, &parser, &out->event)) != S_OK)
+		return status;
+	if (out->event->fill)
+		return WBEM_E_NOT_EVENT_CLASS;
+	if (token_is(&parser.current, L"WITHIN")) {
+		next_token(&parser);
+		if (parser.current.kind != token_number || !literal_value(&parser.current, &value) || V_R8(&value) < 0)
+			return WBEM_E_UNPARSABLE_QUERY;
+		out->interval = V_R8(&value) < 0.1 ? 100 : V_R8(&value) > 86400 ? 86400000 : (DWORD)(V_R8(&value) * 1000);
+		next_token(&parser);
+	}
+	if (parser.current.kind == token_end)
+		return S_OK;
+	if (!token_is(&parser.current, L"WHERE"))
+		return WBEM_E_UNPARSABLE_QUERY;
+	out->condition = wmi_copy(parser.at, -1);
+	for (next_token(&parser); parser.current.kind != token_end && parser.current.kind != token_bad; next_token(&parser))
+		if (token_is(&parser.current, L"ISA")) {
+			next_token(&parser);
+			if (parser.current.kind == token_text && !out->target)
+				out->target = find_schema(space, parser.current.start + 1, parser.current.length - 2);
+			if (!out->target) {
+				wmi_free(out->condition);
+				return WBEM_E_INVALID_CLASS;
+			}
+		}
+	return S_OK;
+}
+
+/* A namespace, served in the program that connected to it. */
 typedef struct namespace_services {
 	IWbemServices IWbemServices_iface;
 	proxy_security security;
 	LONG refs;
+	const WCHAR *space;
 } namespace_services;
+
+static const IWbemServicesVtbl services_vtbl;
+
+/* The namespace a path names, below the one it starts from; a path that begins with root starts at the top. */
+static HRESULT open_space(const WCHAR *base, const WCHAR *text, IWbemServices **out)
+{
+	object_path path = {0};
+	text_builder name = {0};
+	HRESULT status = parse_path(&path, WBEMPATH_CREATE_ACCEPT_ALL | WBEMPATH_TREAT_SINGLE_IDENT_AS_NS, text);
+	const BOOL top = path.namespace_count && same_text(path.namespaces[0], L"root");
+	*out = NULL;
+	if (FAILED(status) || path.class_name)
+		status = WBEM_E_INVALID_NAMESPACE;
+	else if (!local_machine(path.server))
+		status = WBEM_E_TRANSPORT_FAILURE;
+	if (!top && base)
+		append(&name, base, -1);
+	for (ULONG i = top; i < path.namespace_count; i++) {
+		if (name.length)
+			append(&name, L"\\", 1);
+		append(&name, path.namespaces[i], -1);
+	}
+	clear_path(&path);
+	/* A service without a namespace named is at the one programs mean. */
+	ULONG at = 0;
+	while (at < ARRAYSIZE(spaces) && !same_text(built(&name), spaces[at] ? spaces[at] : L"cimv2"))
+		at++;
+	if (SUCCEEDED(status) && !name.length && top)
+		at = 0;
+	wmi_free(name.text);
+	if (FAILED(status) || at == ARRAYSIZE(spaces))
+		return FAILED(status) ? status : WBEM_E_INVALID_NAMESPACE;
+	namespace_services *services = wmi_alloc(sizeof(*services));
+	if (!services)
+		return E_OUTOFMEMORY;
+	services->IWbemServices_iface.lpVtbl = &services_vtbl;
+	init_security(&services->security, (IUnknown *)&services->IWbemServices_iface);
+	services->refs = 1;
+	services->space = spaces[at];
+	InterlockedIncrement(&locks);
+	*out = &services->IWbemServices_iface;
+	return S_OK;
+}
 
 static namespace_services *services_from(IWbemServices *iface)
 {
@@ -2986,14 +3611,161 @@ static ULONG WINAPI services_release(IWbemServices *iface)
 static HRESULT WINAPI services_open_namespace(IWbemServices *iface, const BSTR name, LONG flags, IWbemContext *context, IWbemServices **out,
 	IWbemCallResult **result)
 {
-	if (out)
-		*out = NULL;
-	return WBEM_E_INVALID_NAMESPACE;
+	if (!out || !name)
+		return WBEM_E_INVALID_PARAMETER;
+	return open_space(services_from(iface)->space ? services_from(iface)->space : L"cimv2", name, out);
+}
+
+/* ---- calls that answer through a sink ---- */
+
+enum { ASYNC_QUERY, ASYNC_OBJECT, ASYNC_METHOD, ASYNC_EVENTS };
+
+typedef struct async_call {
+	struct async_call *next;
+	IWbemServices *services;
+	IWbemObjectSink *sink;
+	int kind;
+	BSTR first, second;
+	IWbemClassObject *in;
+	event_watch *watch;
+	HANDLE stop;
+	HMODULE library;
+} async_call;
+
+static async_call *running;
+static SRWLOCK running_lock = SRWLOCK_INIT;
+
+static void deliver(async_call *call)
+{
+	IEnumWbemClassObject *found = NULL;
+	IWbemClassObject *object = NULL;
+	ULONG returned;
+	HRESULT status = S_OK;
+	switch (call->kind) {
+	case ASYNC_EVENTS: {
+		class_object *event;
+		while ((status = watch_next(call->watch, WBEM_INFINITE, call->stop, &event)) == S_OK) {
+			object = &event->IWbemClassObject_iface;
+			IWbemObjectSink_Indicate(call->sink, 1, &object);
+			IWbemClassObject_Release(object);
+			object = NULL;
+		}
+		break;
+	}
+	case ASYNC_QUERY:
+		status = IWbemServices_ExecQuery(call->services, call->first, call->second, 0, NULL, &found);
+		while (status == S_OK && WaitForSingleObject(call->stop, 0) != WAIT_OBJECT_0 && IEnumWbemClassObject_Next(found, 0, 1, &object, &returned) == S_OK) {
+			IWbemObjectSink_Indicate(call->sink, 1, &object);
+			IWbemClassObject_Release(object);
+			object = NULL;
+		}
+		if (found)
+			IEnumWbemClassObject_Release(found);
+		break;
+	case ASYNC_OBJECT:
+		status = IWbemServices_GetObject(call->services, call->first, 0, NULL, &object, NULL);
+		break;
+	default:
+		status = IWbemServices_ExecMethod(call->services, call->first, call->second, 0, NULL, call->in, &object, NULL);
+		break;
+	}
+	if (object) {
+		IWbemObjectSink_Indicate(call->sink, 1, &object);
+		IWbemClassObject_Release(object);
+	}
+	if (status == S_OK && WaitForSingleObject(call->stop, 0) == WAIT_OBJECT_0)
+		status = WBEM_E_CALL_CANCELLED;
+	IWbemObjectSink_SetStatus(call->sink, WBEM_STATUS_COMPLETE, status, NULL, NULL);
+}
+
+static void free_call(async_call *call)
+{
+	IWbemServices_Release(call->services);
+	IWbemObjectSink_Release(call->sink);
+	if (call->in)
+		IWbemClassObject_Release(call->in);
+	SysFreeString(call->first);
+	SysFreeString(call->second);
+	watch_close(call->watch);
+	if (call->stop)
+		CloseHandle(call->stop);
+	wmi_free(call);
+}
+
+static DWORD WINAPI run_call(void *context)
+{
+	async_call *call = context, **place;
+	const HMODULE library = call->library;
+	const HRESULT started = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+	deliver(call);
+	AcquireSRWLockExclusive(&running_lock);
+	for (place = &running; *place != call; place = &(*place)->next)
+		;
+	*place = call->next;
+	ReleaseSRWLockExclusive(&running_lock);
+	free_call(call);
+	if (SUCCEEDED(started))
+		CoUninitialize();
+	FreeLibraryAndExitThread(library, 0);
+}
+
+static HRESULT start_call(IWbemServices *services, IWbemObjectSink *sink, int kind, const WCHAR *first, const WCHAR *second, IWbemClassObject *in, event_watch *watch)
+{
+	async_call *call = sink ? wmi_alloc(sizeof(*call)) : NULL;
+	HANDLE thread;
+	if (!call) {
+		watch_close(watch);
+		return sink ? E_OUTOFMEMORY : WBEM_E_INVALID_PARAMETER;
+	}
+	call->services = services;
+	call->sink = sink;
+	call->kind = kind;
+	call->first = SysAllocString(first);
+	call->second = SysAllocString(second);
+	call->in = in;
+	call->watch = watch;
+	call->stop = CreateEventW(NULL, TRUE, FALSE, NULL);
+	IWbemServices_AddRef(services);
+	IWbemObjectSink_AddRef(sink);
+	if (in)
+		IWbemClassObject_AddRef(in);
+	/* The library stays loaded for as long as the thread runs in it. */
+	if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (const WCHAR *)(void *)run_call, &call->library)) {
+		free_call(call);
+		return WBEM_E_FAILED;
+	}
+	AcquireSRWLockExclusive(&running_lock);
+	call->next = running;
+	running = call;
+	ReleaseSRWLockExclusive(&running_lock);
+	if ((thread = CreateThread(NULL, 0, run_call, call, 0, NULL))) {
+		CloseHandle(thread);
+		return S_OK;
+	}
+	AcquireSRWLockExclusive(&running_lock);
+	async_call **place = &running;
+	while (*place != call)
+		place = &(*place)->next;
+	*place = call->next;
+	ReleaseSRWLockExclusive(&running_lock);
+	FreeLibrary(call->library);
+	free_call(call);
+	return E_OUTOFMEMORY;
 }
 
 static HRESULT WINAPI services_cancel_async_call(IWbemServices *iface, IWbemObjectSink *sink)
 {
-	return WBEM_E_NOT_SUPPORTED;
+	ULONG stopped = 0;
+	if (!sink)
+		return WBEM_E_INVALID_PARAMETER;
+	AcquireSRWLockShared(&running_lock);
+	for (async_call *call = running; call; call = call->next)
+		if (call->sink == sink) {
+			SetEvent(call->stop);
+			stopped++;
+		}
+	ReleaseSRWLockShared(&running_lock);
+	return stopped ? S_OK : WBEM_E_NOT_FOUND;
 }
 
 static HRESULT WINAPI services_query_object_sink(IWbemServices *iface, LONG flags, IWbemObjectSink **out)
@@ -3003,56 +3775,24 @@ static HRESULT WINAPI services_query_object_sink(IWbemServices *iface, LONG flag
 	return WBEM_E_NOT_SUPPORTED;
 }
 
-/* A path names a class, or an instance by its class and key. */
 static HRESULT WINAPI services_get_object(IWbemServices *iface, const BSTR text, LONG flags, IWbemContext *context, IWbemClassObject **out,
 	IWbemCallResult **result)
 {
+	class_object *object;
 	if (!out)
 		return WBEM_E_INVALID_PARAMETER;
 	*out = NULL;
 	if (!text || !*text)
 		return WBEM_E_NOT_SUPPORTED;
-	object_path path = {0};
-	HRESULT status = parse_path(&path, WBEMPATH_CREATE_ACCEPT_ALL, text);
-	const class_schema *schema = SUCCEEDED(status) && path.class_name ? find_schema(path.class_name, -1) : NULL;
-	if (FAILED(status) || !path.class_name)
-		status = WBEM_E_INVALID_OBJECT_PATH;
-	else if (!schema)
-		status = WBEM_E_INVALID_CLASS;
-	else if (!path.key_count && !path.singleton) {
-		class_object *object = make_object(schema, FALSE);
-		*out = object ? &object->IWbemClassObject_iface : NULL;
-		status = object ? S_OK : E_OUTOFMEMORY;
-	} else {
-		instance_list all = {0};
-		schema->fill(schema, &all);
-		status = WBEM_E_NOT_FOUND;
-		for (ULONG i = 0; i < all.count; i++) {
-			class_object *row = all.objects[i];
-			BOOL matched = !path.singleton || all.count == 1;
-			for (ULONG k = 0; k < path.key_count && matched; k++) {
-				LONG index = -1;
-				for (ULONG p = 0; p < schema->count && index < 0; p++)
-					if (path.keys[k].name ? same_text(schema->properties[p].name, path.keys[k].name) : schema->properties[p].key)
-						index = (LONG)p;
-				matched = index >= 0 && compare(&row->values[index], L"=", &path.keys[k].value);
-			}
-			if (matched && status == WBEM_E_NOT_FOUND) {
-				*out = &row->IWbemClassObject_iface;
-				status = S_OK;
-			} else {
-				IWbemClassObject_Release(&row->IWbemClassObject_iface);
-			}
-		}
-		wmi_free(all.objects);
-	}
-	clear_path(&path);
+	const HRESULT status = object_by_path(services_from(iface)->space, text, &object);
+	if (object)
+		*out = &object->IWbemClassObject_iface;
 	return status;
 }
 
 static HRESULT WINAPI services_get_object_async(IWbemServices *iface, const BSTR path, LONG flags, IWbemContext *context, IWbemObjectSink *sink)
 {
-	return WBEM_E_NOT_SUPPORTED;
+	return start_call(iface, sink, ASYNC_OBJECT, path, NULL, NULL, NULL);
 }
 
 static HRESULT WINAPI services_put_class(IWbemServices *iface, IWbemClassObject *object, LONG flags, IWbemContext *context, IWbemCallResult **result)
@@ -3078,16 +3818,21 @@ static HRESULT WINAPI services_delete_class_async(IWbemServices *iface, const BS
 static HRESULT WINAPI services_create_class_enum(IWbemServices *iface, const BSTR superclass, LONG flags, IWbemContext *context,
 	IEnumWbemClassObject **out)
 {
+	const WCHAR *space = services_from(iface)->space;
+	const class_schema *schema;
+	ULONG position = 0;
 	if (!out)
 		return WBEM_E_INVALID_PARAMETER;
-	if (superclass && *superclass)
+	*out = NULL;
+	if (superclass && *superclass && !find_schema(space, superclass, -1))
 		return WBEM_E_INVALID_CLASS;
 	result_set *results = wmi_alloc(sizeof(*results));
 	if (!results)
 		return E_OUTOFMEMORY;
 	results->refs = 1;
-	for (ULONG i = 0; i < ARRAYSIZE(schemas); i++)
-		add_instance(&results->list, make_object(&schemas[i], FALSE));
+	/* No class here derives from another. */
+	while (!(superclass && *superclass) && (schema = next_schema(space, &position)))
+		add_instance(&results->list, make_object(schema, FALSE));
 	return make_enumerator(results, 0, out);
 }
 
@@ -3127,7 +3872,7 @@ static HRESULT WINAPI services_exec_query(IWbemServices *iface, const BSTR langu
 	if (!language || !same_text(language, L"WQL"))
 		return WBEM_E_INVALID_QUERY_TYPE;
 	result_set *results = NULL;
-	const HRESULT status = run_query(query, &results);
+	const HRESULT status = run_query(services_from(iface)->space, query, &results);
 	return FAILED(status) ? status : make_enumerator(results, 0, out);
 }
 
@@ -3148,41 +3893,100 @@ static HRESULT WINAPI services_create_instance_enum(IWbemServices *iface, const 
 
 static HRESULT WINAPI services_create_instance_enum_async(IWbemServices *iface, const BSTR name, LONG flags, IWbemContext *context, IWbemObjectSink *sink)
 {
-	return WBEM_E_NOT_SUPPORTED;
+	if (!name)
+		return WBEM_E_INVALID_PARAMETER;
+	text_builder builder = {0};
+	append(&builder, L"SELECT * FROM ", -1);
+	append(&builder, name, -1);
+	const HRESULT status = start_call(iface, sink, ASYNC_QUERY, L"WQL", built(&builder), NULL, NULL);
+	wmi_free(builder.text);
+	return status;
 }
 
 static HRESULT WINAPI services_exec_query_async(IWbemServices *iface, const BSTR language, const BSTR query, LONG flags, IWbemContext *context,
 	IWbemObjectSink *sink)
 {
-	return WBEM_E_NOT_SUPPORTED;
+	if (!query)
+		return WBEM_E_INVALID_PARAMETER;
+	return start_call(iface, sink, ASYNC_QUERY, language, query, NULL, NULL);
+}
+
+static HRESULT open_events(IWbemServices *iface, const WCHAR *language, const WCHAR *text, event_watch **out)
+{
+	event_query query;
+	*out = NULL;
+	if (!text)
+		return WBEM_E_INVALID_PARAMETER;
+	if (!language || !same_text(language, L"WQL"))
+		return WBEM_E_INVALID_QUERY_TYPE;
+	const HRESULT status = parse_event_query(services_from(iface)->space, text, &query);
+	return status == S_OK ? watch_open(&query, out) : status;
 }
 
 static HRESULT WINAPI services_exec_notification_query(IWbemServices *iface, const BSTR language, const BSTR query, LONG flags, IWbemContext *context,
 	IEnumWbemClassObject **out)
 {
-	if (out)
-		*out = NULL;
-	return WBEM_E_NOT_SUPPORTED;
+	event_watch *watch;
+	if (!out)
+		return WBEM_E_INVALID_PARAMETER;
+	*out = NULL;
+	/* Events are only given as they come, so the call must ask for that. */
+	if ((flags & (WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY)) != (WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY))
+		return WBEM_E_INVALID_PARAMETER;
+	HRESULT status = open_events(iface, language, query, &watch);
+	if (status != S_OK)
+		return status;
+	status = make_enumerator(NULL, 0, out);
+	if (FAILED(status))
+		watch_close(watch);
+	else
+		enumerator_from(*out)->watch = watch;
+	return status;
 }
 
 static HRESULT WINAPI services_exec_notification_query_async(IWbemServices *iface, const BSTR language, const BSTR query, LONG flags,
 	IWbemContext *context, IWbemObjectSink *sink)
 {
-	return WBEM_E_NOT_SUPPORTED;
+	event_watch *watch;
+	const HRESULT status = sink ? open_events(iface, language, query, &watch) : WBEM_E_INVALID_PARAMETER;
+	return status == S_OK ? start_call(iface, sink, ASYNC_EVENTS, language, query, NULL, watch) : status;
 }
 
 static HRESULT WINAPI services_exec_method(IWbemServices *iface, const BSTR path, const BSTR method, LONG flags, IWbemContext *context,
 	IWbemClassObject *in, IWbemClassObject **out, IWbemCallResult **result)
 {
+	class_object *target, *answer = NULL;
 	if (out)
 		*out = NULL;
-	return WBEM_E_NOT_SUPPORTED;
+	if (!path || !method)
+		return WBEM_E_INVALID_PARAMETER;
+	HRESULT status = object_by_path(services_from(iface)->space, path, &target);
+	if (status != S_OK)
+		return status;
+	const class_method *called = find_method(target->schema, method);
+	/* A method of the class goes for its instances too, but not the other way round. */
+	if (!called)
+		status = WBEM_E_INVALID_METHOD;
+	else if (!target->instance && !called->fixed)
+		status = WBEM_E_INVALID_METHOD_PARAMETERS;
+	else if (in && in->lpVtbl != &object_vtbl)
+		status = WBEM_E_INVALID_PARAMETER;
+	else if (called->out && !(answer = make_object(called->out, TRUE)))
+		status = E_OUTOFMEMORY;
+	else
+		status = called->call(target, in ? object_from(in) : NULL, answer);
+	IWbemClassObject_Release(&target->IWbemClassObject_iface);
+	if (status == S_OK && out && answer)
+		*out = &answer->IWbemClassObject_iface;
+	else if (answer)
+		IWbemClassObject_Release(&answer->IWbemClassObject_iface);
+	return status;
 }
 
 static HRESULT WINAPI services_exec_method_async(IWbemServices *iface, const BSTR path, const BSTR method, LONG flags, IWbemContext *context,
 	IWbemClassObject *in, IWbemObjectSink *sink)
 {
-	return WBEM_E_NOT_SUPPORTED;
+	return start_call(iface, sink, ASYNC_METHOD, path, method, in, NULL);
 }
 
 static const IWbemServicesVtbl services_vtbl = {
@@ -3194,7 +3998,7 @@ static const IWbemServicesVtbl services_vtbl = {
 	services_exec_notification_query_async, services_exec_method, services_exec_method_async,
 };
 
-/* The locator connects to root\cimv2 of this machine, named with or without the machine before it. */
+/* The locator connects to a namespace of this machine, named with or without the machine before it. */
 typedef struct locator {
 	IWbemLocator IWbemLocator_iface;
 	LONG refs;
@@ -3238,26 +4042,7 @@ static HRESULT WINAPI locator_connect_server(IWbemLocator *iface, const BSTR res
 {
 	if (!out || !resource)
 		return WBEM_E_INVALID_PARAMETER;
-	*out = NULL;
-	object_path path = {0};
-	HRESULT status = parse_path(&path, WBEMPATH_CREATE_ACCEPT_ALL | WBEMPATH_TREAT_SINGLE_IDENT_AS_NS, resource);
-	const BOOL cimv2 = SUCCEEDED(status) && !path.class_name && path.namespace_count == 2 && same_text(path.namespaces[0], L"root") &&
-		same_text(path.namespaces[1], L"cimv2");
-	const BOOL local = SUCCEEDED(status) && local_machine(path.server);
-	clear_path(&path);
-	if (!local)
-		return WBEM_E_TRANSPORT_FAILURE;
-	if (!cimv2)
-		return WBEM_E_INVALID_NAMESPACE;
-	namespace_services *services = wmi_alloc(sizeof(*services));
-	if (!services)
-		return E_OUTOFMEMORY;
-	services->IWbemServices_iface.lpVtbl = &services_vtbl;
-	init_security(&services->security, (IUnknown *)&services->IWbemServices_iface);
-	services->refs = 1;
-	InterlockedIncrement(&locks);
-	*out = &services->IWbemServices_iface;
-	return S_OK;
+	return open_space(NULL, resource, out);
 }
 
 static const IWbemLocatorVtbl locator_vtbl = {locator_query, locator_add_ref, locator_release, locator_connect_server};

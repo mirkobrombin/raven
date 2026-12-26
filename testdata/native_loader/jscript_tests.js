@@ -104,7 +104,8 @@ try {
 }
 check(order.join(), "finally,inner,1234,inner", "try finally catch");
 check(thrown(function () { undefined.x; }), "TypeError 5007", "object expected");
-check(thrown(function () { missing(); }), "ReferenceError 5009", "undefined name");
+check(thrown(function () { missing(); }), "TypeError 5007", "a call of an undefined name");
+check(thrown(function () { missing + 1; }), "ReferenceError 5009", "undefined name");
 check(thrown(function () { (1)(); }), "TypeError 5002", "function expected");
 check(thrown(function () { new Array(-1); }), "RangeError 5029", "array length");
 check(thrown(function () { eval("var"); }), "SyntaxError 1010", "eval syntax error");

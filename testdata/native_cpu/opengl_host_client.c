@@ -27,7 +27,11 @@ static int option_requested(const char *wanted)
 static volatile uint64_t *queue_block(void)
 {
 	uintptr_t address;
+#ifdef _WIN64
 	__asm__ volatile("movq %%gs:0x1ff0, %0" : "=r"(address));
+#else
+	address = 0;
+#endif
 	return (volatile uint64_t *)address;
 }
 
@@ -418,6 +422,176 @@ static int compatibility_profile(void)
 	return 0;
 }
 
+static int close_to(double left, double right)
+{
+	return left - right < 1e-4 && right - left < 1e-4;
+}
+
+// Calls that mix words with numbers of eight bytes, which a 32-bit program passes in two words each.
+static int wide_arguments(void)
+{
+	GLdouble range[2], matrix[16], model[16], projection[16], value[4], limits[4], x, y, z;
+	GLint viewport[4] = {0, 0, 200, 100}, depth_name = GL_DEPTH_CLEAR_VALUE;
+	glDepthRange(.25, .75);
+	glGetDoublev(GL_DEPTH_RANGE, range);
+	if (!close_to(range[0], .25) || !close_to(range[1], .75)) return 100;
+	glDepthRange(0, 1);
+	glClearDepth(.125);
+	glGetDoublev(depth_name, value);
+	if (!close_to(value[0], .125)) return 101;
+	glClearDepth(1);
+	glMatrixMode(GL_MODELVIEW);
+	glPushMatrix();
+	glLoadIdentity();
+	glTranslated(1, 2, 3);
+	glScaled(2, 4, 8);
+	glRotated(90, 0, 0, 1);
+	glGetDoublev(GL_MODELVIEW_MATRIX, matrix);
+	if (!close_to(matrix[1], 4) || !close_to(matrix[4], -2) || !close_to(matrix[10], 8) || !close_to(matrix[12], 1) || !close_to(matrix[13], 2) || !close_to(matrix[14], 3)) return 102;
+	glLoadIdentity();
+	gluLookAt(0, 0, 5, 0, 0, 0, 0, 1, 0);
+	glGetDoublev(GL_MODELVIEW_MATRIX, model);
+	if (!close_to(model[0], 1) || !close_to(model[5], 1) || !close_to(model[14], -5)) return 103;
+	glLoadIdentity();
+	glFrustum(-1, 1, -2, 2, 1, 3);
+	glGetDoublev(GL_MODELVIEW_MATRIX, projection);
+	if (!close_to(projection[0], 1) || !close_to(projection[5], .5) || !close_to(projection[10], -2) || !close_to(projection[14], -3)) return 104;
+	glPopMatrix();
+	if (!gluProject(1, 1, 3, model, projection, viewport, &x, &y, &z) || !close_to(x, 150) || !close_to(y, 62.5) || !close_to(z, .75)) return 105;
+	if (!gluUnProject(150, 62.5, .75, model, projection, viewport, &x, &y, &z) || !close_to(x, 1) || !close_to(y, 1) || !close_to(z, 3)) return 106;
+	static const GLdouble points[] = {1, 2, 3, 4, 5, 6};
+	glMap1d(GL_MAP1_VERTEX_3, -2, 7, 3, 2, points);
+	glGetMapdv(GL_MAP1_VERTEX_3, GL_DOMAIN, limits);
+	if (!close_to(limits[0], -2) || !close_to(limits[1], 7)) return 107;
+	static const GLfloat patch[] = {0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 0};
+	glMap2f(GL_MAP2_VERTEX_3, -1, 1, 3, 2, -3, 3, 6, 2, patch);
+	glGetMapdv(GL_MAP2_VERTEX_3, GL_DOMAIN, limits);
+	if (!close_to(limits[0], -1) || !close_to(limits[1], 1) || !close_to(limits[2], -3) || !close_to(limits[3], 3)) return 108;
+	static const GLdouble wide_patch[] = {0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 0};
+	glMap2d(GL_MAP2_VERTEX_3, -5, 5, 3, 2, -6, 6, 6, 2, wide_patch);
+	glGetMapdv(GL_MAP2_VERTEX_3, GL_DOMAIN, limits);
+	if (!close_to(limits[0], -5) || !close_to(limits[1], 5) || !close_to(limits[2], -6) || !close_to(limits[3], 6)) return 109;
+	glColor4d(.25, .5, .75, 1);
+	glGetDoublev(GL_CURRENT_COLOR, value);
+	if (!close_to(value[0], .25) || !close_to(value[1], .5) || !close_to(value[2], .75) || !close_to(value[3], 1)) return 110;
+	glTexGend(GL_S, GL_TEXTURE_GEN_MODE, GL_SPHERE_MAP);
+	void *(WINAPI *fence)(GLenum, GLbitfield) = (void *)wglGetProcAddress("glFenceSync");
+	GLenum (WINAPI *wait)(void *, GLbitfield, uint64_t) = (void *)wglGetProcAddress("glClientWaitSync");
+	void (WINAPI *hold)(void *, GLbitfield, uint64_t) = (void *)wglGetProcAddress("glWaitSync");
+	void (WINAPI *drop)(void *) = (void *)wglGetProcAddress("glDeleteSync");
+	if (!fence || !wait || !hold || !drop) return 111;
+	void *sync = fence(0x9117, 0);
+	const GLenum waited = sync ? wait(sync, 1, 5000000000ULL) : 0;
+	if (waited != 0x911a && waited != 0x911c) return 112;
+	hold(sync, 0, UINT64_MAX);
+	drop(sync);
+	glColor4f(1, 1, 1, 1);
+	return glGetError() ? 113 : 0;
+}
+
+static GLenum library_error;
+static unsigned begun, ended, vertices, joined;
+static GLdouble joint[3];
+
+static void CALLBACK keep_error(GLenum error) { library_error = error; }
+static void CALLBACK count_begin(GLenum type, void *data) { (void)type; if (data == (void *)0x1234) ++begun; }
+static void CALLBACK count_end(void) { ++ended; }
+static void CALLBACK count_vertex(void *vertex) { if (vertex) ++vertices; }
+
+static void CALLBACK join(GLdouble place[3], void *around[4], GLfloat weights[4], void **made)
+{
+	joint[0] = place[0]; joint[1] = place[1]; joint[2] = place[2];
+	if (around[0] && around[3] && close_to(weights[0] + weights[1] + weights[2] + weights[3], 1)) ++joined;
+	*made = joint;
+}
+
+// The objects of the utility library, which call the program back while they work, and a font's glyphs as display lists.
+static int library_objects(void)
+{
+	const GLubyte *version = gluGetString(GLU_VERSION);
+	if (!version || version[0] != '1' || version[1] != '.') return 120;
+	GLUquadricObj *quadric = gluNewQuadric();
+	if (!quadric) return 121;
+	gluQuadricCallback(quadric, GLU_ERROR, (void (CALLBACK *)(void))keep_error);
+	gluSphere(quadric, -1, 8, 8);
+	if (library_error != GLU_INVALID_VALUE) return 122;
+	gluQuadricDrawStyle(quadric, GLU_FILL);
+	gluQuadricNormals(quadric, GLU_SMOOTH);
+	gluQuadricOrientation(quadric, GLU_OUTSIDE);
+	gluQuadricTexture(quadric, GL_FALSE);
+	glClearColor(0, 0, 0, 1);
+	glClear(GL_COLOR_BUFFER_BIT);
+	glColor4f(0, 1, 1, 1);
+	gluPartialDisk(quadric, 0, 1, 16, 2, 0, 180);
+	if (!pixel(24, 16, 0, 255, 255) || !pixel(8, 16, 0, 0, 0)) return 123;
+	gluDeleteQuadric(quadric);
+
+	static GLdouble corners[4][3] = {{0, 0, 0}, {1, 1, 0}, {1, 0, 0}, {0, 1, 0}};
+	GLUtesselator *tessellator = gluNewTess();
+	if (!tessellator) return 124;
+	gluTessCallback(tessellator, GLU_TESS_BEGIN_DATA, (void (CALLBACK *)(void))count_begin);
+	gluTessCallback(tessellator, GLU_TESS_END, (void (CALLBACK *)(void))count_end);
+	gluTessCallback(tessellator, GLU_TESS_VERTEX, (void (CALLBACK *)(void))count_vertex);
+	gluTessCallback(tessellator, GLU_TESS_COMBINE, (void (CALLBACK *)(void))join);
+	gluTessProperty(tessellator, GLU_TESS_WINDING_RULE, GLU_TESS_WINDING_NONZERO);
+	GLdouble rule = 0;
+	gluGetTessProperty(tessellator, GLU_TESS_WINDING_RULE, &rule);
+	if (!close_to(rule, GLU_TESS_WINDING_NONZERO)) return 125;
+	gluTessNormal(tessellator, 0, 0, 1);
+	gluTessBeginPolygon(tessellator, (void *)0x1234);
+	gluTessBeginContour(tessellator);
+	for (unsigned index = 0; index < 4; ++index) gluTessVertex(tessellator, corners[index], corners[index]);
+	gluTessEndContour(tessellator);
+	gluTessEndPolygon(tessellator);
+	gluDeleteTess(tessellator);
+	if (!begun || begun != ended || vertices < 6 || !joined || !close_to(joint[0], .5) || !close_to(joint[1], .5)) return 126;
+
+	static GLfloat knots[] = {0, 0, 1, 1}, patch[] = {-1, -1, 0, -1, 1, 0, 1, -1, 0, 1, 1, 0};
+	GLUnurbsObj *surface = gluNewNurbsRenderer();
+	if (!surface) return 127;
+	gluNurbsProperty(surface, GLU_SAMPLING_TOLERANCE, 25);
+	GLfloat tolerance = 0;
+	gluGetNurbsProperty(surface, GLU_SAMPLING_TOLERANCE, &tolerance);
+	if (!close_to(tolerance, 25)) return 128;
+	glColor4f(1, 1, 0, 1);
+	gluBeginSurface(surface);
+	gluNurbsSurface(surface, 4, knots, 4, knots, 6, 3, patch, 2, 2, GL_MAP2_VERTEX_3);
+	gluEndSurface(surface);
+	gluDeleteNurbsRenderer(surface);
+	if (!pixel(3, 3, 255, 255, 0) || !pixel(28, 28, 255, 255, 0)) return 129;
+
+	const GLuint lists = glGenLists(4);
+	if (!wglUseFontBitmapsA(device, 'M', 2, lists) || !glIsList(lists) || !glIsList(lists + 1)) return 130;
+	GLfloat before[4], after[4];
+	glRasterPos2f(-1, -1);
+	glGetFloatv(GL_CURRENT_RASTER_POSITION, before);
+	glCallList(lists);
+	glGetFloatv(GL_CURRENT_RASTER_POSITION, after);
+	if (after[0] < before[0] + 3 || after[0] > before[0] + 60 || !close_to(after[1], before[1])) return 131;
+	GLYPHMETRICSFLOAT metrics[2];
+	if (!wglUseFontOutlinesW(device, L'M', 2, lists + 2, 0, .25f, WGL_FONT_POLYGONS, metrics)) return 132;
+	if (metrics[0].gmfBlackBoxX < .3f || metrics[0].gmfBlackBoxX > 1.5f || metrics[0].gmfBlackBoxY < .4f || metrics[0].gmfBlackBoxY > 1.2f ||
+		metrics[0].gmfCellIncX < .4f || metrics[0].gmfCellIncX > 1.5f) return 133;
+	glMatrixMode(GL_MODELVIEW);
+	glPushMatrix();
+	glLoadIdentity();
+	glClear(GL_COLOR_BUFFER_BIT);
+	glCallList(lists + 2);
+	GLfloat moved[16];
+	glGetFloatv(GL_MODELVIEW_MATRIX, moved);
+	glPopMatrix();
+	if (!close_to(moved[12], metrics[0].gmfCellIncX)) return 134;
+	// The left stem of the letter stands a little right of the middle of the picture.
+	int found = 0;
+	unsigned char row[16 * 4];
+	glReadPixels(16, 20, 16, 1, GL_RGBA, GL_UNSIGNED_BYTE, row);
+	for (unsigned index = 0; index < 16; ++index) found += row[index * 4] == 255 && row[index * 4 + 1] == 255 && !row[index * 4 + 2];
+	if (!found) return 135;
+	glDeleteLists(lists, 4);
+	glColor4f(1, 1, 1, 1);
+	return glGetError() ? 136 : 0;
+}
+
 int raven_entry(void)
 {
 	if (wglGetCurrentContext() || wglGetCurrentDC() || !wglMakeCurrent(NULL, NULL) ||
@@ -447,7 +621,8 @@ int raven_entry(void)
 	if (!index || !DescribePixelFormat(device, index, sizeof(format), &format) || format.nSize != sizeof(format) ||
 		format.cRedBits < 8 || format.cDepthBits < 24 || GetPixelFormat(device) ||
 		!SetPixelFormat(device, index, &format) || GetPixelFormat(device) != index) return 3;
-	if (SetPixelFormat(device, index, &format) || GetPixelFormat(device) != index) return 4;
+	// A window keeps its format: setting another one fails, and setting the same one again changes nothing.
+	if (!SetPixelFormat(device, index, &format) || SetPixelFormat(device, 9999, &format) || GetPixelFormat(device) != index) return 4;
 	owned = wglCreateContext(device);
 	if (!owned || !wglMakeCurrent(device, owned) || wglGetCurrentContext() != owned || wglGetCurrentDC() != device) return 5;
 	if (wglGetProcAddress("glRavenMissing")) return 6;
@@ -615,6 +790,10 @@ int raven_entry(void)
 	release(1, &buffer);
 	const int client = client_arrays();
 	if (client) return client;
+	const int wide = wide_arguments();
+	if (wide) return wide;
+	const int objects = library_objects();
+	if (objects) return objects;
 	const int features = game_features();
 	if (features) return features;
 	const int profile = compatibility_profile();

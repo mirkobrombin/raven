@@ -1122,16 +1122,12 @@ void register_host_api(ApiRegistry &registry, KernelContext &context)
 		if (!input && context.queue_quiet) context.queue_quiet(context.threads.current_id());
 		call.ret(input ? 1 : 0);
 	});
-	// Whether the message being handled was sent from another thread that waits for the reply: the window procedures of a program run
-	// on the thread that sent to them, so the answer is no (ISMEX_NOSEND).
-	registry.add("InSendMessage", 0, [](ApiCall &call) { call.ret(0); });
 	// Every thread already has the message queue and window state a GUI thread needs, so each one is a GUI thread and the conversion
 	// IsGUIThread(TRUE) asks for has nothing to do.
 	registry.add("IsGUIThread", 1, [](ApiCall &call) { call.ret(1); });
 	// The message filter that keeps lower integrity processes out: the prefix has no integrity levels, so every change is accepted
 	// (the per-window form is with the window functions).
 	registry.add("ChangeWindowMessageFilter", 2, [](ApiCall &call) { call.ret(1); });
-	registry.add("InSendMessageEx", 1, [](ApiCall &call) { call.ret(0); });
 	// Power information: the processors with their frequencies from the host, a machine on mains power with no battery, and no sleep states.
 	const auto power_information = [](ApiCall &call) {
 		constexpr uint32_t status_success = 0, status_buffer_too_small = 0xc0000023U, status_invalid_parameter = 0xc000000dU;
@@ -1417,32 +1413,6 @@ void register_host_api(ApiRegistry &registry, KernelContext &context)
 		}
 		volume_fields(call, true, uint32_t(metadata.st_dev));
 	});
-	// DPI awareness contexts are the pseudo handles -1 to -5; the process is system DPI aware at 96 dots per inch.
-	const auto awareness_of = [](uint64_t context) -> int32_t {
-		switch (int64_t(context)) {
-		case -1: case -5: return 0;
-		case -2: return 1;
-		case -3: case -4: return 2;
-		default: return -1;
-		}
-	};
-	registry.add("GetAwarenessFromDpiAwarenessContext", 1, [awareness_of](ApiCall &call) { call.ret(uint32_t(awareness_of(call[0]))); });
-	// The DPI a context draws at: 96 for an unaware or system aware one, as the system's DPI is 96; none (0) for a per-monitor context,
-	// whose DPI is the monitor's, or for a context that is not one.
-	registry.add("GetDpiFromDpiAwarenessContext", 1, [awareness_of](ApiCall &call) {
-		const int32_t awareness = awareness_of(call[0]);
-		call.ret(awareness == 0 || awareness == 1 ? 96 : 0);
-	});
-	// Two contexts are equal when they are the same context, not when they share an awareness: per-monitor aware and its second version,
-	// unaware and unaware with GDI scaling, are different contexts (WPF tells them apart to keep the bounds of each display per context).
-	registry.add("AreDpiAwarenessContextsEqual", 2, [awareness_of](ApiCall &call) {
-		if (awareness_of(call[0]) < 0 || awareness_of(call[1]) < 0) {
-			call.fail(87);
-			return;
-		}
-		call.ret(int64_t(call[0]) == int64_t(call[1]));
-	});
-	registry.add("GetWindowDpiAwarenessContext", 1, [](ApiCall &call) { call.ret(uint64_t(-2)); });
 	// The root of a path's volume: the drive letter and a separator.
 	registry.add("GetVolumePathNameW", 3, [](ApiCall &call) {
 		if (!call[0] || !call[1]) {
@@ -1462,8 +1432,6 @@ void register_host_api(ApiRegistry &registry, KernelContext &context)
 		call.put_wide(call[1], root, call.u32(2));
 		call.ret(1);
 	});
-	// Writing a crash dump is not provided.
-	registry.add("MiniDumpWriteDump", 7, [](ApiCall &call) { call.fail(120); });
 	// Window event hooks are accepted and never called: the host reports no accessibility events.
 	registry.add("SetWinEventHook", 7, [&objects](ApiCall &call) {
 		const auto made = objects.add_object(std::make_shared<DeviceInfoSet>());
@@ -1658,20 +1626,6 @@ void register_host_api(ApiRegistry &registry, KernelContext &context)
 		std::memcpy(row.data() + 76, &forever, 4);
 		std::memcpy(row.data() + 80, &forever, 4);
 		call.write(call[5], row);
-		call.ret(0);
-	});
-	// Device interface notifications are accepted and never sent.
-	registry.add("CM_Register_Notification", 4, [&objects](ApiCall &call) {
-		const auto made = objects.add_object(std::make_shared<DeviceInfoSet>());
-		if (made.status || !call[2]) {
-			call.ret(made.status ? 0x3 : 0x1b);
-			return;
-		}
-		call.store_pointer(call[2], made.value);
-		call.ret(0);
-	});
-	registry.add("CM_Unregister_Notification", 1, [&objects](ApiCall &call) {
-		objects.close(call[0]);
 		call.ret(0);
 	});
 	// The scheduling class of the process, kept as the program sets it; the host does not change how the process is scheduled.
@@ -2084,11 +2038,6 @@ void register_host_api(ApiRegistry &registry, KernelContext &context)
 			call.write(call[3], std::vector<uint8_t>(call.pointer_width()));
 		call.ret(0x80004001U);
 	});
-	// Binding writes the addresses of a program's imports into its file ahead of time, which only spares the loader work; the loader here
-	// resolves every import when it loads the image, so an image left unbound is as good as a bound one (Windows Installer binds the
-	// programs a package names in its BindImage table).
-	registry.add("BindImage", 3, [](ApiCall &call) { call.ret(1); });
-	registry.add("BindImageEx", 5, [](ApiCall &call) { call.ret(1); });
 	// The guest's threads take turns on one host thread, so every write is seen by all of them before the call returns.
 	registry.add("FlushProcessWriteBuffers", 0, [](ApiCall &) {});
 	// UI Automation: no assistive client is listening on this desktop, so providers are never asked for, events go nowhere and every

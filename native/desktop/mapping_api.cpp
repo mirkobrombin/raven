@@ -35,6 +35,8 @@ void write_transform(const ApiCall &call, uint64_t address, const std::array<flo
 
 DeviceSize size_of(const DesktopObjects &objects, const DesktopDC &dc)
 {
+	if (dc.resolution)
+		return {(*dc.resolution)[0], (*dc.resolution)[1], (*dc.resolution)[2], (*dc.resolution)[3]};
 	const auto caps = [&](int32_t index) { return std::max<int32_t>(1, int32_t(device_caps(objects, dc, index))); };
 	return {caps(8), caps(10), caps(4), caps(6)};
 }
@@ -67,6 +69,15 @@ void NativeDesktop::register_mapping_api(ApiRegistry &registry)
 		if (!set_map_mode(dc, call.u32(1), size_of(objects, dc)))
 			throw uint32_t(87);
 		call.ret(previous);
+	});
+	// SetVirtualResolution(dc, pixels, lines, millimetres, millimetres): all zero gives the device's back.
+	add("SetVirtualResolution", 5, [](ApiCall &call, DesktopDC &dc) {
+		const std::array<int32_t, 4> size{call.i32(1), call.i32(2), call.i32(3), call.i32(4)};
+		const auto zeros = std::count(size.begin(), size.end(), 0);
+		if (zeros && zeros != 4)
+			throw uint32_t(87);
+		dc.resolution = zeros ? std::nullopt : std::optional(size);
+		call.ret(1);
 	});
 	// The extents belong to the program in MM_ISOTROPIC and MM_ANISOTROPIC alone; the other modes keep theirs, and the calls succeed.
 	struct Extents {

@@ -145,6 +145,13 @@ def parts_of(runtime: Runtime, test: Path, work: Path) -> list[str]:
     return parts
 
 
+def direct3d_of(width: str) -> dict[str, str]:
+    """Where the Direct3D libraries are for a Raven taken from a build; a released one has them beside it."""
+    kept = Path(os.environ.get("COMPONENTS", "")) / "graphics"
+    folders = [kept / name / f"pe{'64' if width == 'x64' else '32'}" for name in ("dxvk", "vkd3d-proton")]
+    return {"RAVEN_D3D_DIRECTORY": ":".join(map(str, folders))} if all(folder.is_dir() for folder in folders) else {}
+
+
 def score(tree: Path, raven: Path, work: Path, shard: int, shards: int, modules: list[str]) -> None:
     work.mkdir(parents=True, exist_ok=True)
     log = (work / "labwc.log").open("wb")
@@ -152,8 +159,8 @@ def score(tree: Path, raven: Path, work: Path, shard: int, shards: int, modules:
     base = {**os.environ, "WINEDEBUG": "-all", "WINEDLLOVERRIDES": "winemenubuilder.exe=d", "WINETEST_REPORT_SUCCESS": "0"}
     base.update(labwc_session.environment(False))
     wine = Runtime("wine", [str(tree / "bin/wine")], "WINEPREFIX", base, [str(tree / "bin/wineserver"), "-k"], work / "prefix-fresh")
-    ours = Runtime("raven", [str(raven), "--run-process", "--execution=native", "--stdio=inherit"], "RAVEN_PREFIX", {**base, "RAVEN_CONTINUE_UNIMPLEMENTED": "1"}, [],
-                   before_words=("--",))
+    ours = {width: Runtime("raven", [str(raven), "--run-process", "--execution=native", "--stdio=inherit"], "RAVEN_PREFIX",
+                           {**base, "RAVEN_CONTINUE_UNIMPLEMENTED": "1", **direct3d_of(width)}, [], before_words=("--",)) for width in WIDTHS}
     figures = {}
     try:
         # Without these two the setup of a prefix does not ask whether to download them.
@@ -176,7 +183,7 @@ def score(tree: Path, raven: Path, work: Path, shard: int, shards: int, modules:
             began = time.monotonic()
             parts = parts_of(wine, test, work)
             figures[f"{stem.removesuffix('_test')} {width}"] = {
-                runtime.name: runtime.try_parts(test, parts, work, logs) for runtime in (wine, ours)}
+                runtime.name: runtime.try_parts(test, parts, work, logs) for runtime in (wine, ours[width])}
             test.unlink(missing_ok=True)
             print(f"{stem} {width}: {len(parts)} parts, {time.monotonic() - began:.0f} s", flush=True)
             (work / "score.json").write_text(json.dumps(figures, indent=1))

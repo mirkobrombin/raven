@@ -671,8 +671,22 @@ raven_prelude_window_child_end:
 	.global raven_prelude_window_dpi, raven_prelude_window_dpi_end
 raven_prelude_window_dpi:
 	mov r10, qword ptr [rip + 0]
+	test r10, r10
+	je .Lwindow_dpi_slow
+	mov r11, qword ptr [r10 + 0x700]
+	test r11, r11
+	je .Lwindow_dpi_slow
+	test rcx, rcx
+	je .Lwindow_dpi_slow
+	mov eax, ecx
+	and eax, 0x1ff
+	shl eax, 0x8
+	add r11, rax
+	cmp rcx, qword ptr [r11]
+	jne .Lwindow_dpi_slow
 	mov eax, 0x60
 	ret
+.Lwindow_dpi_slow:
 	.byte 0xe9
 	.long 0
 raven_prelude_window_dpi_end:
@@ -828,7 +842,7 @@ raven_prelude_menu_id:
 	cmp rcx, qword ptr [rax]
 	jne .Lmenu_id_slow
 	cmp edx, dword ptr [rax + 0xc]
-	jae .Lmenu_id_50
+	jae .Lmenu_id_slow
 	mov r10d, dword ptr [rax + 0x8]
 	add r10, r11
 	mov eax, edx
@@ -886,9 +900,7 @@ raven_prelude_menu_state:
 	je .Lmenu_state_c1
 	mov r10, rax
 .Lmenu_state_7e:
-	mov eax, dword ptr [r10]
-	and eax, 0x964
-	or eax, dword ptr [r10 + 0x4]
+	mov eax, dword ptr [r10 + 0x1c]
 	cmp qword ptr [r10 + 0x10], 0x0
 	je .Lmenu_state_c0
 	mov r9, qword ptr [r10 + 0x10]
@@ -922,47 +934,35 @@ raven_prelude_menu_state:
 	mov r10d, dword ptr [rax + 0x8]
 	add r10, r11
 	mov eax, dword ptr [rax + 0xc]
-	push r10
-	push rax
-.Lmenu_state_f4:
+.Lmenu_state_item:
 	test eax, eax
-	je .Lmenu_state_115
-	cmp qword ptr [r10 + 0x10], 0x0
-	jne .Lmenu_state_10d
+	je .Lmenu_state_none
 	cmp edx, dword ptr [r10 + 0x8]
-	jne .Lmenu_state_10d
-	mov rax, r10
-	add rsp, 0x10
-	ret
-.Lmenu_state_10d:
-	add r10, 0x20
-	dec eax
-	jmp .Lmenu_state_f4
-.Lmenu_state_115:
-	pop rax
-	pop r10
-.Lmenu_state_118:
-	test eax, eax
-	je .Lmenu_state_13d
+	je .Lmenu_state_match
 	mov rcx, qword ptr [r10 + 0x10]
 	test rcx, rcx
-	je .Lmenu_state_135
+	je .Lmenu_state_next
 	push r10
 	push rax
 	call .Lmenu_state_c7
 	test rax, rax
-	jne .Lmenu_state_140
+	jne .Lmenu_state_inner
 	pop rax
 	pop r10
-.Lmenu_state_135:
+.Lmenu_state_next:
 	add r10, 0x20
 	dec eax
-	jmp .Lmenu_state_118
-.Lmenu_state_13d:
-	xor eax, eax
+	jmp .Lmenu_state_item
+.Lmenu_state_match:
+	cmp qword ptr [r10 + 0x10], 0x0
+	jne .Lmenu_state_145
+	mov rax, r10
 	ret
-.Lmenu_state_140:
+.Lmenu_state_inner:
 	add rsp, 0x10
+	ret
+.Lmenu_state_none:
+	xor eax, eax
 	ret
 .Lmenu_state_145:
 	mov rcx, qword ptr [rbp - 0x8]
@@ -995,7 +995,7 @@ raven_prelude_menu_string:
 	cmp rcx, qword ptr [rax]
 	jne .Lmenu_string_slow
 	cmp edx, dword ptr [rax + 0xc]
-	jae .Lmenu_string_c2
+	jae .Lmenu_string_slow
 	mov r10d, dword ptr [rax + 0x8]
 	add r10, r11
 	mov eax, edx
@@ -1013,7 +1013,7 @@ raven_prelude_menu_string:
 	mov rsp, rbp
 	pop rbp
 	test rax, rax
-	je .Lmenu_string_c2
+	je .Lmenu_string_slow
 	mov r10, rax
 .Lmenu_string_88:
 	mov eax, dword ptr [r10 + 0xc]
@@ -1038,9 +1038,6 @@ raven_prelude_menu_string:
 	mov word ptr [r8 + rcx * 2], 0x0
 .Lmenu_string_c1:
 	ret
-.Lmenu_string_c2:
-	xor eax, eax
-	ret
 .Lmenu_string_c5:
 	mov rax, rbp
 	sub rax, rsp
@@ -1055,47 +1052,35 @@ raven_prelude_menu_string:
 	mov r10d, dword ptr [rax + 0x8]
 	add r10, r11
 	mov eax, dword ptr [rax + 0xc]
-	push r10
-	push rax
-.Lmenu_string_f2:
+.Lmenu_string_item:
 	test eax, eax
-	je .Lmenu_string_113
-	cmp qword ptr [r10 + 0x10], 0x0
-	jne .Lmenu_string_10b
+	je .Lmenu_string_none
 	cmp edx, dword ptr [r10 + 0x8]
-	jne .Lmenu_string_10b
-	mov rax, r10
-	add rsp, 0x10
-	ret
-.Lmenu_string_10b:
-	add r10, 0x20
-	dec eax
-	jmp .Lmenu_string_f2
-.Lmenu_string_113:
-	pop rax
-	pop r10
-.Lmenu_string_116:
-	test eax, eax
-	je .Lmenu_string_13b
+	je .Lmenu_string_match
 	mov rcx, qword ptr [r10 + 0x10]
 	test rcx, rcx
-	je .Lmenu_string_133
+	je .Lmenu_string_next
 	push r10
 	push rax
 	call .Lmenu_string_c5
 	test rax, rax
-	jne .Lmenu_string_13e
+	jne .Lmenu_string_inner
 	pop rax
 	pop r10
-.Lmenu_string_133:
+.Lmenu_string_next:
 	add r10, 0x20
 	dec eax
-	jmp .Lmenu_string_116
-.Lmenu_string_13b:
-	xor eax, eax
+	jmp .Lmenu_string_item
+.Lmenu_string_match:
+	cmp qword ptr [r10 + 0x10], 0x0
+	jne .Lmenu_string_143
+	mov rax, r10
 	ret
-.Lmenu_string_13e:
+.Lmenu_string_inner:
 	add rsp, 0x10
+	ret
+.Lmenu_string_none:
+	xor eax, eax
 	ret
 .Lmenu_string_143:
 	mov rcx, qword ptr [rbp - 0x8]
@@ -1356,6 +1341,14 @@ raven_prelude_own_thread_send:
 	mov rdi, qword ptr [rsi + 0x10]
 	test rdi, rdi
 	je .Lown_thread_send_moved
+	/* A procedure runs in the scaling context of its window: another one is changed to by the runtime. */
+	push rbx
+	mov ebx, dword ptr gs:0x940
+	test ebx, ebx
+	cmovz ebx, dword ptr [r10 + 0x760]
+	cmp ebx, dword ptr [rsi + 0xe8]
+	pop rbx
+	jne .Lown_thread_send_moved
 	cmp rax, qword ptr [r10 + 0x7b0]
 	jne .Lown_thread_send_busy
 	mov r11, rdi
@@ -2214,9 +2207,25 @@ raven_prelude_monitor_end:
 
 	.global raven_prelude_window_dpi_context, raven_prelude_window_dpi_context_end
 raven_prelude_window_dpi_context:
-	lea r11, [rip + 0]
-	mov rax, 0xfffffffffffffffe
+	mov r10, qword ptr [rip + 0]
+	test r10, r10
+	je .Lwindow_dpi_context_slow
+	mov r11, qword ptr [r10 + 0x700]
+	test r11, r11
+	je .Lwindow_dpi_context_slow
+	test rcx, rcx
+	je .Lwindow_dpi_context_slow
+	mov eax, ecx
+	and eax, 0x1ff
+	shl eax, 0x8
+	add r11, rax
+	cmp rcx, qword ptr [r11]
+	jne .Lwindow_dpi_context_slow
+	mov eax, dword ptr [r11 + 0xe8]
+	test eax, eax
+	je .Lwindow_dpi_context_slow
 	ret
+.Lwindow_dpi_context_slow:
 	.byte 0xe9
 	.long 0
 raven_prelude_window_dpi_context_end:
@@ -2293,16 +2302,40 @@ raven_prelude_dpi_set:
 	mov r10, qword ptr [rip + 0]
 	test r10, r10
 	je .Ldpi_set_slow
+	mov r9d, dword ptr [r10 + 0x760]
+	test r9d, r9d
+	je .Ldpi_set_slow
+	bts r9d, 31
 	lea rax, [rcx + 0x5]
 	cmp rax, 0x4
-	ja .Ldpi_set_slow
-	mov rax, rcx
-	xchg qword ptr [r10 + 0x760], rax
-	test rax, rax
-	jne .Ldpi_set_2c
-	mov rax, 0xffffffffffffffff
-.Ldpi_set_2c:
+	ja .Ldpi_set_number
+	lea r8, [rip + .Ldpi_set_named]
+	mov ecx, dword ptr [r8 + rax * 4]
+	jmp .Ldpi_set_store
+.Ldpi_set_number:
+	cmp rcx, 0x12
+	je .Ldpi_set_store
+	cmp rcx, 0x22
+	je .Ldpi_set_store
+	cmp rcx, 0x6010
+	je .Ldpi_set_store
+	cmp rcx, 0x6011
+	je .Ldpi_set_store
+	cmp rcx, 0x40006010
+	je .Ldpi_set_store
+	/* The mark of the process's own context: the thread has none again. */
+	cmp rcx, r9
+	jne .Ldpi_set_slow
+	xor ecx, ecx
+.Ldpi_set_store:
+	mov eax, dword ptr gs:0x940
+	mov dword ptr gs:0x940, ecx
+	test eax, eax
+	cmovz eax, r9d
 	ret
+	.balign 4
+.Ldpi_set_named:
+	.long 0x40006010, 0x22, 0x12, 0x6011, 0x6010
 .Ldpi_set_slow:
 	.byte 0xe9
 	.long 0
@@ -2313,11 +2346,13 @@ raven_prelude_dpi_get:
 	mov r10, qword ptr [rip + 0]
 	test r10, r10
 	je .Ldpi_get_slow
-	mov rax, qword ptr [r10 + 0x760]
-	test rax, rax
-	jne .Ldpi_get_1f
-	mov rax, 0xffffffffffffffff
-.Ldpi_get_1f:
+	mov eax, dword ptr gs:0x940
+	test eax, eax
+	jne .Ldpi_get_own
+	mov eax, dword ptr [r10 + 0x760]
+	test eax, eax
+	je .Ldpi_get_slow
+.Ldpi_get_own:
 	ret
 .Ldpi_get_slow:
 	.byte 0xe9
@@ -3157,101 +3192,191 @@ raven_prelude_theme_flags:
 	.long 0
 raven_prelude_theme_flags_end:
 
-	.global raven_prelude_string_compare, raven_prelude_string_compare_end
-raven_prelude_string_compare:
+/* CompareStringEx takes the locale's name and CompareStringW its identifier. */
+	.macro string_compare_prelude name, named
+	.global raven_prelude_string_\name, raven_prelude_string_\name\()_end
+raven_prelude_string_\name:
 	test r8, r8
-	je .Lstring_compare_slow
+	je .Lstring_\name\()_slow
 	mov r10, qword ptr [rsp + 0x28]
 	test r10, r10
-	je .Lstring_compare_slow
+	je .Lstring_\name\()_slow
+	/* Digits as numbers, and flags that cannot be meant together. */
+	test edx, 0x8
+	jne .Lstring_\name\()_slow
+	mov eax, edx
+	and eax, 0x11
+	cmp eax, 0x11
+	je .Lstring_\name\()_slow
+	mov eax, edx
+	and eax, 0x22
+	cmp eax, 0x22
+	je .Lstring_\name\()_slow
 	mov r11d, dword ptr [rsp + 0x30]
 	mov r9d, r9d
 	test r9d, r9d
-	jns .Lstring_compare_34
+	jns .Lstring_\name\()_counted
 	xor r9d, r9d
-.Lstring_compare_27:
+.Lstring_\name\()_count:
 	cmp word ptr [r8 + r9 * 2], 0x0
-	je .Lstring_compare_34
+	je .Lstring_\name\()_counted
 	inc r9
-	jmp .Lstring_compare_27
-.Lstring_compare_34:
+	jmp .Lstring_\name\()_count
+.Lstring_\name\()_counted:
 	test r11d, r11d
-	jns .Lstring_compare_49
+	jns .Lstring_\name\()_both_counted
 	xor r11d, r11d
-.Lstring_compare_3c:
+.Lstring_\name\()_count_other:
 	cmp word ptr [r10 + r11 * 2], 0x0
-	je .Lstring_compare_49
+	je .Lstring_\name\()_both_counted
 	inc r11
-	jmp .Lstring_compare_3c
-.Lstring_compare_49:
+	jmp .Lstring_\name\()_count_other
+.Lstring_\name\()_both_counted:
 	push rbx
 	push rsi
+	push rdi
+	push rcx
+	/* Whether the language is English or none, whose letters have no order of their own. */
+	xor edi, edi
+	.if \named
+	test rcx, rcx
+	je .Lstring_\name\()_begin
+	movzx eax, word ptr [rcx]
+	test eax, eax
+	je .Lstring_\name\()_plain
+	cmp eax, 0x65
+	jne .Lstring_\name\()_begin
+	cmp word ptr [rcx + 2], 0x6e
+	jne .Lstring_\name\()_begin
+	movzx eax, word ptr [rcx + 4]
+	test eax, eax
+	je .Lstring_\name\()_plain
+	cmp eax, 0x2d
+	jne .Lstring_\name\()_begin
+	.else
+	cmp ecx, 0x7f
+	je .Lstring_\name\()_plain
+	and ecx, 0xf03ff
+	cmp ecx, 0x9
+	jne .Lstring_\name\()_begin
+	.endif
+.Lstring_\name\()_plain:
+	inc edi
+.Lstring_\name\()_begin:
 	xor ecx, ecx
-.Lstring_compare_4d:
+.Lstring_\name\()_next:
 	cmp rcx, r9
-	je .Lstring_compare_91
+	je .Lstring_\name\()_ended
 	cmp rcx, r11
-	je .Lstring_compare_91
+	je .Lstring_\name\()_ended
 	movzx eax, word ptr [r8 + rcx * 2]
 	movzx ebx, word ptr [r10 + rcx * 2]
 	cmp eax, 0x80
-	jae .Lstring_compare_d8
-	cmp ebx, 0x80
-	jae .Lstring_compare_d8
+	jae .Lstring_\name\()_give_up
+	cmp eax, ebx
+	je .Lstring_\name\()_same
+	/* Only letters and digits differ in a way that one character tells. */
+	test edi, edi
+	je .Lstring_\name\()_give_up
 	lea esi, [rax - 0x61]
 	cmp esi, 0x19
-	ja .Lstring_compare_7b
+	ja .Lstring_\name\()_folded
 	sub eax, 0x20
-.Lstring_compare_7b:
+.Lstring_\name\()_folded:
 	lea esi, [rbx - 0x61]
 	cmp esi, 0x19
-	ja .Lstring_compare_86
+	ja .Lstring_\name\()_other_folded
 	sub ebx, 0x20
-.Lstring_compare_86:
+.Lstring_\name\()_other_folded:
 	cmp eax, ebx
-	jb .Lstring_compare_c2
-	ja .Lstring_compare_c9
+	je .Lstring_\name\()_same
+	lea esi, [rax - 0x41]
+	cmp esi, 0x19
+	jbe .Lstring_\name\()_known
+	lea esi, [rax - 0x30]
+	cmp esi, 0x9
+	ja .Lstring_\name\()_give_up
+.Lstring_\name\()_known:
+	lea esi, [rbx - 0x41]
+	cmp esi, 0x19
+	jbe .Lstring_\name\()_both_known
+	lea esi, [rbx - 0x30]
+	cmp esi, 0x9
+	ja .Lstring_\name\()_give_up
+.Lstring_\name\()_both_known:
+	cmp eax, ebx
+	jb .Lstring_\name\()_less
+	jmp .Lstring_\name\()_greater
+.Lstring_\name\()_same:
 	inc rcx
-	jmp .Lstring_compare_4d
-.Lstring_compare_91:
+	jmp .Lstring_\name\()_next
+.Lstring_\name\()_ended:
 	cmp r9, r11
-	jb .Lstring_compare_c2
-	ja .Lstring_compare_c9
-	test edx, 0x10000011
-	jne .Lstring_compare_d0
+	je .Lstring_\name\()_cases
+	/* The longer text comes after if what it goes on with is a letter or a digit. */
+	test edi, edi
+	je .Lstring_\name\()_give_up
+	mov rsi, r8
+	cmp r9, r11
+	ja .Lstring_\name\()_rest
+	mov rsi, r10
+.Lstring_\name\()_rest:
+	movzx eax, word ptr [rsi + rcx * 2]
+	lea ebx, [rax - 0x30]
+	cmp ebx, 0x9
+	jbe .Lstring_\name\()_longer
+	or eax, 0x20
+	lea ebx, [rax - 0x61]
+	cmp ebx, 0x19
+	ja .Lstring_\name\()_give_up
+.Lstring_\name\()_longer:
+	cmp r9, r11
+	jb .Lstring_\name\()_less
+	jmp .Lstring_\name\()_greater
+.Lstring_\name\()_cases:
+	test edx, 0x11
+	jne .Lstring_\name\()_equal
 	xor ecx, ecx
-.Lstring_compare_a2:
+.Lstring_\name\()_next_case:
 	cmp rcx, r9
-	je .Lstring_compare_d0
+	je .Lstring_\name\()_equal
 	movzx eax, word ptr [r8 + rcx * 2]
 	movzx ebx, word ptr [r10 + rcx * 2]
 	cmp eax, ebx
-	jne .Lstring_compare_ba
+	jne .Lstring_\name\()_case
 	inc rcx
-	jmp .Lstring_compare_a2
-.Lstring_compare_ba:
+	jmp .Lstring_\name\()_next_case
+.Lstring_\name\()_case:
 	lea esi, [rax - 0x41]
 	cmp esi, 0x19
-	jbe .Lstring_compare_c9
-.Lstring_compare_c2:
+	jbe .Lstring_\name\()_greater
+.Lstring_\name\()_less:
 	mov eax, 0x1
-	jmp .Lstring_compare_d5
-.Lstring_compare_c9:
+	jmp .Lstring_\name\()_done
+.Lstring_\name\()_greater:
 	mov eax, 0x3
-	jmp .Lstring_compare_d5
-.Lstring_compare_d0:
+	jmp .Lstring_\name\()_done
+.Lstring_\name\()_equal:
 	mov eax, 0x2
-.Lstring_compare_d5:
+.Lstring_\name\()_done:
+	pop rcx
+	pop rdi
 	pop rsi
 	pop rbx
 	ret
-.Lstring_compare_d8:
+.Lstring_\name\()_give_up:
+	pop rcx
+	pop rdi
 	pop rsi
 	pop rbx
-.Lstring_compare_slow:
+.Lstring_\name\()_slow:
 	.byte 0xe9
 	.long 0
-raven_prelude_string_compare_end:
+raven_prelude_string_\name\()_end:
+	.endm
+
+	string_compare_prelude compare, 0
+	string_compare_prelude compare_named, 1
 
 	.global raven_prelude_string_lstrlen_w, raven_prelude_string_lstrlen_w_end
 raven_prelude_string_lstrlen_w:
@@ -3359,53 +3484,67 @@ raven_prelude_string_lstrcmp_w:
 	test rdx, rdx
 	je .Lstring_lstrcmp_w_slow
 	xor r8d, r8d
-.Lstring_lstrcmp_w_11:
+	xor r11d, r11d
+.Lstring_lstrcmp_w_next:
 	movzx eax, word ptr [rcx + r8 * 2]
 	movzx r9d, word ptr [rdx + r8 * 2]
 	cmp eax, 0x80
 	jae .Lstring_lstrcmp_w_slow
-	cmp r9d, 0x80
-	jae .Lstring_lstrcmp_w_slow
+	cmp eax, r9d
+	je .Lstring_lstrcmp_w_same
+	/* Only letters, digits and the end differ in a way that one character tells. */
 	lea r10d, [rax - 0x61]
 	cmp r10d, 0x19
-	ja .Lstring_lstrcmp_w_38
+	ja .Lstring_lstrcmp_w_folded
 	sub eax, 0x20
-.Lstring_lstrcmp_w_38:
+.Lstring_lstrcmp_w_folded:
 	lea r10d, [r9 - 0x61]
 	cmp r10d, 0x19
-	ja .Lstring_lstrcmp_w_46
+	ja .Lstring_lstrcmp_w_other_folded
 	sub r9d, 0x20
-.Lstring_lstrcmp_w_46:
+.Lstring_lstrcmp_w_other_folded:
 	cmp eax, r9d
-	jb .Lstring_lstrcmp_w_7b
-	ja .Lstring_lstrcmp_w_81
-	test eax, eax
-	je .Lstring_lstrcmp_w_56
-	inc r8
-	jmp .Lstring_lstrcmp_w_11
-.Lstring_lstrcmp_w_56:
-	xor r8d, r8d
-.Lstring_lstrcmp_w_59:
-	movzx eax, word ptr [rcx + r8 * 2]
-	movzx r9d, word ptr [rdx + r8 * 2]
-	cmp eax, r9d
-	jne .Lstring_lstrcmp_w_71
-	test eax, eax
-	je .Lstring_lstrcmp_w_87
-	inc r8
-	jmp .Lstring_lstrcmp_w_59
-.Lstring_lstrcmp_w_71:
+	je .Lstring_lstrcmp_w_case
 	lea r10d, [rax - 0x41]
 	cmp r10d, 0x19
-	jbe .Lstring_lstrcmp_w_81
-.Lstring_lstrcmp_w_7b:
-	mov eax, 0xffffffff
-	ret
-.Lstring_lstrcmp_w_81:
+	jbe .Lstring_lstrcmp_w_known
+	test eax, eax
+	je .Lstring_lstrcmp_w_known
+	lea r10d, [rax - 0x30]
+	cmp r10d, 0x9
+	ja .Lstring_lstrcmp_w_slow
+.Lstring_lstrcmp_w_known:
+	lea r10d, [r9 - 0x41]
+	cmp r10d, 0x19
+	jbe .Lstring_lstrcmp_w_both_known
+	test r9d, r9d
+	je .Lstring_lstrcmp_w_both_known
+	lea r10d, [r9 - 0x30]
+	cmp r10d, 0x9
+	ja .Lstring_lstrcmp_w_slow
+.Lstring_lstrcmp_w_both_known:
+	cmp eax, r9d
 	mov eax, 0x1
+	ja .Lstring_lstrcmp_w_done
+	mov eax, 0xffffffff
+.Lstring_lstrcmp_w_done:
 	ret
-.Lstring_lstrcmp_w_87:
-	xor eax, eax
+	/* The first difference of case decides where nothing else does: the small letter comes first. */
+.Lstring_lstrcmp_w_case:
+	test r11d, r11d
+	jne .Lstring_lstrcmp_w_go_on
+	mov r11d, 0x1
+	cmp ax, word ptr [rcx + r8 * 2]
+	je .Lstring_lstrcmp_w_go_on
+	mov r11d, 0xffffffff
+.Lstring_lstrcmp_w_go_on:
+	inc r8
+	jmp .Lstring_lstrcmp_w_next
+.Lstring_lstrcmp_w_same:
+	inc r8
+	test eax, eax
+	jne .Lstring_lstrcmp_w_next
+	mov eax, r11d
 	ret
 .Lstring_lstrcmp_w_slow:
 	.byte 0xe9

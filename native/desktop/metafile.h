@@ -81,7 +81,7 @@ inline constexpr uint32_t emr_header = 1, emr_polybezier = 2, emr_polygon = 3, e
 	emr_polypolyline = 7, emr_polypolygon = 8, emr_setwindowextex = 9, emr_setwindoworgex = 10, emr_setviewportextex = 11,
 	emr_setviewportorgex = 12, emr_setbrushorgex = 13, emr_eof = 14, emr_setpixelv = 15, emr_setmapperflags = 16, emr_setmapmode = 17,
 	emr_setbkmode = 18, emr_setpolyfillmode = 19, emr_setrop2 = 20, emr_setstretchbltmode = 21, emr_settextalign = 22,
-	emr_settextcolor = 24, emr_setbkcolor = 25, emr_offsetcliprgn = 26, emr_movetoex = 27, emr_excludecliprect = 29,
+	emr_settextcolor = 24, emr_setbkcolor = 25, emr_offsetcliprgn = 26, emr_movetoex = 27, emr_setmetargn = 28, emr_excludecliprect = 29,
 	emr_intersectcliprect = 30, emr_scaleviewportextex = 31, emr_scalewindowextex = 32, emr_savedc = 33, emr_restoredc = 34,
 	emr_setworldtransform = 35, emr_modifyworldtransform = 36, emr_selectobject = 37, emr_createpen = 38, emr_createbrushindirect = 39,
 	emr_deleteobject = 40, emr_anglearc = 41, emr_ellipse = 42, emr_rectangle = 43, emr_roundrect = 44, emr_arc = 45, emr_chord = 46,

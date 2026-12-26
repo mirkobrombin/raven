@@ -143,11 +143,6 @@ HRESULT WINAPI SHOpenFolderAndSelectItems(PCIDLIST_ABSOLUTE folder, UINT count, 
 	return open_path(NULL, path);
 }
 
-HRESULT WINAPI SHOpenWithDialog(HWND window, const OPENASINFO *request)
-{
-	return request && request->pcszFile ? open_path(window, request->pcszFile) : E_INVALIDARG;
-}
-
 /* No window of a file manager holds the program, so there is none to keep alive. */
 HRESULT WINAPI SHGetInstanceExplorer(IUnknown **out)
 {

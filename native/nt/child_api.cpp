@@ -1,6 +1,7 @@
 #include "child_process.h"
 #include "file_objects.h"
 #include "kernel_context.h"
+#include "pseudo_console.h"
 #include "security_attributes.h"
 #include "text.h"
 
@@ -18,7 +19,7 @@ namespace {
 // PROC_THREAD_ATTRIBUTE_LIST in this runtime: the capacity and the count, then one entry per attribute holding the attribute, the size of
 // its value and the address of the value, as 64-bit words.
 constexpr size_t attribute_header = 8, attribute_entry = 24;
-constexpr uint64_t attribute_handle_list = 0x20002, attribute_job_list = 0x2000d;
+constexpr uint64_t attribute_handle_list = 0x20002, attribute_job_list = 0x2000d, attribute_pseudo_console = 0x20016;
 constexpr uint32_t extended_startup_info = 0x80000;
 
 constexpr uint64_t current_process = UINT64_MAX;
@@ -272,6 +273,33 @@ void register_child_process_api(ApiRegistry &registry, KernelContext &context)
 		call.store<uint32_t>(call[0] + 4, count + 1);
 		call.ret(1);
 	});
+	// CreatePseudoConsole(size, input, output, flags, console) answers an HRESULT; the size is a COORD, its columns in the low half.
+	registry.add("CreatePseudoConsole", 5, [&objects, descriptor_of](ApiCall &call) {
+		constexpr uint32_t invalid_argument = 0x80070057, invalid_handle = 0x80070006, no_memory = 0x8007000e;
+		const int columns = int16_t(call.u32(0)), rows = int16_t(call.u32(0) >> 16);
+		if (!call[4] || columns <= 0 || rows <= 0)
+			return call.ret(invalid_argument);
+		const int input = descriptor_of(call[1]), output = descriptor_of(call[2]);
+		if (input < 0 || output < 0)
+			return call.ret(invalid_handle);
+		const auto console = PseudoConsole::open(columns, rows, input, output);
+		const auto handle = console ? objects.add_object(console) : NativeObjectResult{0, 1};
+		if (handle.status)
+			return call.ret(no_memory);
+		call.store_pointer(call[4], handle.value);
+		call.ret(0);
+	});
+	registry.add("ResizePseudoConsole", 2, [&objects](ApiCall &call) {
+		const int columns = int16_t(call.u32(1)), rows = int16_t(call.u32(1) >> 16);
+		const auto console = objects.object_as<PseudoConsole>(call[0]);
+		// A size of nothing is taken and changes nothing.
+		call.ret(console && (columns <= 0 || rows <= 0 || console->resize(columns, rows)) ? 0 : 0x80070057U);
+	});
+	registry.add("ClosePseudoConsole", 1, [&objects](ApiCall &call) {
+		if (objects.object_as<PseudoConsole>(call[0]))
+			objects.close(call[0]);
+		call.ret(0);
+	});
 	registry.add("DeleteProcThreadAttributeList", 1, [](ApiCall &call) {
 		if (call[0])
 			call.store<uint32_t>(call[0] + 4, 0);
@@ -318,6 +346,7 @@ void register_child_process_api(ApiRegistry &registry, KernelContext &context)
 		// Handles the child inherits: the ones the attribute list names, else every inheritable one when the caller asks for inheritance.
 		const size_t width_now = call.pointer_width();
 		std::optional<std::vector<uint64_t>> listed;
+		std::shared_ptr<PseudoConsole> console;
 		std::vector<uint64_t> jobs;
 		if ((call.u32(5) & extended_startup_info) && call[8]) {
 			const uint64_t list = call.load_pointer(call[8] + (width_now == 8 ? 104 : 68));
@@ -326,6 +355,18 @@ void register_child_process_api(ApiRegistry &registry, KernelContext &context)
 				for (uint32_t index = 0; index < count && index < 64; ++index) {
 					const uint64_t entry = list + attribute_header + index * attribute_entry;
 					const uint64_t attribute = call.load<uint64_t>(entry), size = call.load<uint64_t>(entry + 8), value = call.load<uint64_t>(entry + 16);
+					// The value of this one is the console itself, not where it is kept.
+					if (attribute == attribute_pseudo_console) {
+						console = objects.object_as<PseudoConsole>(value);
+						if (!console) {
+							call.fail(87);
+							return;
+						}
+						startup.terminal = console->terminal();
+						for (size_t standard_index = 0; standard_index < 3; ++standard_index)
+							if (!standard_handles[standard_index])
+								standard[standard_index] = console->terminal();
+					}
 					if (attribute == attribute_handle_list || attribute == attribute_job_list) {
 						std::vector<uint64_t> handles;
 						for (uint64_t at = 0; at + width_now <= size && handles.size() < 4096; at += width_now) {

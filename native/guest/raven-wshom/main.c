@@ -93,7 +93,7 @@ static void collection_destroy(sr_object *self)
 	sr_free(c->names);
 }
 
-static const sr_class collection_class = { collection_members, collection_invoke, collection_destroy };
+static const sr_class collection_class = { collection_members, collection_invoke, collection_destroy, L"IWshCollection" };
 
 IDispatch *wsh_collection_new(VARIANT *items, const WCHAR *const *names, ULONG count)
 {

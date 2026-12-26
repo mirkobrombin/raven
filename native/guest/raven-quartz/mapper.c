@@ -4,47 +4,11 @@
  */
 /* Raven quartz component: the filter mapper, which registers the filters of installers and finds the ones that take a kind of media. */
 #include "devices.h"
+#include "filter_data.h"
 #include "graph.h"
 #include <olectl.h>
 
-/* ---- the data of a filter in the registry ---- */
-
-/* How FilterData starts: then come the pins, each with its types and media, and the identifiers those point at. */
-typedef struct {
-	DWORD version, merit, pins, unused;
-} data_head;
-
-typedef struct {
-	char mark[4];
-	DWORD flags, instances, types, media, category;
-} data_pin;
-
-typedef struct {
-	char mark[4];
-	DWORD unused, major, minor;
-} data_type;
-
-enum { HAS_OUTPUT = REG_PINFLAG_B_OUTPUT, SHOWS = REG_PINFLAG_B_RENDERER };
-
-typedef struct {
-	const BYTE *bytes;
-	DWORD size, at, pins;
-} reader;
-
-/* A part of the data that lies inside of it, or NULL. */
-static const void *part(const reader *self, DWORD at, DWORD size) { return size <= self->size && at <= self->size - size ? self->bytes + at : NULL; }
-
-static const data_pin *next_pin(reader *self, const data_type **types)
-{
-	const data_pin *pin;
-	if (!self->pins || !(pin = part(self, self->at, sizeof *pin)) || pin->types > self->size / sizeof **types || pin->media > self->size / sizeof(DWORD))
-		return NULL;
-	--self->pins;
-	self->at += sizeof *pin;
-	*types = part(self, self->at, pin->types * sizeof **types);
-	self->at += pin->types * sizeof **types + pin->media * sizeof(DWORD) + (pin->category ? sizeof(DWORD) : 0);
-	return *types || !pin->types ? pin : NULL;
-}
+/* ---- searching ---- */
 
 static BOOL covers(const GUID *kept, const GUID *wanted, BOOL exact)
 {
@@ -165,106 +129,36 @@ HRESULT registered_filter(const AM_MEDIA_TYPE *type, ULONG index, CLSID *out)
 	return status;
 }
 
-/* ---- writing the data ---- */
-
-/* Both versions of the description of a pin, as one. */
-typedef struct {
-	DWORD flags, instances, types, media;
-	const REGPINTYPES *type;
-	const REGPINMEDIUM *medium;
-	const CLSID *category;
-} pin_about;
-
-static pin_about about_pin(const REGFILTER2 *filter, ULONG index)
-{
-	if (filter->dwVersion == 1) {
-		const REGFILTERPINS *const pin = &filter->rgPins[index];
-		const DWORD flags = (pin->bRendered ? REG_PINFLAG_B_RENDERER : 0) | (pin->bOutput ? REG_PINFLAG_B_OUTPUT : 0) |
-			(pin->bZero ? REG_PINFLAG_B_ZERO : 0) | (pin->bMany ? REG_PINFLAG_B_MANY : 0);
-		return (pin_about){flags, pin->bMany ? 0 : 1, pin->nMediaTypes, 0, pin->lpMediaType, NULL, NULL};
-	} else {
-		const REGFILTERPINS2 *const pin = &filter->rgPins2[index];
-		return (pin_about){pin->dwFlags, pin->cInstances, pin->nMediaTypes, pin->nMediums, pin->lpMediaType, pin->lpMedium, pin->clsPinCategory};
-	}
-}
-
-/* Puts something behind the other pool entries, unless it is there, and gives its place. */
-static DWORD pool(BYTE *bytes, DWORD start, DWORD *end, const void *one, DWORD size)
-{
-	DWORD at;
-	for (at = start; at + size <= *end; at += sizeof(DWORD))
-		if (!memcmp(bytes + at, one, size))
-			return at;
-	memcpy(bytes + *end, one, size);
-	at = *end;
-	*end += size;
-	return at;
-}
-
-static HRESULT pack(const REGFILTER2 *filter, BYTE **out, DWORD *size)
-{
-	DWORD index, inner, at = sizeof(data_head), room = sizeof(data_head), start, end;
-	BYTE *bytes;
-	for (index = 0; index < filter->cPins; ++index) {
-		const pin_about pin = about_pin(filter, index);
-		at += sizeof(data_pin) + pin.types * sizeof(data_type) + (pin.media + !!pin.category) * sizeof(DWORD);
-		room += pin.types * 2 * sizeof(GUID) + pin.media * sizeof(REGPINMEDIUM) + sizeof(GUID);
-	}
-	if (!(*out = bytes = LocalAlloc(LPTR, at + room)))
-		return E_OUTOFMEMORY;
-	*(data_head *)bytes = (data_head){2, filter->dwMerit, filter->cPins, 0};
-	start = end = at;
-	at = sizeof(data_head);
-	for (index = 0; index < filter->cPins; ++index) {
-		const pin_about pin = about_pin(filter, index);
-		*(data_pin *)(bytes + at) = (data_pin){{'0' + index % 10, 'p', 'i', '3'}, pin.flags, pin.instances, pin.types, pin.media, pin.category != NULL};
-		at += sizeof(data_pin);
-		for (inner = 0; inner < pin.types; ++inner, at += sizeof(data_type)) {
-			const GUID *const major = pin.type[inner].clsMajorType ? pin.type[inner].clsMajorType : &GUID_NULL;
-			const GUID *const minor = pin.type[inner].clsMinorType ? pin.type[inner].clsMinorType : &GUID_NULL;
-			const DWORD major_at = pool(bytes, start, &end, major, sizeof *major);
-			*(data_type *)(bytes + at) = (data_type){{'0' + inner % 10, 't', 'y', '3'}, 0, major_at, pool(bytes, start, &end, minor, sizeof *minor)};
-		}
-		for (inner = 0; inner < pin.media; ++inner, at += sizeof(DWORD))
-			*(DWORD *)(bytes + at) = pool(bytes, start, &end, &pin.medium[inner], sizeof *pin.medium);
-		if (pin.category) {
-			*(DWORD *)(bytes + at) = pool(bytes, start, &end, pin.category, sizeof *pin.category);
-			at += sizeof(DWORD);
-		}
-	}
-	*size = end;
-	return S_OK;
-}
-
 /* ---- IFilterMapper3 ---- */
+
+static const GUID IID_IAMFilterData = {0x97f7c4d4, 0x547b, 0x4a5f, {0x83, 0x32, 0x53, 0x64, 0x30, 0xad, 0x2e, 0x4d}};
 
 typedef struct {
 	IFilterMapper3 face;
-	LONG references;
+	IFilterMapper older;
+	IAMFilterData data;
+	joint joint;
+	/* The description that was read last; the program gets the address of this pointer to it. */
+	REGFILTER2 *read;
 } mapper;
 
-static ULONG reference_mapper(mapper *self) { return InterlockedIncrement(&self->references); }
+static HRESULT query_mapper(mapper *self, REFIID iid, void **out) { return query_joint(&self->joint, iid, out); }
+static ULONG reference_mapper(mapper *self) { return reference_joint(&self->joint); }
+static ULONG release_mapper(mapper *self) { return release_joint(&self->joint); }
 
-static ULONG release_mapper(mapper *self)
+static HRESULT find_in_mapper(void *owner, REFIID iid, void **out)
 {
-	const ULONG left = InterlockedDecrement(&self->references);
-	if (!left)
-		LocalFree(self);
-	return left;
+	mapper *const mine = owner;
+	*out = same(iid, &IID_IFilterMapper2) || same(iid, &IID_IFilterMapper3) ? (void *)&mine->face : same(iid, &IID_IFilterMapper) ? (void *)&mine->older :
+		same(iid, &IID_IAMFilterData) ? (void *)&mine->data : NULL;
+	return *out ? reference_mapper(mine), S_OK : E_NOINTERFACE;
 }
 
-static HRESULT query_mapper(mapper *self, REFIID iid, void **out)
-{
-	if (!out)
-		return E_POINTER;
-	*out = same(iid, &IID_IUnknown) || same(iid, &IID_IFilterMapper2) || same(iid, &IID_IFilterMapper3) ? self : NULL;
-	if (!*out)
-		return E_NOINTERFACE;
-	reference_mapper(self);
-	return S_OK;
-}
+static void destroy_mapper(void *owner) { LocalFree(owner); }
 
 FACE_OF(mapper, IFilterMapper3, face, query_mapper, reference_mapper, release_mapper)
+FACE_OF(mapper, IFilterMapper, older, query_mapper, reference_mapper, release_mapper)
+FACE_OF(mapper, IAMFilterData, data, query_mapper, reference_mapper, release_mapper)
 
 static HRESULT set_text(HKEY key, const WCHAR *name, const WCHAR *text)
 {
@@ -325,7 +219,7 @@ static HRESULT WINAPI face_register(IFilterMapper3 *self, REFCLSID filter, LPCWS
 	if (about->dwVersion != 1 && about->dwVersion != 2)
 		return E_INVALIDARG;
 	instance_key(category, instance, filter, path, name);
-	if (FAILED(status = pack(about, &data, &size)))
+	if (FAILED(status = pack_filter(about, &data, &size)))
 		return status;
 	if (SUCCEEDED(status = open_key(path, &key))) {
 		StringFromGUID2(filter, text, ARRAYSIZE(text));
@@ -364,15 +258,277 @@ static HRESULT WINAPI face_devices(IFilterMapper3 *self, ICreateDevEnum **out)
 
 static IFilterMapper3Vtbl face_table = {face_query, face_reference, face_release, face_category, face_unregister, face_register, face_matching, face_devices};
 
-HRESULT make_mapper(REFIID iid, void **out)
+/* ---- IAMFilterData ---- */
+
+static HRESULT WINAPI data_parse(IAMFilterData *self, BYTE *bytes, ULONG size, BYTE **out)
+{
+	mapper *const mine = of_data(self);
+	if (!bytes || !out)
+		return E_POINTER;
+	const HRESULT status = unpack_filter(bytes, size, &mine->read);
+	*out = SUCCEEDED(status) ? (BYTE *)&mine->read : NULL;
+	return status;
+}
+
+static HRESULT WINAPI data_create(IAMFilterData *self, REGFILTER2 *filter, BYTE **out, ULONG *size)
+{
+	BYTE *packed;
+	DWORD length;
+	(void)self;
+	if (!filter || !out || !size)
+		return E_POINTER;
+	HRESULT status = pack_filter(filter, &packed, &length);
+	if (FAILED(status))
+		return status;
+	if ((*out = CoTaskMemAlloc(length)))
+		memcpy(*out, packed, length);
+	else
+		status = E_OUTOFMEMORY;
+	*size = length;
+	LocalFree(packed);
+	return status;
+}
+
+static IAMFilterDataVtbl data_table = {data_query, data_reference, data_release, data_parse, data_create};
+
+/* ---- the filters an older search found ---- */
+
+typedef struct {
+	IEnumRegFilters face;
+	LONG references;
+	IEnumMoniker *found;
+} finding;
+
+static ULONG reference_finding(finding *self) { return InterlockedIncrement(&self->references); }
+
+static ULONG release_finding(finding *self)
+{
+	const ULONG left = InterlockedDecrement(&self->references);
+	if (!left) {
+		IEnumMoniker_Release(self->found);
+		LocalFree(self);
+	}
+	return left;
+}
+
+static HRESULT query_finding(finding *self, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = same(iid, &IID_IUnknown) || same(iid, &IID_IEnumRegFilters) ? self : NULL;
+	return *out ? reference_finding(self), S_OK : E_NOINTERFACE;
+}
+
+static finding *finding_of(IEnumRegFilters *self) { return CONTAINING_RECORD(self, finding, face); }
+static HRESULT WINAPI finding_query(IEnumRegFilters *self, REFIID iid, void **out) { return query_finding(finding_of(self), iid, out); }
+static ULONG WINAPI finding_reference(IEnumRegFilters *self) { return reference_finding(finding_of(self)); }
+static ULONG WINAPI finding_release(IEnumRegFilters *self) { return release_finding(finding_of(self)); }
+
+/* One block with the class and, behind it, the name. */
+static REGFILTER *describe(IMoniker *moniker)
+{
+	VARIANT identity, name;
+	REGFILTER *made = NULL;
+	if (FAILED(read_value(moniker, L"CLSID", &identity)))
+		return NULL;
+	if (SUCCEEDED(read_value(moniker, L"FriendlyName", &name))) {
+		if (identity.vt == VT_BSTR && name.vt == VT_BSTR && (made = CoTaskMemAlloc(sizeof *made + (SysStringLen(name.bstrVal) + 1) * sizeof(WCHAR)))) {
+			made->Name = (WCHAR *)(made + 1);
+			memcpy(made->Name, name.bstrVal, (SysStringLen(name.bstrVal) + 1) * sizeof(WCHAR));
+			if (FAILED(CLSIDFromString(identity.bstrVal, &made->Clsid)))
+				made->Clsid = GUID_NULL;
+		}
+		VariantClear(&name);
+	}
+	VariantClear(&identity);
+	return made;
+}
+
+static HRESULT WINAPI finding_next(IEnumRegFilters *self, ULONG wanted, REGFILTER **out, ULONG *given)
+{
+	finding *const mine = finding_of(self);
+	IMoniker *one;
+	ULONG count = 0;
+	if (!out)
+		return E_POINTER;
+	while (count < wanted && IEnumMoniker_Next(mine->found, 1, &one, NULL) == S_OK) {
+		if ((out[count] = describe(one)))
+			++count;
+		IMoniker_Release(one);
+	}
+	if (given)
+		*given = count;
+	return count == wanted ? S_OK : S_FALSE;
+}
+
+static HRESULT WINAPI finding_skip(IEnumRegFilters *self, ULONG count) { return (void)self, (void)count, E_NOTIMPL; }
+static HRESULT WINAPI finding_reset(IEnumRegFilters *self) { return IEnumMoniker_Reset(finding_of(self)->found); }
+static HRESULT WINAPI finding_clone(IEnumRegFilters *self, IEnumRegFilters **out) { return (void)self, (void)out, E_NOTIMPL; }
+static IEnumRegFiltersVtbl finding_table = {finding_query, finding_reference, finding_release, finding_next, finding_skip, finding_reset, finding_clone};
+
+/* ---- IFilterMapper ---- */
+
+/* The key that the older interface keeps a filter in, or one below it. */
+static void class_key(REFCLSID filter, const WCHAR *below, WCHAR out[400])
+{
+	lstrcpyW(out, L"CLSID\\");
+	StringFromGUID2(filter, out + lstrlenW(out), 40);
+	if (below) {
+		lstrcatW(out, L"\\Pins\\");
+		lstrcpynW(out + lstrlenW(out), below, 200);
+	}
+}
+
+static HRESULT set_number(HKEY key, const WCHAR *name, DWORD value)
+{
+	return registry_result(RegSetValueExW(key, name, 0, REG_DWORD, (const BYTE *)&value, sizeof value));
+}
+
+static HRESULT open_there(const WCHAR *path, HKEY *out)
+{
+	return RegOpenKeyExW(HKEY_CLASSES_ROOT, path, 0, KEY_READ | KEY_WRITE, out) ? VFW_E_BAD_KEY : S_OK;
+}
+
+static HRESULT WINAPI older_register(IFilterMapper *self, CLSID filter, LPCWSTR name, DWORD merit)
+{
+	WCHAR path[400] = L"Filter\\";
+	HRESULT status;
+	HKEY key, pins;
+	(void)self;
+	if (!name)
+		return E_POINTER;
+	StringFromGUID2(&filter, path + lstrlenW(path), 40);
+	if (FAILED(status = open_key(path, &key)))
+		return status;
+	status = set_text(key, NULL, name);
+	RegCloseKey(key);
+	class_key(&filter, NULL, path);
+	if (FAILED(status) || FAILED(status = open_key(path, &key)))
+		return status;
+	status = set_number(key, L"Merit", merit);
+	if (SUCCEEDED(status) && SUCCEEDED(status = registry_result(RegCreateKeyExW(key, L"Pins", 0, NULL, 0, KEY_WRITE, NULL, &pins, NULL))))
+		RegCloseKey(pins);
+	RegCloseKey(key);
+	return status;
+}
+
+static HRESULT WINAPI older_instance(IFilterMapper *self, CLSID filter, LPCWSTR name, CLSID *out) { return (void)self, (void)filter, (void)name, (void)out, E_NOTIMPL; }
+
+static HRESULT WINAPI older_pin(IFilterMapper *self, CLSID filter, LPCWSTR name, BOOL shows, BOOL output, BOOL zero, BOOL many, CLSID leads_to, LPCWSTR leads_to_pin)
+{
+	WCHAR path[400], text[40];
+	HRESULT status;
+	HKEY key;
+	(void)self;
+	if (!name)
+		return E_POINTER;
+	class_key(&filter, NULL, path);
+	if (FAILED(status = open_there(path, &key)))
+		return status;
+	RegCloseKey(key);
+	class_key(&filter, name, path);
+	if (FAILED(status = open_key(path, &key)))
+		return status;
+	set_number(key, L"Direction", !!output);
+	set_number(key, L"IsRendered", !!shows);
+	set_number(key, L"AllowedZero", !!zero);
+	status = set_number(key, L"AllowedMany", !!many);
+	if (!same(&leads_to, &GUID_NULL)) {
+		StringFromGUID2(&leads_to, text, ARRAYSIZE(text));
+		set_text(key, L"ConnectsToFilter", text);
+	}
+	if (leads_to_pin)
+		set_text(key, L"ConnectsToPin", leads_to_pin);
+	RegCloseKey(key);
+	return status;
+}
+
+static HRESULT WINAPI older_type(IFilterMapper *self, CLSID filter, LPCWSTR name, CLSID major, CLSID minor)
+{
+	WCHAR path[400], type[100] = L"Types\\";
+	HRESULT status;
+	HKEY key, made;
+	(void)self;
+	if (!name)
+		return E_POINTER;
+	class_key(&filter, name, path);
+	if (FAILED(status = open_there(path, &key)))
+		return status;
+	StringFromGUID2(&major, type + lstrlenW(type), 40);
+	lstrcatW(type, L"\\");
+	StringFromGUID2(&minor, type + lstrlenW(type), 40);
+	if (SUCCEEDED(status = registry_result(RegCreateKeyExW(key, type, 0, NULL, 0, KEY_WRITE, NULL, &made, NULL))))
+		RegCloseKey(made);
+	RegCloseKey(key);
+	return status;
+}
+
+/* What was never registered is gone as well. */
+static HRESULT WINAPI older_unregister(IFilterMapper *self, CLSID filter)
+{
+	WCHAR path[400] = L"Filter\\";
+	HKEY key;
+	(void)self;
+	StringFromGUID2(&filter, path + lstrlenW(path), 40);
+	RegDeleteTreeW(HKEY_CLASSES_ROOT, path);
+	class_key(&filter, NULL, path);
+	if (!RegOpenKeyExW(HKEY_CLASSES_ROOT, path, 0, KEY_READ | KEY_WRITE, &key)) {
+		RegDeleteValueW(key, L"Merit");
+		RegDeleteTreeW(key, L"Pins");
+		RegCloseKey(key);
+	}
+	return S_OK;
+}
+
+static HRESULT WINAPI older_unregister_instance(IFilterMapper *self, CLSID instance) { return (void)self, (void)instance, E_NOTIMPL; }
+
+static HRESULT WINAPI older_unregister_pin(IFilterMapper *self, CLSID filter, LPCWSTR name)
+{
+	WCHAR path[400];
+	(void)self;
+	if (!name)
+		return E_POINTER;
+	class_key(&filter, name, path);
+	RegDeleteTreeW(HKEY_CLASSES_ROOT, path);
+	return S_OK;
+}
+
+static HRESULT WINAPI older_matching(IFilterMapper *self, IEnumRegFilters **out, DWORD merit, BOOL needs_input, CLSID input_major, CLSID input_minor, BOOL shows,
+	BOOL needs_output, CLSID output_major, CLSID output_minor)
+{
+	const GUID input[] = {input_major, input_minor}, output[] = {output_major, output_minor};
+	const search wanted = {FALSE, needs_input, shows, needs_output, merit, 1, 1, input, output};
+	finding *made;
+	IMoniker **found;
+	ULONG count;
+	HRESULT status;
+	(void)self;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!(made = LocalAlloc(LPTR, sizeof *made)))
+		return E_OUTOFMEMORY;
+	if (FAILED(status = look_for(&wanted, &found, &count)) || FAILED(status = list_monikers(found, count, &made->found))) {
+		LocalFree(made);
+		return status;
+	}
+	made->face.lpVtbl = &finding_table;
+	made->references = 1;
+	*out = &made->face;
+	return S_OK;
+}
+
+static IFilterMapperVtbl older_table = {older_query, older_reference, older_release, older_register, older_instance, older_pin, older_type, older_unregister,
+	older_unregister_instance, older_unregister_pin, older_matching};
+
+HRESULT make_mapper(IUnknown *outer, REFIID iid, void **out)
 {
 	mapper *const made = LocalAlloc(LPTR, sizeof *made);
-	HRESULT status;
 	if (!made)
 		return E_OUTOFMEMORY;
 	made->face.lpVtbl = &face_table;
-	made->references = 1;
-	status = query_mapper(made, iid, out);
-	release_mapper(made);
-	return status;
+	made->older.lpVtbl = &older_table;
+	made->data.lpVtbl = &data_table;
+	open_joint(&made->joint, made, outer, find_in_mapper, destroy_mapper);
+	return hand_out(&made->joint, iid, out);
 }

@@ -53,6 +53,8 @@ static void reading(void)
 	FROM(int, sscanf_s, (const char *, const char *, ...));
 	FROM(int, _snscanf, (const char *, size_t, const char *, ...));
 	FROM(int, swscanf, (const WCHAR *, const WCHAR *, ...));
+	FROM(int, _fileno, (void *));
+	FROM(int, _setmode, (int, int));
 	void *const file = tmpfile();
 	int a = 0, b = 0, count = 0;
 	unsigned hexadecimal = 0;
@@ -62,6 +64,8 @@ static void reading(void)
 	WCHAR text[8];
 	CHECK(file && fputs("10 20 thirty\n\n\n  0x40;last 5.5e1x", file) >= 0);
 	rewind(file);
+	/* A binary stream would give wide scans two bytes at a time. */
+	CHECK(_setmode(_fileno(file), 0x4000) == 0x8000);
 	/* Each scan goes on where the one before it stopped, on the same line and over blank ones. */
 	CHECK(fscanf(file, "%d", &a) == 1 && a == 10);
 	CHECK(fscanf(file, "%d %3s", &b, word) == 2 && b == 20 && same(word, "thi"));

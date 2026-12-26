@@ -56,9 +56,12 @@ std::vector<std::pair<uint64_t, uint32_t>> foreign_messages_waiting(const std::f
 // process a message of its own before it answers.
 std::optional<uint64_t> send_foreign_message(uint64_t window, uint32_t message, uint64_t wparam, uint64_t lparam, const std::vector<uint8_t> &data,
 	std::chrono::milliseconds timeout, const std::function<void()> &meanwhile = {});
-// Owner side: answers every message sent to a window `owned` accepts with what `use` returns.
+// The same without waiting for an answer (SendNotifyMessage); false when no other process has the window.
+bool notify_foreign_message(uint64_t window, uint32_t message, uint64_t wparam, uint64_t lparam);
+// Owner side: answers every message sent to a window `owned` accepts with what `use` returns; its last argument tells whether the sender
+// waits for the answer.
 void take_foreign_sends(const std::function<bool(uint64_t)> &owned,
-	const std::function<uint64_t(uint64_t, uint32_t, uint64_t, uint64_t, const std::vector<uint8_t> &)> &use);
+	const std::function<uint64_t(uint64_t, uint32_t, uint64_t, uint64_t, const std::vector<uint8_t> &, bool)> &use);
 
 // Pixels of a window shared between the process that draws them and the owner: a header page, then 32-bit rows top down.
 class ForeignSurface {

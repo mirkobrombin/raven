@@ -26,6 +26,7 @@
 #include <ctime>
 #include <linux/futex.h>
 #include <mutex>
+#include <new>
 #include <condition_variable>
 #include <deque>
 #include <sched.h>
@@ -988,6 +989,20 @@ bool NativeProcess::State::covers(uint64_t address, size_t size, int protection)
 	return true;
 }
 
+// Empties the x87 and vector registers of an extended state, as Windows starts a thread; the control words and the memory keys stay.
+static void clear_vectors(std::vector<uint8_t> &xstate)
+{
+	constexpr size_t registers = 32, registers_end = 416, present = 512;
+	constexpr uint64_t kept = 0x203;
+	std::fill(xstate.begin() + registers, xstate.begin() + registers_end, uint8_t(0));
+	if (xstate.size() < present + 8)
+		return;
+	uint64_t parts = 0;
+	std::memcpy(&parts, xstate.data() + present, sizeof parts);
+	parts &= kept;
+	std::memcpy(xstate.data() + present, &parts, sizeof parts);
+}
+
 NativeProcess::NativeProcess(std::span<LoadedImage *const> images, const std::string &bootstrap,
 	std::chrono::milliseconds setup_timeout, NativeMode mode, uint64_t stack_reserve) : state(std::make_unique<State>())
 {
@@ -1070,7 +1085,10 @@ NativeProcess::NativeProcess(std::span<LoadedImage *const> images, const std::st
 	registers.orig_rax = uint64_t(-1);
 	registers.eflags = 0x202;
 	trace(PTRACE_SETREGS, child.pid(), &registers);
-	context();
+	// The threads the runtime starts later are copies of this one.
+	auto fresh = context();
+	clear_vectors(fresh.xstate);
+	set_task_xstate(child.pid(), fresh.xstate);
 	if (std::getenv("RAVEN_PARALLEL")) {
 		child.enable_parallel();
 		// This task only executes owned memory gates, including while every Windows thread is running.
@@ -1872,6 +1890,16 @@ static uint64_t low_gap(pid_t pid, uint64_t size, uint64_t limit)
 	return candidate < limit && limit - candidate >= size ? candidate : 0;
 }
 
+// Where the next allocation of a 32-bit program goes; one that no gap is left for is refused before anything is mapped, since the
+// system's own choice would lie above 4 GiB.
+static uint64_t low_place(pid_t pid, uint64_t size, uint64_t limit)
+{
+	const auto place = low_gap(pid, size, limit);
+	if (!place)
+		throw std::bad_alloc();
+	return place;
+}
+
 uint64_t NativeProcess::map_memory(size_t size, int protection, uint64_t address)
 {
 	std::lock_guard memory(state->memory_lock);
@@ -1879,7 +1907,7 @@ uint64_t NativeProcess::map_memory(size_t size, int protection, uint64_t address
 	state->require_memory();
 	memory_range(address, size, protection, state->limit());
 	state->allocations.reserve(state->allocations.size() + 1);
-	const auto hint = address ? address : state->mode == NativeMode::x86 ? low_gap(state->memory_reader(), size, state->limit()) : 0;
+	const auto hint = address ? address : state->mode == NativeMode::x86 ? low_place(state->memory_reader(), size, state->limit()) : 0;
 	const auto mapped = memory_syscall(SYS_mmap, hint, size, static_cast<uint64_t>(protection),
 		MAP_PRIVATE | MAP_ANONYMOUS | (protection == PROT_NONE ? MAP_NORESERVE : 0) | (hint ? MAP_FIXED_NOREPLACE : 0), uint64_t(-1));
 	if ((address && mapped != address) || mapped >= state->limit() || size > state->limit() - mapped) {
@@ -1981,7 +2009,7 @@ uint64_t NativeProcess::map_file(int descriptor, size_t size, uint64_t offset, b
 		// such a boundary: a reservation one granule larger is made, the file is mapped over its aligned part and the slack is returned.
 		// A view asked for at an address goes exactly there and needs no slack.
 		const uint64_t granularity = address ? 0 : 0x10000;
-		const auto hint = address ? address : state->mode == NativeMode::x86 ? low_gap(state->memory_reader(), size + granularity, state->limit()) : 0;
+		const auto hint = address ? address : state->mode == NativeMode::x86 ? low_place(state->memory_reader(), size + granularity, state->limit()) : 0;
 		const auto reserved = memory_syscall(SYS_mmap, hint, size + granularity, PROT_NONE,
 			MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | (hint ? MAP_FIXED_NOREPLACE : 0), uint64_t(-1), 0);
 		if (reserved >= state->limit() || size + granularity > state->limit() - reserved || (address && reserved != address)) {
@@ -2320,6 +2348,7 @@ void NativeProcess::end_call()
 	state->side().awaiting_api=false;
 	state->side().awaiting_syscall=false;
 	state->side().translated_words.reset();
+	state->side().outer_translated.clear();
 }
 
 uint64_t NativeProcess::return_gate() const
@@ -2559,6 +2588,7 @@ NativeThreadState NativeProcess::new_thread(uint64_t stack_top, uint64_t teb)
 	state->require_stopped();
 	NativeThreadState thread{};
 	thread.context = context();
+	clear_vectors(thread.context.xstate);
 	if (state->mode == NativeMode::x86) {
 		// Every thread owns an LDT entry, so a switch only reloads registers.
 		const uint32_t entry = state->ldt_entries++;
@@ -4175,18 +4205,29 @@ void NativeProcess::set_resume_hook(std::function<void()> hook)
 
 void NativeProcess::begin_translated_call(std::vector<uint64_t> words, std::array<uint64_t, 4> floats)
 {
-	if (state->side().translated_words)
-		throw std::runtime_error("a translated native call is already running");
-	state->side().translated_words = std::move(words);
-	state->side().translated_depth = state->side().callbacks.size();
-	state->side().translated_floats = floats;
-	state->side().translated_result = 0;
+	auto &side = state->side();
+	if (side.translated_words)
+		side.outer_translated.push_back({std::move(*side.translated_words), side.translated_depth, side.translated_floats, side.translated_result});
+	side.translated_words = std::move(words);
+	side.translated_depth = side.callbacks.size();
+	side.translated_floats = floats;
+	side.translated_result = 0;
 }
 
 uint64_t NativeProcess::end_translated_call()
 {
-	state->side().translated_words.reset();
-	return state->side().translated_result;
+	auto &side = state->side();
+	const auto result = side.translated_result;
+	side.translated_words.reset();
+	if (!side.outer_translated.empty()) {
+		auto &outer = side.outer_translated.back();
+		side.translated_words = std::move(outer.words);
+		side.translated_depth = outer.depth;
+		side.translated_floats = outer.floats;
+		side.translated_result = outer.result;
+		side.outer_translated.pop_back();
+	}
+	return result;
 }
 
 std::vector<uint64_t> NativeProcess::api_arguments(size_t count) const

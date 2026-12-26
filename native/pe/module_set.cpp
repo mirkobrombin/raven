@@ -83,6 +83,14 @@ PEModule::PEModule(std::string name, ModuleBytes bytes, uint64_t base, bool relo
 			at += export_name.size();
 		}
 	indexed_exports = exports.size();
+	// The C runtime is one file for both of its libraries: what msvcrt.dll answers unlike the Universal CRT is exported with this in front.
+	constexpr std::string_view own = "raven_msvcrt_";
+	if (this->name == "msvcrt.dll")
+		for (size_t index = 0; index < exports.size(); ++index)
+			for (const auto &export_name : exports[index].names)
+				if (export_name.starts_with(own))
+					if (const auto common = export_names.find(std::string_view(export_name).substr(own.size())); common != export_names.end())
+						common->second = index;
 }
 
 // A file that is not a valid image is named in the error, so the one at fault can be found among a program's libraries.
@@ -223,6 +231,14 @@ void ModuleSet::add_alias(std::string name, std::string target)
 }
 
 const std::map<std::string, std::unique_ptr<PEModule>> &ModuleSet::all() const { return modules; }
+
+const PEModule &ModuleSet::resource_image(const PEModule &module) const
+{
+	if (!module.runtime_api || module.image.directories[2].address || !module.name.ends_with("shell32.dll"))
+		return module;
+	const auto component = modules.find("raven-shell.dll");
+	return component == modules.end() ? module : *component->second;
+}
 
 void ModuleSet::remove(const PEModule &module)
 {

@@ -15,7 +15,9 @@
 #include <shlobj.h>
 #include <shobjidl.h>
 #include <propsys.h>
+#include <shlwapi.h>
 #include "association.h"
+#include "shell.h"
 
 HRESULT raven_bind_items(const WCHAR *base, UINT count, PCUITEMID_CHILD_ARRAY items, REFIID iid, void **out);
 
@@ -143,9 +145,17 @@ BOOL raven_list_path(const WCHAR *base, PCUIDLIST_RELATIVE list, WCHAR *out, UIN
 	return path_of_list(base, list, out, capacity);
 }
 
-PIDLIST_ABSOLUTE WINAPI ILCreateFromPathW(PCWSTR path)
+/* The list of any path, whether something is there or not. */
+PIDLIST_ABSOLUTE WINAPI SHSimpleIDListFromPath(PCWSTR path)
 {
 	return path ? (PIDLIST_ABSOLUTE)list_of_text(path) : NULL;
+}
+
+/* Only what exists has a list here; the shell's own places are named by their class. */
+PIDLIST_ABSOLUTE WINAPI ILCreateFromPathW(PCWSTR path)
+{
+	const BOOL named = path && (!*path || (path[0] == L':' && path[1] == L':') || !StrCmpNIW(path, L"shell:", 6));
+	return path && (named || GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES) ? SHSimpleIDListFromPath(path) : NULL;
 }
 
 BOOL WINAPI ILIsEqual(PCIDLIST_ABSOLUTE first, PCIDLIST_ABSOLUTE second)
@@ -366,16 +376,20 @@ static HRESULT WINAPI persist_current(IPersistFolder2 *face, PIDLIST_ABSOLUTE *o
 
 static const IPersistFolder2Vtbl persist_table = {persist_query, persist_reference, persist_release, persist_class, persist_initialize, persist_current};
 
-static ULONG attributes_of_path(const WCHAR *path, ULONG wanted)
+/* What the shell says of a file or folder. A shortcut is a link: IsShortcut in the registry marks these kinds of files. */
+ULONG attributes_of_path(const WCHAR *path, ULONG wanted)
 {
 	DWORD found = GetFileAttributesW(path);
-	ULONG result = SFGAO_CANCOPY | SFGAO_CANMOVE | SFGAO_CANRENAME | SFGAO_CANDELETE | SFGAO_HASPROPSHEET | SFGAO_FILESYSTEM;
+	const WCHAR *const extension = PathFindExtensionW(path);
+	ULONG result = SFGAO_CANCOPY | SFGAO_CANMOVE | SFGAO_CANLINK | SFGAO_CANRENAME | SFGAO_CANDELETE | SFGAO_HASPROPSHEET | SFGAO_FILESYSTEM;
 	if (found == INVALID_FILE_ATTRIBUTES)
 		return 0;
 	if (found & FILE_ATTRIBUTE_DIRECTORY)
 		result |= SFGAO_FOLDER | SFGAO_FILESYSANCESTOR | SFGAO_STORAGEANCESTOR | SFGAO_HASSUBFOLDER | SFGAO_BROWSABLE;
 	else
 		result |= SFGAO_STREAM;
+	if (!(found & FILE_ATTRIBUTE_DIRECTORY) && (!lstrcmpiW(extension, L".lnk") || !lstrcmpiW(extension, L".url") || !lstrcmpiW(extension, L".pif")))
+		result |= SFGAO_LINK;
 	if (found & FILE_ATTRIBUTE_READONLY)
 		result |= SFGAO_READONLY;
 	if (found & FILE_ATTRIBUTE_HIDDEN)

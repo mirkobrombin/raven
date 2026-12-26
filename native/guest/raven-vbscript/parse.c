@@ -76,11 +76,23 @@ static BOOL accept_symbol(parser *p, const WCHAR *symbol)
 
 static BOOL fail(parser *p, const WCHAR *what)
 {
+	/* What is told with a number of its own; the rest is a plain syntax error. */
+	static const struct {
+		LONG number;
+		const WCHAR *what;
+	} numbers[] = {
+		{ 1005, L"Expected '('" }, { 1010, L"Expected identifier" }, { 1011, L"Expected '='" }, { 1013, L"Expected 'To'" }, { 1014, L"Expected 'End'" },
+		{ 1017, L"Expected 'Then'" }, { 1020, L"Expected 'Next'" }, { 1021, L"Expected 'Case'" }, { 1023, L"Expected expression" },
+		{ 1024, L"Expected statement" }, { 1025, L"Expected end of statement" }, { 1046, L"Expected 'In'" },
+	};
 	if (!p->error->text[0]) {
 		lstrcpynW(p->error->text, what, ARRAYSIZE(p->error->text));
 		p->error->line = peek(p)->line;
 		p->error->column = peek(p)->column;
 		p->error->number = VBS_E_SYNTAX;
+		for (UINT i = 0; i < ARRAYSIZE(numbers); i++)
+			if (!lstrcmpW(numbers[i].what, what))
+				p->error->number = numbers[i].number;
 	}
 	return FALSE;
 }
@@ -225,7 +237,7 @@ static expr *primary(parser *p)
 		return postfix(p, with, NULL);
 	}
 	if (t->kind != T_NAME)
-		return fail(p, L"Expected expression"), NULL;
+		return fail(p, L"Syntax error"), NULL;
 	if (accept_word(p, L"true") || accept_word(p, L"false")) {
 		V_VT(&v) = VT_BOOL;
 		V_BOOL(&v) = vbs_same(t->text, L"true") ? VARIANT_TRUE : VARIANT_FALSE;
@@ -248,7 +260,7 @@ static expr *primary(parser *p)
 		return e;
 	}
 	if (reserved(t->text))
-		return fail(p, L"Expected expression"), NULL;
+		return fail(p, L"Syntax error"), NULL;
 	expr *e = new_expr(p, E_NAME);
 	e->name = take_text(p, advance(p));
 	return postfix(p, e, NULL);

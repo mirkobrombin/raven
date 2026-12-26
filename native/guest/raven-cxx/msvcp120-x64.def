@@ -1,0 +1,42 @@
+; Names of msvcp120.dll that stand for something of another name, as classes.cpp says.
+EXPORTS
+	?_Orphan_all@_Container_base0@std@@QEAAXXZ
+	?_Src@?3??_Getffld@?$num_get@DV?$istreambuf_iterator@DU?$char_traits@D@std@@@std@@@std@@AEBAHPEADAEAV?$istreambuf_iterator@DU?$char_traits@D@std@@@3@1AEAVios_base@3@PEAH@Z@4QBDB DATA
+	?_Src@?3??_Getffld@?$num_get@GV?$istreambuf_iterator@GU?$char_traits@G@std@@@std@@@std@@AEBAHPEADAEAV?$istreambuf_iterator@GU?$char_traits@G@std@@@3@1AEAVios_base@3@PEAH@Z@4QBDB DATA
+	?_Src@?3??_Getffld@?$num_get@_WV?$istreambuf_iterator@_WU?$char_traits@_W@std@@@std@@@std@@AEBAHPEADAEAV?$istreambuf_iterator@_WU?$char_traits@_W@std@@@3@1AEAVios_base@3@PEAH@Z@4QBDB DATA
+; The Concurrency Runtime was part of this library and of the C runtime; these come from concrt140.dll.
+	??0_Concurrent_queue_base_v4@details@Concurrency@@IEAA@_K@Z
+	??0_Concurrent_queue_iterator_base_v4@details@Concurrency@@IEAA@AEBV_Concurrent_queue_base_v4@12@@Z
+	??0_Runtime_object@details@Concurrency@@QEAA@H@Z
+	??0_Runtime_object@details@Concurrency@@QEAA@XZ
+	??1_Concurrent_queue_base_v4@details@Concurrency@@MEAA@XZ
+	??1_Concurrent_queue_iterator_base_v4@details@Concurrency@@IEAA@XZ
+	??1_Concurrent_vector_base_v4@details@Concurrency@@IEAA@XZ
+	?NFS_Allocate@details@Concurrency@@YAPEAX_K0PEAX@Z
+	?NFS_Free@details@Concurrency@@YAXPEAX@Z
+	?NFS_GetLineSize@details@Concurrency@@YA_KXZ
+	?_Advance@_Concurrent_queue_iterator_base_v4@details@Concurrency@@IEAAXXZ
+	?_Assign@_Concurrent_queue_iterator_base_v4@details@Concurrency@@IEAAXAEBV123@@Z
+	?_GetCombinableSize@details@Concurrency@@YA_KXZ
+	?_Internal_assign@_Concurrent_vector_base_v4@details@Concurrency@@IEAAXAEBV123@_KP6AXPEAX1@ZP6AX2PEBX1@Z5@Z
+	?_Internal_capacity@_Concurrent_vector_base_v4@details@Concurrency@@IEBA_KXZ
+	?_Internal_clear@_Concurrent_vector_base_v4@details@Concurrency@@IEAA_KP6AXPEAX_K@Z@Z
+	?_Internal_compact@_Concurrent_vector_base_v4@details@Concurrency@@IEAAPEAX_KPEAXP6AX10@ZP6AX1PEBX0@Z@Z
+	?_Internal_copy@_Concurrent_vector_base_v4@details@Concurrency@@IEAAXAEBV123@_KP6AXPEAXPEBX1@Z@Z
+	?_Internal_empty@_Concurrent_queue_base_v4@details@Concurrency@@IEBA_NXZ
+	?_Internal_finish_clear@_Concurrent_queue_base_v4@details@Concurrency@@IEAAXXZ
+	?_Internal_grow_by@_Concurrent_vector_base_v4@details@Concurrency@@IEAA_K_K0P6AXPEAXPEBX0@Z2@Z
+	?_Internal_grow_to_at_least_with_result@_Concurrent_vector_base_v4@details@Concurrency@@IEAA_K_K0P6AXPEAXPEBX0@Z2@Z
+	?_Internal_move_push@_Concurrent_queue_base_v4@details@Concurrency@@IEAAXPEAX@Z
+	?_Internal_pop_if_present@_Concurrent_queue_base_v4@details@Concurrency@@IEAA_NPEAX@Z
+	?_Internal_push@_Concurrent_queue_base_v4@details@Concurrency@@IEAAXPEBX@Z
+	?_Internal_push_back@_Concurrent_vector_base_v4@details@Concurrency@@IEAAPEAX_KAEA_K@Z
+	?_Internal_reserve@_Concurrent_vector_base_v4@details@Concurrency@@IEAAX_K00@Z
+	?_Internal_resize@_Concurrent_vector_base_v4@details@Concurrency@@IEAAX_K00P6AXPEAX0@ZP6AX1PEBX0@Z3@Z
+	?_Internal_size@_Concurrent_queue_base_v4@details@Concurrency@@IEBA_KXZ
+	?_Internal_swap@_Concurrent_queue_base_v4@details@Concurrency@@IEAAXAEAV123@@Z
+	?_Internal_swap@_Concurrent_vector_base_v4@details@Concurrency@@IEAAXAEAV123@@Z
+	?_Internal_throw_exception@_Concurrent_queue_base_v4@details@Concurrency@@IEBAXXZ
+	?_Internal_throw_exception@_Concurrent_vector_base_v4@details@Concurrency@@IEBAX_K@Z
+	?_Segment_index_of@_Concurrent_vector_base_v4@details@Concurrency@@KA_K_K@Z
+	?is_current_task_group_canceling@Concurrency@@YA_NXZ

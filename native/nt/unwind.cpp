@@ -1,4 +1,5 @@
 #include "unwind.h"
+#include "x86_context.h"
 
 #include <algorithm>
 #include <cstring>
@@ -61,18 +62,18 @@ void set_context_rsp(ContextBytes &context, uint64_t value)
 	store64(context, x64_context::rsp, value);
 }
 
-ContextBytes context_from_process(const NativeContext &native)
+ContextBytes context_from_process(const NativeContext &native, uint32_t parts)
 {
 	ContextBytes context(x64_context::size);
 	const auto &r = native.registers;
-	const uint32_t flags = x64_context::full_flags;
-	std::memcpy(context.data() + x64_context::flags, &flags, 4);
+	std::memcpy(context.data() + x64_context::flags, &parts, 4);
 	const uint64_t general[16] = {r.rax, r.rcx, r.rdx, r.rbx, r.rsp, r.rbp, r.rsi, r.rdi, r.r8, r.r9, r.r10, r.r11, r.r12, r.r13, r.r14, r.r15};
 	std::memcpy(context.data() + x64_context::general, general, sizeof general);
 	store64(context, x64_context::rip, r.rip);
 	const uint32_t flags_register = uint32_t(r.eflags);
 	std::memcpy(context.data() + x64_context::eflags, &flags_register, 4);
-	const uint16_t segments[6] = {uint16_t(r.cs), uint16_t(r.ds), uint16_t(r.es), uint16_t(r.fs), uint16_t(r.gs), uint16_t(r.ss)};
+	// Windows' own: code, the three of data with that of a 32-bit thread's block among them, and the stack.
+	constexpr uint16_t segments[6] = {0x33, 0x2b, 0x2b, 0x53, 0x2b, 0x2b};
 	std::memcpy(context.data() + 0x38, segments, sizeof segments);
 	// The FXSAVE image at the start of the XSAVE area has the layout of XMM_SAVE_AREA32.
 	std::memcpy(context.data() + x64_context::float_area, native.xstate.data(), 512);
@@ -123,22 +124,24 @@ void set_native_avx(NativeContext &native, const uint8_t *halves)
 	native.xstate[512] = uint8_t(native.xstate[512] | x64_context::avx_mask | 3);
 }
 
-uint64_t context_extended_area(NativeProcess &process, uint64_t context)
+uint64_t context_extended_area(NativeProcess &process, uint64_t context, bool wide)
 {
+	const size_t size = wide ? x64_context::size : x86_context::size;
+	const uint32_t wanted = wide ? x64_context::xstate_flags : x86_context::xstate_flags;
 	try {
-		const auto flags = process.read_memory(context + x64_context::flags, 4);
+		const auto flags = process.read_memory(context + (wide ? x64_context::flags : 0), 4);
 		uint32_t asked;
 		std::memcpy(&asked, flags.data(), 4);
-		if ((asked & x64_context::xstate_flags) != x64_context::xstate_flags)
+		if ((asked & wanted) != wanted)
 			return 0;
-		const auto chunk = process.read_memory(context + x64_context::size + 16, 8);
+		const auto chunk = process.read_memory(context + size + 16, 8);
 		int32_t offset;
 		uint32_t length;
 		std::memcpy(&offset, chunk.data(), 4);
 		std::memcpy(&length, chunk.data() + 4, 4);
 		if (length < x64_context::extended_header + x64_context::avx_size)
 			return 0;
-		return uint64_t(int64_t(context + x64_context::size) + offset);
+		return uint64_t(int64_t(context + size) + offset);
 	} catch (const std::exception &) {
 		return 0;
 	}

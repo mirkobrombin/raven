@@ -193,6 +193,97 @@ void NativeDesktop::register_context_api(ApiRegistry &registry)
 			call.ret(dc.contains(int64_t(at[0]) + dc.origin_x, int64_t(at[1]) + dc.origin_y));
 		}, clr_invalid);
 	});
+	// ---- the meta region, and the rectangle drawn in ----
+	registry.add("SetMetaRgn", 1, [=, this](ApiCall &call) {
+		on_context(call, [&](DesktopDC &dc) {
+			objects.fold_clip(dc);
+			call.ret(dc.meta_clip ? dc.meta_clip->complexity() : 2);
+		});
+	});
+	registry.add("GetMetaRgn", 2, [=, this](ApiCall &call) {
+		on_context(call, [&](DesktopDC &dc) {
+			if (!objects.region(call[1]))
+				throw uint32_t(6);
+			if (dc.meta_clip && !objects.replace_region(call[1], *dc.meta_clip))
+				throw uint32_t(8);
+			call.ret(dc.meta_clip ? 1 : 0);
+		});
+	});
+	constexpr uint32_t dcb_reset = 1, dcb_accumulate = 2, dcb_set = 3, dcb_enable = 4, dcb_disable = 8;
+	const auto undrawn = [](const DesktopDC &dc) { return dc.drawn.left >= dc.drawn.right || dc.drawn.top >= dc.drawn.bottom; };
+	registry.add("GetBoundsRect", 3, [=, this](ApiCall &call) {
+		on_context(call, [&](DesktopDC &dc) {
+			if (!call[1])
+				throw uint32_t(87);
+			const bool empty = undrawn(dc);
+			DesktopRect box{};
+			if (!empty) {
+				box = dc.drawn;
+				if (const auto *bitmap = objects.bitmap(dc.bitmap)) {
+					const int32_t dx = dc.origin_x - dc.user_dx, dy = dc.origin_y - dc.user_dy;
+					box = {std::max(box.left, -dx), std::max(box.top, -dy), std::min(box.right, int32_t(bitmap->width) - dx),
+						std::min(box.bottom, int32_t(bitmap->height) - dy)};
+				}
+				box = dc.mapped ? DeviceMap(dc).logical_box(box) :
+					DesktopRect{box.left - dc.user_dx, box.top - dc.user_dy, box.right - dc.user_dx, box.bottom - dc.user_dy};
+			}
+			const std::array<int32_t, 4> edges{box.left, box.top, box.right, box.bottom};
+			for (size_t i = 0; i < edges.size(); ++i)
+				call.store<int32_t>(call[1] + i * 4, edges[i]);
+			if (call.u32(2) & dcb_reset)
+				dc.drawn = {};
+			call.ret(empty ? dcb_reset : dcb_set);
+		});
+	});
+	registry.add("SetBoundsRect", 3, [=](ApiCall &call) {
+		on_context(call, [&](DesktopDC &dc) {
+			const uint32_t flags = call.u32(2);
+			const uint32_t previous = (dc.accumulates ? dcb_enable : dcb_disable) | (undrawn(dc) ? dcb_reset : dcb_set);
+			if (flags & dcb_reset)
+				dc.drawn = {};
+			if ((flags & dcb_accumulate) && call[1]) {
+				std::array<int32_t, 4> edges;
+				for (size_t i = 0; i < edges.size(); ++i)
+					edges[i] = call.load<int32_t>(call[1] + i * 4);
+				const DesktopRect box{edges[0], edges[1], edges[2], edges[3]};
+				dc.gather(dc.mapped ? DeviceMap(dc).box(box) :
+					DesktopRect{box.left + dc.user_dx, box.top + dc.user_dy, box.right + dc.user_dx, box.bottom + dc.user_dy});
+			}
+			if (flags & (dcb_enable | dcb_disable))
+				dc.accumulates = !(flags & dcb_disable);
+			call.ret(previous);
+		});
+	});
+	registry.add("GetColorAdjustment", 2, [=](ApiCall &call) {
+		on_context(call, [&](DesktopDC &dc) {
+			for (size_t i = 0; i < dc.color_adjustment.size(); ++i)
+				call.store<uint16_t>(call[1] + i * 2, dc.color_adjustment[i]);
+			call.ret(1);
+		});
+	});
+	registry.add("SetColorAdjustment", 2, [=](ApiCall &call) {
+		on_context(call, [&](DesktopDC &dc) {
+			if (!call[1] || call.load<uint16_t>(call[1]) != sizeof dc.color_adjustment)
+				throw uint32_t(87);
+			for (size_t i = 0; i < dc.color_adjustment.size(); ++i)
+				dc.color_adjustment[i] = call.load<uint16_t>(call[1] + i * 2);
+			call.ret(1);
+		});
+	});
+	// MirrorRgn(window, region): the region as the window shows it when its layout runs from right to left.
+	registry.add("MirrorRgn", 2, [=, this](ApiCall &call) {
+		const auto *window = std::as_const(objects).window(call[0]);
+		const auto *region = objects.region(call[1]);
+		if (!window || !region) {
+			call.fail(window ? 6 : 1400);
+			return;
+		}
+		const int32_t width = window->outer.right - window->outer.left;
+		DesktopRegion mirrored;
+		for (const auto &area : region->rectangles())
+			mirrored.add({width - area.right, area.top, width - area.left, area.bottom});
+		call.ret(objects.replace_region(call[1], std::move(mirrored)));
+	});
 	registry.add("SetPixelV", 4, [=, this](ApiCall &call) {
 		on_context(call, [&](DesktopDC &dc) {
 			const auto at = DeviceMap(dc).point(call.i32(1), call.i32(2));

@@ -138,31 +138,27 @@ HRESULT remove_alarm(alarms *self, DWORD_PTR cookie)
 
 typedef struct {
 	IReferenceClock face;
-	LONG references;
+	joint joint;
 	alarms alarms;
 } system_clock;
 
-static ULONG reference_clock(system_clock *self) { return InterlockedIncrement(&self->references); }
+static HRESULT query_clock(system_clock *self, REFIID iid, void **out) { return query_joint(&self->joint, iid, out); }
+static ULONG reference_clock(system_clock *self) { return reference_joint(&self->joint); }
+static ULONG release_clock(system_clock *self) { return release_joint(&self->joint); }
 
-static ULONG release_clock(system_clock *self)
+static HRESULT find_in_clock(void *owner, REFIID iid, void **out)
 {
-	const ULONG left = InterlockedDecrement(&self->references);
-	if (!left) {
-		close_alarms(&self->alarms);
-		LocalFree(self);
-	}
-	return left;
+	system_clock *const mine = owner;
+	if (!same(iid, &IID_IReferenceClock))
+		return E_NOINTERFACE;
+	*out = &mine->face;
+	return reference_clock(mine), S_OK;
 }
 
-static HRESULT query_clock(system_clock *self, REFIID iid, void **out)
+static void destroy_clock(void *owner)
 {
-	if (!out)
-		return E_POINTER;
-	*out = same(iid, &IID_IUnknown) || same(iid, &IID_IReferenceClock) ? self : NULL;
-	if (!*out)
-		return E_NOINTERFACE;
-	reference_clock(self);
-	return S_OK;
+	close_alarms(&((system_clock *)owner)->alarms);
+	LocalFree(owner);
 }
 
 FACE_OF(system_clock, IReferenceClock, face, query_clock, reference_clock, release_clock)
@@ -193,16 +189,13 @@ static REFERENCE_TIME now(void *owner)
 	return system_time();
 }
 
-HRESULT make_system_clock(REFIID iid, void **out)
+HRESULT make_system_clock(IUnknown *outer, REFIID iid, void **out)
 {
 	system_clock *const made = LocalAlloc(LPTR, sizeof *made);
-	HRESULT status;
 	if (!made)
 		return E_OUTOFMEMORY;
 	made->face.lpVtbl = &face_table;
-	made->references = 1;
+	open_joint(&made->joint, made, outer, find_in_clock, destroy_clock);
 	open_alarms(&made->alarms, now, made);
-	status = query_clock(made, iid, out);
-	release_clock(made);
-	return status;
+	return hand_out(&made->joint, iid, out);
 }

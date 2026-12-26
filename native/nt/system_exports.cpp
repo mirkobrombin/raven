@@ -105,7 +105,12 @@ bool native_api_name(std::string_view name)
 
 std::string service_name(std::string_view library, std::string_view name)
 {
-	return library == "ntdll.dll" && name.starts_with("Zw") ? "Nt" + std::string(name.substr(2)) : std::string(name);
+	if (library == "ntdll.dll" && name.starts_with("Zw"))
+		return "Nt" + std::string(name.substr(2));
+	// The shell component answers for shell32.dll and shlwapi.dll, which tell their versions differently.
+	if (library == "shlwapi.dll" && name == "DllGetVersion")
+		return "ShlwapiDllGetVersion";
+	return std::string(name);
 }
 
 // The Windows numbers of a library's exports, as its specification records them, with the pins above added for names it lacks.
@@ -195,6 +200,11 @@ bool program_may_replace(std::string_view dll)
 	const auto names = system_library_names();
 	return prefer_local && std::find(names.begin(), names.end(), dll) != names.end() &&
 		std::find(std::begin(core_system_libraries), std::end(core_system_libraries), dll) == std::end(core_system_libraries);
+}
+
+bool runtime_brings(std::string_view dll)
+{
+	return dll == "ucrtbase.dll" || std::find(std::begin(runtime_components), std::end(runtime_components), dll) != std::end(runtime_components);
 }
 
 bool runtime_answers(std::string_view dll)

@@ -38,6 +38,8 @@ public:
 	int descriptor;
 	// A writable description of the same file for the byte-range locks of a handle opened only for reading, opened on first use.
 	int lock_descriptor = -1;
+	// A readable description that holds the sharing marks of a file opened only for writing.
+	int share_descriptor = -1;
 	uint32_t access;
 	bool directory;
 	// Opened on a link itself (FILE_FLAG_OPEN_REPARSE_POINT): deleting it removes the link, whatever it points to.

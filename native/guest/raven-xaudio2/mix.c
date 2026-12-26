@@ -136,7 +136,11 @@ static void play_source(engine *owner, voice *self)
 	self->flushed_count = 0;
 	if (!self->started)
 		return;
-	CALL(self, OnVoiceProcessingPassStart, bytes_required(self, step, frames));
+	/* The callback of 2.0 is not told how many bytes the pass needs. */
+	if (owner->version)
+		CALL(self, OnVoiceProcessingPassStart, bytes_required(self, step, frames));
+	else if (self->callback)
+		((void (WINAPI *)(IXAudio2VoiceCallback *))(void *)self->callback->lpVtbl->OnVoiceProcessingPassStart)(self->callback);
 	float *out = scratch(owner, channels * frames);
 	if (!out)
 		return;

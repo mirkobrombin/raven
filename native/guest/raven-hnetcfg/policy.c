@@ -109,7 +109,7 @@ static HRESULT WINAPI restriction_ServiceRestricted(INetFwServiceRestriction *fa
 static HRESULT WINAPI restriction_get_Rules(INetFwServiceRestriction *face, INetFwRules **out) { return rules_create(SERVICE_RULES_KEY, out); }
 
 static const INetFwServiceRestrictionVtbl restriction_methods = {BASE, restriction_RestrictService, restriction_ServiceRestricted, restriction_get_Rules};
-static const thing_kind restriction_kind = {{&IID_INetFwServiceRestriction}, servicerestriction_members, ARRAYSIZE(servicerestriction_members), NULL};
+static const thing_kind restriction_kind = {{&IID_INetFwServiceRestriction}, servicerestriction_members, ARRAYSIZE(servicerestriction_members), NULL, .type = L"INetFwServiceRestriction"};
 
 /* ---- INetFwPolicy2 ---- */
 
@@ -281,7 +281,7 @@ static const INetFwPolicy2Vtbl policy_methods = {BASE, policy_get_CurrentProfile
 	BOTH(NotificationsDisabled), BOTH(UnicastResponsesToMulticastBroadcastDisabled), policy_get_Rules, policy_get_ServiceRestriction, policy_EnableRuleGroup,
 	policy_IsRuleGroupEnabled, policy_RestoreLocalFirewallDefaults, BOTH(DefaultInboundAction), BOTH(DefaultOutboundAction), policy_get_IsRuleGroupCurrentlyEnabled,
 	policy_get_LocalPolicyModifyState};
-static const thing_kind policy_kind = {{&IID_INetFwPolicy2}, policy2_members, ARRAYSIZE(policy2_members), NULL};
+static const thing_kind policy_kind = {{&IID_INetFwPolicy2}, policy2_members, ARRAYSIZE(policy2_members), NULL, .type = L"INetFwPolicy2"};
 
 HRESULT policy2_create(IDispatch **out)
 {

@@ -31,6 +31,8 @@ void send_hello(session *self, line *to)
 	give_back(url);
 }
 
+BOOL is_joining_by(const session *self, const line *by) { return self->state == JOINS && self->joins_by == by; }
+
 static void join_ends(session *self, HRESULT status, const void *reply, DWORD size)
 {
 	operation *const what = self->joins;
@@ -38,6 +40,7 @@ static void join_ends(session *self, HRESULT status, const void *reply, DWORD si
 	if (!what)
 		return;
 	self->joins = NULL;
+	self->joins_by = NULL;
 	if (self->lobbied)
 		IDirectPlay8LobbiedApplication_UpdateStatus(self->lobbied, self->lobby, SUCCEEDED(status) ? DPLSESSION_CONNECTED : DPLSESSION_COULDNOTCONNECT, 0);
 	/* The program always hears it, a synchronous call returns the same. */
@@ -73,7 +76,7 @@ void hear_welcome(session *self, line *from, const view *what)
 	DWORD reply_size, index;
 	entry *one;
 	letter made;
-	if (at->kind != TO_HOST || self->state != JOINS || what->size < 112 || entries > (what->size - 112) / 48 ||
+	if (!is_joining_by(self, from) || what->size < 112 || entries > (what->size - 112) / 48 ||
 		memberships > (what->size - 112 - entries * 48) / 16 || !piece_at(what, 4, &reply, &reply_size) || !read_description(what, 12, &about))
 		return;
 	drop_description(&self->about);

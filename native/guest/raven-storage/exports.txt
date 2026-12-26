@@ -16,8 +16,6 @@ ReadClassStg
 ReadClassStm
 ReadFmtUserTypeStg
 SetConvertStg
-StgConvertPropertyToVariant
-StgConvertVariantToProperty
 StgCreateDocfile
 StgCreateDocfileOnILockBytes
 StgCreatePropSetStg

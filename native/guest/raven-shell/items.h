@@ -9,7 +9,9 @@
 #define _SHELL32_
 #define _SHLWAPI_
 #define _OLE32_
+#ifndef _WIN32_WINNT
 #define _WIN32_WINNT 0x0601
+#endif
 #define CINTERFACE
 #define COBJMACROS
 #define WIN32_LEAN_AND_MEAN
@@ -47,3 +49,10 @@ HRESULT raven_files_object(PathList *paths, IDataObject *inner, REFIID iid, void
 HRESULT raven_enum_formats(const FORMATETC *formats, ULONG count, IEnumFORMATETC **out);
 /* A function of shell32 that another part of the runtime answers. */
 void *raven_system_call(const char *name);
+/* SHGetPathFromIDListW, which is the host's. */
+BOOL raven_path_of_list(PCIDLIST_ABSOLUTE list, WCHAR *path);
+
+/* Calls of shell32 that the public headers leave out. */
+DWORD WINAPI DoEnvironmentSubstA(LPSTR text, UINT room);
+BOOL WINAPI IsLFNDriveA(LPCSTR path);
+PIDLIST_ABSOLUTE WINAPI SHSimpleIDListFromPath(PCWSTR path);

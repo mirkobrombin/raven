@@ -46,6 +46,8 @@ public:
 		bool denied = false;
 		// False for a path the sandbox grants only for reading.
 		bool writable = true;
+		// A library found by its name whose code is for programs of the other width.
+		bool other_width = false;
 	};
 	std::optional<Resolved> resolve(std::u16string_view path) const;
 	// Whether resolve may find the path beside the turn, while the turn changes what it reads: not under the program's layer, whose
@@ -96,6 +98,8 @@ public:
 	static std::u16string system_directory(bool wide) { return wide ? u"C:\\Windows\\System32" : u"C:\\Windows\\SysWOW64"; }
 	// The file a library loaded by name came from, in the loader's search order: beside the program, then in the system directory.
 	std::u16string library_location(std::u16string_view image_path, std::u16string_view name, bool wide) const;
+	// The first file of a name in the folders of the search. One of the other width is passed over, and answered only where no folder has
+	// another, as on Windows: a program finds its library beside that of another program, and learns of a wrong one where that is all there is.
 	std::optional<Resolved> find_library(std::u16string_view image_path, std::u16string_view name, bool wide, uint32_t flags = 0) const;
 	// A 32-bit program sees SysWOW64 where it names System32, and System32 where it names Sysnative, while redirection is on.
 	void set_wow64(bool enabled) { wow64 = enabled; }

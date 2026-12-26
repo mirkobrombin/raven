@@ -880,7 +880,7 @@ void register_exception_api(ApiRegistry &registry, KernelContext &context, Nativ
 	auto exceptions = std::make_shared<Exceptions>(context, unwinder);
 	context.raise_fault = [exceptions, &context, &unwinder](const NativeResult &fault) {
 		auto native = context.process.context();
-		auto origin = context_from_process(native);
+		auto origin = context_from_process(native, x64_context::faulted_flags);
 		const uint64_t rip = context_rip(origin);
 		const auto raised = processor_exception(fault.fault, true, [&context](uint64_t address) { return context.memory.take_guard(address); });
 		if (fault.fault.kind == FaultKind::fast_fail) {
@@ -976,154 +976,6 @@ void register_exception_api(ApiRegistry &registry, KernelContext &context, Nativ
 		if (call[1]) call.store<uint64_t>(call[1], function ? function->image_base : 0);
 		call.ret(function ? function->address : 0);
 	});
-	// dbghelp's symbol handler, as far as walking a stack needs it: the options are kept, a process's handler starts and ends (no
-	// symbol files are found for it, so it names no symbols), and a code address gives its function table entry, as
-	// RtlLookupFunctionEntry finds it, and the base of its module, as RtlPcToFileHeader does.
-	auto symbol_options = std::make_shared<uint32_t>(0);
-	registry.add("SymSetOptions", 1, [symbol_options](ApiCall &call) { call.ret(*symbol_options = call.u32(0)); });
-	registry.add("SymGetOptions", 0, [symbol_options](ApiCall &call) { call.ret(*symbol_options); });
-	// The search path: the one SymInitialize is given, or "." as Wine starts it, until SymSetSearchPath replaces it. A buffer too small for
-	// it fails with ERROR_INSUFFICIENT_BUFFER.
-	auto search_path = std::make_shared<std::pair<std::mutex, std::u16string>>();
-	const auto set_path = [search_path](ApiCall &call, uint64_t path, bool wide) {
-		std::lock_guard lock(search_path->first);
-		search_path->second = !path ? u"." : wide ? call.wide(path, 32768) : from_ansi(call.narrow(path, 32768), system_ansi_page());
-	};
-	for (const bool wide : {false, true}) {
-		registry.add(wide ? "SymInitializeW" : "SymInitialize", 3, [set_path, wide](ApiCall &call) {
-			set_path(call, call[1], wide);
-			call.ret(1);
-		});
-		registry.add(wide ? "SymSetSearchPathW" : "SymSetSearchPath", 2, [set_path, wide](ApiCall &call) {
-			set_path(call, call[1], wide);
-			call.ret(1);
-		});
-		registry.add(wide ? "SymGetSearchPathW" : "SymGetSearchPath", 3, [search_path, wide](ApiCall &call) {
-			std::u16string path;
-			{
-				std::lock_guard lock(search_path->first);
-				path = search_path->second;
-			}
-			const size_t capacity = call.u32(2);
-			const size_t needed = wide ? call.put_wide(call[1], path, capacity) : call.put_narrow(call[1], to_ansi(path, system_ansi_page()), capacity);
-			if (!call[1] || needed >= capacity) {
-				call.fail(122);
-				return;
-			}
-			call.ret(1);
-		});
-	}
-	registry.add("SymCleanup", 1, [](ApiCall &call) { call.ret(1); });
-	// A module is taken at the base it is given, as Wine takes one it finds no symbols for; without a base there is nothing to take.
-	for (const auto *name : {"SymLoadModule64", "SymLoadModuleEx", "SymLoadModuleExW"})
-		registry.add(name, std::string_view(name) == "SymLoadModule64" ? 6 : 8, [](ApiCall &call) { call.ret(call[4]); });
-	// No symbol files are read, so no address has a symbol or a source line: the lookups fail as they do for an address without one.
-	for (const auto *name : {"SymGetSymFromAddr64", "SymFromAddr", "SymFromAddrW", "SymGetLineFromAddr64", "SymGetLineFromAddrW64"})
-		registry.add(name, 4, [](ApiCall &call) { call.fail(487); });
-	// UnDecorateSymbolName gives a name back as it is: right for the plain names of C functions; a C++ name keeps its decoration, as no
-	// demangler is here yet.
-	for (const bool wide : {false, true})
-		registry.add(wide ? "UnDecorateSymbolNameW" : "UnDecorateSymbolName", 4, [wide](ApiCall &call) {
-			const size_t capacity = call.u32(2);
-			if (!call[0] || !call[1] || !capacity) {
-				call.fail(87);
-				return;
-			}
-			const auto name = wide ? call.wide(call[0]) : from_ansi(call.narrow(call[0]), system_ansi_page());
-			const auto kept = std::u16string_view(name).substr(0, capacity - 1);
-			if (wide)
-				call.put_wide(call[1], kept, capacity);
-			else
-				call.put_narrow(call[1], to_ansi(kept, system_ansi_page()), capacity);
-			call.ret(kept.size());
-		});
-	// The library's version, 4.0.2 as Wine's dbghelp gives it: ImagehlpApiVersion returns the library's own record, written once into
-	// the process's memory, and ImagehlpApiVersionEx fills in the caller's.
-	static constexpr std::array<uint16_t, 4> api_version{4, 0, 2, 0};
-	auto version_record = std::make_shared<std::pair<std::mutex, uint64_t>>();
-	registry.add("ImagehlpApiVersion", 0, [version_record, &context](ApiCall &call) {
-		std::lock_guard lock(version_record->first);
-		if (!version_record->second) {
-			const auto record = context.allocator.allocate(sizeof(api_version), false);
-			if (!record) {
-				call.ret(0);
-				return;
-			}
-			call.write(record, std::span(reinterpret_cast<const uint8_t *>(api_version.data()), sizeof(api_version)));
-			version_record->second = record;
-		}
-		call.ret(version_record->second);
-	});
-	registry.add("ImagehlpApiVersionEx", 1, [](ApiCall &call) {
-		if (call[0])
-			call.write(call[0], std::span(reinterpret_cast<const uint8_t *>(api_version.data()), sizeof(api_version)));
-		call.ret(call[0]);
-	});
-	registry.add("SymFunctionTableAccess64", 2, [&unwinder](ApiCall &call) {
-		const auto function = unwinder.lookup(call[1]);
-		call.ret(function ? function->address : 0);
-	});
-	registry.add("SymGetModuleBase64", 2, [&unwinder](ApiCall &call) {
-		const auto *module = unwinder.module_at(call[1]);
-		call.ret(module ? module->loaded.base() : 0);
-	});
-	// StackWalk64(machine, process, thread, frame, context, ...): each call gives the next frame of the program's own x64 stack, as crash
-	// reporters walk it. The first call describes the frame the context is in; each later one moves the context to its caller's frame
-	// with the same tables RtlVirtualUnwind reads, until there is no caller. The memory, function table and module callbacks the caller
-	// may pass are not needed for the program's own process. A mark in the frame's reserved words tells the first call from the others.
-	registry.add("StackWalk64", 9, [&unwinder](ApiCall &call) {
-		constexpr uint64_t walked = 0x6b6c6177;
-		constexpr size_t frame_size = 152, reserved = 128, table_entry = 80;
-		if (call.u32(0) != 0x8664 || !call[3] || !call[4] || call[1] != UINT64_MAX) {
-			call.fail(87);
-			return;
-		}
-		try {
-			auto frame = call.read(call[3], frame_size);
-			auto context = call.read(call[4], x64_context::size);
-			const auto at = [&](size_t offset) {
-				uint64_t value = 0;
-				std::memcpy(&value, frame.data() + offset, 8);
-				return value;
-			};
-			const auto put = [&](size_t offset, uint64_t value) { std::memcpy(frame.data() + offset, &value, 8); };
-			// One frame up: by the function's unwind data, or as a leaf whose return address is on top of the stack.
-			const auto up = [&](ContextBytes &bytes) {
-				const uint64_t pc = context_rip(bytes);
-				if (const auto function = unwinder.lookup(pc))
-					unwinder.unwind(0, pc, *function, bytes);
-				else
-					unwinder.unwind_leaf(bytes);
-			};
-			if (at(reserved) == walked) {
-				const uint64_t stack = context_rsp(context);
-				up(context);
-				if (!context_rip(context) || context_rsp(context) <= stack) {
-					call.ret(0);
-					return;
-				}
-			}
-			// The program counter, the return address, the frame and the stack, each flat.
-			const uint64_t pc = context_rip(context);
-			auto caller = context;
-			up(caller);
-			const uint64_t addresses[] = {pc, context_rsp(caller) > context_rsp(context) ? context_rip(caller) : 0, context_register(context, 5),
-				context_rsp(context)};
-			for (size_t index = 0; index < 4; ++index) {
-				put(index * 16, addresses[index]);
-				const uint32_t flat = 3;
-				std::memcpy(frame.data() + index * 16 + 12, &flat, 4);
-			}
-			const auto function = unwinder.lookup(pc);
-			put(table_entry, function ? function->address : 0);
-			put(reserved, walked);
-			call.write(call[3], frame);
-			call.write(call[4], context);
-			call.ret(1);
-		} catch (...) {
-			call.ret(0);
-		}
-	});
 	registry.add("RtlPcToFileHeader", 2, [&unwinder](ApiCall &call) {
 		const auto *module = unwinder.module_at(call[0]);
 		const uint64_t base = module ? module->loaded.base() : 0;
@@ -1187,7 +1039,7 @@ void register_exception_api(ApiRegistry &registry, KernelContext &context, Nativ
 	registry.add("DebugBreak", 0, [exceptions, &context](ApiCall &) {
 		constexpr uint32_t breakpoint = 0x80000003U;
 		static constexpr uint64_t parameters[] = {0};
-		auto origin = context_from_process(context.process.context());
+		auto origin = context_from_process(context.process.context(), x64_context::faulted_flags);
 		exceptions->raise_stub = context_rip(origin);
 		const uint64_t at = context_rip(origin) - 1;
 		set_context_rip(origin, at);

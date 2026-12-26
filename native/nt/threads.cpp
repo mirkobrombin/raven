@@ -619,7 +619,21 @@ void NativeThreads::carry_to_main(std::exception_ptr error)
 	pending = std::move(error);
 	// The main thread may wait beside the turn, where nothing rethrows it: called away, it takes the usual way.
 	ended_elsewhere.store(true, std::memory_order_release);
-	call_away(*threads.front());
+	auto &main = *threads.front();
+	call_away(main);
+	if (!threaded || process.gone() || main.state == GuestThread::State::done)
+		return;
+	// Its guest may compute without ever calling, or be suspended: it is stopped where it is, and its host thread comes for the error.
+	bool computing = false;
+	{
+		std::lock_guard lock(gate);
+		computing = main.parked && !main.paused;
+	}
+	if (computing)
+		pause_task_of(main);
+	if (std::exchange(main.suspend_count, 0))
+		raven_waits_resume(kernel_waits(), main.id);
+	resume_task_of(main);
 }
 
 void NativeThreads::check_pending()

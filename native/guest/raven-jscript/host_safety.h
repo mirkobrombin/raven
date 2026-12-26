@@ -61,4 +61,40 @@ static inline HRESULT create_for_host(IActiveScriptSite *site, DWORD safety, con
 	return hr;
 }
 
+/* The object a script asks for with GetObject: the one a name leads to, such as winmgmts:, loaded from a file by a class when both are
+ * given; the running one of a class when no name is (NULL), and a new one when the name is empty. */
+static inline HRESULT object_for_host(IActiveScriptSite *site, DWORD safety, const WCHAR *name, const WCHAR *program, IDispatch **out)
+{
+	const DWORD context = CLSCTX_INPROC_SERVER | CLSCTX_LOCAL_SERVER;
+	IUnknown *found = NULL;
+	CLSID clsid;
+	HRESULT hr;
+	*out = NULL;
+	if (!program)
+		/* A program that watches over its scripts lets them reach no object that is there already. */
+		return safety & INTERFACE_USES_SECURITY_MANAGER ? E_ACCESSDENIED : name && *name ? CoGetObject(name, NULL, &IID_IDispatch, (void **)out) : E_INVALIDARG;
+	hr = program[0] == L'{' ? CLSIDFromString(program, &clsid) : CLSIDFromProgID(program, &clsid);
+	if (FAILED(hr))
+		return hr;
+	if (name && !*name)
+		return create_for_host(site, safety, &clsid, out);
+	if (safety & INTERFACE_USES_SECURITY_MANAGER)
+		return E_ACCESSDENIED;
+	if (!name) {
+		hr = GetActiveObject(&clsid, NULL, &found);
+	} else {
+		IPersistFile *file;
+		hr = CoCreateInstance(&clsid, NULL, context, &IID_IPersistFile, (void **)&file);
+		if (SUCCEEDED(hr)) {
+			hr = file->lpVtbl->Load(file, name, 0);
+			found = (IUnknown *)file;
+		}
+	}
+	if (SUCCEEDED(hr))
+		hr = found->lpVtbl->QueryInterface(found, &IID_IDispatch, (void **)out);
+	if (found)
+		found->lpVtbl->Release(found);
+	return hr;
+}
+
 #endif

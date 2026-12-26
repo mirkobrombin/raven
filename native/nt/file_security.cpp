@@ -18,7 +18,6 @@ constexpr uint16_t dacl_present = 0x4, dacl_defaulted = 0x8, sacl_present = 0x10
 constexpr uint16_t dacl_bits = 0x150c, sacl_bits = 0x2a30;
 constexpr uint8_t to_files = 0x1, to_folders = 0x2, stops_there = 0x4, only_below = 0x8, came_from_folder = 0x10;
 constexpr uint32_t full_access = 0x1f01ffU, read_run = 0x1200a9U, modify = 0x1301bfU, generic_all = 0x10000000U;
-constexpr uint32_t make_protected = 0x80000000U, make_unprotected = 0x20000000U;
 constexpr uint32_t error_file_not_found = 2, error_path_not_found = 3, error_access_denied = 5, error_invalid_name = 123, error_invalid_owner = 1307;
 constexpr size_t acl_header = 8, ace_sid = 8;
 constexpr const char *attribute = "user.raven.security";

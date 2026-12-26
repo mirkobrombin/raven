@@ -18,6 +18,9 @@ typedef struct entry {
 	FORMATETC format;
 	STGMEDIUM medium;
 	BOOL view;
+	DWORD frozen; /* the number of the freeze, or 0; what comes meanwhile waits below */
+	FORMATETC next_format;
+	STGMEDIUM next_medium;
 } entry;
 
 typedef struct {
@@ -33,7 +36,7 @@ typedef struct {
 	CLSID clsid;
 	IStorage *storage;
 	entry *entries;
-	DWORD last, view_aspect, view_flags;
+	DWORD last, last_freeze, view_aspect, view_flags;
 	BOOL dirty;
 	IDataObject *running; /* the object that runs, which owns this cache or is let go of by its owner */
 	IAdviseSink *viewer;
@@ -80,6 +83,8 @@ static void drop_entry(data_cache *self, entry *item)
 	if (item->connection && self->running)
 		IDataObject_DUnadvise(self->running, item->connection);
 	clear_medium(item);
+	if (item->next_medium.tymed != TYMED_NULL)
+		ReleaseStgMedium(&item->next_medium);
 	HeapFree(GetProcessHeap(), 0, item);
 }
 
@@ -134,6 +139,15 @@ static void view_changed(data_cache *self, DWORD aspect)
 	IAdviseSink_Release(viewer);
 }
 
+static void take(data_cache *self, entry *item, const FORMATETC *format, const STGMEDIUM *kept)
+{
+	clear_medium(item);
+	item->medium = *kept;
+	item->format.cfFormat = format->cfFormat == CF_BITMAP ? CF_DIB : format->cfFormat;
+	item->format.tymed = kept->tymed;
+	view_changed(self, item->format.dwAspect);
+}
+
 /* Keeps data in an entry: the medium itself when it is given away, else a copy of it. */
 static HRESULT keep(data_cache *self, entry *item, const FORMATETC *format, STGMEDIUM *medium, BOOL given)
 {
@@ -156,11 +170,14 @@ static HRESULT keep(data_cache *self, entry *item, const FORMATETC *format, STGM
 		if (given)
 			ReleaseStgMedium(medium);
 	}
-	clear_medium(item);
-	item->medium = kept;
-	item->format.cfFormat = format->cfFormat == CF_BITMAP ? CF_DIB : format->cfFormat;
-	item->format.tymed = kept.tymed;
-	view_changed(self, item->format.dwAspect);
+	if (!item->frozen) {
+		take(self, item, format, &kept);
+		return result;
+	}
+	if (item->next_medium.tymed != TYMED_NULL)
+		ReleaseStgMedium(&item->next_medium);
+	item->next_format = *format;
+	item->next_medium = kept;
 	return result;
 }
 
@@ -583,14 +600,36 @@ static HRESULT WINAPI view_GetColorSet(IViewObject2 *iface, DWORD aspect, LONG i
 	return visible_entry(SELF(iface, view), aspect) ? S_FALSE : OLE_E_BLANK;
 }
 
+/* A frozen picture stays as it is until it is let go, and then becomes the last one that came meanwhile. */
 static HRESULT WINAPI view_Freeze(IViewObject2 *iface, DWORD aspect, LONG index, void *about, DWORD *out)
 {
-	return E_NOTIMPL;
+	data_cache *self = SELF(iface, view);
+	entry *item = visible_entry(self, aspect);
+	if (!item)
+		return OLE_E_BLANK;
+	const HRESULT result = item->frozen ? VIEW_S_ALREADY_FROZEN : S_OK;
+	if (!item->frozen)
+		item->frozen = ++self->last_freeze;
+	if (out)
+		*out = item->frozen;
+	return result;
 }
 
 static HRESULT WINAPI view_Unfreeze(IViewObject2 *iface, DWORD number)
 {
-	return E_NOTIMPL;
+	data_cache *self = SELF(iface, view);
+	entry *item = self->entries;
+	while (item && (!number || item->frozen != number))
+		item = item->next;
+	if (!item)
+		return OLE_E_NOCONNECTION;
+	item->frozen = 0;
+	if (item->next_medium.tymed != TYMED_NULL) {
+		const STGMEDIUM next = item->next_medium;
+		ZeroMemory(&item->next_medium, sizeof item->next_medium);
+		take(self, item, &item->next_format, &next);
+	}
+	return S_OK;
 }
 
 static HRESULT WINAPI view_SetAdvise(IViewObject2 *iface, DWORD aspects, DWORD flags, IAdviseSink *sink)
@@ -641,13 +680,20 @@ static HRESULT WINAPI cache_Cache(IOleCache2 *iface, FORMATETC *format, DWORD fl
 	if (!format)
 		return E_INVALIDARG;
 	wanted = *format;
+	/* An icon is always kept as a metafile. */
+	const BOOL any = !wanted.cfFormat;
+	if (any && wanted.dwAspect == DVASPECT_ICON) {
+		wanted.cfFormat = CF_METAFILEPICT;
+		wanted.tymed = TYMED_MFPICT;
+	}
+	const DWORD medium = raven_picture_medium(wanted.cfFormat);
+	const BOOL drawn = !wanted.cfFormat || (medium & wanted.tymed);
+	if (!drawn && !(wanted.tymed & TYMED_HGLOBAL))
+		return DV_E_TYMED;
 	if (wanted.cfFormat == CF_BITMAP) {
 		wanted.cfFormat = CF_DIB;
 		wanted.tymed = TYMED_HGLOBAL;
 	}
-	const DWORD medium = raven_picture_medium(wanted.cfFormat);
-	if (wanted.cfFormat && medium && !(wanted.tymed & medium))
-		return DV_E_TYMED;
 	entry *item = find_entry(self, &wanted);
 	const BOOL known = item != NULL;
 	if (!item)
@@ -655,12 +701,12 @@ static HRESULT WINAPI cache_Cache(IOleCache2 *iface, FORMATETC *format, DWORD fl
 	if (!item)
 		return E_OUTOFMEMORY;
 	item->flags = flags;
-	item->view = item->view || !wanted.cfFormat;
+	item->view = item->view || any;
 	self->dirty = TRUE;
 	if (connection)
 		*connection = item->id;
 	follow(self, item);
-	return known ? CACHE_S_SAMECACHE : wanted.cfFormat && !medium ? CACHE_S_FORMATETC_NOTSUPPORTED : S_OK;
+	return known ? CACHE_S_SAMECACHE : drawn ? S_OK : CACHE_S_FORMATETC_NOTSUPPORTED;
 }
 
 static HRESULT WINAPI cache_Uncache(IOleCache2 *iface, DWORD connection)

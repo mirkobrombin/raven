@@ -1,6 +1,7 @@
 #include "kernel_context.h"
 #include "prefix.h"
 #include "text.h"
+#include "graphics/font_library.h"
 
 #ifdef RAVEN_FREETYPE
 #include <ft2build.h>
@@ -13,6 +14,7 @@
 #endif
 
 #include <algorithm>
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -42,8 +44,26 @@ struct HostFont {
 std::mutex font_mutex;
 FT_Library library = nullptr;
 std::map<uint32_t, std::unique_ptr<HostFont>> fonts;
-// Every scanned face, kept for GDI's family enumeration.
-std::vector<InstalledFamily> scanned_faces;
+// A face with the names GDI finds it by and the place of its bytes.
+struct LibraryFace {
+	InstalledFamily family;
+	std::u16string full;
+	FontSource source;
+};
+// Every scanned face, for GDI's enumeration and for the text it draws.
+std::vector<LibraryFace> scanned_faces;
+// A font a program added, as often as it did: a file by its host path and the flags given, or bytes by the handle returned.
+struct AddedFont {
+	std::string path;
+	uint32_t flags = 0;
+	uint64_t handle = 0;
+	uint32_t times = 1;
+	std::vector<LibraryFace> faces;
+};
+std::vector<AddedFont> added_fonts;
+enum : uint32_t { FONT_PRIVATE = 0x10, FONT_NOT_ENUMERATED = 0x20 };
+uint64_t next_added = 0x6d660000;
+std::atomic<uint32_t> library_state{1};
 uint32_t next_font = 1;
 
 FT_Library freetype()
@@ -94,6 +114,50 @@ std::string sfnt_name(FT_Face face, uint32_t id)
 		}
 	}
 	return result;
+}
+
+std::string named(FT_Face face, uint32_t id, uint32_t fallback, const char *last)
+{
+	auto text = sfnt_name(face, id);
+	if (text.empty())
+		text = sfnt_name(face, fallback);
+	return text.empty() ? std::string(last ? last : "") : text;
+}
+
+uint32_t weight_of(FT_Face face)
+{
+	const auto *os2 = static_cast<TT_OS2 *>(FT_Get_Sfnt_Table(face, FT_SFNT_OS2));
+	if (os2 && os2->usWeightClass >= 1 && os2->usWeightClass <= 1000)
+		return os2->usWeightClass;
+	return (face->style_flags & FT_STYLE_FLAG_BOLD) ? 700 : 400;
+}
+
+std::string full_name(FT_Face face)
+{
+	const auto family = named(face, 1, 1, face->family_name), style = named(face, 2, 2, face->style_name);
+	return named(face, 4, 4, (family + (style.empty() ? "" : " " + style)).c_str());
+}
+
+LibraryFace library_face(FT_Face face, FontSource source)
+{
+	source.weight = weight_of(face);
+	source.italic = (face->style_flags & FT_STYLE_FLAG_ITALIC) != 0;
+	source.fixed = FT_IS_FIXED_WIDTH(face) != 0;
+	InstalledFamily family{from_utf8(named(face, 1, 1, face->family_name)), source.weight, source.italic, source.fixed};
+	if (const auto *os2 = static_cast<TT_OS2 *>(FT_Get_Sfnt_Table(face, FT_SFNT_OS2))) {
+		family.unicode_ranges[0] = uint32_t(os2->ulUnicodeRange1);
+		family.unicode_ranges[1] = uint32_t(os2->ulUnicodeRange2);
+		family.unicode_ranges[2] = uint32_t(os2->ulUnicodeRange3);
+		family.unicode_ranges[3] = uint32_t(os2->ulUnicodeRange4);
+		family.code_pages[0] = uint32_t(os2->ulCodePageRange1);
+		family.code_pages[1] = uint32_t(os2->ulCodePageRange2);
+	}
+	// A font that claims no script still draws Latin text.
+	if (!family.code_pages[0] && !family.code_pages[1]) {
+		family.unicode_ranges[0] |= 3;
+		family.code_pages[0] = 1;
+	}
+	return {std::move(family), from_utf8(full_name(face)), std::move(source)};
 }
 
 // The system fonts, as records the guest reads: sizes, weight, style, width, flags, then path, family, face, full and PostScript names,
@@ -153,40 +217,16 @@ std::vector<uint8_t> scan_fonts()
 				if (FT_New_Face(library, walk->path().c_str(), index, &face))
 					continue;
 				if (face->family_name && FT_IS_SCALABLE(face)) {
-					uint32_t weight = (face->style_flags & FT_STYLE_FLAG_BOLD) ? 700 : 400;
+					const uint32_t weight = weight_of(face);
 					uint32_t stretch = 5;
-					if (const auto *os2 = static_cast<TT_OS2 *>(FT_Get_Sfnt_Table(face, FT_SFNT_OS2))) {
-						if (os2->usWeightClass >= 1 && os2->usWeightClass <= 1000)
-							weight = os2->usWeightClass;
-						if (os2->usWidthClass >= 1 && os2->usWidthClass <= 9)
-							stretch = os2->usWidthClass;
-					}
+					if (const auto *os2 = static_cast<TT_OS2 *>(FT_Get_Sfnt_Table(face, FT_SFNT_OS2)); os2 && os2->usWidthClass >= 1 && os2->usWidthClass <= 9)
+						stretch = os2->usWidthClass;
 					const uint32_t style = (face->style_flags & FT_STYLE_FLAG_ITALIC) ? 2 : 0;
 					const uint32_t flags = (FT_IS_FIXED_WIDTH(face) ? 2U : 0U);
-					const auto named = [&](uint32_t id, uint32_t fallback, const char *last) {
-						auto text = sfnt_name(face, id);
-						if (text.empty())
-							text = sfnt_name(face, fallback);
-						return text.empty() ? std::string(last ? last : "") : text;
-					};
-					const auto win32_family = named(1, 1, face->family_name), win32_face = named(2, 2, face->style_name);
-					const auto family = named(21, 1, face->family_name), style_name = named(22, 2, face->style_name);
-					const auto typographic_family = named(16, 1, face->family_name), typographic_face = named(17, 2, face->style_name);
-					InstalledFamily found{from_utf8(win32_family), weight, style != 0, (flags & 2) != 0};
-					if (const auto *os2 = static_cast<TT_OS2 *>(FT_Get_Sfnt_Table(face, FT_SFNT_OS2))) {
-						found.unicode_ranges[0] = uint32_t(os2->ulUnicodeRange1);
-						found.unicode_ranges[1] = uint32_t(os2->ulUnicodeRange2);
-						found.unicode_ranges[2] = uint32_t(os2->ulUnicodeRange3);
-						found.unicode_ranges[3] = uint32_t(os2->ulUnicodeRange4);
-						found.code_pages[0] = uint32_t(os2->ulCodePageRange1);
-						found.code_pages[1] = uint32_t(os2->ulCodePageRange2);
-					}
-					// A font that claims no script still draws Latin text.
-					if (!found.code_pages[0] && !found.code_pages[1]) {
-						found.unicode_ranges[0] |= 3;
-						found.code_pages[0] = 1;
-					}
-					scanned_faces.push_back(std::move(found));
+					const auto win32_family = named(face, 1, 1, face->family_name);
+					const auto family = named(face, 21, 1, face->family_name), style_name = named(face, 22, 2, face->style_name);
+					const auto typographic_family = named(face, 16, 1, face->family_name), typographic_face = named(face, 17, 2, face->style_name);
+					scanned_faces.push_back(library_face(face, {.path = walk->path().string(), .index = int(index)}));
 					std::vector<uint8_t> record;
 					put32(record, 0);
 					put32(record, uint32_t(index));
@@ -197,8 +237,7 @@ std::vector<uint8_t> scan_fonts()
 					put_text(record, walk->path().c_str());
 					put_text(record, family.c_str());
 					put_text(record, style_name.c_str());
-					const auto full = named(4, 4, (win32_family + (win32_face.empty() ? "" : " " + win32_face)).c_str());
-					put_text(record, full.c_str());
+					put_text(record, full_name(face).c_str());
 					put_text(record, FT_Get_Postscript_Name(face));
 					put_text(record, win32_family.c_str());
 					put_text(record, typographic_family.c_str());
@@ -216,6 +255,22 @@ std::vector<uint8_t> scan_fonts()
 
 }
 
+namespace {
+
+// The faces GDI lists: the installed ones, and the added ones that are neither bytes nor kept out of the lists.
+template<typename Each>
+void for_each_enumerated(const Each &each)
+{
+	for (const auto &font : added_fonts)
+		if (!font.handle && !(font.flags & FONT_NOT_ENUMERATED))
+			for (const auto &face : font.faces)
+				each(face.family);
+	for (const auto &face : scanned_faces)
+		each(face.family);
+}
+
+}
+
 std::vector<InstalledFamily> installed_font_families()
 {
 	std::lock_guard lock(font_mutex);
@@ -223,9 +278,9 @@ std::vector<InstalledFamily> installed_font_families()
 	// One entry per family: the upright face whose weight is nearest to regular.
 	std::map<std::u16string, InstalledFamily> chosen;
 	const auto distance = [](const InstalledFamily &face) { return (face.italic ? 1000 : 0) + std::abs(int(face.weight) - 400); };
-	for (const auto &face : scanned_faces) {
+	for_each_enumerated([&](const InstalledFamily &face) {
 		if (face.name.empty())
-			continue;
+			return;
 		auto key = face.name;
 		for (auto &c : key)
 			if (c >= u'A' && c <= u'Z')
@@ -233,22 +288,156 @@ std::vector<InstalledFamily> installed_font_families()
 		const auto found = chosen.find(key);
 		if (found == chosen.end() || distance(face) < distance(found->second))
 			chosen[key] = face;
-	}
+	});
 	std::vector<InstalledFamily> families;
 	for (auto &[key, face] : chosen)
 		families.push_back(std::move(face));
 	return families;
 }
 
-uint32_t font_face_count(std::span<const uint8_t> bytes)
+std::vector<InstalledFamily> installed_font_faces(std::u16string_view name)
 {
 	std::lock_guard lock(font_mutex);
-	FT_Face face = nullptr;
-	if (bytes.empty() || !freetype() || FT_New_Memory_Face(library, bytes.data(), FT_Long(bytes.size()), 0, &face))
-		return 0;
-	const auto faces = uint32_t(face->num_faces);
-	FT_Done_Face(face);
+	scan_fonts();
+	std::vector<InstalledFamily> faces;
+	for_each_enumerated([&](const InstalledFamily &face) {
+		if (equal_fold(face.name, name) && std::none_of(faces.begin(), faces.end(), [&](const auto &other) { return other.weight == face.weight && other.italic == face.italic; }))
+			faces.push_back(face);
+	});
 	return faces;
+}
+
+namespace {
+
+// With the fonts held: they keep the face alive.
+const LibraryFace *find_face(std::u16string_view name, uint32_t weight, bool italic, bool added_only)
+{
+	// The name of a face for vertical text begins with an at sign, and a LOGFONT holds the first characters of a long name alone.
+	if (name.starts_with(u'@'))
+		name.remove_prefix(1);
+	if (name.empty())
+		return nullptr;
+	const LibraryFace *best = nullptr;
+	int best_distance = 0;
+	const auto consider = [&](const LibraryFace &face) {
+		const auto is = [name](std::u16string_view own) { return equal_fold(own.substr(0, 31), name.substr(0, 31)); };
+		const bool family = is(face.family.name);
+		if (!family && !is(face.full))
+			return;
+		const int distance = (family ? 0 : 5000) + (face.source.italic != italic ? 1000 : 0) + std::abs(int(face.source.weight) - int(weight ? weight : 400));
+		if (!best || distance < best_distance) {
+			best = &face;
+			best_distance = distance;
+		}
+	};
+	for (const auto &font : added_fonts)
+		for (const auto &face : font.faces)
+			consider(face);
+	if (!best && !added_only) {
+		scan_fonts();
+		for (const auto &face : scanned_faces)
+			consider(face);
+	}
+	return best;
+}
+
+}
+
+std::optional<FontSource> find_font_source(std::u16string_view name, uint32_t weight, bool italic, bool added_only)
+{
+	std::lock_guard lock(font_mutex);
+	const auto *face = find_face(name, weight, italic, added_only);
+	return face ? std::optional(face->source) : std::nullopt;
+}
+
+std::optional<InstalledFamily> find_font_family(std::u16string_view name)
+{
+	std::lock_guard lock(font_mutex);
+	const auto *face = find_face(name, 400, false, false);
+	return face ? std::optional(face->family) : std::nullopt;
+}
+
+uint32_t font_library_state() { return library_state.load(std::memory_order_acquire); }
+
+namespace {
+
+// The faces of a font file or of its bytes, with how many there are; those of fixed sizes are counted and never drawn.
+uint32_t open_faces(const FontSource &source, std::vector<LibraryFace> &faces)
+{
+	if (!freetype())
+		return 0;
+	FT_Long count = 1;
+	for (FT_Long index = 0; index < count; ++index) {
+		FT_Face face = nullptr;
+		const auto failed = source.bytes ? FT_New_Memory_Face(library, source.bytes->data(), FT_Long(source.bytes->size()), index, &face) :
+			FT_New_Face(library, source.path.c_str(), index, &face);
+		if (failed)
+			return index ? uint32_t(count) : 0;
+		count = face->num_faces;
+		if (face->family_name && FT_IS_SCALABLE(face)) {
+			auto own = source;
+			own.index = int(index);
+			faces.push_back(library_face(face, std::move(own)));
+		}
+		FT_Done_Face(face);
+	}
+	return uint32_t(count);
+}
+
+// The file a font is added from: a path, or the name of a file in the Fonts folder.
+std::optional<std::string> font_file(KernelContext &context, const std::u16string &name)
+{
+	auto found = context.paths.resolve(name);
+	if ((!found || !found->exists) && name.find_first_of(u"\\/:") == name.npos)
+		found = context.paths.resolve(u"C:\\Windows\\Fonts\\" + name);
+	std::error_code error;
+	if (!found || !found->exists || !std::filesystem::is_regular_file(found->host, error))
+		return std::nullopt;
+	return found->host.string();
+}
+
+void add_font_file(ApiCall &call, KernelContext &context, uint32_t flags)
+{
+	if (!call[0] || (flags & ~(FONT_PRIVATE | FONT_NOT_ENUMERATED))) {
+		call.fail(87);
+		return;
+	}
+	const auto path = font_file(context, call.wide(call[0], 32768));
+	if (!path) {
+		call.fail(2);
+		return;
+	}
+	std::lock_guard lock(font_mutex);
+	AddedFont font{.path = *path, .flags = flags};
+	const auto count = open_faces({.path = *path}, font.faces);
+	if (!count) {
+		call.fail(87);
+		return;
+	}
+	const auto same = std::find_if(added_fonts.begin(), added_fonts.end(), [&](const auto &other) { return !other.handle && other.path == *path && other.flags == flags; });
+	if (same != added_fonts.end())
+		++same->times;
+	else
+		added_fonts.push_back(std::move(font));
+	library_state.fetch_add(1, std::memory_order_release);
+	call.ret(count);
+}
+
+void remove_font_file(ApiCall &call, KernelContext &context, uint32_t flags)
+{
+	const auto path = call[0] ? font_file(context, call.wide(call[0], 32768)) : std::nullopt;
+	std::lock_guard lock(font_mutex);
+	const auto found = std::find_if(added_fonts.begin(), added_fonts.end(), [&](const auto &font) { return path && !font.handle && font.path == *path && font.flags == flags; });
+	if (found == added_fonts.end()) {
+		call.ret(0);
+		return;
+	}
+	if (!--found->times)
+		added_fonts.erase(found);
+	library_state.fetch_add(1, std::memory_order_release);
+	call.ret(1);
+}
+
 }
 
 namespace {
@@ -278,8 +467,42 @@ void emit(std::vector<uint8_t> &bytes, uint32_t operation, std::initializer_list
 
 }
 
-void register_font_service(ApiRegistry &registry, KernelContext &)
+void register_font_service(ApiRegistry &registry, KernelContext &context)
 {
+	registry.add("AddFontResourceExW", 3, [&context](ApiCall &call) { add_font_file(call, context, call.u32(1)); });
+	registry.add("AddFontResourceW", 1, [&context](ApiCall &call) { add_font_file(call, context, 0); });
+	registry.add("RemoveFontResourceExW", 3, [&context](ApiCall &call) { remove_font_file(call, context, call.u32(1)); });
+	registry.add("RemoveFontResourceW", 1, [&context](ApiCall &call) { remove_font_file(call, context, 0); });
+	// AddFontMemResourceEx(bytes, size, reserved, count): a font a program carries in memory, private to it and never enumerated, as
+	// on Windows. The handle it gets back releases it.
+	registry.add("AddFontMemResourceEx", 4, [](ApiCall &call) {
+		if (!call[0] || !call.u32(1) || !call[3] || call[2]) {
+			call.fail(87, 0);
+			return;
+		}
+		AddedFont font{.flags = FONT_PRIVATE | FONT_NOT_ENUMERATED};
+		const auto bytes = std::make_shared<const std::vector<uint8_t>>(call.read(call[0], call.u32(1)));
+		std::lock_guard lock(font_mutex);
+		const auto count = open_faces({.bytes = bytes}, font.faces);
+		if (!count) {
+			call.ret(0);
+			return;
+		}
+		call.store<uint32_t>(call[3], count);
+		font.handle = next_added++;
+		call.ret(font.handle);
+		added_fonts.push_back(std::move(font));
+		library_state.fetch_add(1, std::memory_order_release);
+	});
+	registry.add("RemoveFontMemResourceEx", 1, [](ApiCall &call) {
+		std::lock_guard lock(font_mutex);
+		if (!call[0] || !std::erase_if(added_fonts, [&](const auto &font) { return font.handle == call[0]; })) {
+			call.fail(87, 0);
+			return;
+		}
+		library_state.fetch_add(1, std::memory_order_release);
+		call.ret(1);
+	});
 	registry.add("RavenFontScan", 2, [](ApiCall &call) {
 		std::lock_guard lock(font_mutex);
 		const auto records = scan_fonts();
@@ -544,19 +767,20 @@ void register_font_service(ApiRegistry &registry, KernelContext &)
 
 #else
 
-void register_font_service(ApiRegistry &, KernelContext &)
+// Without FreeType no font is read, and the text keeps the bundled families.
+void register_font_service(ApiRegistry &registry, KernelContext &)
 {
+	static constexpr std::pair<const char *, size_t> refused[]{{"AddFontResourceExW", 3}, {"AddFontResourceW", 1}, {"RemoveFontResourceExW", 3},
+		{"RemoveFontResourceW", 1}, {"AddFontMemResourceEx", 4}, {"RemoveFontMemResourceEx", 1}};
+	for (const auto &[name, words] : refused)
+		registry.add(name, words, [](ApiCall &call) { call.ret(0); });
 }
 
-std::vector<InstalledFamily> installed_font_families()
-{
-	return {};
-}
-
-uint32_t font_face_count(std::span<const uint8_t>)
-{
-	return 0;
-}
+std::vector<InstalledFamily> installed_font_families() { return {}; }
+std::vector<InstalledFamily> installed_font_faces(std::u16string_view) { return {}; }
+std::optional<InstalledFamily> find_font_family(std::u16string_view) { return std::nullopt; }
+std::optional<FontSource> find_font_source(std::u16string_view, uint32_t, bool, bool) { return std::nullopt; }
+uint32_t font_library_state() { return 0; }
 
 #endif
 

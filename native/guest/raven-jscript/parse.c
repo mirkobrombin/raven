@@ -172,7 +172,7 @@ static BOOL skip_space(parser *p, BOOL *newline)
 			while (*p->at && !is_line_break(*p->at))
 				p->at++;
 		} else if (c == L'/' && p->at[1] == L'*') {
-			UINT line = p->line, column = (UINT)(p->at - p->line_start) + 1;
+			UINT line = p->line, column = (UINT)(p->at - p->line_start);
 			p->at += 2;
 			while (*p->at && !(p->at[0] == L'*' && p->at[1] == L'/')) {
 				if (is_line_break(*p->at)) {
@@ -391,7 +391,7 @@ static BOOL next(parser *p)
 	t->newline_before = newline;
 	t->start = p->at;
 	t->line = p->line;
-	t->column = (UINT)(p->at - p->line_start) + 1;
+	t->column = (UINT)(p->at - p->line_start);
 	WCHAR c = *p->at;
 	if (!c) {
 		t->kind = T_EOF;

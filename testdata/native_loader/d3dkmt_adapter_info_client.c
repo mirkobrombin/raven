@@ -58,5 +58,32 @@ int raven_entry(void)
 		return 7;
 	if (close(&opened.adapter))
 		return 8;
+	struct adapter_information {
+		UINT adapter;
+		LUID luid;
+		ULONG sources;
+		BOOL precise;
+	};
+	struct {
+		ULONG count;
+		struct adapter_information list[16];
+	} all = {0};
+	struct {
+		ULONG count;
+		struct adapter_information *list;
+	} asked = {0, NULL};
+	typedef LONG (WINAPI *list_function)(void *);
+	list_function enumerate = (list_function)GetProcAddress(gdi, "D3DKMTEnumAdapters");
+	list_function enumerate2 = (list_function)GetProcAddress(gdi, "D3DKMTEnumAdapters2");
+	version = 0;
+	if (!enumerate || enumerate(&all) || !all.count || !all.list[0].adapter || ask(all.list[0].adapter, DRIVER_VERSION, &version, sizeof version) || version < 2000)
+		return 9;
+	if (!enumerate2 || enumerate2(&asked) || asked.count != all.count)
+		return 10;
+	asked.list = all.list + 8;
+	if (enumerate2(&asked) || all.list[8].luid.LowPart != all.list[0].luid.LowPart || all.list[8].luid.HighPart != all.list[0].luid.HighPart)
+		return 11;
+	if (close(&all.list[0].adapter) || close(&all.list[8].adapter))
+		return 12;
 	return 0;
 }

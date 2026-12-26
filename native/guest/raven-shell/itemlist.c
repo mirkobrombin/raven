@@ -13,12 +13,13 @@ void *raven_system_call(const char *name)
 	return shell ? (void *)GetProcAddress(shell, name) : NULL;
 }
 
-/* Lists ------------------------------------------------------------------------------------------------------ */
-
-PIDLIST_ABSOLUTE WINAPI SHSimpleIDListFromPath(PCWSTR path)
+BOOL raven_path_of_list(PCIDLIST_ABSOLUTE list, WCHAR *path)
 {
-	return ILCreateFromPathW(path);
+	BOOL (WINAPI *path_of)(PCIDLIST_ABSOLUTE, LPWSTR) = raven_system_call("SHGetPathFromIDListW");
+	return path_of && path_of(list, path);
 }
+
+/* Lists ------------------------------------------------------------------------------------------------------ */
 
 /* Takes the last item off. A list of one item names a whole path, which loses its last name instead. */
 BOOL WINAPI ILRemoveLastID(PUIDLIST_RELATIVE list)
@@ -104,11 +105,10 @@ PUIDLIST_RELATIVE WINAPI ILFindChild(PIDLIST_ABSOLUTE parent, PCIDLIST_ABSOLUTE 
 
 BOOL WINAPI SHGetPathFromIDListA(PCIDLIST_ABSOLUTE list, LPSTR out)
 {
-	BOOL (WINAPI *path_of)(PCIDLIST_ABSOLUTE, LPWSTR) = raven_system_call("SHGetPathFromIDListW");
 	WCHAR path[MAX_PATH];
 	if (out)
 		*out = 0;
-	return out && list && path_of && path_of(list, path) && WideCharToMultiByte(CP_ACP, 0, path, -1, out, MAX_PATH, NULL, NULL);
+	return out && list && raven_path_of_list(list, path) && WideCharToMultiByte(CP_ACP, 0, path, -1, out, MAX_PATH, NULL, NULL);
 }
 
 HRESULT WINAPI SHGetFolderLocation(HWND window, int folder, HANDLE token, DWORD reserved, PIDLIST_ABSOLUTE *out)
@@ -164,7 +164,7 @@ HRESULT WINAPI SHGetIDListFromObject(IUnknown *object, PIDLIST_ABSOLUTE *out)
 	IShellItem_Release(item);
 	if (FAILED(result))
 		return result;
-	*out = ILCreateFromPathW(path);
+	*out = SHSimpleIDListFromPath(path);
 	return *out ? S_OK : E_OUTOFMEMORY;
 }
 

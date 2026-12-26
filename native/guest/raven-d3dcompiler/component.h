@@ -8,9 +8,12 @@
 #define CINTERFACE
 #define COBJMACROS
 #define WIN32_LEAN_AND_MEAN
+#undef WINVER
+#undef _WIN32_WINNT
 #define WINVER 0x0A00
 #define _WIN32_WINNT 0x0A00
 #include <windows.h>
+#include <d3d9.h>
 #include <d3dcompiler.h>
 #include <d3d11shader.h>
 #include <stddef.h>
@@ -27,8 +30,8 @@ __declspec(dllimport) UINT WINAPI RavenShaderResult(UINT handle, UINT part, void
 __declspec(dllimport) void WINAPI RavenShaderRelease(UINT handle);
 
 /* The runtime's request modes and answer states (native/nt/shader_service.cpp). */
-enum { MODE_COMPILE, MODE_PREPROCESS, MODE_PART, MODE_STRIP, MODE_SET_PART, MODE_DISASSEMBLE, MODE_LINK, MODE_LIBRARY };
-enum { DONE, FAILED, NEEDS_INCLUDE, INVALID };
+enum { MODE_COMPILE, MODE_PREPROCESS, MODE_PART, MODE_STRIP, MODE_SET_PART, MODE_DISASSEMBLE, MODE_LINK, MODE_LIBRARY, MODE_ASSEMBLE, MODE_CHECK };
+enum { DONE, FAILED, NEEDS_INCLUDE, INVALID, REFUSED, UNSOUND };
 enum { PART_CODE, PART_MESSAGES, PART_INCLUDE, PART_STATUS };
 
 /* Requests: 32-bit words and length-prefixed byte strings. */

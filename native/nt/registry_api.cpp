@@ -1,5 +1,6 @@
 #include "kernel_context.h"
 #include "nls.h"
+#include "status_errors.h"
 #include "registry.h"
 #include "text.h"
 
@@ -70,7 +71,7 @@ std::u16string registry_view(bool wow64, uint64_t parent, std::u16string path, u
 		return path;
 	const auto below = fold(path.substr(first + 1)) + u'\\';
 	if (below.starts_with(u"MICROSOFT\\SYSTEMCERTIFICATES\\") || below.starts_with(u"MICROSOFT\\ENTERPRISECERTIFICATES\\") ||
-		below.starts_with(u"POLICIES\\MICROSOFT\\SYSTEMCERTIFICATES\\"))
+		below.starts_with(u"POLICIES\\MICROSOFT\\SYSTEMCERTIFICATES\\") || below.starts_with(u"MICROSOFT\\WINDOWS NT\\CURRENTVERSION\\TIME ZONES\\"))
 		return path;
 	return path.substr(0, first + 1) + u"Wow6432Node\\" + path.substr(first + 1);
 }
@@ -110,6 +111,30 @@ void apply_registry_settings(NativeRegistry &hive)
 			::setenv("RAVEN_THEME", "classic", 0);
 		hive.close(key);
 	}
+}
+
+ControlPanel control_panel_of(NativeRegistry &hive)
+{
+	constexpr uint64_t current_user = 0x80000001;
+	ControlPanel panel;
+	panel.read = [&hive](const std::u16string &path, const std::u16string &name) -> std::optional<ControlPanelValue> {
+		uint64_t key = 0;
+		if (hive.open(current_user, u"Control Panel\\" + path, key))
+			return std::nullopt;
+		ControlPanelValue value{path, name, 0, {}};
+		const auto status = hive.query(key, name, value.type, value.data);
+		hive.close(key);
+		return status ? std::nullopt : std::optional(std::move(value));
+	};
+	panel.write = [&hive](const ControlPanelValue &value) {
+		uint64_t key = 0;
+		uint32_t disposition = 0;
+		if (hive.create(current_user, u"Control Panel\\" + value.path, key, disposition))
+			return;
+		hive.set(key, value.name, value.type, value.data);
+		hive.close(key);
+	};
+	return panel;
 }
 
 void register_registry_api(ApiRegistry &registry, KernelContext &context, NativeRegistry &hive)
@@ -876,33 +901,7 @@ void register_registry_api(ApiRegistry &registry, KernelContext &context, Native
 		call.ret(match(0, 0));
 	});
 	registry.add("RtlGetLastNtStatus", 0, [](ApiCall &call) { call.ret(0); });
-	registry.add("RtlNtStatusToDosError", 1, [](ApiCall &call) {
-		switch (call.u32(0)) {
-		case 0: call.ret(0); break;
-		case 0xc0000034U: case 0xc000003aU: call.ret(2); break;
-		case 0xc0000022U: call.ret(5); break;
-		case 0xc000000dU: call.ret(87); break;
-		case 0xc0000017U: call.ret(8); break;
-		case 0xc0000023U: call.ret(122); break;
-		case 0x80000005U: call.ret(234); break;
-		case 0xc0000008U: call.ret(6); break;
-		case 0x80000006U: call.ret(18); break;
-		case 0xc000000fU: call.ret(2); break;
-		case 0xc0000103U: call.ret(267); break;
-		case 0xc0000003U: call.ret(87); break;
-		case 0xc00000bbU: call.ret(50); break;
-		case 0xc0000004U: call.ret(24); break;
-		case 0xc0000005U: call.ret(998); break;
-		case 0xc0000001U: call.ret(31); break;
-		case 0xc0000035U: call.ret(183); break;
-		case 0xc0000043U: call.ret(32); break;
-		case 0xc000007fU: call.ret(112); break;
-		case 0xc00000d4U: call.ret(17); break;
-		case 0xc0000101U: call.ret(145); break;
-		case 0xc0000121U: call.ret(5); break;
-		default: call.ret(317); break;
-		}
-	});
+	registry.add("RtlNtStatusToDosError", 1, [](ApiCall &call) { call.ret(error_of_status(call.u32(0))); });
 	registry.add("RegDeleteTreeW", 2, [&hive, text_of, view](ApiCall &call) {
 		call.ret(hive.remove_tree(call[0], call[1] ? view(call[0], text_of(call, call[1], true)) : std::u16string()));
 	});

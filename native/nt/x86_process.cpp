@@ -13,6 +13,7 @@
 #include "desktop/api.h"
 #include "desktop/printer.h"
 #include "desktop/windows.h"
+#include "elevation.h"
 #include "api.h"
 #include "ansi_api.h"
 #include "guest_allocator.h"
@@ -24,13 +25,15 @@
 #include "child_process.h"
 #include "paths.h"
 #include "x86_compat_api.h"
+#include "x86_context.h"
 #include "registry_words.h"
 #include "system_exports.h"
-#include "loader.h"
+#include "loader_lists.h"
 #include "x86_loader.h"
 #include "x86_tls.h"
 #ifdef RAVEN_VULKAN_THUNK32
 #include "graphics/vulkan_thunk32_engine.h"
+#include "graphics/opengl_bridge.h"
 #endif
 #include "x86_system_api.h"
 #include "x86_d3d9.h"
@@ -497,12 +500,12 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 	// that serves one library alone also gives it the names only it has.
 	struct Rule { const char *library, *component, *prefix; bool names = false; };
 	static constexpr Rule rules[] = {{"user32.dll", "raven-user32.dll", "raven-user32."}, {"gdi32.dll", "raven-user32.dll", "raven-user32."}, {"imm32.dll", "raven-user32.dll", "raven-user32."},
-		{"comdlg32.dll", "raven-shell.dll", "raven-shell."},
+		{"comdlg32.dll", "raven-shell.dll", "raven-shell."}, {"oledlg.dll", "raven-shell.dll", "raven-shell."}, {"pdh.dll", "raven-shell.dll", "raven-shell."},
 		{"ole32.dll", "raven-shell.dll", "raven-shell."}, {"shell32.dll", "raven-shell.dll", "raven-shell."}, {"msvcrt.dll", "ucrtbase.dll", "ucrtbase."}, {"shlwapi.dll", "raven-shell.dll", "raven-shell."}, {"shcore.dll", "raven-shell.dll", "raven-shell."},
 		{"setupapi.dll", "raven-setupapi.dll", "raven-setupapi."},
-		{"ole32.dll", "raven-storage.dll", "raven-storage."}, {"combase.dll", "raven-shell.dll", "raven-shell."}, {"runtimeobject.dll", "raven-shell.dll", "raven-shell."},
+		{"ole32.dll", "raven-storage.dll", "raven-storage."}, {"combase.dll", "raven-shell.dll", "raven-shell."}, {"combase.dll", "raven-storage.dll", "raven-storage."}, {"runtimeobject.dll", "raven-shell.dll", "raven-shell."},
 		{"api-ms-win-core-winrt-l1-1-0.dll", "raven-shell.dll", "raven-shell."}, {"winmm.dll", "raven-winmm.dll", "raven-winmm."},
-		{"msacm32.dll", "raven-msacm32.dll", "raven-msacm32."}, {"crypt32.dll", "raven-crypt32.dll", "raven-crypt32."},
+		{"msacm32.dll", "raven-msacm32.dll", "raven-msacm32."}, {"crypt32.dll", "raven-crypt32.dll", "raven-crypt32."}, {"wintrust.dll", "raven-crypt32.dll", "raven-crypt32."},
 		{"ntdll.dll", "raven-rtl32.dll", "raven-rtl32.", true},
 		{"ntdll.dll", "raven-ntdll.dll", "raven-ntdll.", true}, {"kernel32.dll", "raven-ntdll.dll", "raven-ntdll."},
 		{"kernelbase.dll", "raven-ntdll.dll", "raven-ntdll."}, {"advapi32.dll", "raven-ntdll.dll", "raven-ntdll."}};
@@ -575,7 +578,12 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 			for (auto &symbol : provider.exports) {
 				if (symbol.names.empty() || std::find(host_crt.begin(), host_crt.end(), symbol.names.front()) != host_crt.end())
 					continue;
-				if (const auto wanted = service_name(library, symbol.names.front()); served.contains(wanted))
+				const auto wanted = service_name(library, symbol.names.front());
+				// What msvcrt.dll answers unlike the Universal CRT has a function of its own in the component.
+				const auto own = library == "msvcrt.dll" ? "raven_msvcrt_" + wanted : std::string();
+				if (!own.empty() && served.contains(own))
+					symbol.forwarder = rule.prefix + own;
+				else if (served.contains(wanted))
 					symbol.forwarder = rule.prefix + wanted;
 			}
 		}
@@ -757,8 +765,9 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 	static constexpr std::array<std::string_view, 4> winmm_exports{"PlaySoundW", "timeBeginPeriod", "timeEndPeriod", "timeGetTime"};
 	static constexpr std::array<std::string_view, 1> shell_exports{"ShellAboutW"};
 	// File version resources are read by the shared handlers; the names are in byte order.
-	static constexpr std::array<std::string_view, 8> version_exports{"GetFileVersionInfoA", "GetFileVersionInfoExW", "GetFileVersionInfoSizeA",
-		"GetFileVersionInfoSizeExW", "GetFileVersionInfoSizeW", "GetFileVersionInfoW", "VerQueryValueA", "VerQueryValueW"};
+	static constexpr std::array<std::string_view, 14> version_exports{"GetFileVersionInfoA", "GetFileVersionInfoExA", "GetFileVersionInfoExW",
+		"GetFileVersionInfoSizeA", "GetFileVersionInfoSizeExA", "GetFileVersionInfoSizeExW", "GetFileVersionInfoSizeW", "GetFileVersionInfoW", "VerFindFileA",
+		"VerFindFileW", "VerInstallFileA", "VerInstallFileW", "VerQueryValueA", "VerQueryValueW"};
 	static constexpr std::array<std::string_view, 1> controls_exports{"InitCommonControlsEx"};
 	const auto malloc_names = com_names(malloc_methods);
 	add_library("raven-com.dll", malloc_names, {}, [](std::string_view name) { return com_words(malloc_methods, name); });
@@ -766,8 +775,9 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 	const auto dsound_methods = NativeX86DirectSound::method_names();
 	add_library("dsound.dll", NativeX86DirectSound::entry_names(), {}, [](std::string_view name) { return NativeX86DirectSound::entry_words(name); });
 	add_library("raven-dsound.dll", dsound_methods, {}, [](std::string_view name) { return NativeX86DirectSound::method_words(name); });
-	// A Direct3D 9 library that ships beside the program is the program's choice (DXVK, for one); the built-in one answers otherwise.
-	const bool d3d9_beside = program_libraries.contains("d3d9.dll");
+	// A Direct3D 9 library that ships beside the program is the program's choice, and the runtime's (DXVK) comes next; the built-in one
+	// answers without either.
+	const bool d3d9_beside = program_libraries.contains("d3d9.dll") || configured_d3d_library("d3d9.dll", false);
 	const auto d3d9_methods = NativeX86D3D9::method_names();
 	if (!d3d9_beside) {
 		add_library("d3d9.dll", NativeX86D3D9::entry_names(), {}, [](std::string_view) { return uint32_t(1); });
@@ -785,6 +795,16 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 				return item.second;
 		return uint32_t(0);
 	});
+#endif
+#ifdef RAVEN_OPENGL
+	// The host's OpenGL, unless a guest build of the library was supplied (see OpenGLBridge::enabled).
+	const bool native_opengl = OpenGLBridge::enabled() && (OpenGLBridge::requested() || !modules.all().contains("opengl32.dll"));
+	if (native_opengl)
+		add_library("opengl32.dll", OpenGLBridge::exports(), {}, [](std::string_view name) {
+			const auto words = OpenGLBridge::words(name);
+			return words == UINT32_MAX ? 0 : words;
+		});
+
 #endif
 	add_library("version.dll", version_exports, {}, [](std::string_view name) { return registry_words(name); });
 	std::vector<std::string_view> shell_names(shell_exports.begin(), shell_exports.end());
@@ -930,6 +950,7 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 	DesktopObjects desktop_objects;
 	NativeDesktop desktop(process, environment, desktop_objects, resources);
 	// LoadImage with LR_LOADFROMFILE reads an icon, cursor or bitmap file the program names, as a 64-bit program's does.
+	desktop.set_dos_paths([&paths](const std::string &host) { return paths.dos(host); });
 	desktop.set_host_files([&paths](std::u16string_view path) -> std::optional<std::vector<uint8_t>> {
 		const auto resolved = paths.resolve(path);
 		std::error_code error;
@@ -944,6 +965,7 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 	if (const auto component = modules.all().find("raven-user32.dll"); component != modules.all().end() && !component->second->runtime_api)
 		desktop.set_oem_module(component->second->loaded.base());
 	NativeWindows windows(process, environment, desktop_objects);
+	windows.set_menu_loader([&desktop](uint64_t instance, uint64_t identifier) { return desktop.menu_resource(instance, identifier); });
 #ifdef RAVEN_VULKAN_THUNK32
 	VulkanBridge vulkan(process, modules);
 #endif
@@ -961,21 +983,40 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 	NativeX86Loader library_loader(process, environment, modules, paths,
 		[&](uint64_t address, std::span<const uint64_t> arguments) { return call_guest(address, arguments); });
 	library_loader.set_tls(&static_tls);
-	library_loader.set_mapped([&memory](PEModule &module) { register_image(memory, module); });
-	library_loader.set_bound([&] { place_absent_imports(modules, process, memory); });
+	LoaderLists loader_lists(process, environment.peb(), modules, entry,
+		[&](const PEModule &module) { return module_location(module, entry, launch ? launch->image_path : from_utf8(entry.name), paths); });
+	library_loader.set_mapped([&](PEModule &module, const PEModule *importer, bool only_mapped) {
+		register_image(memory, module);
+		// A file mapped as data or for its resources is no library of the process.
+		if (!only_mapped || !(module_api.load_flags() & 0x62))
+			loader_lists.add(module, importer, only_mapped);
+	});
+	library_loader.set_bound([&](std::span<PEModule *const> order) {
+		place_absent_imports(modules, process, memory);
+		for (const auto *module : order)
+			loader_lists.tell_loaded(*module, call_guest);
+	});
 	// The libraries that have started and not yet been told their process is done with them: only these hear about threads.
 	std::set<const PEModule *> started_modules;
-	library_loader.set_unmapped([&memory, &started_modules](PEModule &module) {
+	std::vector<const PEModule *> start_order;
+	library_loader.set_unmapped([&](PEModule &module) {
+		loader_lists.tell_unloaded(module, call_guest);
+		loader_lists.remove(module);
 		started_modules.erase(&module);
+		std::erase(start_order, &module);
 		memory.remove_image(module.loaded.base());
 	});
 	// Notes each library the loader unloads in the kernel's trace (KernelContext::unloads), once the kernel is there.
 	std::function<void(const PEModule &)> note_unload;
-	library_loader.set_started([&started_modules, &note_unload](PEModule &module, bool started) {
+	library_loader.set_started([&](PEModule &module, bool started) {
 		if (started) {
+			loader_lists.started(module);
 			started_modules.insert(&module);
+			start_order.push_back(&module);
 		} else {
+			loader_lists.leaving(module);
 			started_modules.erase(&module);
+			std::erase(start_order, &module);
 			if (note_unload)
 				note_unload(module);
 		}
@@ -1022,11 +1063,23 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 	desktop.register_image_api(shared_api);
 	desktop.register_context_api(shared_api);
 	desktop.register_placed_images(shared_api);
+	desktop.register_image_copies(shared_api);
+	desktop.register_font_files(shared_api);
 	desktop.register_metafile_api(shared_api);
 	desktop.register_printer_api(shared_api);
 	register_spooler_api(shared_api);
+	register_spooler_lists(shared_api, registry);
 	desktop.register_metafile_records(shared_api);
+	desktop.register_buffered_paint(shared_api);
+	desktop.register_memory_dc(shared_api);
 	NativeX86Compat compat(process, environment, windows);
+	compat.set_place_names([&modules](uint32_t address) {
+		std::ostringstream place;
+		for (const auto &[name, module] : modules.all())
+			if (address >= module->loaded.base() && address < module->loaded.base() + module->image.image_size)
+				place << name << '+' << std::hex << address - module->loaded.base();
+		return place.str();
+	});
 	compat.set_traps(&traps);
 	// Shared handlers whose arguments are 32-bit words and whose structures carry no pointers.
 	std::set<std::string_view> shared_names{"MoveWindow", "LoadCursorA", "LoadIconA", "GetAsyncKeyState", "SetCursor", "GetCursorPos", "SetCursorPos",
@@ -1051,6 +1104,23 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 	VulkanThunk32 vulkan32(process, vulkan);
 #endif
 	windows.set_presentation(std::move(presentation));
+#ifdef RAVEN_OPENGL
+	std::unique_ptr<OpenGLBridge> opengl;
+	ApiRegistry opengl_api;
+	if (native_opengl) {
+		opengl = std::make_unique<OpenGLBridge>(process, modules, desktop_objects, windows);
+		opengl->set_guest([&call_guest](uint64_t address, std::span<const uint64_t> arguments) { return call_guest(address, arguments); },
+			[&shared_api](std::string_view name) { return shared_api.find(name); });
+		opengl->register_api(opengl_api, guest_threads);
+	}
+	// OpenGL draws into windows' contexts and surfaces.
+	const auto opengl_dispatch = [&](std::string_view api) {
+		if (!opengl_api.has(api))
+			return false;
+		const DesktopScope desktop_scope;
+		return opengl_api.dispatch(process, environment, api, true);
+	};
+#endif
 	desktop.set_updated([&](uint64_t window,const DesktopRect *area) { windows.drawing(window,area); });
 	// USER and GDI are served under the desktop lock, as on x64: the scheduler looks at waits on the desktop under it (NativeWindows::
 	// desktop_condition).
@@ -1166,17 +1236,15 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 			}
 			std::cerr << std::dec << '\n';
 		}
-		// CONTEXT_FULL of the i386 layout: segments, integer and control registers, at their offsets in the 716-byte structure.
-		std::vector<uint8_t> context(716, 0), record(80, 0);
+		// Everything the context of 32-bit code holds, as it was at the faulting instruction.
+		std::vector<uint8_t> context(x86_context::size, 0), record(80, 0);
 		const auto put = [](std::vector<uint8_t> &bytes, size_t at, uint64_t value) {
 			const auto word = uint32_t(value);
 			std::memcpy(bytes.data() + at, &word, 4);
 		};
-		put(context, 0, 0x10007);
-		put(context, 140, r.gs); put(context, 144, r.fs); put(context, 148, r.es); put(context, 152, r.ds);
-		put(context, 156, r.rdi); put(context, 160, r.rsi); put(context, 164, r.rbx); put(context, 168, r.rdx);
-		put(context, 172, r.rcx); put(context, 176, r.rax); put(context, 180, r.rbp); put(context, 184, address);
-		put(context, 188, r.cs); put(context, 192, r.eflags); put(context, 196, r.rsp); put(context, 200, r.ss);
+		put(context, 0, x86_context::everything);
+		read_x86_context(native, context);
+		put(context, 184, address);
 		put(record, 0, status); put(record, 12, address); put(record, 16, parameters.size());
 		for (size_t index = 0; index < parameters.size(); ++index)
 			put(record, 20 + index * 4, parameters[index]);
@@ -1422,7 +1490,7 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 				const auto words = process.api_arguments(4);
 				std::cerr << "raven: unhandled exception 0x" << std::hex << uint32_t(words[0]) << std::dec << " raised by the program\n";
 				process.abandon_call();
-				throw ProcessExit{uint32_t(words[0]), result.instruction};
+				throw ProcessExit{uint32_t(words[0]), result.instruction, true};
 			}
 			if (api == "CreateFontA") {
 				// The face name is an ANSI string; the shared handler takes the wide form of the same call.
@@ -1487,22 +1555,37 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 					continue;
 				}
 				process.abandon_call();
-				throw ProcessExit{uint32_t(words[1]), result.instruction};
+				throw ProcessExit{uint32_t(words[1]), result.instruction, true};
 			}
 			if (api == "ExitProcess" || api == "RtlExitUserProcess" || api == "exit" || api == "_exit") {
 				const auto code = uint32_t(process.api_arguments(1)[0]);
 				process.abandon_call();
 				throw ProcessExit{code, result.instruction};
 			}
-			if (!environment.dispatch(api) && !thread_api.dispatch(api) && !system_api.dispatch(api) && !compat.dispatch(api) && !direct3d9.dispatch(api) && !directsound.dispatch(api) &&
-				!malloc_dispatch(api) &&
+			const auto answered = [&] {
+				try {
+					return environment.dispatch(api) || thread_api.dispatch(api) || system_api.dispatch(api) || compat.dispatch(api) || direct3d9.dispatch(api) || directsound.dispatch(api) ||
+						malloc_dispatch(api) ||
 #ifdef RAVEN_VULKAN_THUNK32
-				!vulkan32.dispatch(api) &&
+						vulkan32.dispatch(api) ||
 #endif
-				 !object_api.dispatch(api) && !module_api.dispatch(api) && !resources.dispatch(api) &&
-				!memory.dispatch(api) && !kernel_string_api(process, environment, entry, *launch, api) &&
-				!shared_api.dispatch(process, environment, api, true) && !desktop_dispatch(api) && !profile.dispatch(api) &&
-				!crt.dispatch(api) && !unsupported_library(process, environment, api)) {
+#ifdef RAVEN_OPENGL
+						opengl_dispatch(api) ||
+#endif
+						object_api.dispatch(api) || module_api.dispatch(api) || resources.dispatch(api) ||
+						memory.dispatch(api) || kernel_string_api(process, environment, entry, *launch, api) ||
+						shared_api.dispatch(process, environment, api, true) || desktop_dispatch(api) || profile.dispatch(api) ||
+						crt.dispatch(api) || unsupported_library(process, environment, api);
+				} catch (const std::exception &failure) {
+					const auto error = call_failure(failure, api);
+					if (!error)
+						throw;
+					environment.set_last_error(*error);
+					process.return_api(0);
+					return true;
+				}
+			};
+			if (!answered()) {
 				std::cerr << "raven: unimplemented native x86 API " << api << '\n';
 				if (api.starts_with("InitCommonControls") || api.starts_with("ImageList_"))
 					std::cerr << "raven: 32-bit programs take the common controls from the component built by scripts/provision-controls.py --arch x86;"
@@ -1577,11 +1660,23 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 	NativeHeap guest_heap(process, environment, modules, entry.image);
 	GuestAllocator allocator(memory, guest_heap);
 	compat.set_commit([&memory](uint64_t address, uint64_t size) { return memory.allocate_program(address, size, 0x1000, 4).status == 0; });
+	{
+		// These change the tables the desktop lock guards.
+		const DesktopScope desktop_scope;
+		windows.set_control_panel(control_panel_of(registry));
+		windows.start_process_context(dpi_context::of_manifest(program_manifest(entry.image)));
+	}
+	windows.set_clipboard_paths({[&paths](const std::filesystem::path &host) { return paths.dos(host); },
+		[&paths](std::u16string_view name) {
+			const auto found = paths.resolve(name);
+			return found && !found->denied ? found->host : std::filesystem::path();
+		}});
 	windows.set_global_memory({[&allocator](uint64_t size) { return allocator.allocate(size, true); },
 		[&allocator](uint64_t handle) { return allocator.data(handle); }, [&allocator](uint64_t block) { return allocator.size(block); },
 		[&allocator](uint64_t handle) { return allocator.release(handle); }});
 	compat.set_global_blocks([&allocator](uint64_t address) { return allocator.size(address); }, [&allocator](uint64_t address) { return allocator.release(address); });
 	KernelContext kernel{process, environment, memory, allocator, kernel_objects, guest_threads, paths, modules, entry, *launch, invoke};
+	const ActivationContextsOfProcess contexts_of_process;
 	note_unload = [&process, &allocator, unloads = kernel.unloads](const PEModule &module) {
 		unloads->record(process, allocator, false, module.loaded.base(), module.image.image_size,
 			module.file.empty() ? module.name : module.file.filename().string());
@@ -1602,6 +1697,7 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 	kernel.reference_module = [&library_loader](uint64_t base, bool pin) { library_loader.reference(base, pin); };
 	windows.set_idle_sources([&guest_threads](std::chrono::steady_clock::time_point limit) { return guest_threads.idle_until(limit); },
 		[&guest_threads](std::vector<pollfd> &descriptors) { guest_threads.idle_descriptors(descriptors); }, [&guest_threads] { guest_threads.drain_wake(); });
+	loader_lists.register_api(shared_api);
 	register_file_api(shared_api, kernel);
 	register_memory_api(shared_api, kernel);
 	register_text_api(shared_api, kernel);
@@ -1611,16 +1707,20 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 	register_registry_api(shared_api, kernel, registry);
 	register_registry_tree_api(shared_api, kernel, registry);
 	register_policy_api(shared_api, kernel, registry);
+	register_safer_api(shared_api, kernel);
 	register_object_security_api(shared_api, kernel);
 	register_performance_api(shared_api, kernel);
+	register_web_names_api(shared_api, kernel);
 	register_dns_api(shared_api, kernel);
+	register_performance_provider_api(shared_api, kernel);
+	register_color_profile_api(shared_api, kernel);
+	register_web_folder_api(shared_api);
 	register_network_accounts_api(shared_api, kernel);
 	register_directory_service_api(shared_api, kernel);
 	register_logon_api(shared_api, kernel);
 	register_absent_services_api(shared_api);
-	register_device_tree_api(shared_api);
+	register_device_tree_api(shared_api, registry);
 	register_computer_settings_api(shared_api, kernel);
-	register_image_directory_api(shared_api, kernel);
 	register_shlwapi_settings_api(shared_api);
 	register_shlwapi_path_api(shared_api, kernel);
 	register_service_api(shared_api, kernel, registry);
@@ -1658,6 +1758,7 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 	register_locale_format_api(shared_api, kernel);
 	register_resource_list_api(shared_api, kernel);
 	register_kernel_calls_api(shared_api, kernel);
+	register_rare_kernel_api(shared_api, kernel);
 	NativeObjectAPI::register_handles(shared_api, kernel.objects);
 	register_credential_api(shared_api, kernel);
 	register_pipe_api(shared_api, kernel);
@@ -1708,8 +1809,45 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 		guest_threads.block(std::move(ready), wake, false, false, true);
 	});
 	windows.set_tell([&guest_threads](uint32_t thread) { guest_threads.tell(thread); });
-	guest_threads.add_end_listener([&windows](uint32_t thread) { windows.thread_ended(thread); });
+	guest_threads.add_end_listener([&windows](uint32_t thread) { const DesktopScope desktop_scope; windows.thread_ended(thread); });
 	crt.set_call(invoke);
+	bool entry_started = false;
+	// The end of the process: the other threads go first, then the images hear of it, the program and after it the libraries from the one that
+	// started last, unless the process is terminated.
+	const auto end_process = [&](ProcessExit request) {
+		guest_threads.stop_time_slicing();
+		guest_threads.terminate_others(request.code);
+		const auto leave = [&](const PEModule &module) {
+			const uint64_t told[] = {module.loaded.base(), 0, 0}, arguments[] = {module.loaded.base(), 0, environment.peb()};
+			for (const auto callback : static_tls.callbacks(module))
+				if (const auto stopped = invoke(callback, told); stopped.stop != NativeStop::returned)
+					throw stopped;
+			if (&module != &entry && (module.image.characteristics & 0x2000) && module.image.entry && !module.runtime_api)
+				if (const auto stopped = invoke(module.loaded.base() + module.image.entry, arguments); stopped.stop != NativeStop::returned)
+					throw stopped;
+		};
+		try {
+			if (!request.terminated) {
+				kernel.shutdown_in_progress = true;
+				library_loader.take_over();
+				if (std::exchange(entry_started, false))
+					leave(entry);
+				while (!start_order.empty()) {
+					const auto *const module = start_order.back();
+					start_order.pop_back();
+					started_modules.erase(module);
+					leave(*module);
+				}
+			}
+		} catch (const ProcessExit &repeated) {
+			request = repeated;
+		} catch (const NativeResult &stopped) {
+			windows.shutdown();
+			return stopped;
+		}
+		windows.shutdown();
+		return NativeResult{NativeStop::exited, request.code, request.instruction, 0};
+	};
 	try {
 		wait_suspended_process(launch->suspended_fd, kernel_objects);
 		// Images of the startup graph with thread local storage get their blocks, and their callbacks hear about the process starting.
@@ -1740,7 +1878,7 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 				continue;
 			start_image(*module);
 			if ((module->image.characteristics & 0x2000) && module->image.entry && !module->runtime_api) {
-				const uint64_t arguments[] = {module->loaded.base(), 1, 0};
+				const uint64_t arguments[] = {module->loaded.base(), 1, environment.peb()};
 				const auto attached = invoke(module->loaded.base() + module->image.entry, arguments);
 				if (attached.stop != NativeStop::returned)
 					throw attached;
@@ -1748,15 +1886,19 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 					throw std::runtime_error("DLL_PROCESS_ATTACH failed: " + module->name);
 			}
 			started_modules.insert(module);
+			start_order.push_back(module);
 		}
 		start_image(entry);
+		entry_started = true;
 		const auto result = invoke(program_start(modules, entry), {});
-		windows.shutdown();
-		return result;
+		if (result.stop != NativeStop::returned) {
+			windows.shutdown();
+			return result;
+		}
+		const auto last = end_process({static_cast<uint32_t>(result.value), 0});
+		return last.stop == NativeStop::exited && !last.instruction && last.value == static_cast<uint32_t>(result.value) ? result : last;
 	} catch (const ProcessExit &request) {
-		guest_threads.stop_time_slicing();
-		windows.shutdown();
-		return {NativeStop::exited, request.code, request.instruction, 0};
+		return end_process(request);
 	} catch (const NativeResult &stopped) {
 		windows.shutdown();
 		return stopped;

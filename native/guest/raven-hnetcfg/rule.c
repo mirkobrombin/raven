@@ -377,7 +377,7 @@ static const INetFwRule3Vtbl rule_methods = {BASE, BOTH(Name), BOTH(Description)
 	BOTH(Grouping), BOTH(Profiles), BOTH(EdgeTraversal), BOTH(Action), BOTH(EdgeTraversalOptions), BOTH(LocalAppPackageId), BOTH(LocalUserOwner),
 	BOTH(LocalUserAuthorizedList), BOTH(RemoteUserAuthorizedList), BOTH(RemoteMachineAuthorizedList), BOTH(SecureFlags)};
 
-static const thing_kind rule_kind = {{&IID_INetFwRule, &IID_INetFwRule2, &IID_INetFwRule3}, rule_members, ARRAYSIZE(rule_members), rule_end};
+static const thing_kind rule_kind = {{&IID_INetFwRule, &IID_INetFwRule2, &IID_INetFwRule3}, rule_members, ARRAYSIZE(rule_members), rule_end, .type = L"INetFwRule3"};
 
 rule *rule_new(void)
 {
@@ -522,7 +522,7 @@ static HRESULT WINAPI rules_get__NewEnum(INetFwRules *face, IUnknown **out)
 }
 
 static const INetFwRulesVtbl rules_methods = {BASE, rules_get_Count, rules_Add, rules_Remove, rules_Item, rules_get__NewEnum};
-static const thing_kind rules_kind = {{&IID_INetFwRules}, rules_members, ARRAYSIZE(rules_members), NULL};
+static const thing_kind rules_kind = {{&IID_INetFwRules}, rules_members, ARRAYSIZE(rules_members), NULL, .type = L"INetFwRules"};
 
 HRESULT rules_create(const WCHAR *place, INetFwRules **out)
 {

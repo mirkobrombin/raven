@@ -17,13 +17,13 @@
 #include <shlobj.h>
 #include <servprov.h>
 #include <propsys.h>
-#include "writable_choice.h"
 #include <shellapi.h>
 #include <limits.h>
 #include <string.h>
 #include <stddef.h>
 
 #include "shell.h"
+#include "ownclasses.h"
 #include "commdlg.h"
 
 /* RAVEN_TRACE_SHELL names a file that receives one line per interface request and dialog call. */
@@ -160,13 +160,7 @@ static HRESULT STDMETHODCALLTYPE item_display_name(IShellItem2 *self, SIGDN kind
 
 static HRESULT STDMETHODCALLTYPE item_attributes(IShellItem2 *self, SFGAOF mask, SFGAOF *out)
 {
-	DWORD attributes = GetFileAttributesW(((Item *)self)->path);
-	SFGAOF value = 0;
-	if (attributes != INVALID_FILE_ATTRIBUTES) {
-		value |= SFGAO_FILESYSTEM;
-		if (attributes & FILE_ATTRIBUTE_DIRECTORY)
-			value |= SFGAO_FOLDER;
-	}
+	const SFGAOF value = attributes_of_path(((Item *)self)->path, ~0u);
 	*out = value & mask;
 	return (value & mask) == mask ? S_OK : S_FALSE;
 }
@@ -379,7 +373,6 @@ typedef struct {
 	void *vtbl;
 	void *custom_vtbl; /* IFileDialogCustomize shares the object */
 	void *window_vtbl; /* IOleWindow shares the object too */
-	void *writable_vtbl; /* and the private interface of writable_choice.h */
 	LONG refs;
 	BOOL save;
 	DialogState state;
@@ -391,7 +384,6 @@ typedef struct {
 static FileDialog *dialog_of(void *self) { return (FileDialog *)self; }
 static FileDialog *dialog_of_custom(void *self) { return (FileDialog *)((char *)self - offsetof(FileDialog, custom_vtbl)); }
 static FileDialog *dialog_of_window(void *self) { return (FileDialog *)((char *)self - offsetof(FileDialog, window_vtbl)); }
-static FileDialog *dialog_of_writable(void *self) { return (FileDialog *)((char *)self - offsetof(FileDialog, writable_vtbl)); }
 
 static HRESULT STDMETHODCALLTYPE fd_query(void *self, REFIID iid, void **out)
 {
@@ -410,11 +402,6 @@ static HRESULT STDMETHODCALLTYPE fd_query(void *self, REFIID iid, void **out)
 	}
 	if (same_iid(iid, &IID_IOleWindow)) {
 		*out = &dialog->window_vtbl;
-		InterlockedIncrement(&dialog->refs);
-		return S_OK;
-	}
-	if (!dialog->save && same_iid(iid, &iid_raven_writable_choice)) {
-		*out = &dialog->writable_vtbl;
 		InterlockedIncrement(&dialog->refs);
 		return S_OK;
 	}
@@ -691,13 +678,6 @@ static HRESULT STDMETHODCALLTYPE ow_help(void *self, BOOL enter) { return E_NOTI
 
 static void *window_vtbl[] = { (void *)ow_query, (void *)ow_add_ref, (void *)ow_release, (void *)ow_window, (void *)ow_help };
 
-static HRESULT STDMETHODCALLTYPE wc_query(void *self, REFIID iid, void **out) { return fd_query(dialog_of_writable(self), iid, out); }
-static ULONG STDMETHODCALLTYPE wc_add_ref(void *self) { return fd_add_ref(dialog_of_writable(self)); }
-static ULONG STDMETHODCALLTYPE wc_release(void *self) { return fd_release(dialog_of_writable(self)); }
-static HRESULT STDMETHODCALLTYPE wc_allow(void *self) { dialog_of_writable(self)->state.writable = TRUE; return S_OK; }
-
-static void *writable_vtbl[] = { (void *)wc_query, (void *)wc_add_ref, (void *)wc_release, (void *)wc_allow };
-
 static HRESULT make_dialog(BOOL save, REFIID iid, void **out)
 {
 	FileDialog *dialog = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(FileDialog));
@@ -707,7 +687,6 @@ static HRESULT make_dialog(BOOL save, REFIID iid, void **out)
 	dialog->vtbl = save ? save_vtbl : open_vtbl;
 	dialog->custom_vtbl = custom_vtbl;
 	dialog->window_vtbl = window_vtbl;
-	dialog->writable_vtbl = writable_vtbl;
 	dialog->refs = 1;
 	dialog->save = save;
 	dialog->state.save = save;
@@ -717,12 +696,15 @@ static HRESULT make_dialog(BOOL save, REFIID iid, void **out)
 	return result;
 }
 
-HRESULT raven_make_shell_link(REFIID iid, void **out);
-HRESULT raven_make_known_folder_manager(REFIID iid, void **out);
-HRESULT raven_make_global_interface_table(REFIID iid, void **out);
-BOOL raven_moniker_class(REFCLSID clsid);
-BOOL raven_handler_class(REFCLSID clsid);
-HRESULT raven_make_moniker(REFCLSID clsid, REFIID iid, void **out);
+HRESULT raven_make_open_dialog(REFIID iid, void **out)
+{
+	return make_dialog(FALSE, iid, out);
+}
+
+HRESULT raven_make_save_dialog(REFIID iid, void **out)
+{
+	return make_dialog(TRUE, iid, out);
+}
 HRESULT raven_create_registered(REFCLSID clsid, LPUNKNOWN outer, DWORD context, REFIID iid, void **out);
 HRESULT raven_registered_class_object(REFCLSID clsid, DWORD context, REFIID iid, void **out);
 
@@ -774,7 +756,7 @@ static ITaskbarList4Vtbl taskbar_vtbl = {tl_query, tl_add_ref, tl_release, tl_in
 	tl_fullscreen, tl_progress, tl_state, tl_pair, tl_window, tl_pair, tl_active, tl_buttons, tl_buttons, tl_images, tl_overlay,
 	tl_tooltip, tl_clip, tl_properties};
 
-static HRESULT make_taskbar_list(REFIID iid, void **out)
+HRESULT raven_make_taskbar_list(REFIID iid, void **out)
 {
 	TaskbarObject *list = HeapAlloc(GetProcessHeap(), 0, sizeof *list);
 	if (!list)
@@ -788,8 +770,6 @@ static HRESULT make_taskbar_list(REFIID iid, void **out)
 
 /* Global options ---------------------------------------------------------------------------------------------- */
 
-static const CLSID global_options_class = {0x0000034b, 0x0000, 0x0000, {0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
-static const CLSID global_interface_table_class = {0x00000323, 0x0000, 0x0000, {0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
 static const IID global_options_iid = {0x0000015b, 0x0000, 0x0000, {0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
 
 /* The process-wide COM settings a program sets once while it starts, such as whether calls into its objects swallow exceptions. Every
@@ -840,7 +820,7 @@ static HRESULT STDMETHODCALLTYPE go_get(IGlobalOptions *self, GLOBALOPT_PROPERTI
 
 static IGlobalOptionsVtbl options_vtbl = {go_query, go_add_ref, go_release, go_set, go_get};
 
-static HRESULT make_global_options(REFIID iid, void **out)
+HRESULT raven_make_global_options(REFIID iid, void **out)
 {
 	OptionsObject *options = HeapAlloc(GetProcessHeap(), 0, sizeof *options);
 	if (!options)
@@ -851,77 +831,6 @@ static HRESULT make_global_options(REFIID iid, void **out)
 	go_release(&options->face);
 	return result;
 }
-
-/* The classes this component serves itself, which CoCreateInstance makes directly and CoGetClassObject through a class factory. */
-static HRESULT make_builtin(REFCLSID clsid, REFIID iid, void **out, BOOL *served)
-{
-	*served = TRUE;
-	if (same_iid(clsid, &global_options_class))
-		return make_global_options(iid, out);
-	if (same_iid(clsid, &CLSID_FileOpenDialog))
-		return make_dialog(FALSE, iid, out);
-	if (same_iid(clsid, &CLSID_FileSaveDialog))
-		return make_dialog(TRUE, iid, out);
-	if (same_iid(clsid, &CLSID_ShellLink))
-		return raven_make_shell_link(iid, out);
-	if (same_iid(clsid, &CLSID_TaskbarList))
-		return make_taskbar_list(iid, out);
-	if (same_iid(clsid, &CLSID_KnownFolderManager))
-		return raven_make_known_folder_manager(iid, out);
-	if (same_iid(clsid, &global_interface_table_class))
-		return raven_make_global_interface_table(iid, out);
-	if (raven_moniker_class(clsid))
-		return raven_make_moniker(clsid, iid, out);
-	if (raven_handler_class(clsid))
-		return OleCreateDefaultHandler(clsid, NULL, iid, out);
-	*served = FALSE;
-	return REGDB_E_CLASSNOTREG;
-}
-
-typedef struct {
-	IClassFactory face;
-	LONG refs;
-	CLSID clsid;
-} BuiltinFactory;
-
-static HRESULT STDMETHODCALLTYPE bf_query(IClassFactory *self, REFIID iid, void **out)
-{
-	if (!out)
-		return E_POINTER;
-	if (same_iid(iid, &IID_IUnknown) || same_iid(iid, &IID_IClassFactory)) {
-		*out = self;
-		InterlockedIncrement(&((BuiltinFactory *)self)->refs);
-		return S_OK;
-	}
-	*out = NULL;
-	return E_NOINTERFACE;
-}
-static ULONG STDMETHODCALLTYPE bf_add_ref(IClassFactory *self) { return InterlockedIncrement(&((BuiltinFactory *)self)->refs); }
-static ULONG STDMETHODCALLTYPE bf_release(IClassFactory *self)
-{
-	const LONG refs = InterlockedDecrement(&((BuiltinFactory *)self)->refs);
-	if (!refs)
-		HeapFree(GetProcessHeap(), 0, self);
-	return refs;
-}
-static HRESULT STDMETHODCALLTYPE bf_create(IClassFactory *self, IUnknown *outer, REFIID iid, void **out)
-{
-	BOOL served;
-	if (!out)
-		return E_POINTER;
-	*out = NULL;
-	return outer ? CLASS_E_NOAGGREGATION : make_builtin(&((BuiltinFactory *)self)->clsid, iid, out, &served);
-}
-static HRESULT STDMETHODCALLTYPE bf_lock(IClassFactory *self, BOOL lock) { return S_OK; }
-static IClassFactoryVtbl builtin_factory_vtbl = {bf_query, bf_add_ref, bf_release, bf_create, bf_lock};
-
-static BOOL builtin_class(REFCLSID clsid)
-{
-	return same_iid(clsid, &CLSID_FileOpenDialog) || same_iid(clsid, &CLSID_FileSaveDialog) || same_iid(clsid, &CLSID_ShellLink) ||
-		same_iid(clsid, &CLSID_TaskbarList) || same_iid(clsid, &CLSID_KnownFolderManager) || same_iid(clsid, &global_options_class) ||
-		same_iid(clsid, &global_interface_table_class) || raven_moniker_class(clsid) || raven_handler_class(clsid);
-}
-
 
 /* Class registry -------------------------------------------------------------------------------------------- */
 
@@ -935,34 +844,38 @@ static HRESULT create_instance(REFCLSID clsid, LPUNKNOWN outer, DWORD context, R
 		*out = NULL;
 	if (!out)
 		return E_POINTER;
-	if (builtin_class(clsid)) {
-		BOOL served;
-		return outer ? CLASS_E_NOAGGREGATION : make_builtin(clsid, iid, out, &served);
-	}
+	if (raven_own_class(clsid))
+		return outer ? CLASS_E_NOAGGREGATION : raven_make_own(clsid, iid, out);
 	/* Any other class is served by the library the registry names for it. */
 	return raven_create_registered(clsid, outer, context, iid, out);
 }
 
+/* What a thread that never joined an apartment is told, unless others make the multithreaded one that it is then in. */
+HRESULT raven_com_ready(void)
+{
+	APTTYPE type;
+	APTTYPEQUALIFIER qualifier;
+	return CoGetApartmentType(&type, &qualifier);
+}
+
 HRESULT WINAPI CoCreateInstance(REFCLSID clsid, LPUNKNOWN outer, DWORD context, REFIID iid, LPVOID *out)
 {
-	return create_instance(clsid, outer, context, iid, out);
+	const HRESULT ready = raven_com_ready();
+	if (out && FAILED(ready))
+		*out = NULL;
+	return out && FAILED(ready) ? ready : create_instance(clsid, outer, context, iid, out);
 }
 
 HRESULT WINAPI CoGetClassObject(REFCLSID clsid, DWORD context, LPVOID server, REFIID iid, LPVOID *out)
 {
 	if (!out)
 		return E_INVALIDARG;
-	if (builtin_class(clsid)) {
-		BuiltinFactory *factory = HeapAlloc(GetProcessHeap(), 0, sizeof *factory);
-		if (!factory)
-			return E_OUTOFMEMORY;
-		factory->face.lpVtbl = &builtin_factory_vtbl;
-		factory->refs = 1;
-		factory->clsid = *clsid;
-		const HRESULT result = bf_query(&factory->face, iid, out);
-		bf_release(&factory->face);
-		return result;
-	}
+	*out = NULL;
+	const HRESULT ready = raven_com_ready();
+	if (FAILED(ready))
+		return ready;
+	if (raven_own_class(clsid))
+		return raven_own_class_object(clsid, iid, out);
 	return raven_registered_class_object(clsid, context, iid, out);
 }
 
@@ -977,7 +890,9 @@ HRESULT WINAPI CoCreateInstanceEx(REFCLSID clsid, LPUNKNOWN outer, DWORD context
 		results[index].pItf = NULL;
 		results[index].hr = E_NOINTERFACE;
 	}
-	const HRESULT result = create_instance(clsid, outer, context, &IID_IUnknown, (void **)&object);
+	HRESULT result = raven_com_ready();
+	if (SUCCEEDED(result))
+		result = create_instance(clsid, outer, context, &IID_IUnknown, (void **)&object);
 	if (FAILED(result)) {
 		for (DWORD index = 0; index < count; ++index)
 			results[index].hr = result;
@@ -1385,152 +1300,6 @@ HRESULT WINAPI SHGetPropertyStoreForWindow(HWND window, REFIID iid, void **out)
 	return store_query(&store->store, iid, out);
 }
 
-/* Frees what a PROPVARIANT owns and empties it. */
-HRESULT WINAPI PropVariantClear(PROPVARIANT *value)
-{
-	if (!value)
-		return S_OK;
-	switch (value->vt) {
-	case VT_LPWSTR:
-	case VT_LPSTR:
-	case VT_CLSID:
-		CoTaskMemFree(value->pwszVal);
-		break;
-	case VT_BSTR: {
-		HMODULE automation = GetModuleHandleW(L"oleaut32.dll");
-		void (WINAPI *free_string)(BSTR) = automation ? (void (WINAPI *)(BSTR))GetProcAddress(automation, "SysFreeString") : NULL;
-		if (free_string)
-			free_string(value->bstrVal);
-		break;
-	}
-	case VT_UNKNOWN:
-	case VT_DISPATCH:
-		if (value->punkVal)
-			IUnknown_Release(value->punkVal);
-		break;
-	case VT_BLOB:
-		CoTaskMemFree(value->blob.pBlobData);
-		break;
-	default:
-		break;
-	}
-	memset(value, 0, sizeof(*value));
-	return S_OK;
-}
-
-/* The size of one element of a counted vector of fixed-size values; zero for element types that own memory or are not known. */
-static SIZE_T vector_element(VARTYPE type)
-{
-	switch (type) {
-	case VT_I1:
-	case VT_UI1:
-		return 1;
-	case VT_I2:
-	case VT_UI2:
-	case VT_BOOL:
-		return 2;
-	case VT_I4:
-	case VT_UI4:
-	case VT_R4:
-	case VT_ERROR:
-		return 4;
-	case VT_I8:
-	case VT_UI8:
-	case VT_R8:
-	case VT_CY:
-	case VT_DATE:
-	case VT_FILETIME:
-		return 8;
-	case VT_CLSID:
-		return sizeof(CLSID);
-	default:
-		return 0;
-	}
-}
-
-/* A copy of memory from the task allocator; NULL stays NULL. */
-static void *task_copy(const void *source, SIZE_T size)
-{
-	void *copy;
-	if (!source)
-		return NULL;
-	if ((copy = CoTaskMemAlloc(size ? size : 1)))
-		memcpy(copy, source, size);
-	return copy;
-}
-
-/* Copies a PROPVARIANT with what it owns: strings, blobs, class identifiers and vectors are duplicated, interfaces referenced again. */
-HRESULT WINAPI PropVariantCopy(PROPVARIANT *target, const PROPVARIANT *source)
-{
-	BOOL failed = FALSE;
-	if (!target || !source)
-		return E_INVALIDARG;
-	*target = *source;
-	switch (source->vt) {
-	case VT_LPWSTR:
-		target->pwszVal = task_copy(source->pwszVal, source->pwszVal ? (lstrlenW(source->pwszVal) + 1) * sizeof(WCHAR) : 0);
-		failed = source->pwszVal && !target->pwszVal;
-		break;
-	case VT_LPSTR:
-		target->pszVal = task_copy(source->pszVal, source->pszVal ? lstrlenA(source->pszVal) + 1 : 0);
-		failed = source->pszVal && !target->pszVal;
-		break;
-	case VT_CLSID:
-		target->puuid = task_copy(source->puuid, sizeof(CLSID));
-		failed = source->puuid && !target->puuid;
-		break;
-	case VT_BLOB:
-		target->blob.pBlobData = task_copy(source->blob.pBlobData, source->blob.cbSize);
-		failed = source->blob.pBlobData && !target->blob.pBlobData;
-		break;
-	case VT_BSTR: {
-		HMODULE automation = LoadLibraryW(L"oleaut32.dll");
-		BSTR (WINAPI *copy_string)(LPCSTR, UINT) = automation ? (BSTR (WINAPI *)(LPCSTR, UINT))GetProcAddress(automation, "SysAllocStringByteLen") : NULL;
-		if (source->bstrVal) {
-			if (!copy_string)
-				return E_OUTOFMEMORY;
-			target->bstrVal = copy_string((LPCSTR)source->bstrVal, ((const UINT *)source->bstrVal)[-1]);
-			failed = !target->bstrVal;
-		}
-		break;
-	}
-	case VT_UNKNOWN:
-	case VT_DISPATCH:
-		if (source->punkVal)
-			IUnknown_AddRef(source->punkVal);
-		break;
-	default:
-		if (source->vt & VT_VECTOR) {
-			const VARTYPE element = source->vt & ~VT_VECTOR;
-			const ULONG count = source->cac.cElems;
-			if (element == VT_LPWSTR || element == VT_LPSTR) {
-				target->calpwstr.pElems = CoTaskMemAlloc(count ? count * sizeof(LPWSTR) : 1);
-				failed = !target->calpwstr.pElems;
-				for (ULONG index = 0; !failed && index < count; ++index) {
-					const void *text = source->calpwstr.pElems[index];
-					const SIZE_T size = !text ? 0 : element == VT_LPWSTR ? (lstrlenW(text) + 1) * sizeof(WCHAR) : lstrlenA(text) + 1;
-					target->calpwstr.pElems[index] = task_copy(text, size);
-					failed = text && !target->calpwstr.pElems[index];
-				}
-				break;
-			}
-			const SIZE_T size = vector_element(element);
-			if (!size)
-				return DISP_E_BADVARTYPE;
-			target->cac.pElems = task_copy(source->cac.pElems, count * size);
-			failed = source->cac.pElems && !target->cac.pElems;
-		} else if (source->vt & (VT_ARRAY | VT_BYREF)) {
-			return DISP_E_BADVARTYPE;
-		}
-		break;
-	}
-	if (failed) {
-		memset(target, 0, sizeof(*target));
-		return E_OUTOFMEMORY;
-	}
-	return S_OK;
-}
-
 /* There is no taskbar here: it is not auto-hidden, has no position and holds no application bars. */
 UINT_PTR WINAPI SHAppBarMessage(DWORD message, PAPPBARDATA data)
 {
@@ -1657,7 +1426,10 @@ HRESULT WINAPI SHDefExtractIconW(LPCWSTR file, int index, UINT flags, HICON *lar
 		*small = NULL;
 	if (!large && !small)
 		return extract_sized(file, -1, NULL, NULL, 0, large_size, small_size) > (UINT)(index < 0 ? 0 : index) ? S_OK : S_FALSE;
-	return extract_sized(file, index, large, small, 1, large_size, small_size) ? S_OK : S_FALSE;
+	if (extract_sized(file, index, large, small, 1, large_size, small_size))
+		return S_OK;
+	WCHAR found[MAX_PATH];
+	return SearchPathW(NULL, file, NULL, MAX_PATH, found, NULL) ? S_FALSE : E_FAIL;
 }
 
 UINT shell_icons(LPCWSTR file, int index, HICON *large, HICON *small, UINT count)

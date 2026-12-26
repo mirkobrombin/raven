@@ -1,0 +1,24 @@
+; The C names of msvcp90.dll that its sources do not export themselves.
+LIBRARY msvcp90.dll
+EXPORTS
+	_Dnorm
+	_Dscale
+	_Eps DATA
+	_FDnorm
+	_FDscale
+	_FEps DATA
+	_FRteps DATA
+	_FXbig DATA
+	_LDscale
+	_LEps DATA
+	_LPoly
+	_LRteps DATA
+	_LXbig DATA
+	_LZero DATA
+	_Once
+	_Poly
+	_Rteps DATA
+	_Xbig DATA
+	towctrans=raven_towctrans
+	wctrans=raven_wctrans
+	wctype=raven_wctype

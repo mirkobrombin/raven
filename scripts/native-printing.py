@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Run the printing fixture with a printer that saves its jobs in a folder, and read the PDF file it was given."""
+"""Run the printing fixture with a printer that saves its jobs in a folder, and read the PDF file it was given. With "dialogs" as the last
+argument the fixture is the one of the print dialogs, which prints nothing; with "lists" the one of the spooler's lists."""
 
 import os
 import pathlib
@@ -30,11 +31,20 @@ def main():
     jobs.mkdir()
     (prefix / "sandbox.conf").write_text(f"write {jobs}\nprinter Office\tfile:{jobs}\n")
     environment = {**os.environ, "RAVEN_PREFIX": str(prefix)}
-    result = subprocess.run([raven, "--run-process", "--execution=native", client], capture_output=True, text=True, timeout=60, env=environment)
+    lists = sys.argv[4:] == ["lists"]
+    result = subprocess.run([raven, "--run-process", "--execution=native", *(["--stdio=inherit"] if lists else []), client], capture_output=True, text=True, timeout=60, env=environment)
     output = result.stdout + result.stderr
+    if lists:
+        # The fixture compares its lines with what Windows says of them.
+        print(output)
+        return
     if "Native entry returned 0 " not in output:
         sys.exit(f"the fixture failed:\n{output}")
     files = sorted(jobs.iterdir())
+    if sys.argv[4:] == ["dialogs"]:
+        if files:
+            sys.exit("the dialogs printed something")
+        return
     if len(files) != 1 or files[0].suffix != ".pdf":
         sys.exit(f"expected one PDF file, found {[file.name for file in files]}")
     data = files[0].read_bytes()

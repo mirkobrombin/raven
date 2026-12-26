@@ -35,7 +35,6 @@ typedef struct {
 	WCHAR results[MAX_RESULTS][MAX_PATH];
 	UINT result_count;
 	BOOL has_result;
-	BOOL writable; /* the files chosen to open are the program's to change too, as a picker of the Windows Runtime gives them */
 	struct { DWORD id; BOOL checked; WCHAR label[64]; } checks[MAX_CHECKS];
 	UINT check_count;
 } DialogState;
@@ -61,3 +60,5 @@ HIMAGELIST system_icons(BOOL small);
 HICON system_icon(int picture, BOOL small);
 /* ExtractIconEx, called from within the component that exports it. */
 UINT shell_icons(LPCWSTR file, int index, HICON *large, HICON *small, UINT count);
+/* The SFGAO_* values of a file or folder among those wanted; none when it does not exist. */
+ULONG attributes_of_path(const WCHAR *path, ULONG wanted);

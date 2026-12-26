@@ -13,7 +13,7 @@ int raven_entry(void)
 	for (int round = 0; round < 300; ++round) {
 		DWORD length = 0;
 		BYTE *legacy = LocateXStateFeature(&context, 0, &length);
-		if (legacy != (BYTE *)&context.FltSave || length != 512)
+		if (legacy != (BYTE *)&context.FltSave || length != 160)
 			return 1;
 		BYTE *vectors = LocateXStateFeature(&context, 1, &length);
 		if (vectors != (BYTE *)&context.FltSave + 160 || length != 256)

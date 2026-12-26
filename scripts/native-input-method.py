@@ -4,7 +4,7 @@
 raven-virtual-input-method composes and settles texts on an isolated compositor while testdata/native_loader/input_method_client.c, whose
 exit code is the line of its first check that failed, looks at what reaches its windows.
 
-usage: native-input-method.py RAVEN CLIENT INPUT_METHOD WORKDIR
+usage: native-input-method.py RAVEN CLIENT INPUT_METHOD WORKDIR [STEP...]
 """
 
 from pathlib import Path
@@ -39,7 +39,7 @@ def main():
                     raise RuntimeError("isolated compositor did not start")
                 time.sleep(0.05)
             time.sleep(0.5)
-            typing = subprocess.Popen([str(method), *STEPS], env=env, stdout=method_log, stderr=method_log)
+            typing = subprocess.Popen([str(method), *(sys.argv[5:] or STEPS)], env=env, stdout=method_log, stderr=method_log)
             processes.append(typing)
             guest = subprocess.Popen([str(raven), "--run-process", "--execution=native", "--timeout-ms=45000", "--desktop=wayland", str(client)],
                                      env=env, stdout=guest_log, stderr=guest_log)

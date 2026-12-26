@@ -3,20 +3,9 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
-#include <iterator>
-#include <map>
 
 namespace raven::shader::d3dbc {
 
-namespace {
-
-struct Opcode {
-	const char *name;
-	// Destination and source parameters; definitions and declarations are read on their own.
-	uint8_t dests, sources;
-};
-
-// D3DSHADER_INSTRUCTION_OPCODE_TYPE.
 const std::map<uint32_t, Opcode> &opcodes()
 {
 	static const std::map<uint32_t, Opcode> table{{0, {"nop", 0, 0}}, {1, {"mov", 1, 1}}, {2, {"add", 1, 2}}, {3, {"sub", 1, 2}},
@@ -34,15 +23,20 @@ const std::map<uint32_t, Opcode> &opcodes()
 		{82, {"texreg2rgb", 1, 1}}, {83, {"texdp3tex", 1, 1}}, {84, {"texm3x2depth", 1, 1}}, {85, {"texdp3", 1, 1}},
 		{86, {"texm3x3", 1, 1}}, {87, {"texdepth", 1, 0}}, {88, {"cmp", 1, 3}}, {89, {"bem", 1, 2}}, {90, {"dp2add", 1, 3}},
 		{91, {"dsx", 1, 1}}, {92, {"dsy", 1, 1}}, {93, {"texldd", 1, 4}}, {94, {"setp", 1, 2}}, {95, {"texldl", 1, 2}},
-		{96, {"break_pred", 0, 1}}};
+		{96, {"breakp", 0, 1}}};
 	return table;
 }
 
-const char *const comparisons[] = {"", "_gt", "_eq", "_ge", "_lt", "_ne", "_le", ""};
+const std::vector<std::string> &usages()
+{
+	static const std::vector<std::string> names{"position", "blendweight", "blendindices", "normal", "psize", "texcoord", "tangent", "binormal",
+		"tessfactor", "positiont", "color", "fog", "depth", "sample"};
+	return names;
+}
 
-// D3DDECLUSAGE.
-const char *const usages[] = {"position", "blendweight", "blendindices", "normal", "psize", "texcoord", "tangent", "binormal",
-	"tessfactor", "positiont", "color", "fog", "depth", "sample"};
+namespace {
+
+const char *const comparisons[] = {"", "_gt", "_eq", "_ge", "_lt", "_ne", "_le", ""};
 
 struct Reader {
 	const std::vector<uint32_t> &tokens;
@@ -105,6 +99,8 @@ std::string dest_text(Reader &reader, uint32_t token, std::string &suffix)
 		suffix += "_pp";
 	if (modifier & 4)
 		suffix += "_centroid";
+	static const char *const shifts[] = {"", "_x2", "_x4", "_x8", "", "", "", "", "", "", "", "", "", "_d8", "_d4", "_d2"};
+	suffix = shifts[token >> 24 & 15] + suffix;
 	std::string text = register_name(reader, token);
 	// Shader model 3 outputs may be indexed by the loop register.
 	if (token & 1u << 13 && reader.major >= 3)
@@ -126,6 +122,10 @@ std::string source_text(Reader &reader, uint32_t token)
 		const char letter = text[0];
 		text = std::string(1, letter) + "[" + index + (number ? " + " + std::to_string(number) : "") + "]";
 	}
+	// The modifier stands between the register and its swizzle.
+	static const char *const suffixes[] = {"", "", "_bias", "_bias", "_bx2", "_bx2", "", "_x2", "_x2", "_dz", "_dw", "_abs", "_abs", "", "", ""};
+	const uint32_t modifier = token >> 24 & 15;
+	text += suffixes[modifier];
 	const uint32_t swizzle = token >> 16 & 0xff;
 	if (swizzle != 0xe4) {
 		const char *letters = "xyzw";
@@ -135,19 +135,9 @@ std::string source_text(Reader &reader, uint32_t token)
 		// A replicated component is written once.
 		text += "." + (part.find_first_not_of(part[0]) == std::string::npos ? part.substr(0, 1) : part);
 	}
-	switch (token >> 24 & 15) {
-	case 1: return "-" + text;
-	case 2: return text + "_bias";
-	case 3: return "-" + text + "_bias";
-	case 4: return text + "_bx2";
-	case 5: return "-" + text + "_bx2";
-	case 6: return "1 - " + text;
-	case 7: return text + "_x2";
-	case 8: return "-" + text + "_x2";
-	case 9: return text + "_dz";
-	case 10: return text + "_dw";
-	case 11: return "|" + text + "|";
-	case 12: return "-|" + text + "|";
+	switch (modifier) {
+	case 1: case 3: case 5: case 8: case 12: return "-" + text;
+	case 6: return "1-" + text;
 	case 13: return "!" + text;
 	default: return text;
 	}
@@ -158,7 +148,7 @@ std::string number_text(uint32_t bits)
 	float value;
 	std::memcpy(&value, &bits, 4);
 	char text[32];
-	std::snprintf(text, sizeof(text), "%g", double(value));
+	std::snprintf(text, sizeof(text), "%.9g", double(value));
 	return text;
 }
 
@@ -222,7 +212,7 @@ std::string disassemble(const std::vector<uint32_t> &tokens)
 	const uint32_t minor = tokens[0] & 0xff;
 	std::string header, body;
 	body += std::string("    ") + (reader.pixel ? "ps_" : "vs_") + std::to_string(reader.major) + "_" +
-		(minor == 0xff ? std::string("sw") : std::to_string(minor)) + "\n";
+		(minor == 0xff ? std::string("sw") : reader.major == 2 && minor == 1 ? std::string("x") : std::to_string(minor)) + "\n";
 	int depth = 0;
 	while (reader.at < tokens.size()) {
 		const size_t start = reader.at;
@@ -230,6 +220,10 @@ std::string disassemble(const std::vector<uint32_t> &tokens)
 		const uint32_t opcode = token & 0xffff;
 		if (opcode == 0xffff)
 			break;
+		if (opcode == 0xfffd) {
+			body += "    phase\n";
+			continue;
+		}
 		if (opcode == 0xfffe) {
 			const uint32_t length = token >> 16 & 0x7fff;
 			const size_t end = std::min(tokens.size(), start + 1 + length);
@@ -244,10 +238,6 @@ std::string disassemble(const std::vector<uint32_t> &tokens)
 		if (opcode == 42 || opcode == 43 || opcode == 29 || opcode == 39)
 			--depth;
 		const std::string indent(4 + 2 * size_t(std::max(depth, 0)), ' ');
-		if (token & 1u << 28) {
-			const uint32_t predicate = reader.next();
-			line = "(" + source_text(reader, predicate) + ") ";
-		}
 		if (opcode == 31) {
 			const uint32_t usage = reader.next(), dest = reader.next();
 			std::string name;
@@ -256,8 +246,8 @@ std::string disassemble(const std::vector<uint32_t> &tokens)
 				name = texture == 3 ? "_cube" : texture == 4 ? "_volume" : "_2d";
 			} else if (reader.major >= 3 || !reader.pixel) {
 				const uint32_t kind = usage & 31, index = usage >> 16 & 15;
-				if (register_type(dest) != 17 && kind < std::size(usages))
-					name = std::string("_") + usages[kind] + (index ? std::to_string(index) : "");
+				if (register_type(dest) != 17 && kind < usages().size())
+					name = std::string("_") + usages()[kind] + (index ? std::to_string(index) : "");
 			}
 			line += "dcl" + name;
 			const std::string target = dest_text(reader, dest, suffix);
@@ -282,21 +272,31 @@ std::string disassemble(const std::vector<uint32_t> &tokens)
 				if (opcode == 66 && reader.major >= 2)
 					name += (token >> 16 & 3) == 1 ? "p" : (token >> 16 & 3) == 2 ? "b" : "";
 				if (opcode == 66 && reader.major < 2)
-					name = reader.major == 1 && minor >= 4 ? "texld" : "tex";
+					name = minor >= 4 ? "texld" : "tex";
 				line += name;
-				std::string operands;
+				std::string operands, predicate;
 				uint8_t dests = found->second.dests, sources = found->second.sources;
 				// sincos takes only its source on shader model 3.
 				if (opcode == 37 && reader.major >= 3)
 					sources = 1;
+				// Before shader model 1.4 a texture is read by the coordinates of its own number.
+				if (opcode == 66 && reader.major < 2)
+					sources = minor >= 4 ? 1 : 0;
+				if (opcode == 64 && reader.major < 2 && minor >= 4) {
+					sources = 1;
+					line = "texcrd";
+				}
 				for (uint8_t i = 0; i < dests; ++i) {
 					std::string modifier;
 					operands += (operands.empty() ? " " : ", ") + dest_text(reader, reader.next(), modifier);
 					line += modifier;
+					// The predicate follows the destination.
+					if (token & 1u << 28 && i == 0)
+						predicate = "(" + source_text(reader, reader.next()) + ") ";
 				}
 				while (sources-- && (end == 0 || reader.at < end))
 					operands += (operands.empty() ? " " : ", ") + source_text(reader, reader.next());
-				line += operands;
+				line = (token & 1u << 30 ? "+" : "") + predicate + line + operands;
 			}
 		}
 		if (end)

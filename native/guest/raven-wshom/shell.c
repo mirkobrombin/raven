@@ -285,6 +285,6 @@ static HRESULT shell_invoke(sr_object *self, DISPID id, WORD flags, DISPPARAMS *
 	return hr;
 }
 
-static const sr_class shell_class = { members, shell_invoke, NULL };
+static const sr_class shell_class = { members, shell_invoke, NULL, L"IWshShell3" };
 
 IDispatch *wsh_shell_new(void) { return sr_dispatch(sr_object_new(&shell_class, sizeof(sr_object))); }

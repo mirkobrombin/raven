@@ -97,7 +97,7 @@ VARIABLE(double, _HUGE, = __builtin_inf())
 VARIABLE(char *, _pgmptr)
 VARIABLE(wchar_t *, _wpgmptr)
 TOLD_VARIABLE(const unsigned short *, _pctype, = raven_character_classes + 1)
-TOLD_VARIABLE(const unsigned short *, _pwctype, = raven_character_classes + 1)
+TOLD_VARIABLE(const unsigned short *, _pwctype, = raven_wide_classes + 1)
 __asm__(".section .drectve\n\t.ascii \" -export:_ctype=raven_character_classes,DATA -export:_mbctype=raven_byte_classes,DATA"
 	" -export:_environ=environment,DATA -export:_wenviron=wide_environment,DATA\"\n\t.text");
 
@@ -139,13 +139,12 @@ OWN(unsigned char *, __p__mbcasemap)(void)
 
 /* ---- the locale the older runtime keeps ---- */
 
-/* The C locale in every category, which nothing has to be locked for. */
+/* What setting the program's locale changes of it. */
 VARIABLE(LCID, __lc_handle, [6])
 VARIABLE(unsigned, __lc_collate_cp)
 VARIABLE(int, __setlc_active)
 VARIABLE(int, __unguarded_readlc_active)
 __asm__(".section .drectve\n\t.ascii \" -export:__lc_collate=raven_crt___lc_handle,DATA\"\n\t.text");
-OWN(LCID *, ___lc_handle_func)(void) { return raven_crt___lc_handle; }
 OWN(int, ___setlc_active_func)(void) { return raven_crt___setlc_active; }
 OWN(int *, ___unguarded_readlc_active_add_func)(void) { return &raven_crt___unguarded_readlc_active; }
 
@@ -206,7 +205,6 @@ OWN(size_t, _get_sbh_threshold)(void) { return 0; }
 OWN(int, _set_sbh_threshold)(size_t threshold) { return !threshold; }
 
 /* Whether the exponent of a number has two digits when it can. */
-static unsigned output_format;
 OWN(unsigned, _get_output_format)(void) { return output_format; }
 OWN(unsigned, _set_output_format)(unsigned format)
 {
@@ -244,7 +242,6 @@ OWN(int, _fpieee_flt)(unsigned long code, EXCEPTION_POINTERS *pointers, void *ha
 
 /* An exception derived from exception with nothing of its own but its table of virtual functions. */
 #define DERIVED(own, name, defaults) \
-	const void *const raven_##own##_vtable[] = {(const void *)raven_exception_delete, (const void *)raven_exception_what}; \
 	exception_object *THISCALL raven_##own##_construct(exception_object *self, const char *message) \
 	{ \
 		set_message(self, message); \
@@ -269,6 +266,10 @@ OWN(int, _fpieee_flt)(unsigned long code, EXCEPTION_POINTERS *pointers, void *ha
 	DECORATED("??_7" name "@@6B@", "??_7" name "@@6B@", "raven_" #own "_vtable,DATA") \
 	DECORATED("??_E" name "@@UAEPAXI@Z", "??_E" name "@@UEAAPEAXI@Z", "raven_exception_delete") \
 	DECORATED("??_G" name "@@UAEPAXI@Z", "??_G" name "@@UEAAPEAXI@Z", "raven_exception_delete")
+CLASS_TABLE(bad_cast, "bad_cast@@", 2, 1, REFERENCE("raven_base_bad_cast") REFERENCE("raven_base_exception"));
+CLASS_TABLE(bad_typeid, "bad_typeid@@", 2, 1, REFERENCE("raven_base_bad_typeid") REFERENCE("raven_base_exception"));
+CLASS_TABLE(non_rtti_object, "__non_rtti_object@@", 3, 2,
+	REFERENCE("raven_base_non_rtti_object") REFERENCE("raven_base_bad_typeid") REFERENCE("raven_base_exception"));
 DERIVED(bad_cast, "bad_cast", "bad cast")
 DERIVED(bad_typeid, "bad_typeid", "bad typeid")
 DERIVED(non_rtti_object, "__non_rtti_object", "no RTTI data")
@@ -522,3 +523,38 @@ static void older_attach(void)
 
 /* The wide argument vector, which __wgetmainargs fills. */
 OWN(wchar_t **, __wargv);
+
+/* ---- times as msvcrt writes them ---- */
+
+/* The day of the month keeps the zero in front that the Universal CRT writes as a blank. */
+#define OLDER_DAY(character, text) \
+	do { \
+		character *const written = (text); \
+		if (written && written[0] && written[8] == ' ') \
+			written[8] = '0'; \
+	} while (0)
+#define OLDER_TIME_TEXT(name, character, time_type) \
+	CRT character *raven_msvcrt_##name(const time_type *time) \
+	{ \
+		character *const text = name(time); \
+		OLDER_DAY(character, text); \
+		return text; \
+	} \
+	CRT int raven_msvcrt_##name##_s(character *buffer, size_t size, const time_type *time) \
+	{ \
+		const int result = name##_s(buffer, size, time); \
+		if (!result) \
+			OLDER_DAY(character, buffer); \
+		return result; \
+	}
+OLDER_TIME_TEXT(asctime, char, RavenTime)
+OLDER_TIME_TEXT(_wasctime, wchar_t, RavenTime)
+OLDER_TIME_TEXT(_ctime64, char, long long)
+OLDER_TIME_TEXT(_wctime64, wchar_t, long long)
+OLDER_TIME_TEXT(_ctime32, char, long)
+OLDER_TIME_TEXT(_wctime32, wchar_t, long)
+#ifdef _WIN64
+__asm__(".section .drectve\n\t.ascii \" -export:raven_msvcrt_ctime=raven_msvcrt__ctime64 -export:raven_msvcrt__wctime=raven_msvcrt__wctime64\"\n\t.text");
+#else
+__asm__(".section .drectve\n\t.ascii \" -export:raven_msvcrt_ctime=raven_msvcrt__ctime32 -export:raven_msvcrt__wctime=raven_msvcrt__wctime32\"\n\t.text");
+#endif

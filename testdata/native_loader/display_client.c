@@ -66,9 +66,15 @@ unsigned int raven_entry(void)
 	if (mode.dmPelsWidth != (DWORD)GetSystemMetrics(SM_CXSCREEN) || mode.dmPelsHeight != (DWORD)GetSystemMetrics(SM_CYSCREEN))
 		return 4;
 	DEVMODEW listed = mode;
-	if (!EnumDisplaySettingsW(L"\\\\.\\DISPLAY1", 0, &listed) || listed.dmPelsWidth != mode.dmPelsWidth)
-		return 5;
-	if (EnumDisplaySettingsW(NULL, 1, &listed))
+	/* The modes are listed smaller ones first, and the current one is among them. */
+	DWORD count = 0, own = 0, width = 0;
+	for (; EnumDisplaySettingsW(L"\\\\.\\DISPLAY1", count, &listed); ++count) {
+		if (listed.dmPelsWidth < width || listed.dmPelsWidth > mode.dmPelsWidth || listed.dmPelsHeight > mode.dmPelsHeight)
+			return 5;
+		width = listed.dmPelsWidth;
+		own += listed.dmPelsWidth == mode.dmPelsWidth && listed.dmPelsHeight == mode.dmPelsHeight && listed.dmBitsPerPel == 32;
+	}
+	if (!count || own != 1)
 		return 6;
 	if (EnumDisplaySettingsW(L"\\\\.\\DISPLAY9", 0, &listed))
 		return 7;
@@ -86,5 +92,23 @@ unsigned int raven_entry(void)
 		((char *)&narrow)[index] = 0;
 	if (!EnumDisplaySettingsA(NULL, ENUM_CURRENT_SETTINGS, &narrow) || narrow.dmPelsWidth != mode.dmPelsWidth || narrow.dmSize != offsetof(DEVMODEA, dmICMMethod))
 		return 10;
+	/* A mode a program asks for is the size of its screen until it gives it back. */
+	DEVMODEW wanted = mode;
+	wanted.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT;
+	wanted.dmPelsWidth = 641;
+	if (ChangeDisplaySettingsW(&wanted, CDS_FULLSCREEN) != DISP_CHANGE_BADMODE)
+		return 40;
+	if (mode.dmPelsWidth < 640 || mode.dmPelsHeight < 480)
+		return 0;
+	wanted.dmPelsWidth = 640;
+	wanted.dmPelsHeight = 480;
+	if (ChangeDisplaySettingsW(&wanted, CDS_TEST) != DISP_CHANGE_SUCCESSFUL || GetSystemMetrics(SM_CXSCREEN) != (int)mode.dmPelsWidth)
+		return 41;
+	if (ChangeDisplaySettingsExW(NULL, &wanted, NULL, CDS_FULLSCREEN, NULL) != DISP_CHANGE_SUCCESSFUL || GetSystemMetrics(SM_CXSCREEN) != 640 || GetSystemMetrics(SM_CYSCREEN) != 480)
+		return 42;
+	if (!EnumDisplaySettingsW(NULL, ENUM_CURRENT_SETTINGS, &listed) || listed.dmPelsWidth != 640 || !EnumDisplaySettingsW(NULL, ENUM_REGISTRY_SETTINGS, &listed) || listed.dmPelsWidth != mode.dmPelsWidth)
+		return 43;
+	if (ChangeDisplaySettingsW(NULL, 0) != DISP_CHANGE_SUCCESSFUL || GetSystemMetrics(SM_CXSCREEN) != (int)mode.dmPelsWidth)
+		return 44;
 	return 0;
 }

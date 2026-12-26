@@ -6,12 +6,18 @@
 #define INITGUID
 #include "xaudio2_private.h"
 
+/* IXAudio2 up to 2.7, and that of 2.8, whose methods are those of 2.9. */
+static const GUID older_xaudio2 = {0x8bcf1f58, 0x9fe7, 0x4583, {0x8a, 0xc6, 0xe2, 0xad, 0xc4, 0x65, 0xc8, 0xbb}};
+static const GUID xaudio2_eight = {0x60d8dac8, 0x5aa1, 0x4e8e, {0xb5, 0x97, 0x2f, 0x5e, 0x28, 0x83, 0xd4, 0x84}};
+
 static HRESULT WINAPI engine_query(IXAudio2 *iface, REFIID iid, void **out)
 {
 	engine *self = engine_from(iface);
 	if (!out)
 		return E_POINTER;
-	if (IsEqualGUID(iid, &IID_IUnknown) || IsEqualGUID(iid, &IID_IXAudio2))
+	if (self->older && (IsEqualGUID(iid, &IID_IUnknown) || IsEqualGUID(iid, &older_xaudio2)))
+		*out = &self->older;
+	else if (!self->older && (IsEqualGUID(iid, &IID_IUnknown) || IsEqualGUID(iid, &IID_IXAudio2) || IsEqualGUID(iid, &xaudio2_eight)))
 		*out = &self->IXAudio2_iface;
 	else if (IsEqualGUID(iid, &IID_IXAudio2Extension))
 		*out = &self->IXAudio2Extension_iface;
@@ -191,7 +197,7 @@ static void WINAPI engine_performance(IXAudio2 *iface, XAUDIO2_PERFORMANCE_DATA 
 
 static void WINAPI engine_debug(IXAudio2 *iface, const XAUDIO2_DEBUG_CONFIGURATION *configuration, void *reserved) {}
 
-static const IXAudio2Vtbl engine_vtbl = {engine_query, engine_add, engine_release, engine_register, engine_unregister, engine_source,
+const IXAudio2Vtbl engine_vtbl = {engine_query, engine_add, engine_release, engine_register, engine_unregister, engine_source,
 	engine_submix, engine_mastering, engine_start, engine_stop, engine_commit, engine_performance, engine_debug};
 
 /* IXAudio2Extension: the quantum of a processing pass, and the processor the engine runs on. */
@@ -233,6 +239,7 @@ HRESULT WINAPI XAudio2CreateWithVersionInfo(IXAudio2 **out, UINT32 flags, XAUDIO
 	self->IXAudio2_iface.lpVtbl = (IXAudio2Vtbl *)&engine_vtbl;
 	self->IXAudio2Extension_iface.lpVtbl = (IXAudio2ExtensionVtbl *)&extension_vtbl;
 	self->refs = 1;
+	self->version = 9;
 	self->started = TRUE;
 	InitializeCriticalSection(&self->lock);
 	*out = &self->IXAudio2_iface;

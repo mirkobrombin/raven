@@ -92,6 +92,8 @@ int main(int argc, char **argv)
 		// Its own task makes the call; the process is the guest's, which its threads share.
 		const uint64_t gettid = reach.symbol(reach.open("libc.so.6"), "gettid");
 		check(gettid != 0 && pid_t(reach.unix_call(gettid, 0)) == other.task, "the second thread's system call went to another task");
+		const uint64_t hand_over = reach.symbol(reach.open(argv[3]), "raven_hand_over_lock");
+		check(hand_over != 0 && reach.unix_call(hand_over, 0) == 1, "the second thread could not release a lock with priority inheritance");
 		check(reach.unix_call(enumerate, data + 0x308) == 0, "vkEnumerateInstanceVersion failed in the second thread");
 		process.load_thread(mine);
 		check(pid_t(reach.unix_call(getpid, 0)) == guest && reach.unix_call(errno_location, 0) == first_errno, "the first thread lost its binding");

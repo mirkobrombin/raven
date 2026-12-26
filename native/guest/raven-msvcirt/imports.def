@@ -1,0 +1,34 @@
+; SPDX-License-Identifier: MIT
+; Copyright (c) 2026 Mirko Brombin
+; See LICENSES/MIT.txt.
+LIBRARY msvcrt.dll
+EXPORTS
+_CxxThrowException
+__CxxFrameHandler3
+__iob_func
+_close
+_errno
+_lseek
+_purecall
+_read
+_setmode
+_snprintf
+_sopen
+_write
+abort
+atof
+fflush
+fgetc
+fputc
+free
+fseek
+ftell
+isspace
+malloc
+memcpy
+memmove
+memset
+strlen
+strtol
+strtoul
+ungetc

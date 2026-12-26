@@ -16,6 +16,8 @@ struct NativeSingleBytePage {
 	const uint16_t *bytes;
 	const std::array<uint16_t,2> *best_fit;
 	size_t best_fit_count;
+	// The question mark, which stands for a character the page lacks; not every page has it where ASCII does.
+	uint8_t default_byte='?';
 };
 
 const NativeSingleBytePage *native_single_byte_page(uint32_t code_page);
@@ -44,11 +46,14 @@ struct NativeDoubleBytePage {
 };
 
 const NativeDoubleBytePage *native_double_byte_page(uint32_t code_page);
-// A lead byte, or a lone one at the end, or a pair the page does not define, becomes the default character and sets invalid.
-std::u16string decode_double_byte(const NativeDoubleBytePage &page,std::string_view text,bool *invalid=nullptr);
+// A lead byte, or a lone one at the end, or a pair the page does not define, becomes the default character. Such characters and
+// those of private use are not valid: a conversion that refuses them ends with the first, and valid tells how many characters it wrote by then.
+std::u16string decode_double_byte(const NativeDoubleBytePage &page,std::string_view text,size_t *valid=nullptr);
 // The page's bytes for a character (a lead byte in the high half when there are two), best fit unless exact is asked for;
 // nothing when the page has none.
 int encode_double_byte(const NativeDoubleBytePage &page,char16_t character,bool exact);
+// The same for 1252, 28591 and 20127.
+int encode_latin(uint32_t code_page,char16_t character,bool exact);
 
 std::string encode_ansi(std::u16string_view text,uint32_t code_page);
 std::string encode_utf8(std::u16string_view text,bool replace_invalid=false);

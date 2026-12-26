@@ -33,9 +33,13 @@ def start(log, gpu):
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     env = environment(gpu) | {"WLR_BACKENDS": "headless", "WLR_RENDERER": "gles2" if gpu else "pixman", "WLR_HEADLESS_OUTPUTS": "1"}
     process = subprocess.Popen(["labwc"], env=env, stdout=log, stderr=log)
-    for _ in range(50):
+    # The first start of a machine reads the compositor and its fonts from a cold disk.
+    deadline = time.monotonic() + 45
+    while time.monotonic() < deadline and process.poll() is None:
         if (directory / "wayland-0").exists():
             time.sleep(0.5)
             return process
         time.sleep(0.1)
+    process.kill()
+    process.wait()
     raise RuntimeError("isolated compositor did not start")

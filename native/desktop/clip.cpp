@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <new>
+#include <utility>
 
 namespace raven {
 
@@ -35,6 +36,17 @@ bool DesktopObjects::select_clip(uint64_t handle,std::optional<DesktopRegion> va
 	const auto previous=device->application_clip ? device->application_clip->bytes() : 0,current=value ? value->bytes() : 0;
 	if (current>limit-used+previous) return false;
 	device->application_clip=std::move(value);used=used-previous+current;return true;
+}
+
+void DesktopObjects::fold_clip(DesktopDC &device)
+{
+	const TableHold hold(*this, true);
+	if (!device.application_clip) return;
+	if (!device.meta_clip) { device.meta_clip=std::exchange(device.application_clip,std::nullopt); return; }
+	const auto previous=device.meta_clip->bytes()+device.application_clip->bytes();
+	device.meta_clip->combine(*device.meta_clip,*device.application_clip,1);
+	device.application_clip.reset();
+	used=used-previous+device.meta_clip->bytes();
 }
 
 static DesktopRegion rectangle(int32_t left,int32_t top,int32_t right,int32_t bottom)
@@ -146,21 +158,25 @@ bool NativeDesktop::clip_dispatch(std::string_view name)
 					result=1;
 				}
 			} else if (name=="GetRandomRgn") {
-				// CLIPRGN and APIRGN are the application's clipping, as there is no meta region; METARGN is that missing meta region.
+				// CLIPRGN is the application's clipping, METARGN the meta region, and APIRGN what both leave.
 				// SYSRGN is the part of the surface drawing can reach, inside the window, off the windows that cover it and inside the
 				// update region while BeginPaint lasts, in screen coordinates for a window's context. 1 answers a copy, 0 no region.
 				const auto which=uint32_t(args[2]);
 				required_region(args[1]);
 				std::optional<DesktopRegion> value;
-				if (which==1 || which==3) value=device->application_clip;
-				else if (which==4) {
+				if (which==1) value=device->application_clip;
+				else if (which==2) value=device->meta_clip;
+				else if (which==3) {
+					value=device->application_clip ? device->application_clip : device->meta_clip;
+					if (device->application_clip && device->meta_clip) value->combine(*value,*device->meta_clip,1);
+				} else if (which==4) {
 					DesktopRegion system=visibility(objects,*device);
 					if (device->visible) system.combine(system,*device->visible,1);
 					if (device->clip) system.combine(system,*device->clip,1);
 					if (const auto *window=std::as_const(objects).window(device->window))
 						system.offset(device->window_frame ? window->outer.left : window->x,device->window_frame ? window->outer.top : window->y);
 					value=std::move(system);
-				} else if (which!=2) throw uint32_t(87);
+				} else throw uint32_t(87);
 				if (value) {
 					if (!objects.replace_region(args[1],std::move(*value))) throw uint32_t(8);
 					result=1;
@@ -168,9 +184,10 @@ bool NativeDesktop::clip_dispatch(std::string_view name)
 			} else if (name=="GetClipBox") {
 				const auto visible=visibility(objects,*device);auto box=visible.bounds();result=visible.complexity();
 				auto combined=device->application_clip;
-				if (device->clip) {
-					if (combined) combined->combine(*combined,*device->clip,1);
-					else combined=*device->clip;
+				for (const auto *other : {&device->meta_clip,&device->clip}) {
+					if (!*other) continue;
+					if (combined) combined->combine(*combined,**other,1);
+					else combined=*other;
 				}
 				if (combined) {
 					const auto clip=combined->bounds();

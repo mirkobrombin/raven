@@ -22,7 +22,8 @@ static int sort_keys(void)
 		return 2;
 	one = LCMapStringEx(LOCALE_NAME_INVARIANT, LCMAP_SORTKEY, L"abc", -1, (LPWSTR)first, sizeof(first), NULL, NULL, 0);
 	two = LCMapStringEx(LOCALE_NAME_INVARIANT, LCMAP_SORTKEY, L"ABC", -1, (LPWSTR)second, sizeof(second), NULL, NULL, 0);
-	if (!one || one != two || !key_order(first, second, one))
+	// What is plain is left out of a key, so that of capitals is longer.
+	if (!one || one >= two || key_order(first, second, one) >= 0)
 		return 3;
 	static const WCHAR *const texts[][2] = {{L"apple", L"Banana"}, {L"Zeta", L"alpha"}, {L"abc", L"ABC"}, {L"a", L"ab"}};
 	for (int index = 0; index < 4; ++index) {

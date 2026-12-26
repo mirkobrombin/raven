@@ -19,6 +19,7 @@ def main():
         "normal": ((1280, 720), "1", "normal", (1280, 720)),
         "scaled": ((1920, 1080), "1.5", "normal", (1280, 720)),
         "rotated": ((1024, 768), "1", "90", (768, 1024)),
+        "beside": ((1280, 720), "1", "normal", (1280, 720)),
         "resize": ((1280, 720), "1", "normal", (1280, 720)),
         "dark": ((1280, 720), "1", "normal", (1280, 720)),
         "frames": ((1280, 720), "1", "normal", (1280, 720)),
@@ -27,7 +28,7 @@ def main():
     work.mkdir(parents=True, exist_ok=True)
     runtime = Path(tempfile.mkdtemp(prefix="wl-", dir=os.environ.get("TMPDIR", str(work))))
     env = os.environ | {"XDG_RUNTIME_DIR": str(runtime), "WAYLAND_DISPLAY": "wayland-0",
-                        "WLR_BACKENDS": "headless", "WLR_RENDERER": "pixman", "WLR_HEADLESS_OUTPUTS": "1",
+                        "WLR_BACKENDS": "headless", "WLR_RENDERER": "pixman", "WLR_HEADLESS_OUTPUTS": "2" if mode == "beside" else "1",
                         "RAVEN_PREFIX": str(work / "prefix"), "RAVEN_TRACE_DEBUG": "1"}
     for key in ("MANGOHUD", "LD_PRELOAD"):
         env.pop(key, None)
@@ -41,8 +42,10 @@ def main():
                 if compositor.poll() is not None or time.monotonic() > deadline:
                     raise RuntimeError("isolated compositor did not start")
                 time.sleep(0.05)
+            # A smaller output left of the one to report and lower, so none is at the origin. labwc announces HEADLESS-2 first.
+            beside = ["--pos", "800,0", "--output", "HEADLESS-2", "--custom-mode", "800x600@60Hz", "--pos", "0,100"]
             subprocess.run(["wlr-randr", "--output", "HEADLESS-1", "--custom-mode", f"{physical[0]}x{physical[1]}@60Hz",
-                            "--scale", scale, "--transform", transform], env=env, check=True, timeout=10)
+                            "--scale", scale, "--transform", transform, *(beside if mode == "beside" else [])], env=env, check=True, timeout=10)
             guest = subprocess.Popen([str(raven), "--run-process", "--execution=native", "--timeout-ms=20000",
                                       "--desktop=wayland", "--stdio=inherit", str(client), "--",
                                       *map(str, logical), *map(str, next_size), {"dark": "1", "frames": "2", "colored": "3"}.get(mode, "0")], env=env,
@@ -59,6 +62,12 @@ def main():
                 if time.monotonic() > deadline:
                     raise RuntimeError("screen workload did not present")
                 time.sleep(0.05)
+            if mode == "beside":
+                # The client compared the size itself. The compositor chooses the output for the window.
+                if guest.wait(timeout=10):
+                    raise RuntimeError("screen workload cleanup failed")
+                print("Display metrics verified: beside")
+                return
             time.sleep(0.3)
             capture = work / "screen.png"
             subprocess.run(["grim", str(capture)], env=env, check=True, timeout=10)

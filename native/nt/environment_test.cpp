@@ -1,7 +1,7 @@
 #include "environment.h"
 #include "providers.h"
 #include "module_api.h"
-#include "loader.h"
+#include "loader_lists.h"
 
 #include <filesystem>
 #include <fstream>
@@ -49,15 +49,15 @@ int main(int argc, char **argv)
 			images.push_back(&module->loaded);
 		raven::NativeProcess process(images, argv[1], std::chrono::seconds(2));
 		raven::NativeEnvironment environment(process, entry->loaded.base(), 73, 91);
-		const auto loader = raven::initialize_loader_data(process, environment.peb(), modules, *entry);
-		check(loader != 0, "loader graph was not published");
+		const raven::LoaderLists loader(process, environment.peb(), modules, *entry);
+		check(loader.address() != 0, "loader graph was not published");
 		bool loader_rejected = false;
-		try { raven::initialize_loader_data(process, environment.peb(), modules, *entry); }
+		try { raven::LoaderLists again(process, environment.peb(), modules, *entry); }
 		catch (const std::runtime_error &) { loader_rejected = true; }
 		check(loader_rejected, "duplicate loader graph replaced the original");
 		const auto wrong_peb = process.map_memory(4096, PROT_READ | PROT_WRITE);
 		loader_rejected = false;
-		try { raven::initialize_loader_data(process, wrong_peb, modules, *entry); }
+		try { raven::LoaderLists elsewhere(process, wrong_peb, modules, *entry); }
 		catch (const std::runtime_error &) { loader_rejected = true; }
 		check(loader_rejected && process.read_memory(wrong_peb + 0x18, 8) == std::vector<uint8_t>(8),
 			"mismatched PEB received a loader graph");

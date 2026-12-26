@@ -175,6 +175,6 @@ static HRESULT network_invoke(sr_object *self, DISPID id, WORD flags, DISPPARAMS
 	return DISP_E_MEMBERNOTFOUND;
 }
 
-static const sr_class network_class = { members, network_invoke, NULL };
+static const sr_class network_class = { members, network_invoke, NULL, L"IWshNetwork2" };
 
 IDispatch *wsh_network_new(void) { return sr_dispatch(sr_object_new(&network_class, sizeof(sr_object))); }

@@ -32,13 +32,17 @@ bool NativeDesktop::extract_dispatch(std::string_view name)
 		if (path.empty()) throw uint32_t(87);
 		auto filename=encode_utf8(path);
 		for (auto &value:filename) if (value>='A' && value<='Z') value=char(value-'A'+'a');
+		// The icons of a library the runtime answers for are in its component, whether it is named alone or in the system's folder.
+		const auto folder=filename.find_last_of("/\\");
+		const bool system=folder==filename.npos || filename.starts_with("c:\\windows\\sys");
+		const auto component=system ? resources.component_file(std::string_view(filename).substr(folder+1)) : std::nullopt;
 		// A name alone is a module of the program or a file of its folder first; otherwise, and with a path, it is a file.
-		const auto module=source && path.find_first_of(u"/\\:")==path.npos ? source(filename) : std::nullopt;
+		const auto module=!component && source && path.find_first_of(u"/\\:")==path.npos ? source(filename) : std::nullopt;
 		std::optional<std::vector<uint8_t>> contents;
-		if (!module && read_host_file) contents=read_host_file(path);
-		if (!module && !contents && read_host_file && path.find_first_of(u"/\\:")==path.npos) contents=read_host_file(u"C:\\Windows\\System32\\"+path);
-		if (!module && !contents) throw uint32_t(2);
-		const auto data=module ? std::span<const uint8_t>(*module) : std::span<const uint8_t>(*contents);
+		if (!component && !module && read_host_file) contents=read_host_file(path);
+		if (!component && !module && !contents && read_host_file && path.find_first_of(u"/\\:")==path.npos) contents=read_host_file(u"C:\\Windows\\System32\\"+path);
+		if (!component && !module && !contents) throw uint32_t(2);
+		const auto data=component ? *component : module ? std::span<const uint8_t>(*module) : std::span<const uint8_t>(*contents);
 		if (data.empty()) throw uint32_t(1006);
 		if (data.size()>128*1024*1024) throw uint32_t(120);
 		std::optional<IconFile> file;

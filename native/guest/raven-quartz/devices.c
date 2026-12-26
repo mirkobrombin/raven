@@ -4,9 +4,11 @@
  */
 /* Raven quartz component: names of filters and devices, and the values that are kept about them. */
 #include "devices.h"
+#include "filter_data.h"
 #include <olectl.h>
 
-static const WCHAR scheme[] = L"@device:sw:";
+/* A filter that names itself, and one that the class of a category or the older registration names. */
+static const WCHAR scheme[] = L"@device:sw:", managed_scheme[] = L"@device:cm:";
 
 /* ---- the filters of the runtime ---- */
 
@@ -17,6 +19,13 @@ static const known_filter known[] = {
 	{&CLSID_LegacyAmFilterCategory, &CLSID_AviSplitter, L"{1B544C20-FD0B-11CE-8C63-00AA0044B51E}", L"AVI Splitter", MERIT_NORMAL},
 	{&CLSID_LegacyAmFilterCategory, &CLSID_MPEG1Splitter, L"{336475D0-942A-11CE-A870-00AA002FEAB5}", L"MPEG-I Stream Splitter", MERIT_NORMAL},
 	{&CLSID_LegacyAmFilterCategory, &CLSID_AsyncReader, L"{E436EBB5-524F-11CE-9F53-0020AF0BA770}", L"File Source (Async.)", MERIT_UNLIKELY},
+	{&CLSID_LegacyAmFilterCategory, &CLSID_AviDest, L"{E2510970-F137-11CE-8B67-00AA00A3F1A6}", L"AVI Mux", MERIT_DO_NOT_USE},
+	{&CLSID_LegacyAmFilterCategory, &CLSID_FileWriter, L"{8596E5F0-0DA5-11D0-BD21-00A0C911CE86}", L"File writer", MERIT_DO_NOT_USE},
+	{&CLSID_LegacyAmFilterCategory, &CLSID_InfTee, L"{F8388A40-D5BB-11D0-BE5A-0080C706568E}", L"Infinite Pin Tee Filter", MERIT_DO_NOT_USE},
+	{&CLSID_LegacyAmFilterCategory, &CLSID_SmartTee, L"{CC58E280-8AA1-11D1-B3F1-00AA003761C5}", L"Smart Tee", MERIT_DO_NOT_USE},
+	{&CLSID_LegacyAmFilterCategory, &CLSID_ACMWrapper, L"{6A08CF80-0E18-11CF-A24D-0020AFD79767}", L"ACM Wrapper", MERIT_NORMAL},
+	{&CLSID_LegacyAmFilterCategory, &CLSID_AVIDec, L"{CF49D4E0-1115-11CE-B03A-0020AF0BA770}", L"AVI Decompressor", MERIT_NORMAL},
+	{&CLSID_LegacyAmFilterCategory, &CLSID_Colour, L"{1643E180-90F5-11CE-97D5-00AA0055595A}", L"Color Space Converter", MERIT_UNLIKELY + 1},
 	{&CLSID_AudioRendererCategory, &CLSID_DSoundRender, L"Default DirectSound Device", L"Default DirectSound Device", MERIT_PREFERRED}
 };
 
@@ -41,6 +50,8 @@ typedef struct {
 	LONG references;
 	GUID category;
 	const known_filter *known;
+	/* It was registered through the older interface, and the instance is its class. */
+	BOOL older;
 	WCHAR instance[160];
 } device;
 
@@ -124,6 +135,35 @@ static HRESULT kept_value(HKEY key, const WCHAR *name, VARIANT *out)
 	return status;
 }
 
+/* The class of such a filter names it, or its identifier does. */
+static HRESULT older_value(const device *self, const WCHAR *name, VARIANT *out)
+{
+	WCHAR path[256] = L"CLSID\\", text[256];
+	DWORD size = sizeof text;
+	BYTE *bytes;
+	void *into;
+	lstrcatW(path, self->instance);
+	if (!lstrcmpiW(name, L"CLSID"))
+		return give_text(self->instance, out);
+	if (!lstrcmpiW(name, L"FriendlyName"))
+		return give_text(!RegGetValueW(HKEY_CLASSES_ROOT, path, NULL, RRF_RT_REG_SZ, NULL, text, &size) && *text ? text : self->instance, out);
+	if (lstrcmpiW(name, L"FilterData"))
+		return HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+	HRESULT status = pack_older_filter(path, &bytes, &size);
+	if (FAILED(status))
+		return status;
+	out->vt = VT_ARRAY | VT_UI1;
+	if (!(out->parray = SafeArrayCreateVector(VT_UI1, 0, size))) {
+		out->vt = VT_EMPTY;
+		status = E_OUTOFMEMORY;
+	} else if (SUCCEEDED(status = SafeArrayAccessData(out->parray, &into))) {
+		memcpy(into, bytes, size);
+		SafeArrayUnaccessData(out->parray);
+	}
+	LocalFree(bytes);
+	return status;
+}
+
 static HRESULT value_of(const device *self, const WCHAR *name, VARIANT *out)
 {
 	WCHAR path[256];
@@ -131,6 +171,8 @@ static HRESULT value_of(const device *self, const WCHAR *name, VARIANT *out)
 	HKEY key;
 	if (self->known)
 		return known_value(self->known, name, out);
+	if (self->older)
+		return older_value(self, name, out);
 	key_of(&self->category, self->instance, path);
 	if (FAILED(status = registry_result(RegOpenKeyExW(HKEY_CLASSES_ROOT, path, 0, KEY_READ, &key))))
 		return status;
@@ -173,7 +215,7 @@ static HRESULT WINAPI bag_write(IPropertyBag *self, LPCOLESTR name, VARIANT *val
 	HKEY key;
 	if (!name || !value)
 		return E_POINTER;
-	if (mine->known)
+	if (mine->known || mine->older)
 		return E_ACCESSDENIED;
 	key_of(&mine->category, mine->instance, path);
 	if (FAILED(status = registry_result(RegCreateKeyExW(HKEY_CLASSES_ROOT, path, 0, NULL, 0, KEY_WRITE, NULL, &key, NULL))))
@@ -271,7 +313,7 @@ static HRESULT WINAPI face_name(IMoniker *self, IBindCtx *context, IMoniker *lef
 		return E_POINTER;
 	if (!(*out = CoTaskMemAlloc((ARRAYSIZE(scheme) + 40 + lstrlenW(mine->instance)) * sizeof **out)))
 		return E_OUTOFMEMORY;
-	lstrcpyW(*out, scheme);
+	lstrcpyW(*out, mine->older ? managed_scheme : scheme);
 	StringFromGUID2(&mine->category, *out + lstrlenW(*out), 40);
 	lstrcatW(*out, L"\\");
 	lstrcatW(*out, mine->instance);
@@ -350,6 +392,14 @@ HRESULT make_moniker(REFGUID category, const WCHAR *instance, const known_filter
 	return S_OK;
 }
 
+static HRESULT make_older(const WCHAR *instance, IMoniker **out)
+{
+	const HRESULT status = make_moniker(&CLSID_LegacyAmFilterCategory, instance, NULL, out);
+	if (SUCCEEDED(status))
+		of_face(*out)->older = TRUE;
+	return status;
+}
+
 HRESULT parse_moniker(const WCHAR *text, IMoniker **out)
 {
 	const WCHAR *at = text + ARRAYSIZE(scheme) - 1;
@@ -364,6 +414,8 @@ HRESULT parse_moniker(const WCHAR *text, IMoniker **out)
 	if (FAILED(CLSIDFromString(category, &identity)))
 		return MK_E_SYNTAX;
 	at += 39;
+	if (text[8] == managed_scheme[8] && same(&identity, &CLSID_LegacyAmFilterCategory))
+		return make_older(at, out);
 	for (index = 0; index < ARRAYSIZE(known); ++index)
 		if (same(known[index].category, &identity) && !lstrcmpiW(known[index].instance, at))
 			return make_moniker(&identity, at, &known[index], out);
@@ -480,14 +532,16 @@ HRESULT list_monikers(IMoniker **monikers, ULONG count, IEnumMoniker **out)
 HRESULT gather(REFGUID category, IMoniker ***out, ULONG *count)
 {
 	WCHAR path[256], instance[160];
-	DWORD kept = 0, index;
-	HKEY key = NULL;
+	DWORD kept = 0, older = 0, index;
+	HKEY key = NULL, older_key = NULL;
 	IMoniker **found;
 	*count = 0;
 	key_of(category, NULL, path);
 	if (!RegOpenKeyExW(HKEY_CLASSES_ROOT, path, 0, KEY_READ, &key))
 		RegQueryInfoKeyW(key, NULL, NULL, NULL, &kept, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
-	if ((*out = found = LocalAlloc(LPTR, (ARRAYSIZE(known) + kept + 1) * sizeof *found))) {
+	if (same(category, &CLSID_LegacyAmFilterCategory) && !RegOpenKeyExW(HKEY_CLASSES_ROOT, L"Filter", 0, KEY_READ, &older_key))
+		RegQueryInfoKeyW(older_key, NULL, NULL, NULL, &older, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+	if ((*out = found = LocalAlloc(LPTR, (ARRAYSIZE(known) + kept + older + 1) * sizeof *found))) {
 		for (index = 0; index < ARRAYSIZE(known); ++index)
 			if (same(known[index].category, category) && SUCCEEDED(make_moniker(category, known[index].instance, &known[index], &found[*count])))
 				++*count;
@@ -496,7 +550,16 @@ HRESULT gather(REFGUID category, IMoniker ***out, ULONG *count)
 			if (!RegEnumKeyExW(key, index, instance, &size, NULL, NULL, NULL, NULL) && SUCCEEDED(make_moniker(category, instance, NULL, &found[*count])))
 				++*count;
 		}
+		for (index = 0; index < older; ++index) {
+			DWORD size = ARRAYSIZE(instance);
+			GUID identity;
+			if (!RegEnumKeyExW(older_key, index, instance, &size, NULL, NULL, NULL, NULL) && SUCCEEDED(CLSIDFromString(instance, &identity)) &&
+				SUCCEEDED(make_older(instance, &found[*count])))
+				++*count;
+		}
 	}
+	if (older_key)
+		RegCloseKey(older_key);
 	if (key)
 		RegCloseKey(key);
 	return found ? S_OK : E_OUTOFMEMORY;

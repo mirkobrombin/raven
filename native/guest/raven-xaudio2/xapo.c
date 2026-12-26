@@ -17,8 +17,8 @@ static builtin *from_parameters(IXAPOParameters *iface) { return CONTAINING_RECO
 static HRESULT WINAPI xapo_query(IXAPO *iface, REFIID iid, void **out)
 {
 	builtin *self = from_xapo(iface);
-	*out = IsEqualGUID(iid, &IID_IUnknown) || IsEqualGUID(iid, &IID_IXAPO) ? (void *)&self->IXAPO_iface :
-		IsEqualGUID(iid, &IID_IXAPOParameters) ? (void *)&self->IXAPOParameters_iface : NULL;
+	*out = IsEqualGUID(iid, &IID_IUnknown) || is_xapo(iid) ? (void *)&self->IXAPO_iface :
+		is_xapo_parameters(iid) ? (void *)&self->IXAPOParameters_iface : NULL;
 	if (!*out)
 		return E_NOINTERFACE;
 	InterlockedIncrement(&self->refs);
@@ -148,6 +148,11 @@ static ULONG WINAPI parameters_release(IXAPOParameters *iface) { return xapo_rel
 static void WINAPI parameters_set(IXAPOParameters *iface, const void *parameters, UINT32 size)
 {
 	builtin *self = from_parameters(iface);
+	BYTE converted[64];
+	if (parameters && self->class->convert && self->class->convert(converted, (void *)parameters, size, FALSE)) {
+		parameters = converted;
+		size = self->class->parameters_size;
+	}
 	EnterCriticalSection(&self->lock);
 	if (parameters && size == self->class->parameters_size && (!self->class->valid || self->class->valid(self, parameters))) {
 		memcpy(self->parameters, parameters, size);
@@ -163,6 +168,8 @@ static void WINAPI parameters_get(IXAPOParameters *iface, void *parameters, UINT
 	EnterCriticalSection(&self->lock);
 	if (self->class->read)
 		self->class->read(self, parameters, size);
+	else if (parameters && self->class->convert && self->class->convert(self->parameters, parameters, size, TRUE))
+		;
 	else if (parameters && size == self->class->parameters_size)
 		memcpy(parameters, self->parameters, size);
 	LeaveCriticalSection(&self->lock);

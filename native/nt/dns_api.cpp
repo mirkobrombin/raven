@@ -5,7 +5,9 @@
 #include "text.h"
 
 #include <algorithm>
+#include <array>
 #include <cstring>
+#include <optional>
 
 // The resolver of dnsapi.dll: queries, the records they answer with, and messages programs send on their own.
 
@@ -123,6 +125,46 @@ private:
 	std::vector<std::pair<size_t, size_t>> links;
 	std::vector<std::pair<size_t, std::string>> strings;
 };
+
+// The records of a program's list, up to one that has the program's own mistake of leading back.
+std::vector<dns::Record> read_records(ApiCall &call, uint64_t list)
+{
+	constexpr size_t most = 4096;
+	const size_t width = call.pointer_width();
+	std::vector<dns::Record> records;
+	for (; list && records.size() < most; list = call.load_pointer(list)) {
+		const uint32_t flags = call.load<uint32_t>(list + 2 * width + 4), set = flags >> 3 & 3;
+		const Text text = set ? Text(set) : Text::ansi;
+		const uint64_t data = list + 2 * width + 16;
+		dns::Record record;
+		record.name = read_name(call, call.load_pointer(list + width), text);
+		record.type = call.load<uint16_t>(list + 2 * width);
+		record.section = uint8_t(flags & 3);
+		record.ttl = call.load<uint32_t>(list + 2 * width + 8);
+		const size_t size = call.load<uint16_t>(list + 2 * width + 2);
+		if (record.type == dns::type_txt) {
+			const uint32_t count = std::min(call.load<uint32_t>(data), 65535U);
+			for (uint32_t index = 0; index < count; ++index) {
+				const auto address = call.load_pointer(data + width * (1 + index));
+				record.texts.push_back(text == Text::wide ? to_utf8(call.wide(address)) : text == Text::utf8 ? call.narrow(address) :
+					to_utf8(from_ansi(call.narrow(address), system_ansi_page())));
+			}
+		} else if (dns::holds_names(record.type)) {
+			const bool authority = record.type == dns::type_soa;
+			const size_t names = authority ? 2 : 1, numbers = authority ? 5 : record.type == dns::type_mx ? 1 : record.type == dns::type_srv ? 3 : 0;
+			for (size_t index = 0; index < names; ++index)
+				record.texts.push_back(read_name(call, call.load_pointer(data + width * index), text));
+			for (size_t index = 0; index < numbers; ++index)
+				record.numbers.push_back(authority ? call.load<uint32_t>(data + 2 * width + 4 * index) : call.load<uint16_t>(data + width + 2 * index));
+		} else if (record.type == dns::type_a || record.type == dns::type_aaaa) {
+			record.data = call.read(data, size);
+		} else if (size >= 4) {
+			record.data = call.read(data + 4, std::min<size_t>(call.load<uint32_t>(data), 65535));
+		}
+		records.push_back(std::move(record));
+	}
+	return records;
+}
 
 uint32_t give_records(ApiCall &call, GuestAllocator &allocator, const std::vector<dns::Record> &records, Text text, uint64_t &list)
 {
@@ -246,7 +288,8 @@ void register_queries(ApiRegistry &registry, GuestAllocator &allocator)
 		});
 	// Nothing is kept of earlier answers here.
 	registry.add("DnsFlushResolverCache", 0, [](ApiCall &call) { call.ret(1); });
-	registry.add("DnsFlushResolverCacheEntry_W", 1, [](ApiCall &call) { call.ret(1); });
+	for (const char *name : {"DnsFlushResolverCacheEntry_W", "DnsFlushResolverCacheEntry_A", "DnsFlushResolverCacheEntry_UTF8"})
+		registry.add(name, 1, [](ApiCall &call) { call.ret(call[0] != 0); });
 	registry.add("DnsGetCacheDataTable", 1, [](ApiCall &call) {
 		if (call[0])
 			call.store_pointer(call[0], 0);
@@ -255,6 +298,62 @@ void register_queries(ApiRegistry &registry, GuestAllocator &allocator)
 	// The records of a zone are its server's to change.
 	registry.add("DnsModifyRecordsInSet_W", 6, [](ApiCall &call) { call.ret(refused); });
 	registry.add("DnsReplaceRecordSetW", 5, [](ApiCall &call) { call.ret(refused); });
+}
+
+// The same name, type and data, whatever the section and the time a record is kept; the texts of a text record count to the letter.
+bool same_record(const dns::Record &first, const dns::Record &second)
+{
+	if (first.type != second.type || first.numbers != second.numbers || first.data != second.data || !same_name(first.name, second.name))
+		return false;
+	if (first.type == dns::type_txt)
+		return first.texts == second.texts;
+	return std::equal(first.texts.begin(), first.texts.end(), second.texts.begin(), second.texts.end(), same_name);
+}
+
+void register_records(ApiRegistry &registry, GuestAllocator &allocator)
+{
+	registry.add("DnsRecordCompare", 2, [](ApiCall &call) {
+		auto first = read_records(call, call[0]), second = read_records(call, call[1]);
+		call.ret(!first.empty() && !second.empty() && same_record(first.front(), second.front()));
+	});
+	// DnsRecordSetCompare(first, second, what only the first has, what only the second has)
+	registry.add("DnsRecordSetCompare", 4, [&allocator](ApiCall &call) {
+		const std::array lists{read_records(call, call[0]), read_records(call, call[1])};
+		const auto only_in = [](const std::vector<dns::Record> &one, const std::vector<dns::Record> &other) {
+			std::vector<dns::Record> left;
+			for (const auto &record : one)
+				if (std::none_of(other.begin(), other.end(), [&](const auto &known) { return same_record(record, known); }))
+					left.push_back(record);
+			return left;
+		};
+		bool same = !lists[0].empty() || !lists[1].empty();
+		for (size_t side = 0; side < 2; ++side) {
+			const auto left = only_in(lists[side], lists[1 - side]);
+			same = same && left.empty();
+			if (!call[2 + side])
+				continue;
+			uint64_t list = 0;
+			if (!left.empty())
+				give_records(call, allocator, left, Text(std::max(1U, call.load<uint32_t>(call[side] + 2 * call.pointer_width() + 4) >> 3 & 3)), list);
+			call.store_pointer(call[2 + side], list);
+		}
+		call.ret(same);
+	});
+	// Cuts a list after the records of its first name and type, and gives the rest.
+	registry.add("DnsRecordSetDetach", 1, [](ApiCall &call) {
+		const auto records = read_records(call, call[0]);
+		uint64_t at = call[0];
+		for (size_t index = 1; index < records.size(); ++index) {
+			const uint64_t next = call.load_pointer(at);
+			if (records[index].type != records[0].type || !same_name(records[index].name, records[0].name)) {
+				call.store_pointer(at, 0);
+				call.ret(next);
+				return;
+			}
+			at = next;
+		}
+		call.ret(0);
+	});
 }
 
 void register_messages(ApiRegistry &registry, GuestAllocator &allocator)
@@ -300,6 +399,122 @@ void register_messages(ApiRegistry &registry, GuestAllocator &allocator)
 	}
 }
 
+// A service somebody offers, as DNS_SERVICE_INSTANCE: a block that has what its pointers name behind the structure.
+struct ServiceInstance {
+	std::u16string name;
+	std::optional<std::u16string> host;
+	std::vector<uint8_t> version4, version6;
+	uint16_t port = 0, priority = 0, weight = 0;
+	std::vector<std::pair<std::u16string, std::optional<std::u16string>>> properties;
+	uint32_t interface_index = 0;
+};
+
+uint64_t place_instance(ApiCall &call, GuestAllocator &allocator, const ServiceInstance &instance)
+{
+	const size_t width = call.pointer_width(), numbers = 4 * width, count_at = numbers + 8, lists = (count_at + 4 + width - 1) / width * width;
+	const size_t header = lists + 2 * width + 8, listed = instance.properties.size() * width;
+	const auto length = [](const std::optional<std::u16string> &text) { return text ? (text->size() + 1) * 2 : 0; };
+	size_t size = header + 2 * listed + instance.version4.size() + instance.version6.size() + length(instance.name) + length(instance.host);
+	for (const auto &[key, value] : instance.properties)
+		size += length(key) + length(value);
+	const uint64_t block = allocator.allocate(size, true);
+	if (!block)
+		return 0;
+	uint64_t next = block + header + 2 * listed;
+	const auto put_bytes = [&](uint64_t field, const std::vector<uint8_t> &bytes) {
+		if (bytes.empty())
+			return;
+		call.write(next, bytes);
+		call.store_pointer(field, next);
+		next += bytes.size();
+	};
+	const auto put_text = [&](uint64_t field, const std::optional<std::u16string> &text) {
+		if (!text)
+			return;
+		call.put_wide(next, *text, text->size() + 1);
+		call.store_pointer(field, next);
+		next += length(text);
+	};
+	put_bytes(block + 2 * width, instance.version4);
+	put_bytes(block + 3 * width, instance.version6);
+	put_text(block, instance.name);
+	put_text(block + width, instance.host);
+	call.store(block + numbers, instance.port);
+	call.store(block + numbers + 2, instance.priority);
+	call.store(block + numbers + 4, instance.weight);
+	call.store(block + count_at, uint32_t(instance.properties.size()));
+	const uint64_t keys = block + header, values = keys + listed;
+	if (listed) {
+		call.store_pointer(block + lists, keys);
+		call.store_pointer(block + lists + width, values);
+	}
+	for (size_t at = 0; at < instance.properties.size(); ++at) {
+		put_text(keys + at * width, instance.properties[at].first);
+		put_text(values + at * width, instance.properties[at].second);
+	}
+	call.store(block + lists + 2 * width, instance.interface_index);
+	return block;
+}
+
+// The names and values of a service are two lists of pointers; a value may be missing.
+void read_properties(ApiCall &call, ServiceInstance &instance, uint32_t count, uint64_t keys, uint64_t values)
+{
+	const size_t width = call.pointer_width();
+	for (uint32_t at = 0; keys && at < count; ++at) {
+		const uint64_t key = call.load_pointer(keys + at * width), value = values ? call.load_pointer(values + at * width) : 0;
+		instance.properties.emplace_back(key ? call.wide(key) : std::u16string(), value ? std::optional(call.wide(value)) : std::nullopt);
+	}
+}
+
+void register_instances(ApiRegistry &registry, GuestAllocator &allocator)
+{
+	registry.add("DnsServiceConstructInstance", 10, [&allocator](ApiCall &call) {
+		if (!call[0] || !call[1]) {
+			call.fail(error_invalid_parameter);
+			return;
+		}
+		ServiceInstance instance{call.wide(call[0]), call.wide(call[1])};
+		if (call[2])
+			instance.version4 = call.read(call[2], 4);
+		if (call[3])
+			instance.version6 = call.read(call[3], 16);
+		instance.port = uint16_t(call[4]);
+		instance.priority = uint16_t(call[5]);
+		instance.weight = uint16_t(call[6]);
+		read_properties(call, instance, call.u32(7), call[8], call[9]);
+		const uint64_t made = place_instance(call, allocator, instance);
+		made ? call.ret(made) : call.fail(error_out_of_memory);
+	});
+	registry.add("DnsServiceCopyInstance", 1, [&allocator](ApiCall &call) {
+		if (!call[0]) {
+			call.fail(error_invalid_parameter);
+			return;
+		}
+		const size_t width = call.pointer_width(), numbers = 4 * width, lists = (numbers + 12 + width - 1) / width * width;
+		const auto pointer = [&](size_t offset) { return call.load_pointer(call[0] + offset); };
+		ServiceInstance instance;
+		if (const auto name = pointer(0))
+			instance.name = call.wide(name);
+		if (const auto host = pointer(width))
+			instance.host = call.wide(host);
+		if (const auto address = pointer(2 * width))
+			instance.version4 = call.read(address, 4);
+		if (const auto address = pointer(3 * width))
+			instance.version6 = call.read(address, 16);
+		instance.port = call.load<uint16_t>(call[0] + numbers);
+		instance.priority = call.load<uint16_t>(call[0] + numbers + 2);
+		instance.weight = call.load<uint16_t>(call[0] + numbers + 4);
+		read_properties(call, instance, call.load<uint32_t>(call[0] + numbers + 8), pointer(lists), pointer(lists + width));
+		instance.interface_index = call.load<uint32_t>(call[0] + lists + 2 * width);
+		const uint64_t made = place_instance(call, allocator, instance);
+		made ? call.ret(made) : call.fail(error_out_of_memory);
+	});
+	registry.add("DnsServiceFreeInstance", 1, [&allocator](ApiCall &call) {
+		if (call[0])
+			allocator.release(call[0]);
+	});
+}
+
 void register_names(ApiRegistry &registry)
 {
 	for (const auto &[suffix, text] : {std::pair<const char *, Text>{"W", Text::wide}, {"A", Text::ansi}, {"UTF8", Text::utf8}}) {
@@ -316,7 +531,9 @@ void register_names(ApiRegistry &registry)
 
 void register_dns_api(ApiRegistry &registry, KernelContext &context)
 {
+	register_instances(registry, context.allocator);
 	register_queries(registry, context.allocator);
+	register_records(registry, context.allocator);
 	register_messages(registry, context.allocator);
 	register_names(registry);
 }

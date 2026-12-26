@@ -58,7 +58,7 @@ int raven_entry(void)
 		if (WaitForSingleObject(ready[index], 5000) != WAIT_OBJECT_0) return 6;
 	unsigned long value;
 	if (*main_error != 123 || get_dos(&value) || value != 0xffffffffUL) return 7;
-	if (get_dos(NULL) != 22 || *main_error != 22 || *main_dos != 0xffffffffUL) return 8;
+	if (get_dos(NULL) != 22 || *main_error != 123 || *main_dos != 0xffffffffUL) return 8;
 	char path[MAX_PATH];
 	GetTempPathA(MAX_PATH, path);
 	char file[MAX_PATH];

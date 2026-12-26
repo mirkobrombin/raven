@@ -65,21 +65,6 @@ std::u16string key_name(uint32_t vk)
 	}
 }
 
-// Fills NONCLIENTMETRICSW with the metrics this desktop uses; the fonts are the classic 9 point UI face.
-void write_logfont(std::vector<uint8_t> &bytes, size_t at, int32_t height, int32_t weight)
-{
-	std::memcpy(bytes.data() + at, &height, 4);
-	std::memcpy(bytes.data() + at + 16, &weight, 4);
-	bytes[at + 23] = 1;
-	bytes[at + 26] = 5;
-	bytes[at + 27] = 0x22;
-	const char16_t face[] = u"Segoe UI";
-	for (size_t i = 0; i < 8; ++i) {
-		bytes[at + 28 + i * 2] = uint8_t(face[i]);
-		bytes[at + 29 + i * 2] = uint8_t(face[i] >> 8);
-	}
-}
-
 }
 
 uint64_t NativeWindows::scratch_allocate(size_t size)
@@ -219,7 +204,10 @@ void NativeWindows::caret_idle()
 	const auto now = std::chrono::steady_clock::now();
 	if (now < caret->next)
 		return;
-	caret->next = now + std::chrono::milliseconds(530);
+	// INFINITE keeps the caret from blinking.
+	if (caret_blink == UINT32_MAX)
+		return;
+	caret->next = now + std::chrono::milliseconds(std::max(caret_blink, 50U));
 	if (caret->blank) {
 		caret->drawn = !caret->drawn;
 		return;
@@ -255,16 +243,6 @@ void NativeWindows::track_pointer(uint64_t window)
 }
 
 // WM_CLIPBOARDUPDATE to each listener still there.
-void NativeWindows::clipboard_changed()
-{
-	for (auto listener = clipboard_listeners.begin(); listener != clipboard_listeners.end();)
-		if (objects.window(*listener)) {
-			post(*listener, 0x031d, 0, 0);
-			++listener;
-		} else
-			listener = clipboard_listeners.erase(listener);
-}
-
 void NativeWindows::register_ext_api(ApiRegistry &registry)
 {
 	// ---- DPI: one 96 dpi screen ----
@@ -278,7 +256,6 @@ void NativeWindows::register_ext_api(ApiRegistry &registry)
 		call.ret(1);
 	});
 	registry.add("GetDpiForSystem", 0, [](ApiCall &call) { call.ret(96); });
-	registry.add("GetDpiForWindow", 1, [](ApiCall &call) { call.ret(96); });
 	registry.add("GetSystemDpiForProcess", 1, [](ApiCall &call) { call.ret(96); });
 	// The cursor position and the time of the message the thread last took from its queue, not those of now: a program that handles
 	// its input late still learns where and when each event happened.
@@ -428,7 +405,7 @@ void NativeWindows::register_ext_api(ApiRegistry &registry)
 		int32_t width = call.i32(2), height = call.i32(3);
 		if (width <= 0) width = 1;
 		if (height <= 0) height = 16;
-		caret = Caret{call[0], width, height, 0, 0, 1, false, false, std::chrono::steady_clock::now() + std::chrono::milliseconds(530)};
+		caret = Caret{call[0], width, height, 0, 0, 1, false, false, std::chrono::steady_clock::now() + std::chrono::milliseconds(caret_blink == UINT32_MAX ? 530U : std::max(caret_blink, 50U))};
 		if (call[1] > 1)
 			if (const auto *shape = objects.bitmap(call[1]); shape && shape->depth == 1 && !shape->shared && !shape->address)
 				caret->blank = std::all_of(shape->bits.begin(), shape->bits.end(), [](uint8_t byte) { return byte == 0; });
@@ -490,27 +467,44 @@ void NativeWindows::register_ext_api(ApiRegistry &registry)
 		caret_sync();
 		call.ret(1);
 	});
-	registry.add("SetCaretBlinkTime", 1, [](ApiCall &call) { call.ret(1); });
 
-	// ---- in-process clipboard ----
-	registry.add("RegisterClipboardFormatW", 1, [this](ApiCall &call) {
+	// ---- the names of clipboard formats, which compare without case; "#1234" is the format of that number ----
+	const auto clipboard_format = [this](const std::u16string &name) -> uint32_t {
+		if (name.size() > 1 && name.size() < 7 && name[0] == u'#' && std::all_of(name.begin() + 1, name.end(), [](char16_t digit) { return digit >= u'0' && digit <= u'9'; })) {
+			uint32_t number = 0;
+			for (const auto digit : name.substr(1))
+				number = number * 10 + (digit - u'0');
+			if (number && number < 0xc000)
+				return number;
+		}
+		std::u16string folded = name;
+		for (auto &character : folded)
+			character = fold_case(character);
+		auto &known = registered_messages[u"clipboard:" + folded];
+		if (!known)
+			known = registered_names().add(u"clipboard:" + name, true);
+		return known;
+	};
+	registry.add("RegisterClipboardFormatW", 1, [clipboard_format](ApiCall &call) {
 		const auto name = call.wide(call[0], 255);
+		// Windows leaves the last error alone for an empty name.
 		if (name.empty()) {
-			call.fail(87);
+			call.ret(0);
 			return;
 		}
-		if (const uint32_t format = registered(u"clipboard:" + name))
+		if (const uint32_t format = clipboard_format(name))
 			call.ret(format);
 		else
 			call.fail(8);
 	});
-	registry.add("RegisterClipboardFormatA", 1, [this](ApiCall &call) {
+	registry.add("RegisterClipboardFormatA", 1, [clipboard_format](ApiCall &call) {
 		const auto name = from_ansi(call.narrow(call[0], 255), system_ansi_page());
+		// Windows leaves the last error alone for an empty name.
 		if (name.empty()) {
-			call.fail(87);
+			call.ret(0);
 			return;
 		}
-		if (const uint32_t format = registered(u"clipboard:" + name))
+		if (const uint32_t format = clipboard_format(name))
 			call.ret(format);
 		else
 			call.fail(8);
@@ -545,148 +539,6 @@ void NativeWindows::register_ext_api(ApiRegistry &registry)
 		call.put_narrow(call[1], text, size_t(capacity));
 		call.ret(text.size());
 	});
-	// Text copied by the guest is offered to the host selection when the clipboard closes; text another host client
-	// copied replaces the contents the next time the guest looks, with the line ends converted on both sides.
-	const auto publish_host = [this](ApiCall &call) {
-		if (!presentation.clipboard_publish || clipboard_published == clipboard_sequence)
-			return;
-		clipboard_published = clipboard_sequence;
-		const auto found = clipboard_data.find(13);
-		if (found == clipboard_data.end() || !found->second)
-			return;
-		const auto text = to_utf8(call.wide(global_memory.data ? global_memory.data(found->second) : found->second, 1 << 24));
-		std::string host;
-		for (size_t at = 0; at < text.size(); ++at)
-			if (text[at] != '\r' || at + 1 >= text.size() || text[at + 1] != '\n')
-				host.push_back(text[at]);
-		presentation.clipboard_publish(host);
-	};
-	const auto import_host = [this](ApiCall &call) {
-		if (!presentation.clipboard_fetch || !global_memory.allocate || clipboard_window)
-			return;
-		const auto fetched = presentation.clipboard_fetch();
-		if (!fetched || fetched->first == host_selection)
-			return;
-		host_selection = fetched->first;
-		std::u16string wide;
-		for (const auto character : from_utf8(fetched->second)) {
-			if (character == u'\n' && (wide.empty() || wide.back() != u'\r'))
-				wide.push_back(u'\r');
-			wide.push_back(character);
-		}
-		const auto unicode = global_memory.allocate((wide.size() + 1) * 2), ansi = global_memory.allocate(wide.size() + 1);
-		if (!unicode || !ansi)
-			return;
-		call.write(unicode, std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(wide.c_str()), (wide.size() + 1) * 2));
-		std::string narrow;
-		for (const auto character : wide)
-			narrow.push_back(character < 0x100 ? char(character) : '?');
-		call.write(ansi, std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(narrow.c_str()), narrow.size() + 1));
-		clipboard_data.clear();
-		clipboard_data[13] = unicode;
-		clipboard_data[1] = ansi;
-		clipboard_owner = 0;
-		++clipboard_sequence;
-		clipboard_published = clipboard_sequence;
-		clipboard_changed();
-	};
-	registry.add("OpenClipboard", 1, [this, import_host](ApiCall &call) {
-		if (clipboard_window == UINT64_MAX) {
-			call.fail(1418);
-			return;
-		}
-		import_host(call);
-		clipboard_window = call[0] ? call[0] : UINT64_MAX - 1;
-		clipboard_opened_sequence = clipboard_sequence;
-		call.ret(1);
-	});
-	registry.add("CloseClipboard", 0, [this, publish_host](ApiCall &call) {
-		if (!clipboard_window) {
-			call.fail(1418);
-			return;
-		}
-		clipboard_window = 0;
-		publish_host(call);
-		if (clipboard_sequence != clipboard_opened_sequence)
-			clipboard_changed();
-		call.ret(1);
-	});
-	registry.add("EmptyClipboard", 0, [this](ApiCall &call) {
-		if (!clipboard_window) {
-			call.fail(1418);
-			return;
-		}
-		clipboard_data.clear();
-		clipboard_owner = clipboard_window == UINT64_MAX - 1 ? 0 : clipboard_window;
-		++clipboard_sequence;
-		call.ret(1);
-	});
-	registry.add("SetClipboardData", 2, [this](ApiCall &call) {
-		if (!clipboard_window) {
-			call.fail(1418);
-			return;
-		}
-		if (call[1])
-			clipboard_data[call.u32(0)] = call[1];
-		else
-			clipboard_data.erase(call.u32(0));
-		++clipboard_sequence;
-		call.ret(call[1]);
-	});
-	registry.add("GetClipboardData", 1, [this](ApiCall &call) {
-		if (!clipboard_window) {
-			call.fail(1418);
-			return;
-		}
-		const auto found = clipboard_data.find(call.u32(0));
-		call.ret(found == clipboard_data.end() ? 0 : found->second);
-	});
-	registry.add("IsClipboardFormatAvailable", 1, [this, import_host](ApiCall &call) { import_host(call); call.ret(clipboard_data.contains(call.u32(0))); });
-	registry.add("CountClipboardFormats", 0, [this, import_host](ApiCall &call) { import_host(call); call.ret(clipboard_data.size()); });
-	// The first of a list of formats that the clipboard has: 0 when it is empty, -1 when it has none of them.
-	registry.add("GetPriorityClipboardFormat", 2, [this, import_host](ApiCall &call) {
-		import_host(call);
-		if (clipboard_data.empty()) {
-			call.ret(0);
-			return;
-		}
-		const int count = int(call.u32(1));
-		const auto list = count > 0 && call[0] ? call.read(call[0], size_t(count) * 4) : std::vector<uint8_t>{};
-		for (size_t at = 0; at + 4 <= list.size(); at += 4) {
-			uint32_t format = 0;
-			std::memcpy(&format, list.data() + at, 4);
-			if (clipboard_data.contains(format)) {
-				call.ret(format);
-				return;
-			}
-		}
-		call.ret(uint32_t(-1));
-	});
-	registry.add("EnumClipboardFormats", 1, [this, import_host](ApiCall &call) {
-		import_host(call);
-		const auto next = clipboard_data.upper_bound(call.u32(0));
-		call.ret(next == clipboard_data.end() ? 0 : next->first);
-	});
-	registry.add("GetClipboardOwner", 0, [this](ApiCall &call) { call.ret(clipboard_owner); });
-	registry.add("GetClipboardSequenceNumber", 0, [this, import_host](ApiCall &call) { import_host(call); call.ret(clipboard_sequence); });
-	// A listener gets WM_CLIPBOARDUPDATE once the clipboard closes after a change, and after text another host client copied comes in.
-	registry.add("AddClipboardFormatListener", 1, [this](ApiCall &call) {
-		if (!objects.window(call[0])) {
-			call.fail(1400);
-			return;
-		}
-		clipboard_listeners.insert(call[0]);
-		call.ret(1);
-	});
-	registry.add("RemoveClipboardFormatListener", 1, [this](ApiCall &call) {
-		if (!clipboard_listeners.erase(call[0])) {
-			call.fail(1400);
-			return;
-		}
-		call.ret(1);
-	});
-	registry.add("SetClipboardViewer", 1, [](ApiCall &call) { call.ret(0); });
-	registry.add("ChangeClipboardChain", 2, [](ApiCall &call) { call.ret(1); });
 
 	// ---- keyboard state and layout ----
 	// The left and right modifier keys share the state of their generic key.
@@ -1212,6 +1064,8 @@ void NativeWindows::register_ext_api(ApiRegistry &registry)
 		try {
 			if (window && (!window->thread || window->thread == environment.thread_id()))
 				send_ansi(call, call[0], call.u32(1), call[2], call[3]);
+			else if (window)
+				notify(call[0], call.u32(1), call[2], call[3]);
 			else
 				post(call[0], call.u32(1), call[2], call[3]);
 			call.ret(1);
@@ -1317,120 +1171,6 @@ void NativeWindows::register_ext_api(ApiRegistry &registry)
 	// System-wide hot keys belong to the desktop, which delivers none to a guest: each registration is accepted and no WM_HOTKEY arrives.
 	registry.add("RegisterHotKey", 4, [](ApiCall &call) { call.ret(1); });
 	registry.add("UnregisterHotKey", 2, [](ApiCall &call) { call.ret(1); });
-	registry.add("SystemParametersInfoA", 4, [](ApiCall &call) { call.ret(1); });
-	// The metrics that carry fonts, laid out for a DPI: NONCLIENTMETRICSW (sizes, then the caption, small caption, menu, status and
-	// message fonts), the icon title LOGFONTW and ICONMETRICSW (size, horizontal and vertical spacing, wrap flag, font). False for any
-	// other action.
-	const auto font_metrics = [](ApiCall &call, uint32_t action, uint32_t parameter, uint64_t pointer, uint32_t dpi) {
-		const auto scale = [dpi](int32_t value) { return int32_t((int64_t(value) * dpi + 48) / 96); };
-		switch (action) {
-		case 0x29: {
-			const uint32_t size = parameter ? parameter : call.load<uint32_t>(pointer);
-			std::vector<uint8_t> bytes(std::max<size_t>(size, 504), 0);
-			const auto put32 = [&](size_t at, int32_t value) { std::memcpy(bytes.data() + at, &value, 4); };
-			put32(0, int32_t(size));
-			put32(4, scale(1));
-			put32(8, scale(17)); put32(12, scale(17));
-			put32(16, scale(18)); put32(20, scale(19));
-			write_logfont(bytes, 24, scale(-12), 400);
-			put32(116, scale(17)); put32(120, scale(19));
-			write_logfont(bytes, 124, scale(-12), 400);
-			put32(216, scale(18)); put32(220, scale(19));
-			write_logfont(bytes, 224, scale(-12), 400);
-			write_logfont(bytes, 316, scale(-12), 400);
-			write_logfont(bytes, 408, scale(-12), 400);
-			if (size > 500)
-				put32(500, scale(4));
-			call.write(pointer, std::span<const uint8_t>(bytes.data(), std::min<size_t>(size, bytes.size())));
-			return true;
-		}
-		case 0x1f: {
-			std::vector<uint8_t> bytes(92, 0);
-			write_logfont(bytes, 0, scale(-12), 400);
-			call.write(pointer, bytes);
-			return true;
-		}
-		case 0x2d: {
-			std::vector<uint8_t> bytes(108, 0);
-			const int32_t values[] = {108, scale(75), scale(75), 1};
-			std::memcpy(bytes.data(), values, 16);
-			write_logfont(bytes, 16, scale(-12), 400);
-			call.write(pointer, bytes);
-			return true;
-		}
-		default:
-			return false;
-		}
-	};
-	// SystemParametersInfoForDpi(action, parameter, data, update, dpi) answers only the font metrics, scaled for the DPI it names.
-	registry.add("SystemParametersInfoForDpi", 5, [font_metrics](ApiCall &call) {
-		if (!call[2] || !call.u32(4) || !font_metrics(call, call.u32(0), call.u32(1), call[2], call.u32(4))) {
-			call.fail(87);
-			return;
-		}
-		call.ret(1);
-	});
-	registry.add("SystemParametersInfoW", 4, [this, font_metrics](ApiCall &call) {
-		const uint32_t action = call.u32(0), parameter = call.u32(1);
-		const uint64_t pointer = call[2];
-		const auto &screen = objects.nonclient_metrics();
-		if (font_metrics(call, action, parameter, pointer, 96)) {
-			call.ret(1);
-			return;
-		}
-		switch (action) {
-		case 0x30: {
-			const auto work = screen.work_area();
-			const int32_t rect[] = {work.left, work.top, work.right, work.bottom};
-			call.write(pointer, std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(rect), 16));
-			call.ret(1);
-			return;
-		}
-		default:
-			break;
-		}
-		// Scalar and boolean queries: the answers describe the single classic desktop.
-		const auto answer = [&](uint32_t value) {
-			if (pointer)
-				call.store<uint32_t>(pointer, value);
-			call.ret(1);
-		};
-		switch (action) {
-		case 0x68: answer(3); return;
-		case 0x6c: answer(1); return;
-		case 0x6a: answer(400); return;
-		case 0x26: case 0x4a: case 0x1008: case 0x100a: case 0x1012: case 0x1024: answer(1); return;
-		case 0x200e: case 0x2010: answer(1); return;
-		case 0x1022: case 0x1026: case 0x1042: answer(0); return;
-		case 0x0a: case 0x0d: answer(500); return;
-		case 0x20: double_click_time = parameter ? std::min(parameter, 5000U) : 500; call.ret(1); return;
-		case 0x0b: answer(0); return;
-		// SPI_GETHIGHCONTRAST and SPI_GETANIMATION fill structures whose first field is their size: no high contrast, no minimize animation.
-		case 0x42:
-			if (pointer) {
-				// HIGHCONTRASTW ends in a pointer, four bytes in a 32-bit program, to a scheme name that Windows always supplies.
-				if (!high_contrast_scheme)
-					high_contrast_scheme = process.map_memory(4096, PROT_READ | PROT_WRITE);
-				call.store<uint32_t>(pointer + 4, 0);
-				call.store_pointer(pointer + 8, high_contrast_scheme);
-			}
-			call.ret(1);
-			return;
-		case 0x48:
-			if (pointer)
-				call.store<uint32_t>(pointer + 4, 0);
-			call.ret(1);
-			return;
-		// No screen reader, no menu animation, the drop shadow family off.
-		case 0x46: case 0x1002: case 0x103e: answer(0); return;
-		case 0x66: answer(400); return;
-		case 0x2006: answer(1); return;
-		case 0x200a: answer(2); return;
-		case 0x200c: answer(1400); return;
-		default:
-			call.ret(1);
-		}
-	});
 }
 
 }

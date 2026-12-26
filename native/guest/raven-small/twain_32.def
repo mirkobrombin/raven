@@ -1,0 +1,3 @@
+LIBRARY twain_32.dll
+EXPORTS
+	DSM_Entry @1

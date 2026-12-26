@@ -65,6 +65,8 @@ struct DesktopBitmap {
 	std::array<uint32_t,3> masks{};
 	// The physical size a program records with SetBitmapDimensionEx, in 0.1 mm; GDI keeps it and never uses it.
 	int32_t dimension_x = 0, dimension_y = 0;
+	// It lies on the clipboard, which deletes it: a program that does so changes nothing (RavenClipboardHold).
+	bool held = false;
 	std::span<uint8_t> pixels() { return shared ? std::span<uint8_t>(shared->data(), shared->size()) : std::span<uint8_t>(bits); }
 	std::span<const uint8_t> pixels() const { return shared ? std::span<const uint8_t>(shared->data(), shared->size()) : std::span<const uint8_t>(bits); }
 };
@@ -72,6 +74,7 @@ struct DesktopBitmap {
 // A logical palette: its entries as COLORREF, in the program's order.
 struct DesktopPalette {
 	std::vector<uint32_t> entries{};
+	bool held = false;
 };
 
 // A metafile that is not being recorded: the bytes its file has, enhanced or of 16-bit Windows.
@@ -132,12 +135,12 @@ struct DesktopSpacing {
 // Attributes SaveDC keeps and RestoreDC puts back.
 struct DesktopDCState {
 	uint64_t bitmap=0,font=0,brush=0,pen=0;
-	std::optional<DesktopRegion> clip{},application_clip{};
+	std::optional<DesktopRegion> clip{},application_clip{},meta_clip{};
 	uint32_t text_color=0,background_color=0,background_mode=0,rop2=13,text_align=0,poly_fill=1;
 	int32_t origin_x=0,origin_y=0,position_x=0,position_y=0;
 	std::optional<DesktopRect> bounds{};
 	int32_t brush_org_x=0,brush_org_y=0,window_org_x=0,window_org_y=0,viewport_org_x=0,viewport_org_y=0;
-	uint32_t graphics_mode=1,stretch_mode=1,arc_direction=1;
+	uint32_t graphics_mode=1,stretch_mode=1,arc_direction=1,coordinates=1;
 	std::array<float,6> world{1,0,0,1,0,0};
 	DesktopMapping mapping{};
 	bool mapped=false;
@@ -162,6 +165,8 @@ struct DesktopDC {
 	std::optional<DesktopRect> bounds{};
 	// Application clipping is independent of BeginPaint's update region.
 	std::optional<DesktopRegion> application_clip{};
+	// What SetMetaRgn folded the application's clipping into: a limit of its own that only RestoreDC widens again.
+	std::optional<DesktopRegion> meta_clip{};
 	uint64_t pen=desktop_stock_pen+1;
 	int32_t position_x=0,position_y=0;
 	// R2_COPYPEN until SetROP2 changes how pens combine with the destination.
@@ -180,6 +185,8 @@ struct DesktopDC {
 	float miter_limit=10;
 	// AD_COUNTERCLOCKWISE until SetArcDirection.
 	uint32_t arc_direction=1;
+	// What SetRelAbs keeps: ABSOLUTE or RELATIVE.
+	uint32_t coordinates=1;
 	std::array<float,6> world{1,0,0,1,0,0};
 	DesktopMapping mapping{};
 	// The mapping or the world transform does more than move: logical coordinates are converted before drawing (see settle_mapping).
@@ -199,6 +206,25 @@ struct DesktopDC {
 	// The printer this context prints on, or whose sheets a memory context is compatible with.
 	std::shared_ptr<PrinterDevice> printer{};
 	bool printing=false;
+	// The rectangle SetBoundsRect and GetBoundsRect answer, in clip coordinates, and whether drawing widens it.
+	DesktopRect drawn{};
+	bool accumulates=false;
+	void touch(int64_t left,int64_t top,int64_t right,int64_t bottom)
+	{
+		if (!accumulates) return;
+		const int64_t dx=int64_t(origin_x)-user_dx,dy=int64_t(origin_y)-user_dy;
+		gather({int32_t(left-dx),int32_t(top-dy),int32_t(right-dx),int32_t(bottom-dy)});
+	}
+	void gather(const DesktopRect &area)
+	{
+		if (area.left>=area.right || area.top>=area.bottom) return;
+		if (drawn.left>=drawn.right || drawn.top>=drawn.bottom) { drawn=area; return; }
+		drawn={std::min(drawn.left,area.left),std::min(drawn.top,area.top),std::max(drawn.right,area.right),std::max(drawn.bottom,area.bottom)};
+	}
+	// COLORADJUSTMENT as the program set it: its size, the standard gammas and white, and nothing else.
+	std::array<uint16_t,12> color_adjustment{24,0,0,10000,10000,10000,0,10000,0,0,0,0};
+	// The pixels and millimetres SetVirtualResolution gives the metric mapping modes in place of the device's.
+	std::optional<std::array<int32_t,4>> resolution{};
 	// Clip coordinates belong to the DC, not its bitmap backing.
 	bool contains(int64_t x,int64_t y) const
 	{
@@ -207,6 +233,7 @@ struct DesktopDC {
 		if (x<INT32_MIN || x>INT32_MAX || y<INT32_MIN || y>INT32_MAX) return false;
 		return (!clip || clip->contains(int32_t(x),int32_t(y))) &&
 			(!application_clip || application_clip->contains(int32_t(x),int32_t(y))) &&
+			(!meta_clip || meta_clip->contains(int32_t(x),int32_t(y))) &&
 			(!visible || visible->contains(int32_t(x),int32_t(y)));
 	}
 	// The device pixels of [x0,x1) x [y0,y1) that pass contains(), as rectangles, so a caller can skip the per-pixel test.
@@ -223,7 +250,7 @@ struct DesktopDC {
 		if (x0>=x1 || y0>=y1) return {};
 		DesktopRegion area;
 		area.add({int32_t(x0),int32_t(y0),int32_t(x1),int32_t(y1)});
-		for (const auto *region : {&clip,&application_clip,&visible})
+		for (const auto *region : {&clip,&application_clip,&meta_clip,&visible})
 			if (*region) area.combine(area,**region,1);
 		auto result=area.rectangles();
 		for (auto &rect : result) {
@@ -258,9 +285,21 @@ struct DesktopMenuItem {
 	uint32_t type,state,id;
 	std::u16string text;
 	uint64_t submenu=0;
+	// Text was given, though it may be empty.
+	bool texted=false;
 	// Owner-draw payload and the check-mark and item bitmaps an application attached.
 	uint64_t data=0,bitmap_checked=0,bitmap_unchecked=0,bitmap_item=0;
 };
+
+// Where an item is: the menu that holds it and its place there.
+struct MenuPlace {
+	uint64_t menu=0;
+	size_t index=0;
+	bool found=false;
+};
+
+// What GetMenuState tells of an item that has no submenu.
+uint32_t menu_item_state(const DesktopMenuItem &item);
 
 struct DesktopMenu {
 	std::vector<DesktopMenuItem> items;
@@ -318,6 +357,8 @@ struct DesktopWindow {
 	DesktopRect outer{x,y,int32_t(int64_t(x)+width),int32_t(int64_t(y)+height)};
 	uint64_t parent = 0,child_id = 0;
 	uint32_t ex_style = 0;
+	// How the window takes to scaling (see dpi_awareness.h).
+	uint32_t dpi_context = 0x6010;
 	// SetWindowDisplayAffinity: whether the window asks to be left out of screen captures.
 	uint32_t display_affinity = 0;
 	// The help topic SetWindowContextHelpId gave the window.
@@ -354,6 +395,8 @@ public:
 	bool erase(uint64_t handle);
 	const DesktopMenu *menu(uint64_t handle) const;
 	DesktopMenu *edit_menu(uint64_t handle);
+	// An item by its position in one menu, or by its number in the menu and its submenus.
+	MenuPlace find_item(uint64_t menu, uint32_t id, bool by_position) const;
 	// Accelerator tables live outside the object map; their handles never collide with GDI or window handles.
 	uint64_t add_accelerators(std::vector<DesktopAccelerator> table);
 	const std::vector<DesktopAccelerator> *accelerators(uint64_t handle) const;
@@ -371,6 +414,8 @@ public:
 	const DesktopRegion *region(uint64_t handle) const;
 	bool replace_region(uint64_t handle,DesktopRegion region);
 	bool select_clip(uint64_t dc,std::optional<DesktopRegion> region);
+	// Folds the clipping of a context into its meta region and leaves it without clipping of its own.
+	void fold_clip(DesktopDC &device);
 	const DesktopFont *font(uint64_t handle) const;
 	uint64_t select_font(uint64_t dc, uint64_t font);
 	// SetDCBrushColor and SetDCPenColor recolor the shared stock DC brush and pen; the previous color is returned.
@@ -483,6 +528,7 @@ public:
 	const DesktopMetrics &nonclient_metrics() const;
 	bool set_screen_size(int32_t width,int32_t height);
 	void set_work_area(int32_t width,int32_t height);
+	void set_nonclient_metrics(const DesktopMetrics &metrics);
 
 private:
 	// Calls under the shared desktop lock (desktop_hold.h) may add and remove objects of their own while others read the table: while

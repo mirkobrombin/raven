@@ -25,6 +25,7 @@
 // contains: VertexShader shared_vs = <object id
 // contains: pass 
 // contains: ZEnable = 0;
+// contains: vs_1_1
 
 float4x4 world_view_projection : WORLDVIEWPROJECTION <string UIName = "World view projection";>;
 float4 tint = {1, 0.5, 0.25, 1};
@@ -79,5 +80,20 @@ technique Old
 		ZEnable = false;
 		VertexShader = compile vs_1_1 VS();
 		PixelShader = NULL;
+	}
+}
+
+technique Assembled
+{
+	pass
+	{
+		VertexShader = asm
+		{
+			vs_1_1
+			dcl_position v0 ; the place
+			m4x4 oPos, v0, c0
+		};
+		PixelShader = asm { ps_1_1
+			mov r0, c0 };
 	}
 }

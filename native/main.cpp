@@ -50,6 +50,7 @@
 #include <cerrno>
 #include <cstring>
 #include <fcntl.h>
+#include <sys/ioctl.h>
 #include <unistd.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -381,6 +382,13 @@ int main(int argc, char **argv)
 			suspended_fd=std::atoi(std::string(option.substr(15)).c_str());
 			::fcntl(suspended_fd,F_SETFD,FD_CLOEXEC);
 		}
+		else if (option.starts_with("--console-fd=")) {
+			// The terminal of a pseudo console becomes this process's own, in a session that leaves the creator's.
+			const int terminal=std::atoi(std::string(option.substr(13)).c_str());
+			::setsid();
+			if (::ioctl(terminal,TIOCSCTTY,0)) std::cerr << "raven: --console-fd does not name a free terminal\n";
+			::close(terminal);
+		}
 		else if (option.starts_with("--inherit-fd=")) inherit_fd=std::atoi(std::string(option.substr(13)).c_str());
 		else if (option.starts_with("--startup-fd=")) startup_fd=std::atoi(std::string(option.substr(13)).c_str());
 		else if (option.starts_with("--handle-channel-fd=")) handle_channel_fd=std::atoi(std::string(option.substr(20)).c_str());
@@ -535,7 +543,7 @@ int main(int argc, char **argv)
 								std::replace(text.begin(),text.end(),'\\','/');
 							}
 							std::error_code error;
-							if (text.starts_with("/") && std::filesystem::exists(text,error)) raven::sandbox().grant(text,true);
+							if (text.starts_with("/") && std::filesystem::exists(text,error)) raven::sandbox().hand_over(text);
 						}
 					}
 					// The system's own programs, libraries and tables the runtime ships, in the system directory of each width as Windows has them; a
@@ -801,12 +809,17 @@ int main(int argc, char **argv)
 							package_graph = raven::msix_package_graph(prefix, *app);
 					const auto source = [&](std::string_view name) -> std::optional<raven::ModuleBytes> {
 #ifdef RAVEN_OPENGL
-						if (entry->image.is_64 && raven::OpenGLBridge::enabled() && name == "opengl32.dll") return std::nullopt;
+						if (raven::OpenGLBridge::enabled() && name == "opengl32.dll") return std::nullopt;
 #endif
 						// The Windows Installer, the libraries it installs with and remote procedure calls are the runtime's components, whatever copies a program
 						// ships or an installer leaves in the system directory.
 						if (std::find(std::begin(raven::runtime_components), std::end(raven::runtime_components), name) != std::end(raven::runtime_components))
 							if (const auto component = component_directory / name; std::filesystem::exists(component))
+								return read_module(component.c_str());
+						// So is the C runtime, whose other libraries need what a copy a program ships lacks. A 32-bit program gets the 32-bit build.
+						if (name == "ucrtbase.dll")
+							if (const auto component = std::filesystem::read_symlink("/proc/self/exe").parent_path() / (entry->image.is_64 ? "ucrtbase.dll" : "ucrtbase32.dll");
+								std::filesystem::exists(component))
 								return read_module(component.c_str());
 						// A library an assembly of the context in effect declares comes from that assembly's folder before any other place, as
 						// Windows redirects it.
@@ -836,12 +849,6 @@ int main(int argc, char **argv)
 							std::end(raven::fallback_components))
 							if (const auto component = component_directory / name; std::filesystem::exists(component))
 								return read_module(component.c_str());
-						if (!selected && name=="ucrtbase.dll") {
-							// A 32-bit program gets the 32-bit build of the component.
-							const auto component = std::filesystem::read_symlink("/proc/self/exe").parent_path() / (entry->image.is_64 ? "ucrtbase.dll" : "ucrtbase32.dll");
-							if (std::filesystem::exists(component))
-								return read_module(component.c_str());
-						}
 						if (!selected)
 							if (const auto component = raven::graphics_component(name, entry->image.is_64))
 								return read_module(component->c_str());
@@ -857,6 +864,10 @@ int main(int argc, char **argv)
 								if (!selected)
 									selected = find_file(folder, name);
 						}
+						if (!selected && std::find(std::begin(raven::versioned_components), std::end(raven::versioned_components), name) !=
+							std::end(raven::versioned_components))
+							if (const auto component = component_directory / name; std::filesystem::exists(component))
+								return read_module(component.c_str());
 						if (!selected)
 							return std::nullopt;
 						return read_module(selected->c_str());
@@ -955,7 +966,7 @@ int main(int argc, char **argv)
 					};
 					if (imports_any({"opengl32.dll", "glu32.dll"})
 #ifdef RAVEN_OPENGL
-						&& !(entry->image.is_64 && raven::OpenGLBridge::enabled())
+						&& !raven::OpenGLBridge::enabled()
 #endif
 						)
 						if (const char *graphics = std::getenv("RAVEN_OPENGL_DIRECTORY"))

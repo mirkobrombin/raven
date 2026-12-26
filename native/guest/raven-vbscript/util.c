@@ -75,6 +75,7 @@ const WCHAR *vbs_error_text(LONG number)
 		{ 94, L"Invalid use of Null" },
 		{ 424, L"Object required" },
 		{ 429, L"ActiveX component can't create object" },
+		{ 432, L"File name or class name not found during Automation operation" },
 		{ 438, L"Object doesn't support this property or method" },
 		{ 445, L"Object doesn't support this action" },
 		{ 450, L"Wrong number of arguments or invalid property assignment" },

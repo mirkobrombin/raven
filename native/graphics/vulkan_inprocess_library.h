@@ -31,6 +31,8 @@ void queue_lock(VkQueue queue);
 void queue_unlock(VkQueue queue);
 // A queue the program got from a device, and its family; null for none.
 VkQueue device_queue(VkDevice device, uint32_t *family);
+// The family of such a queue; UINT32_MAX for any other queue.
+uint32_t queue_family(VkQueue queue);
 // Gives a queue of a device its lock.
 void remember_queue(VkDevice device, uint32_t family, VkQueue queue);
 

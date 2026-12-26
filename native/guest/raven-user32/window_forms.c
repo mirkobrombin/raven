@@ -310,30 +310,6 @@ DWORD WINAPI OemKeyScan(WORD character)
 	return code ? MAKELONG(code, HIBYTE(key)) : (DWORD)-1;
 }
 
-/* The formats on the clipboard now, as many as there is room for. */
-BOOL WINAPI GetUpdatedClipboardFormats(UINT *formats, UINT room, UINT *count)
-{
-	UINT held = 0, format = 0;
-	if (!count) {
-		SetLastError(ERROR_NOACCESS);
-		return FALSE;
-	}
-	*count = CountClipboardFormats();
-	if (*count > room) {
-		SetLastError(ERROR_INSUFFICIENT_BUFFER);
-		return FALSE;
-	}
-	if (!*count)
-		return TRUE;
-	if (!OpenClipboard(NULL))
-		return FALSE;
-	while (held < room && (format = EnumClipboardFormats(format)))
-		formats[held++] = format;
-	CloseClipboard();
-	*count = held;
-	return TRUE;
-}
-
 /* The calls that came before ImmGetContext: no input method answers to them on any recent Windows. */
 BOOL WINAPI IMPGetIMEA(HWND window, void *about) { return FALSE; }
 BOOL WINAPI IMPGetIMEW(HWND window, void *about) { return FALSE; }
@@ -371,9 +347,6 @@ UINT WINAPI GetDialogDpiChangeBehavior(HWND dialog) { return (UINT)(UINT_PTR)Get
 BOOL WINAPI SetDialogControlDpiChangeBehavior(HWND control, UINT mask, UINT values) { return change_behavior(control, control_behavior, mask, values); }
 UINT WINAPI GetDialogControlDpiChangeBehavior(HWND control) { return (UINT)(UINT_PTR)GetPropW(control, control_behavior); }
 int WINAPI GetWindowDpiHostingBehavior(HWND window) { return IsWindow(window) ? 0 : -1; }
-
-/* The context of a system aware program, as every one is taken for. */
-DPI_AWARENESS_CONTEXT WINAPI GetDpiAwarenessContextForProcess(HANDLE process) { return (DPI_AWARENESS_CONTEXT)(LONG_PTR)-2; }
 
 BOOL WINAPI GetDpiForMonitorInternal(HMONITOR monitor, UINT kind, UINT *across, UINT *down)
 {

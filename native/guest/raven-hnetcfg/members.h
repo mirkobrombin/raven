@@ -2,18 +2,9 @@
  * Copyright (c) 2026 Mirko Brombin
  * See LICENSES/MIT.txt.
  */
-/* The members of the firewall interfaces as netfw.h has them, for callers that go by name: the name, its place in the table of methods, what it
- * takes and what it gives. The letters are s for text, l for a number, b for a truth value, c for a byte, v for any value,
- * p for a place of one and u for an object. */
+/* The members of the firewall interfaces as netfw.h has them, for callers that go by name. */
 #ifndef RAVEN_HNETCFG_MEMBERS_H
 #define RAVEN_HNETCFG_MEMBERS_H
-
-typedef struct {
-	const WCHAR *name;
-	WORD place, kind;
-	const char *takes;
-	char gives;
-} member;
 
 static const __attribute__((unused)) member rule_members[] = {
 	{L"Name", 7, DISPATCH_PROPERTYGET, "", 's'}, {L"Name", 8, DISPATCH_PROPERTYPUT, "s", 0}, {L"Description", 9, DISPATCH_PROPERTYGET, "", 's'},

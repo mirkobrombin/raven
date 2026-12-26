@@ -263,6 +263,17 @@ void read_float_state(const SignalledFault &stop, ProcessorFault &fault)
 	std::memcpy(&fault.mxcsr, state.data() + 24, 4);
 }
 
+// Which unit raised a floating-point exception the kernel gave no number for. When both have one unmasked, as an x87 one waits for the
+// next instruction of its own while vector code runs, the instruction tells.
+FaultKind float_kind(const SignalledFault &stop, const ProcessorFault &fault)
+{
+	const bool x87 = fault.x87_status & ~fault.x87_control & 0x3f, sse = fault.mxcsr & ~(fault.mxcsr >> 7) & 0x3f;
+	if (x87 != sse)
+		return x87 ? FaultKind::x87 : FaultKind::sse;
+	const auto instruction = decode_faulting_instruction(stop.read(stop.registers.rip, longest_instruction), stop.registers, stop.wide);
+	return instruction && instruction->map ? FaultKind::sse : FaultKind::x87;
+}
+
 FaultKind protection_kind(const SignalledFault &stop)
 {
 	const auto code = stop.read(stop.registers.rip, longest_instruction);
@@ -311,7 +322,7 @@ ProcessorFault linux_processor_fault(const SignalledFault &stop)
 		if (stop.trap)
 			fault.kind = stop.trap->number == 19 ? FaultKind::sse : FaultKind::x87;
 		else
-			fault.kind = fault.x87_status & ~fault.x87_control & 0x3f ? FaultKind::x87 : FaultKind::sse;
+			fault.kind = float_kind(stop, fault);
 		break;
 	case SIGILL:
 		fault.kind = FaultKind::illegal_instruction;

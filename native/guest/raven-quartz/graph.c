@@ -7,15 +7,10 @@
 
 /* ---- identity ---- */
 
-static graph *of_inner(IUnknown *self) { return CONTAINING_RECORD(self, graph, inner); }
-
-static HRESULT WINAPI inner_query(IUnknown *self, REFIID iid, void **out)
+static HRESULT find_in_graph(void *owner, REFIID iid, void **out)
 {
-	graph *const mine = of_inner(self);
-	if (!out)
-		return E_POINTER;
-	*out = same(iid, &IID_IUnknown) ? (void *)&mine->inner :
-		same(iid, &IID_IFilterGraph) || same(iid, &IID_IGraphBuilder) || same(iid, &IID_IFilterGraph2) ? (void *)&mine->face :
+	graph *const mine = owner;
+	*out = same(iid, &IID_IFilterGraph) || same(iid, &IID_IGraphBuilder) || same(iid, &IID_IFilterGraph2) ? (void *)&mine->face :
 		same(iid, &IID_IMediaFilter) || same(iid, &IID_IPersist) ? (void *)&mine->whole :
 		same(iid, &IID_IMediaControl) || same(iid, &IID_IDispatch) ? (void *)&mine->control :
 		same(iid, &IID_IMediaEvent) || same(iid, &IID_IMediaEventEx) ? (void *)&mine->events :
@@ -23,22 +18,13 @@ static HRESULT WINAPI inner_query(IUnknown *self, REFIID iid, void **out)
 		same(iid, &IID_IMediaPosition) ? (void *)&mine->position.position : same(iid, &IID_IVideoWindow) ? (void *)&mine->window :
 		same(iid, &IID_IBasicVideo) || same(iid, &IID_IBasicVideo2) ? (void *)&mine->picture : same(iid, &IID_IBasicAudio) ? (void *)&mine->sound :
 		same(iid, &IID_IGraphVersion) ? (void *)&mine->version : same(iid, &IID_IObjectWithSite) ? (void *)&mine->sited : NULL;
-	if (!*out)
-		return E_NOINTERFACE;
-	IUnknown_AddRef((IUnknown *)*out);
-	return S_OK;
+	return *out ? reference_graph(mine), S_OK : E_NOINTERFACE;
 }
 
-static ULONG WINAPI inner_reference(IUnknown *self) { return InterlockedIncrement(&of_inner(self)->references); }
-
-static ULONG WINAPI inner_release(IUnknown *self)
+static void destroy_graph(void *owner)
 {
-	graph *const mine = of_inner(self);
-	const ULONG left = InterlockedDecrement(&mine->references);
-	if (left)
-		return left;
+	graph *const mine = owner;
 	/* The filters may still ask the graph for something while they go. */
-	mine->references = 1 << 30;
 	change_state(mine, State_Stopped);
 	set_clock(mine, NULL, FALSE);
 	remove_all(mine);
@@ -50,14 +36,11 @@ static ULONG WINAPI inner_release(IUnknown *self)
 	DeleteCriticalSection(&mine->event_lock);
 	DeleteCriticalSection(&mine->lock);
 	LocalFree(mine);
-	return 0;
 }
 
-static IUnknownVtbl inner_table = {inner_query, inner_reference, inner_release};
-
-HRESULT query_graph(graph *self, REFIID iid, void **out) { return IUnknown_QueryInterface(self->outer, iid, out); }
-ULONG reference_graph(graph *self) { return IUnknown_AddRef(self->outer); }
-ULONG release_graph(graph *self) { return IUnknown_Release(self->outer); }
+HRESULT query_graph(graph *self, REFIID iid, void **out) { return query_joint(&self->joint, iid, out); }
+ULONG reference_graph(graph *self) { return reference_joint(&self->joint); }
+ULONG release_graph(graph *self) { return release_joint(&self->joint); }
 
 /* ---- lists of the filters ---- */
 
@@ -407,8 +390,13 @@ static HRESULT render_through(graph *self, IPin *pin, IBaseFilter *filter, const
 	HRESULT status = add(self, filter, name);
 	if (FAILED(status))
 		return status;
-	if (SUCCEEDED(status = join_filter(pin, filter)))
-		status = render_outputs(self, filter, only_existing);
+	if (SUCCEEDED(status = join_filter(pin, filter))) {
+		/* A filter that nothing comes out of is one more renderer. */
+		IPin *const output = only_existing ? pin_at(filter, PINDIR_OUTPUT, FALSE, 0) : NULL;
+		status = only_existing && !output ? VFW_E_CANNOT_RENDER : render_outputs(self, filter, only_existing);
+		if (output)
+			IPin_Release(output);
+	}
 	if (FAILED(status))
 		remove_filter(self, filter);
 	return status;
@@ -419,15 +407,15 @@ static HRESULT own_filter(const AM_MEDIA_TYPE *type, IBaseFilter **out, const WC
 {
 	if (same(&type->majortype, &MEDIATYPE_Stream)) {
 		*name = L"AVI Splitter";
-		return make_splitter(&CLSID_AviSplitter, &IID_IBaseFilter, (void **)out);
+		return make_splitter(&CLSID_AviSplitter, NULL, &IID_IBaseFilter, (void **)out);
 	}
 	if (same(&type->majortype, &MEDIATYPE_Video)) {
 		*name = L"Video Renderer";
-		return make_video_renderer(&CLSID_VideoRendererDefault, &IID_IBaseFilter, (void **)out);
+		return make_video_renderer(&CLSID_VideoRendererDefault, NULL, &IID_IBaseFilter, (void **)out);
 	}
 	if (same(&type->majortype, &MEDIATYPE_Audio)) {
 		*name = L"Default DirectSound Device";
-		return make_sound_renderer(&IID_IBaseFilter, (void **)out);
+		return make_sound_renderer(NULL, &IID_IBaseFilter, (void **)out);
 	}
 	return VFW_E_CANNOT_RENDER;
 }
@@ -444,7 +432,7 @@ static HRESULT first_type(IPin *pin, AM_MEDIA_TYPE **out)
 	return status;
 }
 
-static HRESULT render_registered(graph *self, IPin *pin, const AM_MEDIA_TYPE *type)
+static HRESULT render_registered(graph *self, IPin *pin, const AM_MEDIA_TYPE *type, BOOL only_existing)
 {
 	HRESULT status = VFW_E_CANNOT_RENDER;
 	ULONG index;
@@ -453,7 +441,7 @@ static HRESULT render_registered(graph *self, IPin *pin, const AM_MEDIA_TYPE *ty
 		IBaseFilter *filter;
 		if (FAILED(CoCreateInstance(&identity, NULL, CLSCTX_INPROC_SERVER, &IID_IBaseFilter, (void **)&filter)))
 			continue;
-		status = render_through(self, pin, filter, NULL, FALSE);
+		status = render_through(self, pin, filter, NULL, only_existing);
 		IBaseFilter_Release(filter);
 	}
 	return status;
@@ -477,13 +465,13 @@ static HRESULT render(graph *self, IPin *pin, BOOL only_existing)
 	}
 	if (source)
 		IBaseFilter_Release(source);
-	if (SUCCEEDED(status) || only_existing || self->aborted || first_type(pin, &type) != S_OK)
+	if (SUCCEEDED(status) || self->aborted || first_type(pin, &type) != S_OK)
 		return status;
 	if (SUCCEEDED(own = own_filter(type, &filter, &name))) {
 		own = render_through(self, pin, filter, name, only_existing);
 		IBaseFilter_Release(filter);
 	}
-	status = FAILED(own) && own != VFW_E_NO_AUDIO_HARDWARE ? render_registered(self, pin, type) : own;
+	status = FAILED(own) && own != VFW_E_NO_AUDIO_HARDWARE ? render_registered(self, pin, type, only_existing) : own;
 	delete_type(type);
 	return FAILED(status) && FAILED(own) ? own : status;
 }
@@ -565,7 +553,7 @@ static HRESULT WINAPI face_default_clock(IFilterGraph2 *self)
 	HRESULT status = S_OK;
 	EnterCriticalSection(&mine->lock);
 	for_filters(mine, look_for_clock, &clock);
-	if (clock || SUCCEEDED(status = make_system_clock(&IID_IReferenceClock, (void **)&clock))) {
+	if (clock || SUCCEEDED(status = make_system_clock(NULL, &IID_IReferenceClock, (void **)&clock))) {
 		set_clock(mine, clock, FALSE);
 		IReferenceClock_Release(clock);
 	}
@@ -593,7 +581,7 @@ static HRESULT join_pins(graph *self, IPin *from, IPin *to)
 			IPin *pin;
 			ULONG at = 0;
 			if (splits)
-				make_splitter(&CLSID_AviSplitter, &IID_IBaseFilter, (void **)&between);
+				make_splitter(&CLSID_AviSplitter, NULL, &IID_IBaseFilter, (void **)&between);
 			else if (registered_filter(type, index - same(&type->majortype, &MEDIATYPE_Stream), &identity) != S_OK)
 				break;
 			else if (FAILED(CoCreateInstance(&identity, NULL, CLSCTX_INPROC_SERVER, &IID_IBaseFilter, (void **)&between)))
@@ -643,7 +631,7 @@ static HRESULT WINAPI face_add_source(IFilterGraph2 *self, LPCWSTR path, LPCWSTR
 	*out = NULL;
 	if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES)
 		return VFW_E_NOT_FOUND;
-	if (FAILED(status = make_reader(&IID_IBaseFilter, (void **)out)))
+	if (FAILED(status = make_reader(NULL, &IID_IBaseFilter, (void **)out)))
 		return status;
 	if (SUCCEEDED(status = IBaseFilter_QueryInterface(*out, &IID_IFileSourceFilter, (void **)&file))) {
 		status = IFileSourceFilter_Load(file, path, NULL);
@@ -745,25 +733,20 @@ void set_builder_tables(graph *self)
 HRESULT make_graph(IUnknown *outer, REFIID iid, void **out)
 {
 	graph *const made = LocalAlloc(LPTR, sizeof *made);
-	HRESULT status;
 	if (!made)
 		return E_OUTOFMEMORY;
-	made->inner.lpVtbl = &inner_table;
+	open_joint(&made->joint, made, outer, find_in_graph, destroy_graph);
 	set_builder_tables(made);
 	set_control_tables(made);
 	set_seeking_tables(made);
 	set_event_tables(made);
 	set_forward_tables(made);
-	made->outer = outer ? outer : &made->inner;
-	make_seconds(&made->position, made->outer);
-	made->references = 1;
+	make_seconds(&made->position, made->joint.whole);
 	made->rate = 1.0;
 	made->completes_itself = TRUE;
 	InitializeCriticalSection(&made->lock);
 	InitializeCriticalSection(&made->event_lock);
 	made->event = CreateEventW(NULL, TRUE, FALSE, NULL);
 	made->over = CreateEventW(NULL, TRUE, FALSE, NULL);
-	status = inner_query(&made->inner, iid, out);
-	inner_release(&made->inner);
-	return status;
+	return hand_out(&made->joint, iid, out);
 }

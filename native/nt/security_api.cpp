@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -20,6 +21,15 @@ namespace raven {
 
 namespace {
 
+constexpr uint32_t maximum_allowed = 0x02000000;
+
+// A node of the tree of object types an access check goes over, with what the entries met so far said of it.
+struct TypeNode {
+	uint16_t level = 0;
+	std::vector<uint8_t> type;
+	uint32_t granted = 0, denied = 0;
+};
+
 constexpr uint16_t owner_defaulted = 0x1, group_defaulted = 0x2, dacl_present = 0x4, dacl_defaulted = 0x8, sacl_present = 0x10, sacl_defaulted = 0x20;
 constexpr size_t acl_header = 8;
 
@@ -28,6 +38,17 @@ constexpr size_t acl_header = 8;
 struct Layout {
 	size_t size, owner, group, sacl, dacl;
 };
+
+// A TRUSTEE of one party: no multiple trustee, the form, the type nobody told, then what names it.
+void write_trustee(ApiCall &call, uint64_t address, uint32_t form, uint64_t name, uint32_t type = 0)
+{
+	const size_t width = call.pointer_width();
+	std::vector<uint8_t> trustee(width == 4 ? 20 : 32);
+	std::memcpy(trustee.data() + width + 4, &form, 4);
+	std::memcpy(trustee.data() + width + 8, &type, 4);
+	std::memcpy(trustee.data() + (width == 4 ? 16 : 24), &name, width);
+	call.write(address, trustee);
+}
 
 Layout layout_of(const ApiCall &call)
 {
@@ -47,7 +68,7 @@ bool valid_sid(ApiCall &call, uint64_t sid)
 		return false;
 	try {
 		const auto header = call.read(sid, 2);
-		return header[0] == 1 && header[1] >= 1 && header[1] <= 15;
+		return header[0] == 1 && header[1] <= 15;
 	} catch (const ApiFault &) {
 		return false;
 	}
@@ -653,23 +674,20 @@ void register_security_api(ApiRegistry &registry, KernelContext &context)
 		mask &= ~0xf0000000U;
 		call.store<uint32_t>(call[0], mask);
 	});
+	// The rights a mask of generic ones stands for.
+	const auto specific_rights = [](ApiCall &call, uint32_t wanted, uint64_t mapping_at) {
+		uint32_t mapping[4];
+		std::memcpy(mapping, call.read(mapping_at, sizeof(mapping)).data(), sizeof(mapping));
+		for (size_t index = 0; index < 4; ++index)
+			if (wanted & (0x80000000U >> index))
+				wanted |= mapping[index];
+		return wanted & ~0xf0000000U;
+	};
 	// The access a descriptor grants to the token's account: the entries of its list in order, allow entries adding rights and deny entries
-	// refusing them, for the account, its group, the users of the machine and everyone.
-	registry.add("AccessCheck", 8, [&objects](ApiCall &call) {
-		if (!objects.object_as<AccessToken>(call[1]) || !call[0] || !call[6] || !call[7]) {
-			call.fail(call[0] && call[6] && call[7] ? 6 : 87);
-			return;
-		}
-		uint32_t wanted = call.u32(2);
-		const auto mapping = call.read(call[3], 16);
-		uint32_t specific[4];
-		std::memcpy(specific, mapping.data(), 16);
-		if (wanted & 0x80000000U) wanted |= specific[0];
-		if (wanted & 0x40000000U) wanted |= specific[1];
-		if (wanted & 0x20000000U) wanted |= specific[2];
-		if (wanted & 0x10000000U) wanted |= specific[3];
-		wanted &= ~0xf0000000U;
-		const uint64_t descriptor = call[0];
+	// refusing them, for the account, its group, the users of the machine and everyone. An entry for a type of object counts for that node
+	// of the tree of types and those below it; a right refused below is refused above, and one granted to all of a node's children is
+	// granted to the node.
+	const auto access_to = [](ApiCall &call, uint64_t descriptor, uint32_t wanted, std::vector<TypeNode> nodes) {
 		const uint16_t control = call.load<uint16_t>(descriptor + 2);
 		uint64_t acl = 0;
 		if (control & dacl_present) {
@@ -681,47 +699,142 @@ void register_security_api(ApiRegistry &registry, KernelContext &context)
 			}
 		}
 		// A descriptor without a list gives everyone everything.
-		uint32_t granted = 0, denied = 0;
-		if (!(control & dacl_present) || !acl) {
-			granted = wanted ? wanted : 0x1f01ffU;
-		} else {
-			const auto header = call.read(acl, acl_header);
-			uint16_t count;
-			std::memcpy(&count, header.data() + 4, 2);
-			uint64_t at = acl + acl_header;
-			std::vector<std::vector<uint8_t>> mine{user_sid(), make_sid(5, {21, 1000, 1000, 1000, 513}), make_sid(5, {32, 545}), make_sid(1, {0}),
-				make_sid(5, {11}), make_sid(5, {4}), make_sid(5, {1})};
-			// Administrators grants access only to an elevated token; the filtered token holds it for denying.
-			if (process_elevated())
-				mine.push_back(make_sid(5, {32, 544}));
-			for (uint16_t index = 0; index < count; ++index) {
-				const auto entry = call.read(at, 8);
-				uint16_t size;
-				std::memcpy(&size, entry.data() + 2, 2);
-				uint32_t mask;
-				std::memcpy(&mask, entry.data() + 4, 4);
-				if (size < 12 || !valid_sid(call, at + 8)) {
-					at += size ? size : 8;
+		if (!acl) {
+			for (auto &node : nodes)
+				node.granted = wanted & ~maximum_allowed ? wanted & ~maximum_allowed : 0x1f01ffU;
+			return nodes;
+		}
+		const auto parent_of = [&nodes](size_t child) {
+			for (size_t index = child; index-- > 0;)
+				if (nodes[index].level + 1 == nodes[child].level)
+					return index;
+			return nodes.size();
+		};
+		const auto end_of = [&nodes](size_t first) {
+			size_t end = first + 1;
+			while (end < nodes.size() && nodes[end].level > nodes[first].level)
+				++end;
+			return end;
+		};
+		uint16_t count;
+		std::memcpy(&count, call.read(acl, acl_header).data() + 4, 2);
+		uint64_t at = acl + acl_header;
+		std::vector<std::vector<uint8_t>> mine{user_sid(), make_sid(5, {21, 1000, 1000, 1000, 513}), make_sid(5, {32, 545}), make_sid(1, {0}),
+			make_sid(5, {11}), make_sid(5, {4}), make_sid(5, {1})};
+		// Administrators grants access only to an elevated token; the filtered token holds it for denying.
+		if (process_elevated())
+			mine.push_back(make_sid(5, {32, 544}));
+		for (uint16_t index = 0; index < count; ++index) {
+			const auto entry = call.read(at, 12);
+			const uint8_t kind = entry[0];
+			uint16_t size;
+			uint32_t mask, objects = 0;
+			std::memcpy(&size, entry.data() + 2, 2);
+			std::memcpy(&mask, entry.data() + 4, 4);
+			// Entries of object types have flags and up to two identifiers before the account.
+			const bool typed = kind == 5 || kind == 6;
+			if (typed)
+				std::memcpy(&objects, entry.data() + 8, 4);
+			const uint64_t sid_at = at + (typed ? 12 + 16 * std::popcount(objects & 3U) : 8), entry_at = at;
+			at += size ? size : 8;
+			const bool allows = kind == 0 || kind == 5, denies = kind == 1 || kind == 6;
+			// An entry only for what is made inside the object says nothing of the object.
+			if (size < 12 || (!allows && !denies) || (entry[1] & 8) || !valid_sid(call, sid_at))
+				continue;
+			const auto sid = call.read(sid_at, sid_length(call, sid_at));
+			if (std::none_of(mine.begin(), mine.end(), [&](const auto &candidate) { return candidate == sid; }))
+				continue;
+			size_t first = 0, end = nodes.size();
+			if (objects & 1) {
+				const auto type = call.read(entry_at + 12, 16);
+				first = size_t(std::find_if(nodes.begin(), nodes.end(), [&](const TypeNode &node) { return node.type == type; }) - nodes.begin());
+				if (first == nodes.size())
+					continue;
+				end = end_of(first);
+			}
+			for (size_t node = first; node < end; ++node)
+				if (allows)
+					nodes[node].granted |= mask & ~nodes[node].denied;
+				else
+					nodes[node].denied |= mask & ~nodes[node].granted;
+			for (size_t node = parent_of(first); (objects & 1) && node < nodes.size(); node = parent_of(node)) {
+				if (denies) {
+					nodes[node].denied |= mask & ~nodes[node].granted;
 					continue;
 				}
-				const auto sid = call.read(at + 8, sid_length(call, at + 8));
-				const bool applies = std::any_of(mine.begin(), mine.end(), [&](const auto &candidate) { return candidate == sid; });
-				if (applies && entry[0] == 0)
-					granted |= mask & ~denied;
-				else if (applies && entry[0] == 1)
-					denied |= mask & ~granted;
-				at += size;
+				uint32_t common = ~0U;
+				for (size_t child = node + 1; child < end_of(node); ++child)
+					if (nodes[child].level == nodes[node].level + 1)
+						common &= nodes[child].granted;
+				nodes[node].granted |= common & ~nodes[node].denied;
 			}
 		}
-		// MAXIMUM_ALLOWED asks for everything the descriptor grants.
-		const bool maximum = wanted & 0x02000000U;
-		const bool allowed = maximum ? granted != 0 : wanted && (granted & wanted) == wanted;
-		call.store<uint32_t>(call[6], maximum ? granted : allowed ? wanted : 0);
+		return nodes;
+	};
+	// What the caller is told of one node: MAXIMUM_ALLOWED asks for everything the descriptor grants.
+	const auto outcome = [](const TypeNode &node, uint32_t wanted) {
+		if (wanted & maximum_allowed)
+			return std::pair{node.granted, node.granted != 0};
+		const bool allowed = wanted && (node.granted & wanted) == wanted;
+		return std::pair{allowed ? wanted : 0U, allowed};
+	};
+	registry.add("AccessCheck", 8, [&objects, specific_rights, access_to, outcome](ApiCall &call) {
+		if (!objects.object_as<AccessToken>(call[1]) || !call[0] || !call[6] || !call[7]) {
+			call.fail(call[0] && call[6] && call[7] ? 6 : 87);
+			return;
+		}
+		const auto wanted = specific_rights(call, call.u32(2), call[3]);
+		const auto [granted, allowed] = outcome(access_to(call, call[0], wanted, {TypeNode{}})[0], wanted);
+		call.store<uint32_t>(call[6], granted);
 		call.store<uint32_t>(call[7], allowed);
 		if (!allowed)
 			call.set_last_error(5);
 		call.ret(1);
 	});
+	// The same over a tree of types: descriptor, the principal's account, token, access, types and their count, mapping, privileges and
+	// their size, then the access granted and the outcome: of the first node, or of each one in the list's order.
+	for (const bool each : {false, true})
+		registry.add(each ? "AccessCheckByTypeResultList" : "AccessCheckByType", 11,
+			[&objects, specific_rights, access_to, outcome, each](ApiCall &call) {
+			const uint32_t count = call.u32(5);
+			if (!call[0] || !call[9] || !call[10] || (count && !call[4]) || (each && !count) || count > 0x10000) {
+				call.fail(87);
+				return;
+			}
+			if (!objects.object_as<AccessToken>(call[2])) {
+				call.fail(6);
+				return;
+			}
+			std::vector<TypeNode> nodes(std::max(count, 1U));
+			const size_t width = call.pointer_width(), size = width == 4 ? 8 : 16;
+			for (uint32_t index = 0; index < count; ++index) {
+				const uint64_t at = call[4] + index * size;
+				nodes[index].level = call.load<uint16_t>(at);
+				nodes[index].type = call.read(call.load_pointer(at + width), 16);
+				// The first is the root and there is no other; each goes at most one level below the one before.
+				if (index ? !nodes[index].level || nodes[index].level > nodes[index - 1].level + 1 : nodes[index].level != 0) {
+					call.fail(87);
+					return;
+				}
+			}
+			const auto wanted = specific_rights(call, call.u32(3), call[6]);
+			nodes = access_to(call, call[0], wanted, std::move(nodes));
+			if (each) {
+				for (uint32_t index = 0; index < count; ++index) {
+					const auto [granted, allowed] = outcome(nodes[index], wanted);
+					call.store<uint32_t>(call[9] + 4 * index, granted);
+					// These are errors, not truth values.
+					call.store<uint32_t>(call[10] + 4 * index, allowed ? 0 : 5);
+				}
+			} else {
+				const auto [granted, allowed] = outcome(nodes[0], wanted);
+				call.store<uint32_t>(call[9], granted);
+				call.store<uint32_t>(call[10], allowed);
+				if (!allowed)
+					call.set_last_error(5);
+			}
+			call.ret(1);
+		});
 	// DsMakeSpn: "class/instance[:port][/service]", the instance being the service's host when none is named and the service part left
 	// out when it is the instance itself. The length is in characters with the terminator, the needed one when the buffer is short.
 	for (const bool wide : {true, false})
@@ -756,6 +869,34 @@ void register_security_api(ApiRegistry &registry, KernelContext &context)
 				call.put_narrow(call[6], std::string(spn.begin(), spn.end()), capacity);
 			call.ret(0);
 		});
+	// DsClientMakeSpnForTargetServer(class, server, size, name): "class/server", for a server named in full.
+	registry.add("DsClientMakeSpnForTargetServerW", 4, [](ApiCall &call) {
+		constexpr uint32_t error_buffer_overflow = 111, error_invalid_domain_name = 1212;
+		if (!call[0] || !call[1] || !call[2]) {
+			call.ret(87);
+			return;
+		}
+		auto server = call.wide(call[1], 4096);
+		if (server.ends_with(u'.'))
+			server.pop_back();
+		if (server.find_first_not_of(u"0123456789.") == server.npos || server.find(u':') != server.npos) {
+			call.ret(87);
+			return;
+		}
+		if (server.find(u'.') == server.npos) {
+			call.ret(error_invalid_domain_name);
+			return;
+		}
+		const auto spn = call.wide(call[0], 4096) + u"/" + server;
+		const auto capacity = call.load<uint32_t>(call[2]);
+		call.store<uint32_t>(call[2], uint32_t(spn.size() + 1));
+		if (!call[3] || capacity < spn.size() + 1) {
+			call.ret(error_buffer_overflow);
+			return;
+		}
+		call.put_wide(call[3], spn, capacity);
+		call.ret(0);
+	});
 	// Every token here belongs to the one user and carries the same groups, so two tokens differ only in their integrity level and in
 	// which privileges they still hold; whether a privilege is enabled does not count.
 	registry.add("NtCompareTokens", 3, [&objects](ApiCall &call) {
@@ -957,11 +1098,33 @@ void register_security_api(ApiRegistry &registry, KernelContext &context)
 		case 34: sid = make_sid(5, {32, 552}); break;
 		case 35: sid = make_sid(5, {32, 554}); break;
 		case 36: sid = make_sid(5, {32, 555}); break;
+		case 51: sid = make_sid(5, {64, 10}); break;
+		case 52: sid = make_sid(5, {64, 21}); break;
+		case 53: sid = make_sid(5, {64, 14}); break;
+		case 54: sid = make_sid(5, {15}); break;
+		case 55: sid = make_sid(5, {1000}); break;
+		case 56: sid = make_sid(5, {32, 557}); break;
+		case 57: sid = make_sid(5, {32, 558}); break;
+		case 58: sid = make_sid(5, {32, 559}); break;
+		case 59: sid = make_sid(5, {32, 560}); break;
+		case 60: sid = make_sid(5, {32, 561}); break;
+		case 61: sid = make_sid(5, {32, 562}); break;
+		case 62: sid = make_sid(5, {32, 568}); break;
+		case 63: sid = make_sid(5, {17}); break;
+		case 64: sid = make_sid(5, {32, 569}); break;
 		case 65: sid = make_sid(16, {0}); break;
 		case 66: sid = make_sid(16, {4096}); break;
 		case 67: sid = make_sid(16, {8192}); break;
 		case 68: sid = make_sid(16, {12288}); break;
 		case 69: sid = make_sid(16, {16384}); break;
+		case 70: sid = make_sid(5, {33}); break;
+		case 71: sid = make_sid(3, {4}); break;
+		case 74: sid = make_sid(5, {22}); break;
+		case 76: sid = make_sid(5, {32, 573}); break;
+		case 78: sid = make_sid(5, {32, 574}); break;
+		case 79: sid = make_sid(16, {8448}); break;
+		case 81: sid = make_sid(2, {1}); break;
+		case 84: sid = make_sid(15, {2, 1}); break;
 		default: break;
 		}
 		return sid;
@@ -1545,6 +1708,51 @@ void register_security_api(ApiRegistry &registry, KernelContext &context)
 		std::memcpy(entry.data() + trustee_at + (width == 4 ? 16 : 24), &name, width);
 		call.write(call[0], entry);
 	});
+	for (const std::string letter : {"W", "A"}) {
+		// A TRUSTEE of a name: its form is after the pointer and the operation, then its type and the name.
+		registry.add("BuildTrusteeWithName" + letter, 2, [](ApiCall &call) {
+			if (!call[0])
+				return;
+			const size_t width = call.pointer_width();
+			std::vector<uint8_t> trustee(width == 4 ? 20 : 32);
+			const uint32_t form = 1;
+			const uint64_t name = call[1];
+			std::memcpy(trustee.data() + width + 4, &form, 4);
+			std::memcpy(trustee.data() + (width == 4 ? 16 : 24), &name, width);
+			call.write(call[0], trustee);
+		});
+		registry.add("GetTrusteeForm" + letter, 1, [](ApiCall &call) { call.ret(call[0] ? call.load<uint32_t>(call[0] + call.pointer_width() + 4) : 2); });
+		registry.add("GetTrusteeType" + letter, 1, [](ApiCall &call) { call.ret(call[0] ? call.load<uint32_t>(call[0] + call.pointer_width() + 8) : 0); });
+		registry.add("GetTrusteeName" + letter, 1, [](ApiCall &call) {
+			call.ret(call[0] ? call.load_pointer(call[0] + (call.pointer_width() == 4 ? 16 : 24)) : 0);
+		});
+	}
+	// Trustees with the types of object an entry is for: a record the caller gives room for holds them with the name or the account. The
+	// types are the kind of object with two names, or two identifiers copied into the record; the first word says which of them there are.
+	for (const std::string letter : {"W", "A"}) {
+		registry.add("BuildTrusteeWithObjectsAndName" + letter, 6, [](ApiCall &call) {
+			if (!call[0] || !call[1])
+				return;
+			const size_t width = call.pointer_width();
+			call.store<uint32_t>(call[1], (call[3] ? 1U : 0U) | (call[4] ? 2U : 0U));
+			call.store<uint32_t>(call[1] + 4, call.u32(2));
+			for (size_t index = 0; index < 3; ++index)
+				call.store_pointer(call[1] + 8 + index * width, call[3 + index]);
+			write_trustee(call, call[0], 4, call[1]);
+		});
+		registry.add("BuildTrusteeWithObjectsAndSid" + letter, 5, [](ApiCall &call) {
+			if (!call[0] || !call[1])
+				return;
+			std::vector<uint8_t> none(16);
+			call.store<uint32_t>(call[1], (call[2] ? 1U : 0U) | (call[3] ? 2U : 0U));
+			call.write(call[1] + 4, call[2] ? call.read(call[2], 16) : none);
+			call.write(call[1] + 20, call[3] ? call.read(call[3], 16) : none);
+			call.store_pointer(call[1] + (call.pointer_width() == 4 ? 36 : 40), call[4]);
+			write_trustee(call, call[0], 3, call[1]);
+		});
+	}
+	registry.add("BuildTrusteeWithSidA", 2, [&registry](ApiCall &call) { registry.handler("BuildTrusteeWithSidW")(call); });
+	registry.add("BuildExplicitAccessWithNameA", 5, [&registry](ApiCall &call) { registry.handler("BuildExplicitAccessWithNameW")(call); });
 	// Building an ACL from explicit entries: each entry grants or denies a mask to a trustee named by its SID.
 	registry.add("BuildTrusteeWithSidW", 2, [](ApiCall &call) {
 		if (!call[0])
@@ -1736,6 +1944,80 @@ void register_security_api(ApiRegistry &registry, KernelContext &context)
 		call.store_pointer(call[2], memory);
 		call.ret(0);
 	};
+	// The parts of a descriptor, each in memory of its own: the owner and the group as trustees by name, and the entries of its lists.
+	for (const bool wide : {true, false})
+		registry.add(wide ? "LookupSecurityDescriptorPartsW" : "LookupSecurityDescriptorPartsA", 7, [&registry, &context, explicit_entries, wide](ApiCall &call) {
+			if (!call[6]) {
+				call.ret(87);
+				return;
+			}
+			const size_t width = call.pointer_width(), trustee = width == 4 ? 20 : 32, letter = wide ? 2 : 1;
+			const auto words = context.allocator.allocate(16, true);
+			// What a call that writes its answer behind a pointer says of the descriptor.
+			const auto asked = [&](const char *name) {
+				call.store_pointer(words, 0);
+				auto inner = call.with({call[6], words, words + 8});
+				registry.handler(name)(inner);
+				return inner.result ? call.load_pointer(words) : 0;
+			};
+			uint32_t status = 0;
+			for (size_t index = 0; index < 2 && !status; ++index) {
+				if (!call[index])
+					continue;
+				call.store_pointer(call[index], 0);
+				const auto sid = asked(index ? "GetSecurityDescriptorGroup" : "GetSecurityDescriptorOwner");
+				if (!sid)
+					continue;
+				constexpr uint32_t room = 256;
+				const auto block = context.allocator.allocate(trustee + 2 * room * letter, true);
+				const auto name = block + trustee, domain = name + room * letter;
+				call.store<uint32_t>(words, room);
+				call.store<uint32_t>(words + 4, room);
+				auto lookup = call.with({0, sid, name, words, domain, words + 4, words + 8});
+				registry.handler(wide ? "LookupAccountSidW" : "LookupAccountSidA")(lookup);
+				if (lookup.result)
+					write_trustee(call, block, 1, name, call.load<uint32_t>(words + 8));
+				else {
+					// An account nobody knows is told by its identifier.
+					call.write(name, call.read(sid, sid_length(call, sid)));
+					write_trustee(call, block, 0, name, 8);
+				}
+				call.store_pointer(call[index], block);
+			}
+			for (const size_t index : {2, 4}) {
+				if (status || !call[index] || !call[index + 1])
+					continue;
+				call.store<uint32_t>(call[index], 0);
+				call.store_pointer(call[index + 1], 0);
+				call.store_pointer(words, 0);
+				call.store_pointer(words + 8, 0);
+				const auto flags = context.allocator.allocate(8, true);
+				auto list = call.with({call[6], flags, words, flags + 4});
+				registry.handler(index == 2 ? "GetSecurityDescriptorDacl" : "GetSecurityDescriptorSacl")(list);
+				const auto acl = list.result ? call.load_pointer(words) : 0;
+				context.allocator.release(flags);
+				if (!acl)
+					continue;
+				auto entries = call.with({acl, call[index], call[index + 1]});
+				explicit_entries(entries);
+				status = uint32_t(entries.result);
+			}
+			context.allocator.release(words);
+			call.ret(status);
+		});
+	// Entries in the security log are for services that hold the right to write there, which no program here has. The first of these calls
+	// looks at the thread's own token before that, and a thread that acts for nobody has none.
+	struct AuditCall {
+		const char *name;
+		size_t words;
+		uint32_t error;
+	};
+	for (const auto &[name, count, error] : {AuditCall{"AccessCheckAndAuditAlarm", 11, 1309}, AuditCall{"ObjectOpenAuditAlarm", 12, 1314},
+		AuditCall{"ObjectCloseAuditAlarm", 3, 1314}, AuditCall{"ObjectDeleteAuditAlarm", 3, 1314}, AuditCall{"ObjectPrivilegeAuditAlarm", 6, 1314},
+		AuditCall{"PrivilegedServiceAuditAlarm", 5, 1314}, AuditCall{"AccessCheckByTypeAndAuditAlarm", 16, 1309},
+		AuditCall{"AccessCheckByTypeResultListAndAuditAlarm", 16, 1309}, AuditCall{"AccessCheckByTypeResultListAndAuditAlarmByHandle", 17, 1314}})
+		for (const char *letter : {"W", "A"})
+			registry.add(std::string(name) + letter, count, [error](ApiCall &call) { call.fail(error); });
 	registry.add("GetExplicitEntriesFromAclA", 3, explicit_entries);
 	registry.add("GetExplicitEntriesFromAclW", 3, explicit_entries);
 	// AddAce: ready-made entries go into the list at a position, or at its end for MAXDWORD, and the entries after them move up.

@@ -84,7 +84,7 @@ static int try_queues(IUnknown *a, IUnknown *b, IUnknown *c)
 	IUnknown *object;
 	MFWORKITEM_KEY key;
 	HANDLE event;
-	DWORD queue, shared, again;
+	DWORD queue, shared, again, task = 0;
 	if (MFCreateAsyncResult(a, &callback, NULL, &result) || IMFAsyncResult_GetState(result, &object) != E_POINTER || IMFAsyncResult_GetObject(result, &object) || object != a)
 		return 10;
 	IUnknown_Release(object);
@@ -106,7 +106,7 @@ static int try_queues(IUnknown *a, IUnknown *b, IUnknown *c)
 	event = CreateEventW(NULL, FALSE, FALSE, NULL);
 	if (MFPutWaitingWorkItem(event, 0, result, &key) || WaitForSingleObject(called, 50) != WAIT_TIMEOUT || !SetEvent(event) || !wait_calls(1))
 		return 16;
-	if (MFLockSharedWorkQueue(L"Audio", 0, NULL, &shared) || MFLockSharedWorkQueue(L"Audio", 0, NULL, &again) || shared != again || MFUnlockWorkQueue(shared) || MFUnlockWorkQueue(shared))
+	if (MFLockSharedWorkQueue(L"Audio", 0, &task, &shared) || MFLockSharedWorkQueue(L"Audio", 0, &task, &again) || shared != again || MFUnlockWorkQueue(shared) || MFUnlockWorkQueue(shared))
 		return 17;
 	IMFAsyncResult_Release(result);
 	return 0;

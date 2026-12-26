@@ -66,7 +66,7 @@ static int image(void)
 		return 30;
 	if (ImageDirectoryEntryToData(kernel, TRUE, 99, &size) || size)
 		return 31;
-	if (!SymGetModuleInfo64(GetCurrentProcess(), (DWORD64)(ULONG_PTR)kernel + 16, &module) || module.BaseOfImage != (DWORD64)(ULONG_PTR)kernel || !module.ImageSize || lstrcmpiA(module.ModuleName, "kernel32"))
+	if (!SymInitialize(GetCurrentProcess(), NULL, TRUE) || !SymGetModuleInfo64(GetCurrentProcess(), (DWORD64)(ULONG_PTR)kernel + 16, &module) || module.BaseOfImage != (DWORD64)(ULONG_PTR)kernel || !module.ImageSize || lstrcmpiA(module.ModuleName, "kernel32"))
 		return 32;
 	return SymGetModuleInfo64(GetCurrentProcess(), 16, &module) ? 33 : 0;
 }

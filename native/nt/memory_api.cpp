@@ -226,105 +226,7 @@ void register_memory_api(ApiRegistry &registry, KernelContext &context)
 			call.ret(0xc000009aU);
 		}
 	});
-	constexpr uint32_t zero_flag = 0x40, movable_flag = 2, modify_flag = 0x80;
-	const auto allocate_block = [&](ApiCall &call) {
-		const bool zero = call.u32(0) & zero_flag;
-		uint64_t address;
-		if (call.u32(0) & movable_flag) {
-			address = allocator.allocate_movable(call[1], zero);
-		} else {
-			address = allocator.allocate(call[1], zero);
-			if (address && !call[1])
-				allocator.mark_empty(address);
-		}
-		if (!address) {
-			call.fail(8);
-			return;
-		}
-		call.ret(address);
-	};
-	registry.add("LocalAlloc", 2, allocate_block);
-	registry.add("GlobalAlloc", 2, allocate_block);
-	const auto free_block = [&](ApiCall &call) {
-		if (call[0] && !allocator.release(call[0])) {
-			call.fail(6, call[0]);
-			return;
-		}
-		call.ret(0);
-	};
-	registry.add("LocalFree", 1, free_block);
-	registry.add("GlobalFree", 1, free_block);
-	const auto lock_block = [&](ApiCall &call) {
-		const auto block = allocator.data(call[0]);
-		const auto size = allocator.size(block);
-		if (size == UINT64_MAX) {
-			call.fail(6);
-			return;
-		}
-		// A movable block without bytes is what Windows calls discarded: it has a handle, and nothing to lock.
-		if (!size && allocator.movable(call[0])) {
-			call.fail(157);
-			return;
-		}
-		call.ret(block);
-	};
-	registry.add("LocalLock", 1, lock_block);
-	registry.add("GlobalLock", 1, lock_block);
-	const auto unlock_block = [](ApiCall &call) { call.set_last_error(0); };
-	registry.add("LocalUnlock", 1, unlock_block);
-	registry.add("GlobalUnlock", 1, unlock_block);
-	const auto size_block = [&](ApiCall &call) {
-		const auto size = allocator.size(allocator.data(call[0]));
-		if (size == UINT64_MAX) {
-			call.fail(6);
-			return;
-		}
-		call.ret(size);
-	};
-	registry.add("LocalSize", 1, size_block);
-	registry.add("GlobalSize", 1, size_block);
-	const auto handle_block = [&](ApiCall &call) {
-		if (allocator.size(call[0]) == UINT64_MAX) {
-			call.fail(6);
-			return;
-		}
-		call.ret(allocator.handle(call[0]));
-	};
-	registry.add("LocalHandle", 1, handle_block);
-	registry.add("GlobalHandle", 1, handle_block);
-	const auto resize_block = [&](ApiCall &call) {
-		const auto block = allocator.data(call[0]);
-		const auto old = allocator.size(block);
-		if (old == UINT64_MAX) {
-			call.fail(6);
-			return;
-		}
-		// LMEM_MODIFY changes what kind of block this is, not its bytes.
-		if (call.u32(2) & modify_flag) {
-			if (call.u32(2) & movable_flag)
-				allocator.make_movable(call[0]);
-			call.ret(call[0]);
-			return;
-		}
-		const auto address = allocator.allocate(call[1], call.u32(2) & zero_flag);
-		if (!address) {
-			call.fail(8);
-			return;
-		}
-		if (const auto kept = std::min<uint64_t>(old, call[1]))
-			call.write(address, call.read(block, kept));
-		if (!call[1])
-			allocator.mark_empty(address);
-		if (allocator.movable(call[0])) {
-			allocator.move(call[0], address);
-			call.ret(call[0]);
-			return;
-		}
-		allocator.release(call[0]);
-		call.ret(address);
-	};
-	registry.add("LocalReAlloc", 3, resize_block);
-	registry.add("GlobalReAlloc", 3, resize_block);
+	register_block_api(registry, allocator);
 	registry.add("GlobalMemoryStatusEx", 1, [](ApiCall &call) {
 		std::vector<uint8_t> bytes(64);
 		const auto memory = host_memory();
@@ -671,6 +573,13 @@ void register_memory_api(ApiRegistry &registry, KernelContext &context)
 	});
 	const auto views_owner = std::make_shared<std::map<uint64_t, View>>();
 	auto &views = *views_owner;
+	context.viewed_file = [views_owner](uint64_t address) {
+		const auto after = views_owner->upper_bound(address);
+		if (after == views_owner->begin())
+			return std::u16string();
+		const auto &[start, view] = *std::prev(after);
+		return address - start < view.size && view.mapping->file ? view.mapping->file->dos_path : std::u16string();
+	};
 	// The view goes where the caller asks when `base` is not zero: an address that is not a multiple of the allocation granularity
 	// fails with ERROR_MAPPED_ALIGNMENT and one already taken with ERROR_INVALID_ADDRESS, as on Windows. The .NET runtime places the
 	// views it writes and runs its code through within reach of its own library this way.
@@ -755,6 +664,7 @@ void register_memory_api(ApiRegistry &registry, KernelContext &context)
 			if (count > 0)
 				call.write(range.address, std::span<const uint8_t>(bytes.data(), size_t(count)));
 		}
+		memory.hold_view(range.address);
 		views[range.address] = {mapping, offset, size, bool(call.u32(1) & 2)};
 		call.ret(range.address);
 	};

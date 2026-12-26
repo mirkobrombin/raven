@@ -290,7 +290,7 @@ HRESULT raven_bind_item(const WCHAR *path, REFGUID handler, REFIID iid, void **o
 		return raven_add_path(&paths, path) ? raven_files_object(&paths, NULL, iid, out) : E_OUTOFMEMORY;
 	/* The menu, the icon and the class of an item are its folder's to give. */
 	if (IsEqualGUID(handler, &BHID_SFUIObject) || IsEqualGUID(handler, &BHID_AssociationArray)) {
-		const PIDLIST_ABSOLUTE list = ILCreateFromPathW(path);
+		const PIDLIST_ABSOLUTE list = SHSimpleIDListFromPath(path);
 		IShellFolder *folder;
 		if (!list)
 			return E_OUTOFMEMORY;

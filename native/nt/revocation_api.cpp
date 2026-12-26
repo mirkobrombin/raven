@@ -182,46 +182,14 @@ std::vector<uint8_t> list_image(const Encoding &encoded, X509_CRL *list, size_t 
 	return std::move(image.bytes);
 }
 
-// The contexts of revocation lists programs hold, each with its references: a duplicate is the same context.
-struct ListContexts {
-	std::mutex lock;
-	std::map<uint64_t, uint32_t> references;
-	GuestAllocator &allocator;
-
-	explicit ListContexts(GuestAllocator &allocator) : allocator(allocator) {}
+// The contexts of revocation lists programs hold.
+struct ListContexts : HeldContexts {
+	using HeldContexts::HeldContexts;
 	uint64_t create(ApiCall &call, const Encoding &encoded, uint64_t store)
 	{
 		const auto list = parse_list(encoded);
-		if (!list)
-			return 0;
 		const size_t width = call.pointer_width();
-		const auto block = allocator.allocate(list_image(encoded, list.get(), width, 0, store).size(), true);
-		if (!block)
-			return 0;
-		call.write(block, list_image(encoded, list.get(), width, block, store));
-		name_context(block, encoded);
-		const std::lock_guard guard(lock);
-		references[block] = 1;
-		return block;
-	}
-	uint64_t share(uint64_t context)
-	{
-		const std::lock_guard guard(lock);
-		if (const auto held = references.find(context); held != references.end())
-			++held->second;
-		return context;
-	}
-	void release(uint64_t context)
-	{
-		{
-			const std::lock_guard guard(lock);
-			const auto held = references.find(context);
-			if (held == references.end() || --held->second)
-				return;
-			references.erase(held);
-		}
-		forget_context(context);
-		allocator.release(context);
+		return list ? HeldContexts::create(call, encoded, [&](uint64_t base) { return list_image(encoded, list.get(), width, base, store); }) : 0;
 	}
 };
 
@@ -241,11 +209,15 @@ bool same_series(X509_CRL *first, X509_CRL *second)
 	return true;
 }
 
-uint32_t place_list(CertificateStore &store, const Encoding &encoded, uint32_t disposition, Encoding &kept)
+uint32_t place_list(CertificateStore &asked, const Encoding &encoded, uint32_t disposition, Encoding &kept)
 {
 	const auto list = parse_list(encoded);
 	if (!list)
 		return error_bad_tag;
+	auto *const receiving = asked.receiving();
+	if (!receiving)
+		return error_no_receiving_store;
+	auto &store = *receiving;
 	const uint32_t error = store.read_only ? error_access_denied : place_in_store(store.lists, encoded, disposition, [&](const Encoding &held) {
 		const auto other = parse_list(held);
 		return other && same_series(list.get(), other.get());
@@ -255,16 +227,6 @@ uint32_t place_list(CertificateStore &store, const Encoding &encoded, uint32_t d
 	if (!error)
 		store.changed();
 	return error;
-}
-
-// Where a walk through the lists of a store goes on after the context it gave last, which it takes back.
-size_t after_previous(ApiCall &call, ListContexts &contexts, const std::vector<Encoding> &lists, uint64_t previous)
-{
-	if (!previous)
-		return 0;
-	const auto at = find_element(lists, certificate_encoding(call, previous));
-	contexts.release(previous);
-	return size_t(at - lists.begin()) + (at != lists.end());
 }
 
 void register_lists(ApiRegistry &registry, KernelContext &context, const std::shared_ptr<ListContexts> &contexts)
@@ -442,7 +404,7 @@ uint64_t find_entry(ApiCall &call, uint64_t information, std::vector<uint8_t> se
 	return 0;
 }
 
-void register_list_checks(ApiRegistry &registry)
+void register_list_checks(ApiRegistry &registry, NativeObjects &objects)
 {
 	// The information of a context, and the serial number in a CERT_INFO, which follows its version.
 	const auto information_of = [](ApiCall &call, uint64_t context) { return call.load_pointer(context + 3 * call.pointer_width()); };
@@ -472,8 +434,9 @@ void register_list_checks(ApiRegistry &registry)
 		call.ret(certificate && list && covers(list.get(), certificate.get()));
 	});
 	// A list keeps its properties in the same way as a certificate.
-	for (const auto &[name, model, count] : {std::tuple<const char *, const char *, uint32_t>{"CertGetCRLContextProperty", "CertGetCertificateContextProperty", 4},
-			{"CertSetCRLContextProperty", "CertSetCertificateContextProperty", 4}, {"CertEnumCRLContextProperties", "CertEnumCertificateContextProperties", 2}})
+	registry.add("CertGetCRLContextProperty", 4, [&objects](ApiCall &call) { answer_property(call, objects, ElementKind::revocation_list); });
+	for (const auto &[name, model, count] : {std::tuple<const char *, const char *, uint32_t>{"CertSetCRLContextProperty", "CertSetCertificateContextProperty", 4},
+			{"CertEnumCRLContextProperties", "CertEnumCertificateContextProperties", 2}})
 		if (const auto found = registry.find(model))
 			registry.add(name, count, found->second);
 }
@@ -625,7 +588,7 @@ void register_revocation_api(ApiRegistry &registry, KernelContext &context)
 	const auto contexts = std::make_shared<ListContexts>(context.allocator);
 	register_lists(registry, context, contexts);
 	register_list_search(registry, context, contexts);
-	register_list_checks(registry);
+	register_list_checks(registry, context.objects);
 	register_issuer_checks(registry, context);
 }
 

@@ -1,0 +1,21 @@
+LIBRARY msctf.dll
+EXPORTS
+	DllCanUnloadNow PRIVATE
+	DllGetClassObject PRIVATE
+	DllRegisterServer PRIVATE
+	DllUnregisterServer PRIVATE
+	SetInputScope
+	SetInputScopeXML
+	SetInputScopes
+	TF_CreateCategoryMgr
+	TF_CreateDisplayAttributeMgr
+	TF_CreateInputProcessorProfiles
+	TF_CreateLangBarItemMgr
+	TF_CreateLangBarMgr
+	TF_CreateThreadMgr
+	TF_GetGlobalCompartment
+	TF_GetThreadMgr
+	TF_InitMlngInfo
+	TF_InvalidAssemblyListCache
+	TF_InvalidAssemblyListCacheIfExist
+	TF_IsCtfmonRunning

@@ -494,9 +494,9 @@ static void sound_destroy(filter *self)
 static const filter_class sound_class = {.pause = sound_pause, .run = sound_run, .hold = sound_hold, .stop = sound_stop, .settled = sound_settled,
 	.query = sound_query, .destroy = sound_destroy};
 
-HRESULT make_sound_renderer(REFIID iid, void **out)
+HRESULT make_sound_renderer(IUnknown *outer, REFIID iid, void **out)
 {
-	sounder *const made = (sounder *)make_filter(sizeof *made, &CLSID_DSoundRender, &sound_class);
+	sounder *const made = (sounder *)make_filter(sizeof *made, &CLSID_DSoundRender, outer, &sound_class);
 	pin *input;
 	if (!made)
 		return E_OUTOFMEMORY;

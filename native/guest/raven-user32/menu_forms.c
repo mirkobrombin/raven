@@ -8,9 +8,10 @@
 
 /* Menus: the narrow forms of the calls on an item, the older call that does them all, and menus from a template in memory. */
 
-static BOOL item_has_text(const MENUITEMINFOA *item)
+/* What the wide call is asked decides what is wrong with a mask, so an item that is told of twice has no text here. */
+static BOOL item_has_text(UINT mask, UINT type)
 {
-	return (item->fMask & MIIM_STRING) || ((item->fMask & MIIM_TYPE) && !(item->fType & (MFT_BITMAP | MFT_SEPARATOR | MFT_OWNERDRAW)));
+	return mask & MIIM_TYPE ? !(mask & MIIM_STRING) && !(type & (MFT_BITMAP | MFT_SEPARATOR | MFT_OWNERDRAW)) : (mask & MIIM_STRING) != 0;
 }
 
 static WCHAR *wide_copy(const char *text)
@@ -32,7 +33,7 @@ static BOOL widen_item(const MENUITEMINFOA *given, MENUITEMINFOW *item, WCHAR **
 		return FALSE;
 	}
 	CopyMemory(item, given, given->cbSize);
-	if (item_has_text(given) && given->dwTypeData && !(*text = wide_copy(given->dwTypeData)))
+	if (item_has_text(given->fMask, given->fType) && given->dwTypeData && !(*text = wide_copy(given->dwTypeData)))
 		return FALSE;
 	if (*text)
 		item->dwTypeData = *text;
@@ -73,7 +74,7 @@ BOOL WINAPI GetMenuItemInfoA(HMENU menu, UINT which, BOOL by_position, MENUITEMI
 	item.cch = 0;
 	if (!GetMenuItemInfoW(menu, which, by_position, &item))
 		return FALSE;
-	const BOOL texted = (asked->fMask & MIIM_STRING) || ((asked->fMask & MIIM_TYPE) && !(item.fType & (MFT_BITMAP | MFT_SEPARATOR | MFT_OWNERDRAW)));
+	const BOOL texted = item_has_text(asked->fMask, item.fType);
 	if (texted) {
 		item.dwTypeData = text = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, (item.cch + 1) * sizeof(WCHAR));
 		if (!text)
@@ -81,21 +82,28 @@ BOOL WINAPI GetMenuItemInfoA(HMENU menu, UINT which, BOOL by_position, MENUITEMI
 		++item.cch;
 		GetMenuItemInfoW(menu, which, by_position, &item);
 	}
+	const UINT mask = asked->fMask;
 	CopyMemory(asked, &item, size);
 	if (texted) {
-		const int length = WideCharToMultiByte(CP_ACP, 0, text, -1, NULL, 0, NULL, NULL) - 1;
-		asked->dwTypeData = buffer;
-		asked->cch = length;
+		int length = WideCharToMultiByte(CP_ACP, 0, text, -1, NULL, 0, NULL, NULL) - 1;
+		asked->dwTypeData = NULL;
 		if (buffer && room) {
 			char *const narrow = HeapAlloc(GetProcessHeap(), 0, length + 1);
 			if (narrow) {
 				WideCharToMultiByte(CP_ACP, 0, text, -1, narrow, length + 1, NULL, NULL);
 				lstrcpynA(buffer, narrow, room);
-				asked->cch = min((UINT)length, room - 1);
 				HeapFree(GetProcessHeap(), 0, narrow);
 			}
+			length = min(length, (int)room - 1);
+			if (length || !(mask & MIIM_TYPE))
+				asked->dwTypeData = buffer;
 		}
+		asked->cch = length;
 		HeapFree(GetProcessHeap(), 0, text);
+	} else if (!(mask & MIIM_TYPE)) {
+		/* What was not asked for stays as it was. */
+		asked->dwTypeData = buffer;
+		asked->cch = room;
 	}
 	return TRUE;
 }

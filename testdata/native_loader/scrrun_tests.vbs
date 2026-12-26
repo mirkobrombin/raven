@@ -36,6 +36,7 @@ WScript.Echo "echo", 1, True
 ' Scripting.Dictionary.
 Dim d, keys
 Set d = CreateObject("Scripting.Dictionary")
+Check TypeName(d), "Dictionary", "the type of a dictionary"
 d.Add "one", 1
 d.Add "two", 2
 d("three") = 3

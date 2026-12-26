@@ -39,13 +39,17 @@ struct ReflectedVariable {
 	uint32_t offset = 0, size = 0;
 	bool used = false;
 	ReflectedType type;
+	// The scalars it starts with, one after the other as they were written.
 	std::vector<uint8_t> default_value;
 };
+
+// The registers of a variable with the values it starts with, as they are or as floating numbers; empty when it starts with none.
+std::vector<uint32_t> default_registers(const ReflectedVariable &variable, bool numbers);
 
 struct ReflectedBuffer {
 	std::string name;
 	uint32_t size = 0;
-	// D3D_CBUFFER_TYPE: 0 cbuffer, 1 tbuffer.
+	// D3D_CBUFFER_TYPE: 0 cbuffer, 1 tbuffer, 3 the elements of a structured buffer.
 	uint32_t kind = 0;
 	std::vector<ReflectedVariable> variables;
 };
@@ -69,7 +73,9 @@ struct Generated {
 	std::vector<SignatureElement> inputs, outputs, patch_constants;
 	std::vector<ReflectedBuffer> buffers;
 	std::vector<ReflectedBinding> bindings;
-	uint32_t instruction_count = 0, temp_count = 0;
+	uint32_t temp_count = 0;
+	// What the program asks of a card beyond its shader model, as the SFI0 part tells it.
+	uint32_t needs = 0;
 	std::string warnings;
 };
 

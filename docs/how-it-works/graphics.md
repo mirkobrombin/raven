@@ -40,7 +40,11 @@ A window another process owns, as when a browser's GPU process draws the browser
 
 ## OpenGL
 
-64-bit programs get OpenGL through a bridge to the host's OpenGL driver over EGL: calls whose arguments are values pass as they are, calls that read or write memory copy exactly what they use. A Windows build of Mesa can be used instead with `RAVEN_OPENGL_DIRECTORY`.
+Programs, 64-bit and 32-bit, get OpenGL through a bridge to the host's OpenGL driver over EGL: calls whose arguments are values pass as they are, calls that read or write memory copy exactly what they use. They can ask for any version and profile your driver has (`WGL_ARB_create_context`), and for windows with several samples or sRGB colours (`WGL_ARB_pixel_format`).
+
+The calls up to OpenGL 3.3 are written by hand; those of OpenGL 4 and of the extensions come from a table made from the OpenGL registry (`scripts/generate-opengl-calls.py`). A program is told only of extensions whose every call the bridge has. A buffer that stays mapped while the card uses it is the driver's own memory, mapped into the program too, where the driver's file allows it, and otherwise a copy kept up to date around each draw.
+
+`glu32` is the bridge too: its quadrics, tessellator and NURBS surfaces are the host's GLU, and the program's callbacks are called while it works. A Windows build of Mesa can be used instead of the bridge with `RAVEN_OPENGL_DIRECTORY`.
 
 ## Direct2D and DirectWrite
 

@@ -12,8 +12,8 @@ A program sees the prefix: its `C:` drive, any further drives the prefix has, an
 
 Grants come from four places:
 
-- **At launch**: the program's own folder and every path named on its command line.
-- **The file dialog**: a file opened through Raven's file dialog is granted for reading, a file or folder chosen to save into for writing, for as long as the program runs.
+- **At launch**: the program's own folder and every path named on its command line. A file stays granted to the program, so that a second start can pass it to the copy that already runs.
+- **The file dialog**: a file or folder chosen in Raven's file dialog, to open or to save, is granted to the program for reading and writing. It stays granted.
 - **The control panel**: its Privacy & security page grants folders to every program of the prefix or to one of them.
 - **`sandbox.conf`**: the file beside the prefix the control panel writes. `read PATH` and `write PATH` grant a path to every program, `app-read PROGRAM<tab>PATH` and `app-write PROGRAM<tab>PATH` to one; `network off` and `app-network-off PROGRAM` take the network away.
 

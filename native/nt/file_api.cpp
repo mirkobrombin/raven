@@ -11,11 +11,14 @@
 #include "section.h"
 #include "security_attributes.h"
 #include "kernel_context.h"
+#include "file_attributes.h"
 #include "file_objects.h"
 #include "file_security.h"
+#include "file_sharing.h"
 #include "restart.h"
 #include "confine.h"
 #include "sandbox.h"
+#include "status_errors.h"
 #include "text.h"
 
 #include <algorithm>
@@ -45,6 +48,8 @@ FileObject::~FileObject()
 		::close(descriptor);
 	if (lock_descriptor >= 0)
 		::close(lock_descriptor);
+	if (share_descriptor >= 0)
+		::close(share_descriptor);
 	if (flags & 0x04000000U) {
 		if (!host_remove(path, directory && !link))
 			app_layer().hide(path);
@@ -116,8 +121,6 @@ bool rename_keeps_links_in_drives(const NativePaths &paths, const std::filesyste
 }
 
 constexpr uint64_t invalid_handle = UINT64_MAX;
-constexpr uint32_t attribute_readonly = 0x1, attribute_hidden = 0x2, attribute_directory = 0x10, attribute_archive = 0x20,
-	attribute_normal = 0x80, attribute_reparse = 0x400;
 
 uint64_t filetime(const timespec &time)
 {
@@ -137,6 +140,8 @@ uint32_t attributes_of(const struct stat &metadata, const std::filesystem::path 
 		attributes |= attribute_reparse;
 	if (!(metadata.st_mode & 0222))
 		attributes |= attribute_readonly;
+	if (const auto kept = kept_file_attributes(path))
+		return attributes | (*kept & (attribute_hidden | attribute_system | (S_ISDIR(metadata.st_mode) ? attribute_readonly : 0)));
 	const auto name = path.filename().string();
 	if (name.size() > 1 && name[0] == '.' && name != "..")
 		attributes |= attribute_hidden;
@@ -157,21 +162,7 @@ uint32_t handle_attributes(const FileObject &file, const struct stat &metadata)
 
 uint32_t error_of(int error, bool missing_parent = false)
 {
-	switch (error) {
-	case ENOENT: return missing_parent ? 3 : 2;
-	case ENOTDIR: return 3;
-	case EACCES: case EPERM: case EROFS: case EISDIR: return 5;
-	case EEXIST: return 80;
-	case ENOTEMPTY: return 145;
-	case ENOSPC: case EDQUOT: return 112;
-	case EMFILE: case ENFILE: return 4;
-	case ENAMETOOLONG: return 206;
-	case EXDEV: return 17;
-	case EBUSY: case ETXTBSY: return 32;
-	case EINVAL: return 87;
-	case EBADF: return 6;
-	default: return 31;
-	}
+	return error == ENOENT && missing_parent ? 3 : windows_error(error);
 }
 
 // Windows wildcard matching: * and ? against a file name, case-insensitively; "*.*" matches every name.
@@ -690,7 +681,7 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 	const auto resolve = [&](ApiCall &call, std::u16string_view name) -> std::optional<NativePaths::Resolved> {
 		const auto resolved = paths.resolve(name);
 		if (!resolved)
-			call.set_last_error(name.empty() ? 2 : 123);
+			call.set_last_error(name.empty() ? 3 : 123);
 		else if (resolved->denied) {
 			call.set_last_error(5);
 			return std::nullopt;
@@ -707,6 +698,8 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 		}
 		return resolved;
 	};
+	// No path at all is refused as an empty one: as a folder that is not there.
+	const auto path_at = [](ApiCall &call, size_t index) { return call[index] ? call.wide(call[index]) : std::u16string(); };
 	const auto missing = [&](const NativePaths::Resolved &resolved) { return resolved.parent_exists ? 2U : 3U; };
 	// A relative link's target as Windows finds it: from the folder that really holds the link, with its ".." taken by name, and none
 	// past the drive's root (MS-FSCC 2.1.2.4; "Creating Symbolic Links" on learn.microsoft.com). Kept that way, without "..": the host
@@ -722,8 +715,8 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 	};
 
 	// CreateFileW and CreateFile2 open the same way; each reads its own arguments, the security attributes among them.
-	const auto create_file = [&, resolve, missing](ApiCall &call, const std::u16string &name, uint32_t access, uint32_t disposition, uint32_t flags,
-		uint64_t security) {
+	const auto create_file = [&, resolve, missing](ApiCall &call, const std::u16string &name, uint32_t access, uint32_t share, uint32_t disposition,
+		uint32_t flags, uint64_t security) {
 		if (open_pipe_client(context, call, name, access, flags, security) || open_mailslot(context, call, name, access, flags))
 			return;
 		call.ret(invalid_handle);
@@ -863,8 +856,6 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 			mode |= O_CREAT | O_EXCL;
 		} else if (disposition == 2) {
 			mode |= O_CREAT;
-			if (want_write)
-				mode |= O_TRUNC;
 		} else if (disposition == 4) {
 			mode |= O_CREAT;
 		} else if (disposition == 5) {
@@ -876,7 +867,6 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 				call.set_last_error(missing(*resolved));
 				return;
 			}
-			mode |= O_TRUNC;
 		} else if (!exists) {
 			call.set_last_error(missing(*resolved));
 			return;
@@ -890,17 +880,31 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 			call.set_last_error(error_of(errno, !resolved->parent_exists));
 			return;
 		}
+		int holder = -1;
+		if (!share_file(descriptor, FileUse::of_access(access, flags), FileUse::of_share(share), holder)) {
+			if (holder >= 0)
+				::close(holder);
+			::close(descriptor);
+			call.set_last_error(32);
+			return;
+		}
 		// CREATE_ALWAYS and OPEN_ALWAYS report an existing file through a successful call with ERROR_ALREADY_EXISTS.
 		call.set_last_error(exists && (disposition == 2 || disposition == 4) ? 183 : 0);
-		if (disposition == 2 && exists && !want_write)
-			::ftruncate(descriptor, 0);
-		if (!exists)
+		// Emptied once it is known that nobody else holds on to it.
+		if ((disposition == 2 || disposition == 5) && exists && ::ftruncate(descriptor, 0))
+			::truncate(resolved->host.c_str(), 0);
+		if (!exists) {
 			keep_created_security(call, paths, name, security);
-		const auto made = objects.add_object(std::make_shared<FileObject>(descriptor, access, false, resolved->host, paths.full(name), flags));
+			if (flags & (attribute_hidden | attribute_system))
+				keep_file_attributes(resolved->host, false, flags);
+		}
+		auto opened = std::make_shared<FileObject>(descriptor, access, false, resolved->host, paths.full(name), flags);
+		opened->share_descriptor = holder;
+		const auto made = objects.add_object(std::move(opened));
 		{ if (!made.status && inheritable_handle(call, security)) objects.set_inherit(made.value, true); call.ret(made.status ? invalid_handle : made.value); }
 	};
 	registry.add("CreateFileW", 7, [create_file](ApiCall &call) {
-		create_file(call, call.wide(call[0]), call.u32(1), call.u32(4), call.u32(5), optional_argument(call, 3));
+		create_file(call, call.wide(call[0]), call.u32(1), call.u32(2), call.u32(4), call.u32(5), optional_argument(call, 3));
 	});
 	// The extended parameters hold the attributes, the flags and the quality-of-service bits that CreateFileW takes in one word, and the
 	// security attributes.
@@ -911,7 +915,7 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 			flags = call.load<uint32_t>(call[4] + 4) | call.load<uint32_t>(call[4] + 8) | call.load<uint32_t>(call[4] + 12);
 			security = call.pointer_width() == 8 ? call.load<uint64_t>(call[4] + 16) : call.load<uint32_t>(call[4] + 16);
 		}
-		create_file(call, call.wide(call[0]), call.u32(1), call.u32(3), flags, security);
+		create_file(call, call.wide(call[0]), call.u32(1), call.u32(2), call.u32(3), flags, security);
 	});
 	// A file opened again through a handle to it, with its own access, sharing and flags: the new handle names the same file.
 	registry.add("ReOpenFile", 4, [create_file, file_of](ApiCall &call) {
@@ -921,7 +925,7 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 			call.set_last_error(6);
 			return;
 		}
-		create_file(call, file->dos_path, call.u32(1), 3, call.u32(3), 0);
+		create_file(call, file->dos_path, call.u32(1), call.u32(2), 3, call.u32(3), 0);
 	});
 	// A file by its identifier on the volume a handle lies on. FILE_ID_DESCRIPTOR holds its size, the kind of identifier and, from its
 	// eighth byte, a FileId of 8 bytes or an ExtendedFileId of 16 whose high half is zero here; no file has an ObjectId.
@@ -949,7 +953,7 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 			call.fail(87, invalid_handle);
 			return;
 		}
-		create_file(call, paths.dos(names[0]), call.u32(2), 3, call.u32(5), call[4]);
+		create_file(call, paths.dos(names[0]), call.u32(2), call.u32(3), 3, call.u32(5), call[4]);
 	});
 	registry.add("ReadFile", 5, [&, resolve, missing, file_of, read_serial](ApiCall &call) {
 		if (call.alone) {
@@ -1233,7 +1237,7 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 					// A file an installed program changed is listed as its layer's copy.
 					const auto shown = paths.preferred(file->path / item->d_name);
 					if (shown != file->path / item->d_name ? ::stat(shown.c_str(), &metadata) : ::fstatat(file->descriptor, item->d_name, &metadata, 0)) continue;
-					scan->entries.push_back({name, attributes_of(metadata, item->d_name), filetime(metadata.st_ctim),
+					scan->entries.push_back({name, attributes_of(metadata, shown), filetime(metadata.st_ctim),
 						filetime(metadata.st_atim), filetime(metadata.st_mtim), S_ISDIR(metadata.st_mode) ? 0 : uint64_t(metadata.st_size),
 						uint64_t(metadata.st_blocks) * 512, uint64_t(metadata.st_ino)});
 				}
@@ -1352,6 +1356,13 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 			path = name.substr(12);
 		} else {
 			return 0xc000003bU;
+		}
+		// A name with a zero in it is no file's; its folder is looked for first.
+		if (const size_t zero = path.find(u'\0'); zero != path.npos) {
+			const size_t end = path.rfind(u'\\', zero);
+			const auto folder = context.paths.resolve(path.substr(0, end == path.npos ? 0 : end));
+			std::error_code failure;
+			return folder && std::filesystem::is_directory(folder->host, failure) ? 0xc0000033U : 0xc000003aU;
 		}
 		constexpr uint32_t directory_file = 0x1, write_through = 0x2, sequential_only = 0x4, no_buffering = 0x8, synchronous_alert = 0x10,
 			synchronous_nonalert = 0x20, non_directory_file = 0x40, random_access = 0x800, delete_on_close = 0x1000, open_reparse_point = 0x200000;
@@ -1552,6 +1563,13 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 			call.fail(87);
 			return;
 		}
+		// The last bytes the host can count are where open files leave their marks for one another.
+		if (offset >= uint64_t(file_marks)) {
+			call.ret(1);
+			return;
+		}
+		if (!request.l_len || length > uint64_t(file_marks) - offset)
+			request.l_len = off_t(uint64_t(file_marks) - offset);
 		// An empty range locks nothing and conflicts with nothing.
 		if (!length) {
 			call.ret(1);
@@ -1896,7 +1914,7 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 			// through a handle that may write attributes; a folder keeps its permissions.
 			uint32_t attributes;
 			std::memcpy(&attributes, bytes.data() + 32, 4);
-			const bool flagged = attributes && !file->directory;
+			const bool flagged = attributes != 0;
 			if (flagged && (!paths.changeable(file->path) || !(file->access & (0x100U | 0x40000000U | 0x10000000U)))) {
 				call.fail(5);
 				return;
@@ -1915,7 +1933,9 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 				return;
 			}
 			struct stat metadata{};
-			if (flagged && (::fstat(file->descriptor, &metadata) ||
+			if (flagged)
+				keep_file_attributes(file->path, file->directory, attributes);
+			if (flagged && !file->directory && (::fstat(file->descriptor, &metadata) ||
 					::fchmod(file->descriptor, attributes & attribute_readonly ? metadata.st_mode & 07555 : (metadata.st_mode & 07777) | 0200))) {
 				call.fail(error_of(errno));
 				return;
@@ -2055,13 +2075,7 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 				call.ret(1);
 				return;
 			}
-			uint32_t error = 317;
-			if (const auto translator = registry.find("RtlNtStatusToDosError")) {
-				ApiCall translate(call.process, call.environment, {status});
-				translator->second(translate);
-				error = uint32_t(translate.result);
-			}
-			call.fail(error);
+			call.fail(error_of_status(status));
 			return;
 		}
 		const auto file = file_of(call[0]);
@@ -2224,6 +2238,7 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 		}
 		// The read-only flag of a folder does not stop files being made inside it: the shell sets it on the folders it customizes, so a
 		// folder keeps its permissions.
+		keep_file_attributes(resolved->host, S_ISDIR(metadata.st_mode), call.u32(1));
 		if (S_ISDIR(metadata.st_mode)) {
 			call.ret(1);
 			return;
@@ -2236,8 +2251,8 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 		}
 		call.ret(1);
 	});
-	registry.add("CreateDirectoryW", 2, [&, resolve, resolve_change, missing, file_of](ApiCall &call) {
-		const auto name = call.wide(call[0]);
+	registry.add("CreateDirectoryW", 2, [&, resolve, resolve_change, missing, file_of, path_at](ApiCall &call) {
+		const auto name = path_at(call, 0);
 		// A folder that is there already is ERROR_ALREADY_EXISTS whether or not the program may change it, as on Windows: a program
 		// that makes each folder of a path in turn goes on past the ones it may only read, and nothing was refused.
 		if (const auto seen = resolve(call, name); !seen || seen->exists) {
@@ -2259,8 +2274,8 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 		keep_created_security(call, paths, name, call[1]);
 		call.ret(1);
 	});
-	registry.add("RemoveDirectoryW", 1, [&, resolve, resolve_change, missing, file_of](ApiCall &call) {
-		const auto resolved = resolve_change(call, call.wide(call[0]));
+	registry.add("RemoveDirectoryW", 1, [&, resolve, resolve_change, missing, file_of, path_at](ApiCall &call) {
+		const auto resolved = resolve_change(call, path_at(call, 0));
 		if (!resolved)
 			return;
 		if (const int failure = resolved->exists ? paths.remove(resolved->host, true) : ENOENT) {
@@ -2269,10 +2284,14 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 		}
 		call.ret(1);
 	});
-	registry.add("DeleteFileW", 1, [&, resolve, resolve_change, missing, file_of](ApiCall &call) {
-		const auto resolved = resolve_change(call, call.wide(call[0]));
+	registry.add("DeleteFileW", 1, [&, resolve, resolve_change, missing, file_of, path_at](ApiCall &call) {
+		const auto resolved = resolve_change(call, path_at(call, 0));
 		if (!resolved)
 			return;
+		if (resolved->exists && file_refuses(resolved->host, {.remove = true})) {
+			call.fail(32);
+			return;
+		}
 		if (const int failure = resolved->exists ? paths.remove(resolved->host, false) : ENOENT) {
 			call.fail(failure == EISDIR ? 5 : error_of(failure, !resolved->parent_exists));
 			return;
@@ -2432,6 +2451,10 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 			call.set_last_error(80);
 			return;
 		}
+		if (file_refuses(from.host, {.read = true}) || (to.exists && file_refuses(to.host, {.write = true}))) {
+			call.fail(32);
+			return;
+		}
 		const int source = open_host(from.host, O_RDONLY);
 		if (source < 0) {
 			call.fail(error_of(errno));
@@ -2462,6 +2485,7 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 		if (good) {
 			const timespec times[]{metadata.st_atim, metadata.st_mtim};
 			good = ::futimens(target, times) == 0;
+			copy_file_attributes(from.host, to.host);
 		}
 		const int error = errno;
 		::close(source);
@@ -2524,6 +2548,10 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 			call.set_last_error(183);
 			return;
 		}
+		if (file_refuses(from->host, {.remove = true}) || (to->exists && file_refuses(to->host, {.remove = true}))) {
+			call.fail(32);
+			return;
+		}
 		if (!rename_keeps_links_in_drives(paths, from->host, to->host)) {
 			sandbox().refuse(to->host, "link");
 			call.fail(5);
@@ -2547,17 +2575,26 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 		app_layer().hide(from->host);
 		call.ret(1);
 	});
-	registry.add("MoveFileW", 2, [&, resolve, resolve_change, missing, file_of, copy_file](ApiCall &call) {
-		auto from = resolve_change(call, call.wide(call[0]));
-		auto to = from ? resolve_change(call, call.wide(call[1])) : std::nullopt;
-		if (!from || !to)
+	registry.add("MoveFileW", 2, [&, resolve, resolve_change, missing, file_of, copy_file, path_at](ApiCall &call) {
+		const auto name = path_at(call, 0);
+		const auto seen = resolve(call, name);
+		if (!seen)
 			return;
-		if (!from->exists) {
-			call.set_last_error(missing(*from));
+		// What is not there cannot be moved, whether or not the program may change its folder.
+		if (!seen->exists) {
+			call.set_last_error(missing(*seen));
 			return;
 		}
+		auto from = resolve_change(call, name);
+		auto to = from ? resolve_change(call, path_at(call, 1)) : std::nullopt;
+		if (!from || !to)
+			return;
 		if (to->exists) {
 			call.set_last_error(183);
+			return;
+		}
+		if (file_refuses(from->host, {.remove = true}) || (to->exists && file_refuses(to->host, {.remove = true}))) {
+			call.fail(32);
 			return;
 		}
 		if (!rename_keeps_links_in_drives(paths, from->host, to->host)) {
@@ -2628,8 +2665,9 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 		call.ret(capacity > length ? length : length + 1);
 	});
 	registry.add("SetCurrentDirectoryW", 1, [&, resolve, missing, file_of, copy_file](ApiCall &call) {
-		if (!paths.set_current(call.wide(call[0]))) {
-			call.fail(2);
+		const auto name = call.wide(call[0]);
+		if (!paths.set_current(name)) {
+			call.fail(name.empty() ? 123 : 2);
 			return;
 		}
 		call.ret(1);
@@ -2684,6 +2722,9 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 				text.push_back(u'\\');
 		} else {
 			text = paths.full(name);
+			// A drive the caller names keeps its letter as written.
+			if (!text.empty() && name.size() > 2 && name[1] == u':' && separator(name[2]))
+				text[0] = name[0];
 		}
 		if (text.empty()) {
 			call.fail(123);
@@ -3130,6 +3171,39 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 		if (call[2]) call.store<uint64_t>(call[2], uint64_t(info.f_blocks) * info.f_frsize);
 		if (call[3]) call.store<uint64_t>(call[3], uint64_t(info.f_bfree) * info.f_frsize);
 		call.ret(1);
+	});
+	// GetDiskSpaceInformation(path, information): the disk in clusters, with an HRESULT for an answer.
+	registry.add("GetDiskSpaceInformationW", 2, [&](ApiCall &call) {
+		constexpr uint32_t sector = 512, sectors = 8, no_such_path = 0xd000003aU, no_such_name = 0xd0000034U, wrong_parameter = 0xd000000dU;
+		if (!call[1]) {
+			call.ret(wrong_parameter);
+			return;
+		}
+		const auto name = call[0] ? call.wide(call[0]) : paths.current();
+		if (name.empty()) {
+			call.ret(0x80070000U | 3);
+			return;
+		}
+		const auto resolved = paths.resolve(name);
+		if (!resolved || !resolved->exists) {
+			call.ret(resolved ? no_such_name : no_such_path);
+			return;
+		}
+		struct statvfs info{};
+		if (::statvfs(resolved->host.c_str(), &info)) {
+			call.ret(0x80070000U | error_of(errno));
+			return;
+		}
+		constexpr uint64_t cluster = uint64_t(sector) * sectors;
+		const uint64_t all = uint64_t(info.f_blocks) * info.f_frsize / cluster, left = uint64_t(info.f_bfree) * info.f_frsize / cluster,
+			mine = uint64_t(info.f_bavail) * info.f_frsize / cluster;
+		// The actual room and the caller's, each in all, left and not to be had; what is used; what the system holds back.
+		const std::array<uint64_t, 11> units{all, left, 0, all, mine, 0, all - left, left - mine, 0, 0, 0};
+		for (size_t index = 0; index < units.size(); ++index)
+			call.store<uint64_t>(call[1] + 8 * index, units[index]);
+		call.store<uint32_t>(call[1] + 88, sectors);
+		call.store<uint32_t>(call[1] + 92, sector);
+		call.ret(0);
 	});
 	const auto find_first = [&](ApiCall &call, uint64_t name_argument, uint64_t data_argument) {
 		call.ret(invalid_handle);

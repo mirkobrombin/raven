@@ -123,3 +123,33 @@ NATIVE(BOOL) EnumLanguageGroupLocalesA(LANGGROUPLOCALE_ENUMPROCA routine, LGRPID
 		}
 	return TRUE;
 }
+
+#define NO_LOCALE 0
+#define UNNAMED_LOCALE 0x1000
+
+/* A locale's name, into the room that the counted text has. */
+NATIVE(BOOLEAN) RtlLCIDToCultureName(LCID locale, UNICODE_STRING *name)
+{
+	WCHAR text[LOCALE_NAME_MAX_LENGTH];
+	if (locale == NO_LOCALE || locale == UNNAMED_LOCALE || !name || !name->Buffer)
+		return FALSE;
+	const int count = LCIDToLocaleName(locale, text, ARRAYSIZE(text), LOCALE_ALLOW_NEUTRAL_NAMES);
+	if (!count || count * sizeof(WCHAR) > name->MaximumLength)
+		return FALSE;
+	CopyMemory(name->Buffer, text, count * sizeof(WCHAR));
+	name->Length = (USHORT)((count - 1) * sizeof(WCHAR));
+	return TRUE;
+}
+
+NATIVE(BOOLEAN) RtlCultureNameToLCID(const UNICODE_STRING *name, LCID *locale)
+{
+	if (!name || !name->Buffer || !name->Length || !locale)
+		return FALSE;
+	WCHAR *const text = copy_counted(name);
+	const LCID found = text ? LocaleNameToLCID(text, LOCALE_ALLOW_NEUTRAL_NAMES) : NO_LOCALE;
+	release(text);
+	if (found == NO_LOCALE || found == UNNAMED_LOCALE)
+		return FALSE;
+	*locale = found;
+	return TRUE;
+}

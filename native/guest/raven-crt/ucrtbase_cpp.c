@@ -40,27 +40,25 @@ __asm__(".section .drectve\n\t.ascii \" -export:?_set_new_mode@@YAHH@Z=_set_new_
 CRT int _callnewh(size_t size) { return current_new_handler && current_new_handler(size); }
 CRT void _invoke_watson(const wchar_t *expression, const wchar_t *function, const wchar_t *file, unsigned line, uintptr_t reserved)
 {
-	ExitProcess(0xc0000417);
+	TerminateProcess(GetCurrentProcess(), 0xc0000417);
 }
 CRT int _seh_filter_dll(unsigned long code, void *pointers) { return 0; }
 
 /* Bounded copies: a destination that cannot hold the whole source is emptied and the call fails, as the secure CRT does. */
 CRT int strcpy_s(char *to, size_t size, const char *from)
 {
-	size_t length;
 	if (!to || !size)
-		return 22;
+		return refuse(22);
 	if (!from) {
 		to[0] = 0;
-		return 22;
+		return refuse(22);
 	}
-	length = strlen(from);
-	if (length >= size) {
-		to[0] = 0;
-		return 34;
-	}
-	memcpy(to, from, length + 1);
-	return 0;
+	const size_t length = strlen(from);
+	memcpy(to, from, length < size ? length + 1 : size);
+	if (length < size)
+		return 0;
+	to[0] = 0;
+	return refuse(34);
 }
 
 /* Bounded appends: the destination must hold a terminated string, and the whole result must fit, or the destination is emptied. */
@@ -68,17 +66,18 @@ CRT int strcat_s(char *to, size_t size, const char *from)
 {
 	size_t used = 0, length;
 	if (!to || !size)
-		return 22;
+		return refuse(22);
 	while (used < size && to[used])
 		++used;
 	if (used == size || !from) {
 		to[0] = 0;
-		return 22;
+		return refuse(22);
 	}
 	length = strlen(from);
 	if (used + length >= size) {
+		memcpy(to + used, from, (size - used));
 		to[0] = 0;
-		return 34;
+		return refuse(34);
 	}
 	memcpy(to + used, from, length + 1);
 	return 0;
@@ -88,17 +87,18 @@ CRT int wcscat_s(wchar_t *to, size_t size, const wchar_t *from)
 {
 	size_t used = 0, length;
 	if (!to || !size)
-		return 22;
+		return refuse(22);
 	while (used < size && to[used])
 		++used;
 	if (used == size || !from) {
 		to[0] = 0;
-		return 22;
+		return refuse(22);
 	}
 	length = wcslen(from);
 	if (used + length >= size) {
+		memcpy(to + used, from, (size - used) * sizeof(wchar_t));
 		to[0] = 0;
-		return 34;
+		return refuse(34);
 	}
 	memcpy(to + used, from, (length + 1) * sizeof(wchar_t));
 	return 0;
@@ -106,31 +106,31 @@ CRT int wcscat_s(wchar_t *to, size_t size, const wchar_t *from)
 
 CRT int wcscpy_s(wchar_t *to, size_t size, const wchar_t *from)
 {
-	size_t length;
 	if (!to || !size)
-		return 22;
+		return refuse(22);
 	if (!from) {
 		to[0] = 0;
-		return 22;
+		return refuse(22);
 	}
-	length = wcslen(from);
-	if (length >= size) {
-		to[0] = 0;
-		return 34;
-	}
-	memcpy(to, from, (length + 1) * sizeof(wchar_t));
-	return 0;
+	const size_t length = wcslen(from);
+	memcpy(to, from, (length < size ? length + 1 : size) * sizeof(wchar_t));
+	if (length < size)
+		return 0;
+	to[0] = 0;
+	return refuse(34);
 }
 
 /* _TRUNCATE, (size_t)-1, copies what fits and reports the truncation with STRUNCATE (80). */
 CRT int wcsncpy_s(wchar_t *to, size_t size, const wchar_t *from, size_t count)
 {
 	size_t length = 0;
+	if (!to && !size && !count)
+		return 0;
 	if (!to || !size)
-		return 22;
+		return refuse(22);
 	if (!from) {
 		to[0] = 0;
-		return count ? 22 : 0;
+		return count ? refuse(22) : 0;
 	}
 	while (length < count && from[length])
 		++length;
@@ -140,8 +140,9 @@ CRT int wcsncpy_s(wchar_t *to, size_t size, const wchar_t *from, size_t count)
 			to[size - 1] = 0;
 			return 80;
 		}
+		memcpy(to, from, size * sizeof(wchar_t));
 		to[0] = 0;
-		return 34;
+		return refuse(34);
 	}
 	memcpy(to, from, length * sizeof(wchar_t));
 	to[length] = 0;
@@ -155,16 +156,16 @@ static int checked_copy(void *to, size_t size, const void *from, size_t count, i
 	if (!count)
 		return 0;
 	if (!to)
-		return 22;
+		return refuse(22);
 	if (!from) {
 		if (!move)
 			memset(to, 0, size);
-		return 22;
+		return refuse(22);
 	}
 	if (size < count) {
 		if (!move)
 			memset(to, 0, size);
-		return 34;
+		return refuse(34);
 	}
 	memmove(to, from, count);
 	return 0;
@@ -183,14 +184,14 @@ CRT int memmove_s(void *to, size_t size, const void *from, size_t count)
 CRT int wmemcpy_s(wchar_t *to, size_t size, const wchar_t *from, size_t count)
 {
 	if (size > (size_t)-1 / sizeof(wchar_t) || count > (size_t)-1 / sizeof(wchar_t))
-		return 34;
+		return refuse(34);
 	return checked_copy(to, size * sizeof(wchar_t), from, count * sizeof(wchar_t), 0);
 }
 
 CRT int wmemmove_s(wchar_t *to, size_t size, const wchar_t *from, size_t count)
 {
 	if (size > (size_t)-1 / sizeof(wchar_t) || count > (size_t)-1 / sizeof(wchar_t))
-		return 34;
+		return refuse(34);
 	return checked_copy(to, size * sizeof(wchar_t), from, count * sizeof(wchar_t), 1);
 }
 
@@ -198,19 +199,21 @@ CRT int wmemmove_s(wchar_t *to, size_t size, const wchar_t *from, size_t count)
 CRT int wcsncat_s(wchar_t *to, size_t size, const wchar_t *from, size_t count)
 {
 	size_t used = 0, length = 0;
+	if (!to && !size && !count)
+		return 0;
 	if (!to || !size)
-		return 22;
+		return refuse(22);
 	while (used < size && to[used])
 		++used;
 	if (used == size) {
 		to[0] = 0;
-		return 22;
+		return refuse(22);
 	}
 	if (!from) {
 		if (!count)
 			return 0;
 		to[0] = 0;
-		return 22;
+		return refuse(22);
 	}
 	while (length < count && from[length])
 		++length;
@@ -220,8 +223,9 @@ CRT int wcsncat_s(wchar_t *to, size_t size, const wchar_t *from, size_t count)
 			to[size - 1] = 0;
 			return 80;
 		}
+		memcpy(to + used, from, (size - used) * sizeof(wchar_t));
 		to[0] = 0;
-		return 34;
+		return refuse(34);
 	}
 	memcpy(to + used, from, length * sizeof(wchar_t));
 	to[used + length] = 0;
@@ -230,8 +234,7 @@ CRT int wcsncat_s(wchar_t *to, size_t size, const wchar_t *from, size_t count)
 
 CRT wchar_t *wcstok_s(wchar_t *text, const wchar_t *delimiters, wchar_t **context)
 {
-	if (!delimiters || !context || (!text && !*context))
-		return NULL;
+	EXPECT(delimiters && context && (text || *context), NULL);
 	if (!text)
 		text = *context;
 	while (*text && wcschr(delimiters, *text))
@@ -252,28 +255,35 @@ CRT wchar_t *wcstok_s(wchar_t *text, const wchar_t *delimiters, wchar_t **contex
 /* Integers to wide text in a buffer of known size; a negative value has its sign only in base 10. */
 static int integer_to_wide(unsigned long long value, int negative, wchar_t *buffer, size_t size, int radix)
 {
-	wchar_t digits[66];
 	size_t count = 0;
 	if (!buffer || !size)
-		return 22;
+		return refuse(22);
 	if (radix < 2 || radix > 36) {
 		buffer[0] = 0;
-		return 22;
+		return refuse(22);
 	}
+	if (negative && count < size)
+		buffer[count++] = L'-';
+	const size_t first = count;
 	do {
 		const unsigned digit = (unsigned)(value % (unsigned)radix);
-		digits[count++] = (wchar_t)(digit < 10 ? L'0' + digit : L'a' + digit - 10);
+		if (count == size) {
+			buffer[0] = 0;
+			return refuse(34);
+		}
+		buffer[count++] = (wchar_t)(digit < 10 ? L'0' + digit : L'a' + digit - 10);
 		value /= (unsigned)radix;
 	} while (value);
-	if (negative)
-		digits[count++] = L'-';
-	if (count >= size) {
+	if (count == size) {
 		buffer[0] = 0;
-		return 34;
+		return refuse(34);
 	}
-	for (size_t at = 0; at < count; ++at)
-		buffer[at] = digits[count - 1 - at];
 	buffer[count] = 0;
+	for (size_t from = first, to = count - 1; from < to; ++from, --to) {
+		const wchar_t digit = buffer[from];
+		buffer[from] = buffer[to];
+		buffer[to] = digit;
+	}
 	return 0;
 }
 
@@ -430,10 +440,10 @@ CRT int __stdio_common_vswprintf_s(unsigned long long options, wchar_t *buffer, 
 	return __stdio_common_vswprintf(options, buffer, size, text, locale, arguments);
 }
 
-/* msvcrt's secure wide formats and the length of a wide format: %s is a wide string there, the legacy option (4) of the formatter. */
+/* msvcrt's secure wide formats and the length of a wide format: %s is a wide string there. */
 CRT int _vsnwprintf_s(wchar_t *buffer, size_t size, size_t count, const wchar_t *text, va_list arguments)
 {
-	return __stdio_common_vsnwprintf_s(4, buffer, size, count, text, NULL, arguments);
+	return __stdio_common_vsnwprintf_s(PRINT_OLDER_WIDE, buffer, size, count, text, NULL, arguments);
 }
 
 CRT int _snwprintf_s(wchar_t *buffer, size_t size, size_t count, const wchar_t *text, ...)
@@ -449,12 +459,12 @@ CRT int swprintf_s(wchar_t *buffer, size_t size, const wchar_t *text, ...)
 {
 	va_list arguments;
 	va_start(arguments, text);
-	const int result = __stdio_common_vswprintf_s(4, buffer, size, text, NULL, arguments);
+	const int result = __stdio_common_vswprintf_s(PRINT_OLDER_WIDE, buffer, size, text, NULL, arguments);
 	va_end(arguments);
 	return result;
 }
 
-CRT int _vscwprintf(const wchar_t *text, va_list arguments) { return text ? __stdio_common_vswprintf(4, NULL, 0, text, NULL, arguments) : -1; }
+CRT int _vscwprintf(const wchar_t *text, va_list arguments) { return text ? __stdio_common_vswprintf(PRINT_OLDER_WIDE, NULL, 0, text, NULL, arguments) : -1; }
 
 /* The headers define strtof inline; the export takes it from a name of its own, as strtod does. */
 __asm__(".section .drectve\n\t.ascii \" -export:strtof=raven_strtof\"\n\t.text");
@@ -513,135 +523,24 @@ CRT short _fdclass(float x)
 	return -1;
 }
 
-CRT wint_t btowc(int c)
+/* The forms of the C++ library, which kept what _Gettnames told of another locale. */
+CRT size_t _Strftime(char *to, size_t capacity, const char *format, const void *time, void *names)
 {
-	char byte = (char)c;
-	wchar_t wide = 0;
-	if (c == -1)
-		return 0xffff;
-	if ((unsigned)c < 0x80)
-		return (wint_t)c;
-	return MultiByteToWideChar(CP_ACP, 0, &byte, 1, &wide, 1) == 1 ? wide : 0xffff;
+	TimeText text = {to, NULL, 0, capacity, names ? names : locale_now()->times};
+	return time_text(&text, format, NULL, time, FALSE);
 }
 
-/* The character classes of the C locale, with one entry before them for EOF: upper 1, lower 2, digit 4, space 8, punctuation 16, control 32,
- * blank 64, hexadecimal 128 and letter 256. Wide characters below 256 have the same. */
-#define CLASS(first, last) [(first) + 1 ... (last) + 1]
-const unsigned short raven_character_classes[257] = {CLASS(0, 8) = 0x20, CLASS(9, 9) = 0x68, CLASS(10, 13) = 0x28, CLASS(14, 31) = 0x20,
-	CLASS(' ', ' ') = 0x48, CLASS('!', '/') = 0x10, CLASS('0', '9') = 0x84, CLASS(':', '@') = 0x10, CLASS('A', 'F') = 0x181, CLASS('G', 'Z') = 0x101,
-	CLASS('[', '`') = 0x10, CLASS('a', 'f') = 0x182, CLASS('g', 'z') = 0x102, CLASS('{', '~') = 0x10, CLASS(127, 127) = 0x20};
-#undef CLASS
-__asm__(".section .drectve\n\t.ascii \" -export:_wctype=raven_character_classes,DATA\"\n\t.text");
-CRT const unsigned short *__pctype_func(void) { return raven_character_classes + 1; }
-
-/* The C locale: no collation code page, no locale names, and nothing to lock. */
-CRT unsigned ___lc_collate_cp_func(void) { return 0; }
-CRT wchar_t **___lc_locale_name_func(void)
+CRT size_t _Wcsftime(wchar_t *to, size_t capacity, const wchar_t *format, const void *time, void *names)
 {
-	static wchar_t *names[6];
-	return names;
-}
-CRT void _lock_locales(void) {}
-CRT void _unlock_locales(void) {}
-
-static const char *const cpp_day_names[7][2] = {{"Sun", "Sunday"}, {"Mon", "Monday"}, {"Tue", "Tuesday"}, {"Wed", "Wednesday"}, {"Thu", "Thursday"},
-	{"Fri", "Friday"}, {"Sat", "Saturday"}};
-static const char *const cpp_month_names[12][2] = {{"Jan", "January"}, {"Feb", "February"}, {"Mar", "March"}, {"Apr", "April"}, {"May", "May"},
-	{"Jun", "June"}, {"Jul", "July"}, {"Aug", "August"}, {"Sep", "September"}, {"Oct", "October"}, {"Nov", "November"}, {"Dec", "December"}};
-
-/* The names as the C++ library asks for them: ":Sun:Sunday:Mon:Monday..." in memory the caller frees. */
-static char *joined_names(const char *const (*names)[2], int count)
-{
-	size_t size = 1;
-	for (int index = 0; index < count; ++index)
-		size += strlen(names[index][0]) + strlen(names[index][1]) + 2;
-	char *text = malloc(size), *at = text;
-	if (!text)
-		return NULL;
-	for (int index = 0; index < count; ++index)
-		for (int form = 0; form < 2; ++form) {
-			const size_t length = strlen(names[index][form]);
-			*at++ = ':';
-			memcpy(at, names[index][form], length);
-			at += length;
-		}
-	*at = 0;
-	return text;
+	TimeText text = {NULL, to, 0, capacity, names ? names : locale_now()->times};
+	return time_text(&text, NULL, format, time, FALSE);
 }
 
-static wchar_t *widened_names(const char *narrow)
-{
-	if (!narrow)
-		return NULL;
-	const size_t length = strlen(narrow);
-	wchar_t *wide = malloc((length + 1) * sizeof(wchar_t));
-	if (wide)
-		for (size_t index = 0; index <= length; ++index)
-			wide[index] = (unsigned char)narrow[index];
-	free((void *)narrow);
-	return wide;
-}
-
-CRT char *_Getdays(void) { return joined_names(cpp_day_names, 7); }
-CRT char *_Getmonths(void) { return joined_names(cpp_month_names, 12); }
-CRT wchar_t *_W_Getdays(void) { return widened_names(_Getdays()); }
-CRT wchar_t *_W_Getmonths(void) { return widened_names(_Getmonths()); }
-
-/* The time names of the C locale in the layout of the CRT's __lc_time_data, in memory the caller frees as one block. */
-typedef struct {
-	const char *wday_abbr[7], *wday[7], *month_abbr[12], *month[12], *ampm[2], *ww_sdatefmt, *ww_ldatefmt, *ww_timefmt;
-	int ww_caltype;
-	long refcount;
-	const wchar_t *_W_wday_abbr[7], *_W_wday[7], *_W_month_abbr[12], *_W_month[12], *_W_ampm[2], *_W_ww_sdatefmt, *_W_ww_ldatefmt,
-		*_W_ww_timefmt, *_W_ww_locale_name;
-} TimeNames;
-
-static const wchar_t *const wide_days[7][2] = {{L"Sun", L"Sunday"}, {L"Mon", L"Monday"}, {L"Tue", L"Tuesday"}, {L"Wed", L"Wednesday"},
-	{L"Thu", L"Thursday"}, {L"Fri", L"Friday"}, {L"Sat", L"Saturday"}};
-static const wchar_t *const wide_months[12][2] = {{L"Jan", L"January"}, {L"Feb", L"February"}, {L"Mar", L"March"}, {L"Apr", L"April"},
-	{L"May", L"May"}, {L"Jun", L"June"}, {L"Jul", L"July"}, {L"Aug", L"August"}, {L"Sep", L"September"}, {L"Oct", L"October"},
-	{L"Nov", L"November"}, {L"Dec", L"December"}};
-
-CRT void *_Gettnames(void)
-{
-	TimeNames *names = calloc(1, sizeof *names);
-	if (!names)
-		return NULL;
-	for (int index = 0; index < 7; ++index) {
-		names->wday_abbr[index] = cpp_day_names[index][0];
-		names->wday[index] = cpp_day_names[index][1];
-		names->_W_wday_abbr[index] = wide_days[index][0];
-		names->_W_wday[index] = wide_days[index][1];
-	}
-	for (int index = 0; index < 12; ++index) {
-		names->month_abbr[index] = cpp_month_names[index][0];
-		names->month[index] = cpp_month_names[index][1];
-		names->_W_month_abbr[index] = wide_months[index][0];
-		names->_W_month[index] = wide_months[index][1];
-	}
-	names->ampm[0] = "AM";
-	names->ampm[1] = "PM";
-	names->_W_ampm[0] = L"AM";
-	names->_W_ampm[1] = L"PM";
-	names->ww_sdatefmt = "MM/dd/yy";
-	names->ww_ldatefmt = "dddd, MMMM dd, yyyy";
-	names->ww_timefmt = "HH:mm:ss";
-	names->_W_ww_sdatefmt = L"MM/dd/yy";
-	names->_W_ww_ldatefmt = L"dddd, MMMM dd, yyyy";
-	names->_W_ww_timefmt = L"HH:mm:ss";
-	names->_W_ww_locale_name = L"";
-	names->refcount = 1;
-	return names;
-}
-CRT void *_W_Gettnames(void) { return _Gettnames(); }
-
-CRT size_t _Strftime(char *to, size_t capacity, const char *format, const void *time, void *names) { return strftime(to, capacity, format, time); }
-CRT size_t _Wcsftime(wchar_t *to, size_t capacity, const wchar_t *format, const void *time, void *names) { return wcsftime(to, capacity, format, time); }
-
-/* Streams: positions as 64-bit offsets, wide characters read as single bytes of the C locale, and no buffer handed out, so the C++
+/* Streams: positions as 64-bit offsets, and no buffer handed out, so the C++
    library reads and writes through the stream functions. */
 CRT int fgetpos(void *stream, long long *position)
 {
+	EXPECT(stream && position, -1);
 	const long long at = _ftelli64(stream);
 	if (at < 0)
 		return -1;
@@ -649,11 +548,6 @@ CRT int fgetpos(void *stream, long long *position)
 	return 0;
 }
 CRT int fsetpos(void *stream, const long long *position) { return _fseeki64(stream, *position, 0); }
-CRT wint_t fgetwc(void *stream)
-{
-	const int c = stream_get(stream);
-	return c < 0 ? 0xffff : btowc(c);
-}
 CRT int _get_stream_buffer_pointers(void *stream, char ***base, char ***pointer, int **count)
 {
 	static char *no_base, *no_pointer;
@@ -666,8 +560,6 @@ CRT int _get_stream_buffer_pointers(void *stream, char ***base, char ***pointer,
 		*count = &no_count;
 	return 0;
 }
-CRT void *_fsopen(const char *path, const char *mode, int share) { return fopen(path, mode); }
-CRT void *_wfsopen(const wchar_t *path, const wchar_t *mode, int share) { return _wfopen(path, mode); }
 
 /* Wide names of files and directories. */
 static int windows_result(BOOL done)
@@ -683,20 +575,19 @@ CRT int _wrename(const wchar_t *from, const wchar_t *to) { return windows_result
 CRT int _wrmdir(const wchar_t *path) { return windows_result(RemoveDirectoryW(path)); }
 CRT wchar_t *_wgetcwd(wchar_t *buffer, int size)
 {
-	const DWORD needed = GetCurrentDirectoryW(0, NULL);
-	if (!needed)
+	EXPECT(size >= 0 && (!buffer || size), NULL);
+	const DWORD length = GetCurrentDirectoryW(0, NULL);
+	if (!length) {
+		windows_failure();
 		return NULL;
-	if (!buffer) {
-		const int capacity = size > (int)needed ? size : (int)needed;
-		buffer = malloc((size_t)capacity * sizeof(wchar_t));
-		if (!buffer)
-			return NULL;
-		size = capacity;
 	}
-	if ((DWORD)size < needed) {
+	if (buffer && (DWORD)size < length) {
+		*buffer = 0;
 		set_errno(34);
 		return NULL;
 	}
+	if (!buffer && !(buffer = malloc((size_t)(size = (DWORD)size < length ? (int)length : size) * sizeof *buffer)))
+		return NULL;
 	GetCurrentDirectoryW((DWORD)size, buffer);
 	return buffer;
 }

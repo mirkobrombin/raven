@@ -44,10 +44,14 @@ static HRESULT WINAPI face_make(IClassFactory *self, IUnknown *outer, REFIID iid
 	if (!out)
 		return E_POINTER;
 	*out = NULL;
-	if (outer && !entry->joins)
+	if (!outer || entry->joins == OVERLOOKS)
+		return entry->make(entry->identity, NULL, iid, out);
+	if (entry->joins == STANDS_ALONE)
 		return CLASS_E_NOAGGREGATION;
 	/* An object that joins another one is known to it by its own IUnknown. */
-	return outer && !same(iid, &IID_IUnknown) ? E_NOINTERFACE : entry->make(entry->identity, outer, iid, out);
+	if (!same(iid, &IID_IUnknown))
+		return entry->joins == JOINS ? E_NOINTERFACE : CLASS_E_NOAGGREGATION;
+	return entry->make(entry->identity, outer, iid, out);
 }
 
 static HRESULT WINAPI face_lock(IClassFactory *self, BOOL lock)

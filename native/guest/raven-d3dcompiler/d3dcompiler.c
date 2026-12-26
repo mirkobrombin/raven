@@ -9,6 +9,7 @@
  * opens it through the program's ID3DInclude (or from disk for D3D_COMPILE_STANDARD_FILE_INCLUDE) and asks again with every file read so
  * far attached. Reflection is read here, from the RDEF, signature and shader chunks of the container. */
 #define INITGUID
+#include <stddef.h>
 #include "component.h"
 
 size_t length_of(const char *text)
@@ -315,7 +316,7 @@ static HRESULT include_failure(const char *source, const char *name, ID3DBlob **
 }
 
 static HRESULT run_compile(UINT mode, const void *data, SIZE_T size, const char *name, UINT codepage, const D3D_SHADER_MACRO *defines,
-	ID3DInclude *include, const char *entry, const char *target, UINT flags, ID3DBlob **code, ID3DBlob **errors)
+	ID3DInclude *include, const char *entry, const char *target, UINT flags, UINT effect_flags, ID3DBlob **code, ID3DBlob **errors)
 {
 	include_set files = {NULL, 0};
 	HRESULT result = E_FAIL;
@@ -331,6 +332,7 @@ static HRESULT run_compile(UINT mode, const void *data, SIZE_T size, const char 
 		UINT count = 0, index, status, system, handle;
 		put_word(&out, mode);
 		put_word(&out, flags);
+		put_word(&out, effect_flags);
 		put_bytes(&out, data, size);
 		put_text(&out, name);
 		put_text(&out, entry);
@@ -400,10 +402,10 @@ EXPORT HRESULT WINAPI D3DCompile2(const void *data, SIZE_T size, const char *nam
 		*errors = NULL;
 	if (!target || (!entry && !effect))
 		return E_INVALIDARG;
-	/* Child effects share variables with a pool and secondary data would change what comes out; they are refused rather than ignored. */
-	if ((secondary_flags && secondary) || (effect && (effect_flags & D3DCOMPILE_EFFECT_CHILD_EFFECT)))
-		return unimplemented(effect ? "D3DCompile child effects" : "D3DCompile2 secondary data");
-	return run_compile(MODE_COMPILE, data, size, name, CP_ACP, defines, include, entry ? entry : "", target, flags, code, errors);
+	/* Secondary data would change what comes out; it is refused rather than ignored. */
+	if (secondary_flags && secondary)
+		return unimplemented("D3DCompile2 secondary data");
+	return run_compile(MODE_COMPILE, data, size, name, CP_ACP, defines, include, entry ? entry : "", target, flags, effect_flags, code, errors);
 }
 
 EXPORT HRESULT WINAPI D3DCompile(const void *data, SIZE_T size, const char *name, const D3D_SHADER_MACRO *defines, ID3DInclude *include,
@@ -415,7 +417,7 @@ EXPORT HRESULT WINAPI D3DCompile(const void *data, SIZE_T size, const char *name
 EXPORT HRESULT WINAPI D3DPreprocess(const void *data, SIZE_T size, const char *name, const D3D_SHADER_MACRO *defines, ID3DInclude *include,
 	ID3DBlob **text, ID3DBlob **errors)
 {
-	return run_compile(MODE_PREPROCESS, data, size, name, CP_ACP, defines, include, "", "", 0, text, errors);
+	return run_compile(MODE_PREPROCESS, data, size, name, CP_ACP, defines, include, "", "", 0, 0, text, errors);
 }
 
 static HRESULT read_whole_file(const WCHAR *path, BYTE **data, DWORD *size)
@@ -456,14 +458,12 @@ EXPORT HRESULT WINAPI D3DCompileFromFile(const WCHAR *path, const D3D_SHADER_MAC
 		*errors = NULL;
 	if (!path || !target || (!entry && !(target[0] == 'f' && target[1] == 'x' && target[2] == '_')))
 		return E_INVALIDARG;
-	if ((effect_flags & D3DCOMPILE_EFFECT_CHILD_EFFECT) && target[0] == 'f' && target[1] == 'x' && target[2] == '_')
-		return unimplemented("D3DCompile child effects");
 	if (FAILED(result = read_whole_file(path, &data, &size)))
 		return result;
 	/* Messages and standard includes use the path as given, in UTF-8. */
 	if (!WideCharToMultiByte(CP_UTF8, 0, path, -1, name, sizeof(name), NULL, NULL))
 		name[0] = 0;
-	result = run_compile(MODE_COMPILE, data, size, name, CP_UTF8, defines, include, entry ? entry : "", target, flags, code, errors);
+	result = run_compile(MODE_COMPILE, data, size, name, CP_UTF8, defines, include, entry ? entry : "", target, flags, effect_flags, code, errors);
 	FREE(data);
 	return result;
 }
@@ -476,18 +476,20 @@ static BOOL is_legacy_program(const void *data, SIZE_T size)
 	return data && size >= 8 && !(size & 3) && (bytes[3] == 0xff && (bytes[2] == 0xff || bytes[2] == 0xfe)) && bytes[1] >= 1 && bytes[1] <= 3;
 }
 
+/* What the answers about a container are called: only a refusal has a name of its own. */
+static HRESULT container_status(UINT status)
+{
+	return status == DONE ? S_OK : status == REFUSED ? D3DERR_INVALIDCALL : E_FAIL;
+}
+
+/* Leaves `out` alone unless there is something to put in it. */
 static HRESULT container_request(UINT mode, const void *data, SIZE_T size, UINT word, const void *extra, SIZE_T extra_size, BOOL text,
 	ID3DBlob **out)
 {
 	request in = {NULL, 0, 0, FALSE};
+	ID3DBlob *made = NULL;
 	UINT status, handle;
-	HRESULT result = E_FAIL;
-	if (!out)
-		return E_INVALIDARG;
-	*out = NULL;
-	/* Shader model 1 to 3 programs are bare tokens, which only a listing is asked of. */
-	if (!is_container(data, size) && !(mode == MODE_DISASSEMBLE && is_legacy_program(data, size)))
-		return E_FAIL;
+	HRESULT result;
 	put_word(&in, mode);
 	put_bytes(&in, data, size);
 	put_word(&in, word);
@@ -495,16 +497,22 @@ static HRESULT container_request(UINT mode, const void *data, SIZE_T size, UINT 
 		put_bytes(&in, extra, extra_size);
 	if (!(handle = send(&in, &status, NULL)))
 		return in.failed ? E_OUTOFMEMORY : E_FAIL;
-	if (status == DONE)
-		result = answer_part(handle, PART_CODE, text, out);
+	result = container_status(status);
+	if (SUCCEEDED(result) && out)
+		result = answer_part(handle, PART_CODE, text, &made);
 	RavenShaderRelease(handle);
-	if (SUCCEEDED(result) && !*out)
-		result = E_FAIL;
+	if (SUCCEEDED(result) && out) {
+		if (!made)
+			return E_FAIL;
+		*out = made;
+	}
 	return result;
 }
 
 EXPORT HRESULT WINAPI D3DGetBlobPart(const void *data, SIZE_T size, D3D_BLOB_PART part, UINT flags, ID3DBlob **out)
 {
+	if (flags || !out || !is_container(data, size))
+		return D3DERR_INVALIDCALL;
 	return container_request(MODE_PART, data, size, (UINT)part, NULL, 0, FALSE, out);
 }
 
@@ -530,17 +538,29 @@ EXPORT HRESULT WINAPI D3DGetDebugInfo(const void *data, SIZE_T size, ID3DBlob **
 
 EXPORT HRESULT WINAPI D3DStripShader(const void *data, SIZE_T size, UINT flags, ID3DBlob **out)
 {
+	if (!out)
+		return E_FAIL;
+	if (!is_container(data, size))
+		return D3DERR_INVALIDCALL;
 	return container_request(MODE_STRIP, data, size, flags, NULL, 0, FALSE, out);
 }
 
 EXPORT HRESULT WINAPI D3DSetBlobPart(const void *data, SIZE_T size, D3D_BLOB_PART part, UINT flags, const void *part_data, SIZE_T part_size,
 	ID3DBlob **out)
 {
+	if (flags || !out || !part_data || !part_size || !is_container(data, size))
+		return D3DERR_INVALIDCALL;
 	return container_request(MODE_SET_PART, data, size, (UINT)part, part_data, part_size, FALSE, out);
 }
 
 EXPORT HRESULT WINAPI D3DDisassemble(const void *data, SIZE_T size, UINT flags, const char *comments, ID3DBlob **out)
 {
+	if (!out)
+		return E_INVALIDARG;
+	*out = NULL;
+	/* Shader model 1 to 3 programs are bare tokens, which only a listing is asked of. */
+	if (!is_container(data, size) && !is_legacy_program(data, size))
+		return E_FAIL;
 	return container_request(MODE_DISASSEMBLE, data, size, flags, NULL, 0, TRUE, out);
 }
 
@@ -577,11 +597,17 @@ EXPORT HRESULT WINAPI D3DWriteBlobToFile(ID3DBlob *source, const WCHAR *path, BO
 
 /* Reflection: everything is read once, when the reflector is made, from a copy of the container it keeps. */
 
+/* The interface began in Direct3D 10 and grew at its end, as did the descriptions it fills: each caller gets no more than its own knows. */
+typedef enum { SHAPE_10, SHAPE_42, SHAPE_43, SHAPE_47 } reflection_shape;
+
 typedef struct reflected_type {
 	ID3D11ShaderReflectionType iface;
 	D3D11_SHADER_TYPE_DESC desc;
 	struct reflected_type **members;
 	const char **member_names;
+	/* The class below, that of which an array is made or which an interface is, and the interfaces a class has. */
+	struct reflected_type *base, *sub, **interfaces;
+	UINT interface_count, offset, told;
 	struct reflected_type *next;
 } reflected_type;
 
@@ -592,6 +618,8 @@ typedef struct {
 	D3D11_SHADER_VARIABLE_DESC desc;
 	reflected_type *type;
 	reflected_buffer *buffer;
+	/* The slots of an interface, or none, and how much of the description is told. */
+	UINT slot, slots, told;
 } reflected_variable;
 
 struct reflected_buffer {
@@ -615,8 +643,21 @@ typedef struct {
 	D3D11_SHADER_INPUT_BIND_DESC *bindings;
 	reflected_signature inputs, outputs, patch;
 	reflected_type *types;
-	UINT group[3], movs, movcs, conversions, bitwise, sample_frequency;
+	UINT group[3], movs, movcs, conversions, bitwise, sample_frequency, interface_slots;
+	UINT64 needs;
+	D3D_FEATURE_LEVEL level;
+	reflection_shape shape;
 } reflection;
+
+/* The description of a parameter: Direct3D 10 knows no streams and only the last interface minimum precisions. */
+static HRESULT signature_answer(const reflection *object, const reflected_signature *signature, UINT index, D3D11_SIGNATURE_PARAMETER_DESC *desc)
+{
+	if (!desc || index >= signature->count)
+		return E_INVALIDARG;
+	memcpy(desc, &signature->elements[index], object->shape == SHAPE_10 ? offsetof(D3D11_SIGNATURE_PARAMETER_DESC, Stream) :
+		object->shape < SHAPE_47 ? offsetof(D3D11_SIGNATURE_PARAMETER_DESC, MinPrecision) : sizeof *desc);
+	return S_OK;
+}
 
 /* What a lookup that finds nothing returns: objects whose GetDesc fails. */
 static reflected_type null_type;
@@ -628,7 +669,7 @@ static HRESULT STDMETHODCALLTYPE type_desc(ID3D11ShaderReflectionType *iface, D3
 	const reflected_type *type = (reflected_type *)iface;
 	if (type == &null_type || !desc)
 		return E_FAIL;
-	*desc = type->desc;
+	memcpy(desc, &type->desc, type->told);
 	return S_OK;
 }
 
@@ -655,9 +696,9 @@ static ID3D11ShaderReflectionType *STDMETHODCALLTYPE type_member_named(ID3D11Sha
 static const char *STDMETHODCALLTYPE type_member_name(ID3D11ShaderReflectionType *iface, UINT index)
 {
 	const reflected_type *type = (reflected_type *)iface;
-	if (type == &null_type || index >= type->desc.Members)
-		return NULL;
-	return type->member_names[index];
+	if (type == &null_type)
+		return "$Invalid";
+	return index < type->desc.Members ? type->member_names[index] : NULL;
 }
 
 static BOOL types_equal(const reflected_type *a, const reflected_type *b)
@@ -678,46 +719,73 @@ static BOOL types_equal(const reflected_type *a, const reflected_type *b)
 
 static HRESULT STDMETHODCALLTYPE type_equal(ID3D11ShaderReflectionType *iface, ID3D11ShaderReflectionType *other)
 {
-	if (!other || (reflected_type *)iface == &null_type || (reflected_type *)other == &null_type)
+	if ((reflected_type *)iface == &null_type)
 		return E_FAIL;
+	if ((reflected_type *)other == &null_type)
+		return S_FALSE;
 	return types_equal((reflected_type *)iface, (reflected_type *)other) ? S_OK : S_FALSE;
 }
 
-/* HLSL classes and interfaces are not compiled, so no type has a base, a subtype or an interface. */
-static ID3D11ShaderReflectionType *STDMETHODCALLTYPE type_none(ID3D11ShaderReflectionType *iface)
+static ID3D11ShaderReflectionType *STDMETHODCALLTYPE type_sub(ID3D11ShaderReflectionType *iface)
 {
-	return NULL;
+	reflected_type *const type = (reflected_type *)iface;
+	return type == &null_type ? iface : type->sub ? &type->sub->iface : NULL;
+}
+
+static ID3D11ShaderReflectionType *STDMETHODCALLTYPE type_base(ID3D11ShaderReflectionType *iface)
+{
+	reflected_type *const type = (reflected_type *)iface;
+	return type == &null_type ? iface : type->base ? &type->base->iface : NULL;
 }
 
 static UINT STDMETHODCALLTYPE type_interface_count(ID3D11ShaderReflectionType *iface)
 {
-	return 0;
+	return ((reflected_type *)iface)->interface_count;
 }
 
 static ID3D11ShaderReflectionType *STDMETHODCALLTYPE type_interface(ID3D11ShaderReflectionType *iface, UINT index)
 {
-	return NULL;
+	reflected_type *const type = (reflected_type *)iface;
+	return index < type->interface_count ? &type->interfaces[index]->iface : &null_type.iface;
 }
 
 static HRESULT STDMETHODCALLTYPE type_is_of(ID3D11ShaderReflectionType *iface, ID3D11ShaderReflectionType *other)
 {
-	return type_equal(iface, other);
+	const reflected_type *type = (reflected_type *)iface;
+	if (type == &null_type)
+		return E_FAIL;
+	if ((reflected_type *)other == &null_type)
+		return S_FALSE;
+	for (; type; type = type->base)
+		if (types_equal(type, (reflected_type *)other))
+			return S_OK;
+	return S_FALSE;
 }
 
 static HRESULT STDMETHODCALLTYPE type_implements(ID3D11ShaderReflectionType *iface, ID3D11ShaderReflectionType *base)
 {
+	const reflected_type *type = (reflected_type *)iface;
+	UINT index;
+	if (type == &null_type)
+		return E_FAIL;
+	if ((reflected_type *)base == &null_type)
+		return S_FALSE;
+	for (; type; type = type->base)
+		for (index = 0; index < type->interface_count; ++index)
+			if (types_equal(type->interfaces[index], (reflected_type *)base))
+				return S_OK;
 	return S_FALSE;
 }
 
-static ID3D11ShaderReflectionTypeVtbl type_vtbl = {type_desc, type_member, type_member_named, type_member_name, type_equal, type_none,
-	type_none, type_interface_count, type_interface, type_is_of, type_implements};
+static ID3D11ShaderReflectionTypeVtbl type_vtbl = {type_desc, type_member, type_member_named, type_member_name, type_equal, type_sub,
+	type_base, type_interface_count, type_interface, type_is_of, type_implements};
 
 static HRESULT STDMETHODCALLTYPE variable_desc(ID3D11ShaderReflectionVariable *iface, D3D11_SHADER_VARIABLE_DESC *desc)
 {
 	const reflected_variable *variable = (reflected_variable *)iface;
 	if (variable == &null_variable || !desc)
 		return E_FAIL;
-	*desc = variable->desc;
+	memcpy(desc, &variable->desc, variable->told);
 	return S_OK;
 }
 
@@ -735,7 +803,8 @@ static ID3D11ShaderReflectionConstantBuffer *STDMETHODCALLTYPE variable_buffer(I
 
 static UINT STDMETHODCALLTYPE variable_slot(ID3D11ShaderReflectionVariable *iface, UINT index)
 {
-	return ~0u;
+	const reflected_variable *variable = (reflected_variable *)iface;
+	return index < variable->slots ? variable->slot + index : ~0u;
 }
 
 static ID3D11ShaderReflectionVariableVtbl variable_vtbl = {variable_desc, variable_type, variable_buffer, variable_slot};
@@ -773,9 +842,16 @@ static ID3D11ShaderReflectionConstantBufferVtbl buffer_vtbl = {buffer_desc, buff
 
 static ULONG STDMETHODCALLTYPE reflection_add_ref(ID3D11ShaderReflection *iface);
 
+/* The interface each shape is known by. */
+static const GUID reflection_faces[] = {
+	[SHAPE_10] = {0xd40e20b6, 0xf8f7, 0x42ad, {0xab, 0x20, 0x4b, 0xaf, 0x8f, 0x15, 0xdf, 0xaa}},
+	[SHAPE_42] = {0x17f27486, 0xa342, 0x4d10, {0x88, 0x42, 0xab, 0x08, 0x74, 0xe7, 0xf6, 0x70}},
+	[SHAPE_43] = {0x0a233719, 0x3960, 0x4578, {0x9d, 0x7c, 0x20, 0x3b, 0x8b, 0x1d, 0x9c, 0xc1}},
+	[SHAPE_47] = {0x8d536ca1, 0x0cca, 0x4956, {0xa8, 0x37, 0x78, 0x69, 0x63, 0x75, 0x55, 0x84}}};
+
 static HRESULT STDMETHODCALLTYPE reflection_query(ID3D11ShaderReflection *iface, REFIID riid, void **out)
 {
-	if (IsEqualGUID(riid, &IID_ID3D11ShaderReflection) || IsEqualGUID(riid, &IID_IUnknown)) {
+	if (IsEqualGUID(riid, &reflection_faces[((reflection *)iface)->shape]) || IsEqualGUID(riid, &IID_IUnknown)) {
 		*out = iface;
 		reflection_add_ref(iface);
 		return S_OK;
@@ -795,6 +871,7 @@ static void free_reflection(reflection *object)
 	while (object->types) {
 		reflected_type *next = object->types->next;
 		FREE(object->types->members);
+		FREE(object->types->interfaces);
 		FREE(object->types->member_names);
 		FREE(object->types);
 		object->types = next;
@@ -823,7 +900,7 @@ static HRESULT STDMETHODCALLTYPE reflection_desc(ID3D11ShaderReflection *iface, 
 {
 	if (!desc)
 		return E_FAIL;
-	*desc = ((reflection *)iface)->desc;
+	memcpy(desc, &((reflection *)iface)->desc, ((reflection *)iface)->shape == SHAPE_10 ? offsetof(D3D11_SHADER_DESC, InputPrimitive) : sizeof *desc);
 	return S_OK;
 }
 
@@ -852,27 +929,19 @@ static HRESULT STDMETHODCALLTYPE reflection_binding(ID3D11ShaderReflection *ifac
 	return S_OK;
 }
 
-static HRESULT signature_element(const reflected_signature *signature, UINT index, D3D11_SIGNATURE_PARAMETER_DESC *desc)
-{
-	if (!desc || index >= signature->count)
-		return E_INVALIDARG;
-	*desc = signature->elements[index];
-	return S_OK;
-}
-
 static HRESULT STDMETHODCALLTYPE reflection_input(ID3D11ShaderReflection *iface, UINT index, D3D11_SIGNATURE_PARAMETER_DESC *desc)
 {
-	return signature_element(&((reflection *)iface)->inputs, index, desc);
+	return signature_answer((reflection *)iface, &((reflection *)iface)->inputs, index, desc);
 }
 
 static HRESULT STDMETHODCALLTYPE reflection_output(ID3D11ShaderReflection *iface, UINT index, D3D11_SIGNATURE_PARAMETER_DESC *desc)
 {
-	return signature_element(&((reflection *)iface)->outputs, index, desc);
+	return signature_answer((reflection *)iface, &((reflection *)iface)->outputs, index, desc);
 }
 
 static HRESULT STDMETHODCALLTYPE reflection_patch(ID3D11ShaderReflection *iface, UINT index, D3D11_SIGNATURE_PARAMETER_DESC *desc)
 {
-	return signature_element(&((reflection *)iface)->patch, index, desc);
+	return signature_answer((reflection *)iface, &((reflection *)iface)->patch, index, desc);
 }
 
 static ID3D11ShaderReflectionVariable *STDMETHODCALLTYPE reflection_variable_named(ID3D11ShaderReflection *iface, const char *name)
@@ -928,20 +997,19 @@ static D3D_PRIMITIVE STDMETHODCALLTYPE reflection_gs_input(ID3D11ShaderReflectio
 
 static BOOL STDMETHODCALLTYPE reflection_sample_frequency(ID3D11ShaderReflection *iface)
 {
-	return ((reflection *)iface)->sample_frequency != 0;
+	return ((reflection *)iface)->sample_frequency;
 }
 
 static UINT STDMETHODCALLTYPE reflection_interface_slots(ID3D11ShaderReflection *iface)
 {
-	return 0;
+	return ((reflection *)iface)->interface_slots;
 }
 
 static HRESULT STDMETHODCALLTYPE reflection_feature_level(ID3D11ShaderReflection *iface, D3D_FEATURE_LEVEL *level)
 {
-	const UINT version = ((reflection *)iface)->desc.Version, major = version >> 4 & 15, minor = version & 15;
 	if (!level)
 		return E_INVALIDARG;
-	*level = major >= 5 ? D3D_FEATURE_LEVEL_11_0 : major == 4 && minor >= 1 ? D3D_FEATURE_LEVEL_10_1 : D3D_FEATURE_LEVEL_10_0;
+	*level = ((reflection *)iface)->level;
 	return S_OK;
 }
 
@@ -959,7 +1027,7 @@ static UINT STDMETHODCALLTYPE reflection_group(ID3D11ShaderReflection *iface, UI
 
 static UINT64 STDMETHODCALLTYPE reflection_requires(ID3D11ShaderReflection *iface)
 {
-	return 0;
+	return ((reflection *)iface)->needs;
 }
 
 static ID3D11ShaderReflectionVtbl reflection_vtbl = {reflection_query, reflection_add_ref, reflection_release, reflection_desc,
@@ -1028,8 +1096,23 @@ static reflected_type *read_type(reflection *object, const chunk *part, UINT off
 	type->desc.Elements = word_at(part, offset + 8) & 0xffff;
 	members = word_at(part, offset + 8) >> 16;
 	type->desc.Offset = member_offset;
-	if (sm5)
+	type->offset = offset;
+	type->told = object->shape == SHAPE_10 ? offsetof(D3D11_SHADER_TYPE_DESC, Offset) + sizeof(UINT) : sizeof type->desc;
+	if (sm5 && depth <= 32) {
+		const UINT under = word_at(part, offset + 16), base = word_at(part, offset + 20), list = word_at(part, offset + 28);
+		UINT count = word_at(part, offset + 24);
 		type->desc.Name = string_at(part, word_at(part, offset + 32));
+		if ((under && !(type->sub = read_type(object, part, under, sm5, 0, depth + 1))) ||
+			(base && !(type->base = read_type(object, part, base, sm5, 0, depth + 1))))
+			return NULL;
+		if (!list || list > part->size || count > (part->size - list) / 4)
+			count = 0;
+		if (count && !(type->interfaces = ALLOC(count * sizeof(reflected_type *))))
+			return NULL;
+		for (; type->interface_count < count; ++type->interface_count)
+			if (!(type->interfaces[type->interface_count] = read_type(object, part, word_at(part, list + type->interface_count * 4), sm5, 0, depth + 1)))
+				return NULL;
+	}
 	at = word_at(part, offset + 12);
 	if (!members || depth > 32 || !at)
 		return type;
@@ -1057,6 +1140,7 @@ static BOOL read_definitions(reflection *object)
 	/* "RD11", or the tag of shader model 5.1, whose bindings also carry their space and range. */
 	sm5 = word_at(&part, 28) == 0x31314452 || word_at(&part, 28) == 0x25441313;
 	binding_size = word_at(&part, 28) == 0x25441313 ? 40 : 32;
+	object->interface_slots = sm5 ? word_at(&part, 56) : 0;
 	object->desc.Creator = string_at(&part, word_at(&part, 24));
 	object->desc.Flags = word_at(&part, 20);
 	object->desc.ConstantBuffers = word_at(&part, 0);
@@ -1075,7 +1159,8 @@ static BOOL read_definitions(reflection *object)
 		binding->NumSamples = word_at(&part, at + 16);
 		binding->BindPoint = word_at(&part, at + 20);
 		binding->BindCount = word_at(&part, at + 24);
-		binding->uFlags = word_at(&part, at + 28);
+		/* How many components a texture gives is news of Direct3D 11. */
+		binding->uFlags = word_at(&part, at + 28) & (object->shape == SHAPE_10 ? D3D_SIF_USERPACKED | D3D_SIF_COMPARISON_SAMPLER : ~0u);
 	}
 	if (object->desc.ConstantBuffers && !(object->buffers = ALLOC(object->desc.ConstantBuffers * sizeof(reflected_buffer))))
 		return FALSE;
@@ -1099,6 +1184,7 @@ static BOOL read_definitions(reflection *object)
 			reflected_variable *variable = &buffer->variables[k];
 			variable->iface.lpVtbl = &variable_vtbl;
 			variable->buffer = buffer;
+			variable->told = object->shape == SHAPE_10 ? offsetof(D3D11_SHADER_VARIABLE_DESC, StartTexture) : sizeof variable->desc;
 			variable->desc.Name = string_at(&part, word_at(&part, entry));
 			variable->desc.StartOffset = word_at(&part, entry + 4);
 			variable->desc.Size = word_at(&part, entry + 8);
@@ -1109,11 +1195,31 @@ static BOOL read_definitions(reflection *object)
 			variable->desc.TextureSize = sm5 ? word_at(&part, entry + 28) : 0;
 			variable->desc.StartSampler = sm5 ? word_at(&part, entry + 32) : ~0u;
 			variable->desc.SamplerSize = sm5 ? word_at(&part, entry + 36) : 0;
+			/* A buffer of interfaces counts its places in slots. */
+			if (buffer->desc.Type == D3D_CT_INTERFACE_POINTERS) {
+				variable->slot = variable->desc.StartOffset;
+				variable->slots = variable->desc.Size;
+			}
 			if (!(variable->type = read_type(object, &part, word_at(&part, entry + 16), sm5, 0, 0)))
 				return FALSE;
 		}
 	}
 	return TRUE;
+}
+
+/* What a pixel shader puts out carries no value in its container; the name tells it. */
+static D3D_NAME pixel_output(const char *name)
+{
+	static const struct {
+		const char *name;
+		D3D_NAME value;
+	} known[] = {{"SV_Target", D3D_NAME_TARGET}, {"SV_Depth", D3D_NAME_DEPTH}, {"SV_Coverage", D3D_NAME_COVERAGE},
+		{"SV_DepthGreaterEqual", D3D_NAME_DEPTH_GREATER_EQUAL}, {"SV_DepthLessEqual", D3D_NAME_DEPTH_LESS_EQUAL}, {"SV_StencilRef", D3D_NAME_STENCIL_REF}};
+	UINT index;
+	for (index = 0; name && index < ARRAYSIZE(known); ++index)
+		if (!lstrcmpiA(name, known[index].name))
+			return known[index].value;
+	return D3D_NAME_UNDEFINED;
 }
 
 /* Signatures: ISGN, OSGN and PCSG have 24 byte elements, OSG5 adds the stream in front, the "1" forms add a minimum precision after. */
@@ -1147,6 +1253,8 @@ static BOOL read_signature(reflection *object, const char *const *tags, reflecte
 		element->SemanticName = string_at(&part, word_at(&part, at));
 		element->SemanticIndex = word_at(&part, at + 4);
 		element->SystemValueType = (D3D_NAME)word_at(&part, at + 8);
+		if (out == &object->outputs && !element->SystemValueType && !(object->desc.Version >> 16) && object->shape != SHAPE_10)
+			element->SystemValueType = pixel_output(element->SemanticName);
 		element->ComponentType = (D3D_REGISTER_COMPONENT_TYPE)word_at(&part, at + 12);
 		element->Register = word_at(&part, at + 16);
 		element->Mask = (BYTE)word_at(&part, at + 20);
@@ -1157,123 +1265,113 @@ static BOOL read_signature(reflection *object, const char *const *tags, reflecte
 	return TRUE;
 }
 
-/* Shader model 4 and 5 opcodes the description counts (the low 11 bits of an instruction's first token). */
-enum {
-	OP_CUT = 9, OP_EMIT = 19, OP_FTOI = 27, OP_FTOU = 28, OP_ITOF = 43, OP_LD = 45, OP_LD_MS = 46, OP_CUSTOMDATA = 53, OP_MOV = 54, OP_MOVC = 55,
-	OP_SAMPLE = 69, OP_SAMPLE_C = 70, OP_SAMPLE_C_LZ = 71, OP_SAMPLE_L = 72, OP_SAMPLE_D = 73, OP_SAMPLE_B = 74, OP_UTOF = 86,
-	OP_DCL_GS_OUTPUT_TOPOLOGY = 92, OP_DCL_GS_INPUT_PRIMITIVE = 93, OP_DCL_MAX_OUTPUT_VERTEX_COUNT = 94, OP_DCL_INPUT_PS = 98,
-	OP_DCL_INPUT_PS_SIV = 100, OP_DCL_INDEXABLE_TEMP = 105, OP_GATHER4 = 109, OP_EMIT_STREAM = 117, OP_CUT_STREAM = 118,
-	OP_GATHER4_C = 126, OP_GATHER4_PO = 127, OP_GATHER4_PO_C = 128, OP_F32TOF16 = 130, OP_F16TOF32 = 131, OP_DCL_THREAD_GROUP = 155,
-	OP_LD_UAV_TYPED = 163, OP_STORE_UAV_TYPED = 164, OP_LD_RAW = 165, OP_LD_STRUCTURED = 167, OP_ATOMIC_FIRST = 169, OP_ATOMIC_LAST = 189,
-	OP_SYNC = 190, OP_DCL_GS_INSTANCE_COUNT = 206, OP_DCL_INPUT_CONTROL_POINT_COUNT = 147, OP_DCL_OUTPUT_CONTROL_POINT_COUNT = 148,
-	OP_DCL_TESS_DOMAIN = 149, OP_DCL_TESS_PARTITIONING = 150, OP_DCL_TESS_OUTPUT_PRIMITIVE = 151
-};
-
-static BOOL is_bitwise(UINT opcode)
+/* What the program itself tells: its version, the size of a thread group, and what a device must be able to do for it. */
+static BOOL read_program(reflection *object)
 {
-	/* and, ishl, ishr, not, or, ushr, xor, and the bit field and bit count instructions. */
-	return opcode == 1 || opcode == 41 || opcode == 42 || opcode == 59 || opcode == 60 || opcode == 85 || opcode == 87 ||
-		(opcode >= 134 && opcode <= 141);
-}
-
-static void read_program(reflection *object)
-{
-	chunk part;
-	UINT at, count;
+	enum { customdata = 53, dcl_global_flags = 106, dcl_thread_group = 155 };
+	chunk part, older, needs;
+	UINT at, count, index, major;
 	if (!find_chunk(object, "SHEX", &part) && !find_chunk(object, "SHDR", &part))
-		return;
+		return FALSE;
 	object->desc.Version = word_at(&part, 0);
+	major = object->desc.Version >> 4 & 15;
+	object->level = major >= 5 ? D3D_FEATURE_LEVEL_11_0 : object->desc.Version & 15 ? D3D_FEATURE_LEVEL_10_1 : D3D_FEATURE_LEVEL_10_0;
+	/* Beside a program for level 9 stands one of shader model 2, whose extended form is that of level 9.3. */
+	if (find_chunk(object, "Aon9", &older))
+		object->level = word_at(&older, word_at(&older, 12)) & 0xff ? D3D_FEATURE_LEVEL_9_3 : D3D_FEATURE_LEVEL_9_1;
+	/* The bits are those of D3D_SHADER_REQUIRES_*. */
+	if (find_chunk(object, "SFI0", &needs))
+		object->needs = word_at(&needs, 0) | (UINT64)word_at(&needs, 4) << 32;
+	if (object->needs & D3D_SHADER_REQUIRES_64_UAVS)
+		object->level = D3D_FEATURE_LEVEL_11_1;
 	count = word_at(&part, 4);
 	if (count > part.size / 4)
 		count = part.size / 4;
 	for (at = 2; at < count;) {
 		const UINT token = word_at(&part, at * 4), opcode = token & 0x7ff;
-		const UINT length = opcode == OP_CUSTOMDATA ? word_at(&part, at * 4 + 4) : token >> 24 & 0x7f;
-		D3D11_SHADER_DESC *desc = &object->desc;
+		const UINT length = opcode == customdata ? word_at(&part, at * 4 + 4) : token >> 24 & 0x7f;
 		if (!length)
 			break;
-		switch (opcode) {
-		case OP_MOV: ++object->movs; break;
-		case OP_MOVC: ++object->movcs; break;
-		case OP_FTOI: case OP_FTOU: case OP_ITOF: case OP_UTOF: case OP_F32TOF16: case OP_F16TOF32: ++object->conversions; break;
-		case OP_EMIT: case OP_EMIT_STREAM: ++desc->EmitInstructionCount; break;
-		case OP_CUT: case OP_CUT_STREAM: ++desc->CutInstructionCount; break;
-		case OP_SAMPLE: case OP_SAMPLE_L: case OP_GATHER4: case OP_GATHER4_PO: ++desc->TextureNormalInstructions; break;
-		case OP_LD: case OP_LD_MS: case OP_LD_UAV_TYPED: case OP_LD_RAW: case OP_LD_STRUCTURED: ++desc->TextureLoadInstructions; break;
-		case OP_SAMPLE_C: case OP_SAMPLE_C_LZ: case OP_GATHER4_C: case OP_GATHER4_PO_C: ++desc->TextureCompInstructions; break;
-		case OP_SAMPLE_B: ++desc->TextureBiasInstructions; break;
-		case OP_SAMPLE_D: ++desc->TextureGradientInstructions; break;
-		case OP_STORE_UAV_TYPED: ++desc->cTextureStoreInstructions; break;
-		case OP_SYNC: ++desc->cBarrierInstructions; break;
-		case OP_DCL_GS_INPUT_PRIMITIVE: desc->InputPrimitive = (D3D_PRIMITIVE)(token >> 11 & 0x3f); break;
-		case OP_DCL_GS_OUTPUT_TOPOLOGY: desc->GSOutputTopology = (D3D_PRIMITIVE_TOPOLOGY)(token >> 11 & 0x7f); break;
-		case OP_DCL_MAX_OUTPUT_VERTEX_COUNT: desc->GSMaxOutputVertexCount = word_at(&part, at * 4 + 4); break;
-		case OP_DCL_GS_INSTANCE_COUNT: desc->cGSInstanceCount = word_at(&part, at * 4 + 4); break;
-		case OP_DCL_INDEXABLE_TEMP: desc->TempArrayCount += word_at(&part, at * 4 + 8); break;
-		/* A hull shader reports the control points it puts out, a domain shader those it reads. The tessellator's settings
-		 * share their numbering with D3D_TESSELLATOR_DOMAIN, _PARTITIONING and _OUTPUT_PRIMITIVE. */
-		case OP_DCL_INPUT_CONTROL_POINT_COUNT:
-			if (!desc->cControlPoints)
-				desc->cControlPoints = token >> 11 & 0x3f;
-			break;
-		case OP_DCL_OUTPUT_CONTROL_POINT_COUNT: desc->cControlPoints = token >> 11 & 0x3f; break;
-		case OP_DCL_TESS_DOMAIN: desc->TessellatorDomain = (D3D_TESSELLATOR_DOMAIN)(token >> 11 & 3); break;
-		case OP_DCL_TESS_PARTITIONING: desc->HSPartitioning = (D3D_TESSELLATOR_PARTITIONING)(token >> 11 & 7); break;
-		case OP_DCL_TESS_OUTPUT_PRIMITIVE: desc->HSOutputPrimitive = (D3D_TESSELLATOR_OUTPUT_PRIMITIVE)(token >> 11 & 7); break;
-		case OP_DCL_THREAD_GROUP:
-			object->group[0] = word_at(&part, at * 4 + 4);
-			object->group[1] = word_at(&part, at * 4 + 8);
-			object->group[2] = word_at(&part, at * 4 + 12);
-			break;
-		case OP_DCL_INPUT_PS: case OP_DCL_INPUT_PS_SIV: {
-			/* linear sample and linear noperspective sample interpolation run the shader per sample. */
-			const UINT mode = token >> 11 & 15;
-			if (mode == 6 || mode == 7)
-				object->sample_frequency = 1;
-			break;
-		}
-		default:
-			if (opcode >= OP_ATOMIC_FIRST && opcode <= OP_ATOMIC_LAST)
-				++desc->cInterlockedInstructions;
-			else if (is_bitwise(opcode))
-				++object->bitwise;
-			break;
-		}
+		if (opcode == dcl_global_flags && token >> 13 & 1)
+			object->needs |= D3D_SHADER_REQUIRES_EARLY_DEPTH_STENCIL;
+		if (opcode == dcl_thread_group)
+			for (index = 0; index < 3; ++index)
+				object->group[index] = word_at(&part, (at + 1 + index) * 4);
 		at += length;
+	}
+	return TRUE;
+}
+
+/* The numbers of the description all stand in one part, words in an order of their own. */
+static void read_statistics(reflection *object)
+{
+	D3D11_SHADER_DESC *const desc = &object->desc;
+	struct {
+		UINT place;
+		void *number;
+	} const numbers[] = {{0, &desc->InstructionCount}, {1, &desc->TempRegisterCount}, {2, &desc->DefCount}, {3, &desc->DclCount}, {4, &desc->FloatInstructionCount},
+		{5, &desc->IntInstructionCount}, {6, &desc->UintInstructionCount}, {7, &desc->StaticFlowControlCount}, {8, &desc->DynamicFlowControlCount},
+		{9, &desc->MacroInstructionCount}, {10, &desc->TempArrayCount}, {11, &desc->ArrayInstructionCount}, {12, &desc->CutInstructionCount},
+		{13, &desc->EmitInstructionCount}, {14, &desc->TextureNormalInstructions}, {15, &desc->TextureLoadInstructions}, {16, &desc->TextureCompInstructions},
+		{17, &desc->TextureBiasInstructions}, {18, &desc->TextureGradientInstructions}, {19, &object->movs}, {20, &object->movcs}, {21, &object->conversions},
+		{22, &object->bitwise}, {23, &desc->InputPrimitive}, {24, &desc->GSOutputTopology}, {25, &desc->GSMaxOutputVertexCount}, {28, &object->sample_frequency},
+		{29, &desc->cGSInstanceCount}, {30, &desc->cControlPoints}, {31, &desc->HSOutputPrimitive}, {32, &desc->HSPartitioning}, {33, &desc->TessellatorDomain},
+		{34, &desc->cBarrierInstructions}, {35, &desc->cInterlockedInstructions}, {36, &desc->cTextureStoreInstructions}};
+	chunk part;
+	UINT index;
+	if (!find_chunk(object, "STAT", &part))
+		return;
+	for (index = 0; index < ARRAYSIZE(numbers); ++index) {
+		const UINT value = word_at(&part, numbers[index].place * 4);
+		memcpy(numbers[index].number, &value, sizeof value);
 	}
 }
 
-static void read_statistics(reflection *object)
+/* Direct3D 10 describes the shaders of its own models alone: neither those also meant for older cards nor any with a part it does not know. */
+static BOOL known_to_10(const reflection *object)
 {
+	static const char *const unknown[] = {"Aon9", "ISG1", "OSG1", "SFI0"};
+	/* Kinds 0 to 2 are pixel, vertex and geometry shaders. */
+	const UINT kind = object->desc.Version >> 16, model = object->desc.Version >> 4 & 15;
 	chunk part;
-	if (!find_chunk(object, "STAT", &part))
-		return;
-	object->desc.InstructionCount = word_at(&part, 0);
-	object->desc.TempRegisterCount = word_at(&part, 4);
-	object->desc.DefCount = word_at(&part, 8);
-	object->desc.DclCount = word_at(&part, 12);
+	for (UINT index = 0; index < ARRAYSIZE(unknown); ++index)
+		if (find_chunk(object, unknown[index], &part))
+			return FALSE;
+	return kind <= 2 && model == 4;
 }
 
-EXPORT HRESULT WINAPI D3DReflect(const void *data, SIZE_T size, REFIID riid, void **out)
+static HRESULT reflect(const void *data, SIZE_T size, REFIID riid, void **out, reflection_shape shape)
 {
 	static const char *const inputs[] = {"ISG1", "ISGN", NULL}, *const outputs[] = {"OSG1", "OSG5", "OSGN", NULL}, *const patch[] = {"PSG1", "PCSG", NULL};
 	reflection *object;
-	UINT index;
+	chunk part;
+	HRESULT result;
 	if (!out)
-		return E_INVALIDARG;
-	*out = NULL;
-	if (!IsEqualGUID(riid, &IID_ID3D11ShaderReflection))
-		return E_NOINTERFACE;
-	if (!is_container(data, size) || size > 0x7fffffff)
 		return E_FAIL;
+	if (!is_container(data, size) || size > 0x7fffffff)
+		return D3DERR_INVALIDCALL;
+	if (FAILED(result = container_request(MODE_CHECK, data, size, 0, NULL, 0, FALSE, NULL)))
+		return result;
+	if (!IsEqualGUID(riid, &reflection_faces[shape])) {
+		if (shape == SHAPE_47)
+			return E_INVALIDARG;
+		if (!IsEqualGUID(riid, &IID_IUnknown))
+			return E_NOINTERFACE;
+	}
 	if (!(object = ALLOC(sizeof(reflection))) || !(object->data = ALLOC(size))) {
 		FREE(object);
 		return E_OUTOFMEMORY;
 	}
 	object->iface.lpVtbl = &reflection_vtbl;
 	object->refs = 1;
+	object->shape = shape;
 	object->size = size;
 	memcpy(object->data, data, size);
+	if (!read_program(object) || (shape == SHAPE_10 && !known_to_10(object)) || !(find_chunk(object, "ISGN", &part) || find_chunk(object, "ISG1", &part)) ||
+		!(find_chunk(object, "OSGN", &part) || find_chunk(object, "OSG5", &part) || find_chunk(object, "OSG1", &part))) {
+		free_reflection(object);
+		return E_INVALIDARG;
+	}
 	if (!read_definitions(object) || !read_signature(object, inputs, &object->inputs) || !read_signature(object, outputs, &object->outputs) ||
 		!read_signature(object, patch, &object->patch)) {
 		free_reflection(object);
@@ -1282,24 +1380,41 @@ EXPORT HRESULT WINAPI D3DReflect(const void *data, SIZE_T size, REFIID riid, voi
 	object->desc.InputParameters = object->inputs.count;
 	object->desc.OutputParameters = object->outputs.count;
 	object->desc.PatchConstantParameters = object->patch.count;
-	for (index = 0; index < 3; ++index)
-		object->group[index] = 0;
-	read_program(object);
 	read_statistics(object);
 	*out = &object->iface;
 	return S_OK;
 }
 
-/* Parts of the library nothing in Raven compiles for: assembling, library reflection, compression and traces. */
+EXPORT HRESULT WINAPI D3DReflect(const void *data, SIZE_T size, REFIID riid, void **out)
+{
+	return reflect(data, size, riid, out, SHAPE_47);
+}
+
+/* What the older names of the library stand on, which know the interface by other identifiers. */
+EXPORT HRESULT WINAPI raven_reflect_43(const void *data, SIZE_T size, REFIID riid, void **out)
+{
+	return reflect(data, size, riid, out, SHAPE_43);
+}
+
+EXPORT HRESULT WINAPI raven_reflect_42(const void *data, SIZE_T size, REFIID riid, void **out)
+{
+	return reflect(data, size, riid, out, SHAPE_42);
+}
+
+/* D3D10ReflectShader of d3d10.dll. */
+EXPORT HRESULT WINAPI raven_reflect_10(const void *data, SIZE_T size, void **out)
+{
+	return reflect(data, size, &reflection_faces[SHAPE_10], out, SHAPE_10);
+}
+
+/* Assembly text of shader models 1 to 3, then what nothing in Raven compiles for: library reflection, compression and traces. */
 
 EXPORT HRESULT WINAPI D3DAssemble(const void *data, SIZE_T size, const char *name, const D3D_SHADER_MACRO *defines, ID3DInclude *include,
 	UINT flags, ID3DBlob **shader, ID3DBlob **errors)
 {
-	if (shader)
-		*shader = NULL;
-	if (errors)
-		*errors = NULL;
-	return unimplemented("D3DAssemble");
+	const HRESULT invalid_data = (HRESULT)0x88760b59;
+	const HRESULT result = run_compile(MODE_ASSEMBLE, data, size, name, CP_ACP, defines, include, "", "", flags, 0, shader, errors);
+	return result == E_FAIL ? invalid_data : result;
 }
 
 EXPORT HRESULT WINAPI D3DReflectLibrary(const void *data, SIZE_T size, REFIID riid, void **out)

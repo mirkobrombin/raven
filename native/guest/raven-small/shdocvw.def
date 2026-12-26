@@ -1,0 +1,8 @@
+; The browser control and Internet shortcuts of raven-ieframe.dll, under the library that had them before Internet Explorer 7.
+LIBRARY shdocvw.dll
+EXPORTS
+	DllCanUnloadNow = raven-ieframe.DllCanUnloadNow
+	DllGetClassObject = raven-ieframe.DllGetClassObject
+	DllGetVersion = shlwapi.DllGetVersion
+	OpenURL = raven-ieframe.OpenURL
+	WhichPlatform = shlwapi.WhichPlatform @104 NONAME

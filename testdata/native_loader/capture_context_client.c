@@ -2,7 +2,8 @@
 #include <windows.h>
 
 /* RtlCaptureContext gives the caller's registers as they are when the call returns: its frame and stack pointers, an instruction inside
-   it and the general registers, with the flags of the control, integer and segment parts, as the WinUI runtime asks it on 32 bits. */
+   it and the general registers, with the flags of the control, integer and segment parts, as the WinUI runtime asks it on 32 bits. There the
+   instruction and the two pointers are the ones the caller itself goes back to, read through its frame. */
 static __attribute__((noinline, optimize("no-omit-frame-pointer"))) int capture(void)
 {
 	CONTEXT context;
@@ -22,6 +23,12 @@ static __attribute__((noinline, optimize("no-omit-frame-pointer"))) int capture(
 #endif
 	if ((context.ContextFlags & flags) != flags)
 		return 1;
+#ifndef _WIN64
+	void **const own = (void **)frame;
+	if (base != (ULONG_PTR)own[0] || pointer != (ULONG_PTR)own[1] || stack != frame + 8)
+		return 2;
+	return marker == 0x5a5a5a5a && here < frame ? 0 : 7;
+#endif
 	if (base != frame)
 		return 2;
 	if (pointer <= (ULONG_PTR)capture || pointer >= (ULONG_PTR)capture + 0x200)

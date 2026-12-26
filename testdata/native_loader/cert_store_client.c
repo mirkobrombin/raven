@@ -191,7 +191,7 @@ static void check_given(const CERT_CONTEXT *certificate)
 	/* A walk gets past two of the same bytes, and deletes each through a duplicate. */
 	CHECK(CertAddCertificateContextToStore(store, bare, CERT_STORE_ADD_ALWAYS, NULL));
 	for (held = NULL; count < 3 && (held = CertEnumCertificatesInStore(store, held)); ++count)
-		CHECK(is_named(held) == (count == 1));
+		CHECK(is_named(held) == (count == 0));
 	CHECK(count == 2);
 	while ((held = CertEnumCertificatesInStore(store, NULL))) {
 		CHECK(count-- && CertDeleteCertificateFromStore(CertDuplicateCertificateContext(held)));

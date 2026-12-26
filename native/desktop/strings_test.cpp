@@ -86,12 +86,12 @@ int main(int argc, char **argv)
 		check(call({0, 1, output, 6}) == 5 && process.read_memory(output, 2) == std::vector<uint8_t>(changed, changed + 2),
 			"live string table was cached");
 		std::copy(original.begin(), original.end(), entry.loaded.data().begin() + static_cast<ptrdiff_t>(table_offset));
-		call({0, 1, output, 0xffffffff}, "negative LoadStringW");
+		check(call({0, 1, output, 0xffffffff}) == 0, "a negative room took a string");
 		call({0, 1, 0x400000000000ULL, 0}, "writable");
 		call({0, 1, 0x400000000000ULL, 1}, "writable");
 		const uint8_t huge[] = {0xff, 0xff};
 		std::copy(std::begin(huge), std::end(huge), entry.loaded.data().begin() + static_cast<ptrdiff_t>(table_offset));
-		call({0, 1, output, 0}, "exceeds table payload");
+		check(call({0, 1, output, 0}) == 0, "a string longer than its table was found");
 		std::copy(original.begin(), original.end(), entry.loaded.data().begin() + static_cast<ptrdiff_t>(table_offset));
 		const auto directory = entry.image.directories[2];
 		const auto metadata = raven::read_resources(directory,
@@ -100,7 +100,7 @@ int main(int argc, char **argv)
 			if (resource.type == raven::ResourceKey(uint32_t(6))) {
 				const uint8_t size[] = {1, 0, 0, 0};
 				std::copy(std::begin(size), std::end(size), entry.loaded.data().begin() + resource.entry_address + 4);
-				call({0, 1, output, 0}, "truncated string resource length");
+				check(call({0, 1, output, 0}) == 0, "a string of a cut table was found");
 			}
 		check(objects.count() == 0, "string lookup allocated desktop handles");
 		std::cout << "Live string resources, pointer/copy bounds and malformed payload checks passed\n";

@@ -2,10 +2,13 @@
 
 #include "pe/pe.h"
 
+#include <string>
 #include <string_view>
 
 namespace raven {
 
+// The text of the manifest inside a program, empty without one.
+std::string program_manifest(const PEImage &image);
 // Whether the program asks in its manifest to run with the administrator's full rights (requireAdministrator, or highestAvailable for
 // an account that is an administrator), or names no level and is detected as an installer by its file name, as Windows decides when
 // User Account Control starts it.

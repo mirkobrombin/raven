@@ -1,0 +1,249 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Mirko Brombin
+ * See LICENSES/MIT.txt.
+ */
+/* Fonts of Direct3D 9: a text is a sprite for each of its letters. */
+#include "lettering.h"
+
+typedef struct {
+	ID3DXFont ID3DXFont_iface;
+	LONG references;
+	IDirect3DDevice9 *device;
+	lettering letters;
+	D3DPOOL pool;
+	DWORD usage;
+	ID3DXSprite *sprite;
+} font;
+
+static HRESULT fill_box(void *owner, void *sheet, UINT level, const RECT *box, const DWORD *pixels)
+{
+	D3DLOCKED_RECT locked;
+	(void)owner;
+	const HRESULT result = IDirect3DTexture9_LockRect((IDirect3DTexture9 *)sheet, level, &locked, box, 0);
+	if (FAILED(result))
+		return result;
+	const LONG width = box->right - box->left;
+	for (LONG row = 0; row < box->bottom - box->top; ++row)
+		memcpy((BYTE *)locked.pBits + row * locked.Pitch, pixels + row * width, width * sizeof *pixels);
+	return IDirect3DTexture9_UnlockRect((IDirect3DTexture9 *)sheet, level);
+}
+
+static HRESULT add_sheet(void *owner, UINT size, UINT levels, void **out)
+{
+	const font *const self = owner;
+	IDirect3DTexture9 *made;
+	DWORD *const empty = ALLOC((size_t)size * size * sizeof *empty);
+	if (!empty)
+		return E_OUTOFMEMORY;
+	for (UINT index = 0; index < size * size; ++index)
+		empty[index] = 0xffffff;
+	HRESULT result = IDirect3DDevice9_CreateTexture(self->device, size, size, levels, self->usage, D3DFMT_A8R8G8B8, self->pool, &made, NULL);
+	if (SUCCEEDED(result)) {
+		for (UINT level = 0; level < levels && SUCCEEDED(result); ++level) {
+			const RECT all = {0, 0, (LONG)(size >> level), (LONG)(size >> level)};
+			result = fill_box(owner, made, level, &all, empty);
+		}
+		if (SUCCEEDED(result))
+			*out = made;
+		else
+			IDirect3DTexture9_Release(made);
+	}
+	FREE(empty);
+	return result;
+}
+
+static void release_sheet(void *sheet)
+{
+	IDirect3DTexture9_Release((IDirect3DTexture9 *)sheet);
+}
+
+static const sheet_methods sheets = {add_sheet, fill_box, release_sheet};
+
+static void font_free(font *self)
+{
+	lettering_close(&self->letters);
+	if (self->sprite)
+		ID3DXSprite_Release(self->sprite);
+	IDirect3DDevice9_Release(self->device);
+	FREE(self);
+}
+COUNTED(font, font, ID3DXFont)
+DEVICE_OF(font, font, ID3DXFont)
+
+static HRESULT WINAPI font_get_desc_a(ID3DXFont *iface, D3DXFONT_DESCA *out)
+{
+	if (!out)
+		return D3DERR_INVALIDCALL;
+	lettering_describe(&((font *)iface)->letters, out);
+	return D3D_OK;
+}
+
+static HRESULT WINAPI font_get_desc_w(ID3DXFont *iface, D3DXFONT_DESCW *out)
+{
+	if (!out)
+		return D3DERR_INVALIDCALL;
+	*out = ((font *)iface)->letters.desc;
+	return D3D_OK;
+}
+
+static BOOL WINAPI font_metrics_a(ID3DXFont *iface, TEXTMETRICA *out)
+{
+	return GetTextMetricsA(((font *)iface)->letters.context, out);
+}
+
+static BOOL WINAPI font_metrics_w(ID3DXFont *iface, TEXTMETRICW *out)
+{
+	return GetTextMetricsW(((font *)iface)->letters.context, out);
+}
+
+static HDC WINAPI font_get_context(ID3DXFont *iface)
+{
+	return ((font *)iface)->letters.context;
+}
+
+static HRESULT WINAPI font_glyph_data(ID3DXFont *iface, UINT index, IDirect3DTexture9 **texture, RECT *box, POINT *place)
+{
+	void *sheet;
+	const HRESULT result = lettering_glyph(&((font *)iface)->letters, index, &sheet, box, place);
+	if (SUCCEEDED(result) && texture) {
+		*texture = sheet;
+		if (sheet)
+			IDirect3DTexture9_AddRef(*texture);
+	}
+	return result;
+}
+
+static HRESULT WINAPI font_preload_characters(ID3DXFont *iface, UINT first, UINT last)
+{
+	return lettering_ready_characters(&((font *)iface)->letters, first, last);
+}
+
+static HRESULT WINAPI font_preload_glyphs(ID3DXFont *iface, UINT first, UINT last)
+{
+	return lettering_ready_glyphs(&((font *)iface)->letters, first, last);
+}
+
+static HRESULT WINAPI font_preload_text_a(ID3DXFont *iface, const char *text, INT count)
+{
+	return lettering_ready_text(&((font *)iface)->letters, text, FALSE, count);
+}
+
+static HRESULT WINAPI font_preload_text_w(ID3DXFont *iface, const WCHAR *text, INT count)
+{
+	return lettering_ready_text(&((font *)iface)->letters, text, TRUE, count);
+}
+
+typedef struct {
+	ID3DXSprite *sprite;
+	D3DCOLOR color;
+} painter;
+
+/* The middle of the whole letter is what its sprite turns around, though the rectangle may have cut a part of it. */
+static void paint_letter(void *context, void *sheet, const RECT *from, const RECT *to, const RECT *whole)
+{
+	const painter *const self = context;
+	const D3DXVECTOR3 place = {(float)(whole->left + whole->right) / 2, (float)(whole->top + whole->bottom) / 2, 0};
+	const D3DXVECTOR3 center = {place.x - (float)to->left, place.y - (float)to->top, 0};
+	ID3DXSprite_Draw(self->sprite, (IDirect3DTexture9 *)sheet, from, &center, &place, self->color);
+}
+
+static INT draw_text(font *self, ID3DXSprite *sprite, const void *text, BOOL wide, INT count, RECT *rect, DWORD format, D3DCOLOR color)
+{
+	painter one = {sprite, color};
+	/* Without a sprite of the program's, one of the font's own draws at once. */
+	const BOOL own = !sprite && text && !(format & DT_CALCRECT) && lettering_takes(format);
+	if (own) {
+		if (!self->sprite && FAILED(D3DXCreateSprite(self->device, &self->sprite)))
+			return 0;
+		one.sprite = self->sprite;
+		ID3DXSprite_Begin(one.sprite, D3DXSPRITE_ALPHABLEND | D3DXSPRITE_SORT_TEXTURE);
+	}
+	const INT height = lettering_draw(&self->letters, text, wide, count, rect, format, paint_letter, &one);
+	if (own)
+		ID3DXSprite_End(one.sprite);
+	return height;
+}
+
+static INT WINAPI font_draw_a(ID3DXFont *iface, ID3DXSprite *sprite, const char *text, INT count, RECT *rect, DWORD format, D3DCOLOR color)
+{
+	return draw_text((font *)iface, sprite, text, FALSE, count, rect, format, color);
+}
+
+static INT WINAPI font_draw_w(ID3DXFont *iface, ID3DXSprite *sprite, const WCHAR *text, INT count, RECT *rect, DWORD format, D3DCOLOR color)
+{
+	return draw_text((font *)iface, sprite, text, TRUE, count, rect, format, color);
+}
+
+static HRESULT WINAPI font_lost(ID3DXFont *iface)
+{
+	font *const self = (font *)iface;
+	if (self->pool == D3DPOOL_DEFAULT)
+		lettering_forget(&self->letters);
+	return self->sprite ? ID3DXSprite_OnLostDevice(self->sprite) : D3D_OK;
+}
+
+static HRESULT WINAPI font_reset(ID3DXFont *iface)
+{
+	font *const self = (font *)iface;
+	return self->sprite ? ID3DXSprite_OnResetDevice(self->sprite) : D3D_OK;
+}
+
+static ID3DXFontVtbl font_methods = {font_query, font_add, font_release, font_get_device, font_get_desc_a, font_get_desc_w, font_metrics_a,
+	font_metrics_w, font_get_context, font_glyph_data, font_preload_characters, font_preload_glyphs, font_preload_text_a, font_preload_text_w,
+	font_draw_a, font_draw_w, font_lost, font_reset};
+
+HRESULT WINAPI D3DXCreateFontIndirectW(IDirect3DDevice9 *device, const D3DXFONT_DESCW *desc, ID3DXFont **out)
+{
+	IDirect3DDevice9Ex *extended;
+	if (!device || !desc || !out)
+		return D3DERR_INVALIDCALL;
+	*out = NULL;
+	font *const self = ALLOC(sizeof *self);
+	if (!self)
+		return E_OUTOFMEMORY;
+	self->ID3DXFont_iface.lpVtbl = &font_methods;
+	self->references = 1;
+	self->device = device;
+	IDirect3DDevice9_AddRef(device);
+	/* The device's extended form keeps no textures of its own. */
+	self->pool = D3DPOOL_MANAGED;
+	if (SUCCEEDED(IDirect3DDevice9_QueryInterface(device, &IID_IDirect3DDevice9Ex, (void **)&extended))) {
+		IDirect3DDevice9Ex_Release(extended);
+		self->pool = D3DPOOL_DEFAULT;
+		self->usage = D3DUSAGE_DYNAMIC;
+	}
+	const HRESULT result = lettering_open(&self->letters, desc, &sheets, self);
+	if (FAILED(result)) {
+		font_free(self);
+		return result;
+	}
+	*out = &self->ID3DXFont_iface;
+	return D3D_OK;
+}
+
+HRESULT WINAPI D3DXCreateFontIndirectA(IDirect3DDevice9 *device, const D3DXFONT_DESCA *desc, ID3DXFont **out)
+{
+	D3DXFONT_DESCW wide;
+	if (!desc)
+		return D3DERR_INVALIDCALL;
+	lettering_widen(desc, &wide);
+	return D3DXCreateFontIndirectW(device, &wide, out);
+}
+
+HRESULT WINAPI D3DXCreateFontW(IDirect3DDevice9 *device, INT height, UINT width, UINT weight, UINT levels, BOOL italic, DWORD charset, DWORD precision,
+	DWORD quality, DWORD pitch, const WCHAR *face, ID3DXFont **out)
+{
+	D3DXFONT_DESCW desc = {height, width, weight, levels, italic, (BYTE)charset, (BYTE)precision, (BYTE)quality, (BYTE)pitch, {0}};
+	if (face)
+		lstrcpynW(desc.FaceName, face, LF_FACESIZE);
+	return D3DXCreateFontIndirectW(device, &desc, out);
+}
+
+HRESULT WINAPI D3DXCreateFontA(IDirect3DDevice9 *device, INT height, UINT width, UINT weight, UINT levels, BOOL italic, DWORD charset, DWORD precision,
+	DWORD quality, DWORD pitch, const char *face, ID3DXFont **out)
+{
+	D3DXFONT_DESCA desc = {height, width, weight, levels, italic, (BYTE)charset, (BYTE)precision, (BYTE)quality, (BYTE)pitch, {0}};
+	if (face)
+		lstrcpynA(desc.FaceName, face, LF_FACESIZE);
+	return D3DXCreateFontIndirectA(device, &desc, out);
+}

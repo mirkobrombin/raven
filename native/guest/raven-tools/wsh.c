@@ -5,8 +5,11 @@
 
 #define COBJMACROS
 #include "tool.h"
+#include "../raven-jscript/host_safety.h"
 #include <oleauto.h>
 #include <activscp.h>
+#include <ocidl.h>
+#include <olectl.h>
 
 /* IsEqualIID compares through memcmp, which tool.h does not give. */
 int memcmp(const void *left, const void *right, size_t size)
@@ -433,7 +436,7 @@ enum {
 
 static const member wscript_members[] = {
 	{ L"Name", WS_NAME, 0 }, { L"Echo", WS_ECHO, 255 }, { L"Quit", WS_QUIT, 1 }, { L"Sleep", WS_SLEEP, 1 }, { L"CreateObject", WS_CREATEOBJECT, 2 },
-	{ L"GetObject", WS_GETOBJECT, 2 }, { L"Arguments", WS_ARGUMENTS, 0 }, { L"ScriptName", WS_SCRIPTNAME, 0 }, { L"ScriptFullName", WS_SCRIPTFULLNAME, 0 },
+	{ L"GetObject", WS_GETOBJECT, 3 }, { L"Arguments", WS_ARGUMENTS, 0 }, { L"ScriptName", WS_SCRIPTNAME, 0 }, { L"ScriptFullName", WS_SCRIPTFULLNAME, 0 },
 	{ L"Path", WS_PATH, 0 }, { L"FullName", WS_FULLNAME, 0 }, { L"Version", WS_VERSION, 0 }, { L"BuildVersion", WS_BUILDVERSION, 0 },
 	{ L"Interactive", WS_INTERACTIVE, 0 }, { L"Timeout", WS_TIMEOUT, 0 }, { L"StdIn", WS_STDIN, 0 }, { L"StdOut", WS_STDOUT, 0 }, { L"StdErr", WS_STDERR, 0 },
 	{ L"ConnectObject", WS_CONNECTOBJECT, 2 }, { L"DisconnectObject", WS_DISCONNECTOBJECT, 1 }, { NULL },
@@ -446,6 +449,208 @@ static HRESULT create_object(const WCHAR *name, IDispatch **out)
 	if (SUCCEEDED(hr))
 		hr = CoCreateInstance(&clsid, NULL, CLSCTX_INPROC_SERVER | CLSCTX_LOCAL_SERVER, &IID_IDispatch, (void **)out);
 	return hr;
+}
+
+/* ---- the events of objects, which go to the script's procedures named by a prefix and the event ---- */
+
+static IActiveScript *active;
+
+typedef struct listener listener;
+struct listener {
+	IDispatch IDispatch_iface;
+	LONG refs;
+	IID events;
+	ITypeInfo *names;
+	WCHAR *prefix;
+	/* What it listens to, until it is told to stop. */
+	IUnknown *source;
+	IConnectionPoint *point;
+	DWORD cookie;
+	listener *next;
+};
+
+static listener *listeners;
+
+static listener *listener_of(IDispatch *iface) { return (listener *)iface; }
+
+static HRESULT WINAPI listener_QueryInterface(IDispatch *iface, REFIID riid, void **out)
+{
+	*out = IsEqualIID(riid, &IID_IUnknown) || IsEqualIID(riid, &IID_IDispatch) || IsEqualIID(riid, &listener_of(iface)->events) ? iface : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	IDispatch_AddRef(iface);
+	return S_OK;
+}
+
+static ULONG WINAPI listener_AddRef(IDispatch *iface) { return InterlockedIncrement(&listener_of(iface)->refs); }
+
+static ULONG WINAPI listener_Release(IDispatch *iface)
+{
+	listener *self = listener_of(iface);
+	LONG refs = InterlockedDecrement(&self->refs);
+	if (!refs) {
+		ITypeInfo_Release(self->names);
+		release(self->prefix);
+		release(self);
+	}
+	return refs;
+}
+
+static HRESULT WINAPI listener_GetIDsOfNames(IDispatch *iface, REFIID riid, LPOLESTR *names, UINT count, LCID lcid, DISPID *ids)
+{
+	return ITypeInfo_GetIDsOfNames(listener_of(iface)->names, names, count, ids);
+}
+
+static HRESULT WINAPI listener_Invoke(IDispatch *iface, DISPID id, REFIID riid, LCID lcid, WORD flags, DISPPARAMS *params, VARIANT *result,
+	EXCEPINFO *info, UINT *bad)
+{
+	listener *self = listener_of(iface);
+	BSTR event = NULL;
+	UINT count = 0;
+	if (!self->point || FAILED(ITypeInfo_GetNames(self->names, id, &event, 1, &count)) || !count)
+		return DISP_E_MEMBERNOTFOUND;
+	struct Text text = { 0 };
+	text_put(&text, self->prefix);
+	text_put(&text, event);
+	SysFreeString(event);
+	WCHAR *name = text_take(&text);
+	IDispatch *script = NULL;
+	DISPID handler;
+	HRESULT hr = IActiveScript_GetScriptDispatch(active, NULL, &script);
+	if (SUCCEEDED(hr)) {
+		/* Events the script has no procedure for go by. */
+		if (SUCCEEDED(IDispatch_GetIDsOfNames(script, &IID_NULL, &name, 1, LOCALE_USER_DEFAULT, &handler)))
+			hr = IDispatch_Invoke(script, handler, &IID_NULL, LOCALE_USER_DEFAULT, DISPATCH_METHOD, params, result, NULL, NULL);
+		IDispatch_Release(script);
+	}
+	release(name);
+	return hr;
+}
+
+static IDispatchVtbl listener_vtbl = {
+	listener_QueryInterface, listener_AddRef, listener_Release, object_GetTypeInfoCount, object_GetTypeInfo, listener_GetIDsOfNames, listener_Invoke,
+};
+
+/* The description of the events a class tells by default. */
+static HRESULT source_events(ITypeInfo *class, ITypeInfo **out)
+{
+	TYPEATTR *attributes;
+	HRESULT hr = ITypeInfo_GetTypeAttr(class, &attributes);
+	*out = NULL;
+	if (FAILED(hr))
+		return hr;
+	UINT count = attributes->cImplTypes;
+	ITypeInfo_ReleaseTypeAttr(class, attributes);
+	int found = -1;
+	for (UINT i = 0; i < count; i++) {
+		INT flags = 0;
+		ITypeInfo_GetImplTypeFlags(class, i, &flags);
+		if (flags & IMPLTYPEFLAG_FSOURCE && (found < 0 || flags & IMPLTYPEFLAG_FDEFAULT))
+			found = (int)i;
+	}
+	/* A class that describes its events alone may not say that they are. */
+	if (found < 0 && count == 1)
+		found = 0;
+	if (found < 0)
+		return CONNECT_E_NOCONNECTION;
+	HREFTYPE reference;
+	hr = ITypeInfo_GetRefTypeOfImplType(class, found, &reference);
+	return SUCCEEDED(hr) ? ITypeInfo_GetRefTypeInfo(class, reference, out) : hr;
+}
+
+static HRESULT connect_object(IDispatch *object, const WCHAR *prefix)
+{
+	IProvideClassInfo *provider;
+	IProvideClassInfo2 *identified;
+	IConnectionPointContainer *container = NULL;
+	ITypeInfo *class = NULL;
+	listener *self = allocate(sizeof(listener));
+	self->IDispatch_iface.lpVtbl = &listener_vtbl;
+	self->refs = 1;
+	HRESULT hr = IDispatch_QueryInterface(object, &IID_IProvideClassInfo, (void **)&provider);
+	if (SUCCEEDED(hr)) {
+		hr = IProvideClassInfo_GetClassInfo(provider, &class);
+		IProvideClassInfo_Release(provider);
+	}
+	if (SUCCEEDED(hr)) {
+		hr = source_events(class, &self->names);
+		ITypeInfo_Release(class);
+	}
+	if (FAILED(hr)) {
+		release(self);
+		return hr;
+	}
+	BOOL named = FALSE;
+	if (SUCCEEDED(IDispatch_QueryInterface(object, &IID_IProvideClassInfo2, (void **)&identified))) {
+		named = SUCCEEDED(IProvideClassInfo2_GetGUID(identified, GUIDKIND_DEFAULT_SOURCE_DISP_IID, &self->events));
+		IProvideClassInfo2_Release(identified);
+	}
+	TYPEATTR *attributes;
+	if (!named && SUCCEEDED(ITypeInfo_GetTypeAttr(self->names, &attributes))) {
+		self->events = attributes->guid;
+		ITypeInfo_ReleaseTypeAttr(self->names, attributes);
+	}
+	struct Text text = { 0 };
+	text_put(&text, prefix);
+	self->prefix = text_take(&text);
+	hr = IDispatch_QueryInterface(object, &IID_IConnectionPointContainer, (void **)&container);
+	if (SUCCEEDED(hr)) {
+		hr = IConnectionPointContainer_FindConnectionPoint(container, &self->events, &self->point);
+		IConnectionPointContainer_Release(container);
+	}
+	if (SUCCEEDED(hr) && FAILED(hr = IConnectionPoint_Advise(self->point, (IUnknown *)&self->IDispatch_iface, &self->cookie))) {
+		IConnectionPoint_Release(self->point);
+		self->point = NULL;
+	}
+	if (FAILED(hr)) {
+		IDispatch_Release(&self->IDispatch_iface);
+		return hr;
+	}
+	IDispatch_QueryInterface(object, &IID_IUnknown, (void **)&self->source);
+	self->next = listeners;
+	listeners = self;
+	return S_OK;
+}
+
+/* Stops listening to an object, or to all of them. */
+static void disconnect_object(IDispatch *object)
+{
+	IUnknown *source = NULL;
+	if (object)
+		IDispatch_QueryInterface(object, &IID_IUnknown, (void **)&source);
+	for (listener **at = &listeners; *at;) {
+		listener *self = *at;
+		if (object && self->source != source) {
+			at = &self->next;
+			continue;
+		}
+		*at = self->next;
+		IConnectionPoint *point = self->point;
+		self->point = NULL;
+		IConnectionPoint_Unadvise(point, self->cookie);
+		IConnectionPoint_Release(point);
+		IUnknown_Release(self->source);
+		IDispatch_Release(&self->IDispatch_iface);
+	}
+	if (source)
+		IUnknown_Release(source);
+}
+
+/* Lets time pass while windows and the calls of other threads are served. */
+static void pass_time(DWORD time)
+{
+	ULONGLONG end = GetTickCount64() + time;
+	for (;;) {
+		MSG message;
+		while (PeekMessageW(&message, NULL, 0, 0, PM_REMOVE)) {
+			TranslateMessage(&message);
+			DispatchMessageW(&message);
+		}
+		ULONGLONG now = GetTickCount64();
+		if (now >= end)
+			return;
+		MsgWaitForMultipleObjectsEx(0, NULL, (DWORD)(end - now), QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+	}
 }
 
 /* The standard streams, as the scripting runtime's text streams. */
@@ -502,14 +707,18 @@ static HRESULT wscript_invoke(host_object *self, DISPID id, WORD flags, DISPPARA
 	case WS_SLEEP:
 		if (!first || FAILED(VariantChangeType(&converted, first, 0, VT_I4)))
 			return DISP_E_TYPEMISMATCH;
-		Sleep(V_I4(&converted) > 0 ? (DWORD)V_I4(&converted) : 0);
+		pass_time(V_I4(&converted) > 0 ? (DWORD)V_I4(&converted) : 0);
 		return S_OK;
 	case WS_CREATEOBJECT: {
 		if (!first || FAILED(VariantChangeType(&converted, first, 0, VT_BSTR)))
 			return DISP_E_TYPEMISMATCH;
 		IDispatch *object = NULL;
 		HRESULT hr = create_object(V_BSTR(&converted), &object);
-		if (FAILED(hr)) {
+		VARIANT *prefix = argument(params, 1);
+		if (SUCCEEDED(hr) && prefix && V_VT(prefix) == VT_BSTR && SysStringLen(V_BSTR(prefix)) && FAILED(connect_object(object, V_BSTR(prefix)))) {
+			IDispatch_Release(object);
+			hr = exception(info, CONNECT_E_CANNOTCONNECT, L"Could not connect object to event sink.");
+		} else if (FAILED(hr)) {
 			struct Text text = { 0 };
 			text_put(&text, L"Could not locate automation class named \"");
 			text_put(&text, V_BSTR(&converted));
@@ -523,7 +732,18 @@ static HRESULT wscript_invoke(host_object *self, DISPID id, WORD flags, DISPPARA
 		return hr;
 	}
 	case WS_GETOBJECT:
-		return exception(info, MK_E_UNAVAILABLE, L"GetObject is not available in this host.");
+	{
+		VARIANT *program = argument(params, 1), *prefix = argument(params, 2);
+		IDispatch *object = NULL;
+		HRESULT hr = object_for_host(NULL, 0, first && V_VT(first) == VT_BSTR ? V_BSTR(first) : NULL, program && V_VT(program) == VT_BSTR ? V_BSTR(program) : NULL, &object);
+		if (FAILED(hr))
+			return exception(info, hr, L"Could not locate the object of this name.");
+		if (prefix && V_VT(prefix) == VT_BSTR && SysStringLen(V_BSTR(prefix)) && FAILED(connect_object(object, V_BSTR(prefix)))) {
+			IDispatch_Release(object);
+			return exception(info, CONNECT_E_CANNOTCONNECT, L"Could not connect object to event sink.");
+		}
+		return return_object(result, object);
+	}
 	case WS_ARGUMENTS:
 		return return_object(result, new_object(arguments_members, arguments_invoke, 0));
 	case WS_SCRIPTNAME:
@@ -565,8 +785,18 @@ static HRESULT wscript_invoke(host_object *self, DISPID id, WORD flags, DISPPARA
 	case WS_STDOUT:
 	case WS_STDERR:
 		return standard_stream(id == WS_STDIN ? 0 : id == WS_STDOUT ? 1 : 2, result, info);
-	case WS_CONNECTOBJECT:
+	case WS_CONNECTOBJECT: {
+		VARIANT *prefix = argument(params, 1);
+		if (!first || V_VT(first) != VT_DISPATCH || !V_DISPATCH(first) || !prefix || FAILED(VariantChangeType(&converted, prefix, 0, VT_BSTR)))
+			return DISP_E_TYPEMISMATCH;
+		HRESULT hr = connect_object(V_DISPATCH(first), V_BSTR(&converted) ? V_BSTR(&converted) : L"");
+		VariantClear(&converted);
+		return SUCCEEDED(hr) ? S_OK : exception(info, CONNECT_E_CANNOTCONNECT, L"Could not connect object to event sink.");
+	}
 	case WS_DISCONNECTOBJECT:
+		if (!first || V_VT(first) != VT_DISPATCH || !V_DISPATCH(first))
+			return DISP_E_TYPEMISMATCH;
+		disconnect_object(V_DISPATCH(first));
 		return S_OK;
 	}
 	return DISP_E_MEMBERNOTFOUND;
@@ -843,7 +1073,6 @@ int raven_tool_entry(void)
 	}
 	CoInitialize(NULL);
 	CLSID clsid;
-	IActiveScript *active = NULL;
 	parse_interface *parse = NULL;
 	HRESULT hr = CLSIDFromProgID(engine, &clsid);
 	if (SUCCEEDED(hr))
@@ -877,6 +1106,7 @@ int raven_tool_entry(void)
 		hr = IActiveScript_SetScriptState(active, SCRIPTSTATE_CONNECTED);
 	if (FAILED(hr) && !script_failed)
 		show(L"CScript Error: Execution of the script failed.", TRUE);
+	disconnect_object(NULL);
 	IActiveScript_Close(active);
 	if (parse)
 		parse_release(parse);
