@@ -248,3 +248,88 @@ static ASN1error_e join_piece(joined *whole, const ASN1octet_t *at, ASN1uint32_t
 	}
 	return ASN1_SUCCESS;
 }
+
+static ASN1error_e join_pieces(joined *whole, ASN1decoding_t inside, BOOL endless, int deep)
+{
+	for (;;) {
+		content piece;
+		ASN1error_e error;
+		if (!endless && !left(inside))
+			return ASN1_SUCCESS;
+		if (endless && left(inside) >= 2 && !inside->pos[0] && !inside->pos[1]) {
+			inside->pos += 2;
+			return ASN1_SUCCESS;
+		}
+		decoder single = {.seen = *inside};
+		if (!take_value(&single.seen, whole->unit, &piece))
+			return single.seen.err;
+		inside->pos = single.seen.pos;
+		if (!piece.constructed) {
+			if ((error = join_piece(whole, piece.at, piece.length)))
+				return error;
+			inside->pos += piece.length;
+			continue;
+		}
+		if (deep == DEEPEST)
+			return ASN1_ERR_LARGE;
+		if (!piece.endless)
+			single.seen.size = (ASN1uint32_t)(single.seen.pos - single.seen.buf) + piece.length;
+		if ((error = join_pieces(whole, &single.seen, piece.endless, deep + 1)))
+			return error;
+		inside->pos = single.seen.pos;
+	}
+}
+
+/* A string as one piece of memory with zeros behind it. */
+static BOOL take_string(ASN1decoding_t decoding, ASN1uint32_t tag, joined *whole)
+{
+	content value;
+	ASN1error_e error;
+	if (!take_value(decoding, tag, &value))
+		return FALSE;
+	const ASN1uint32_t most = value.endless && value.constructed ? left(decoding) : value.length;
+	if (most > MAXDWORD / 8 - 4)
+		return refuse_decoding(decoding, ASN1_ERR_LARGE);
+	whole->length = 0;
+	if (!(whole->bytes = ASN1DecAlloc(decoding, most + 4)))
+		return FALSE;
+	ASN1octet_t *end = decoding->pos + value.length;
+	if (value.constructed) {
+		struct ASN1decoding_s inside = *decoding;
+		if (!value.endless)
+			inside.size = (ASN1uint32_t)(inside.pos - inside.buf) + value.length;
+		error = join_pieces(whole, &inside, value.endless, 0);
+		end = inside.pos;
+	} else
+		error = join_piece(whole, value.at, value.length);
+	if (error) {
+		ASN1_FreeDecoded(decoding, whole->bytes, ASN1DECFREE_NON_PDU_ID);
+		return refuse_decoding(decoding, error);
+	}
+	decoding->pos = end;
+	return TRUE;
+}
+
+/* An empty string has no memory. */
+static BOOL give_string(ASN1decoding_t decoding, const joined *whole, ASN1octetstring_t *value)
+{
+	value->length = whole->length;
+	value->value = whole->bytes;
+	if (!whole->length) {
+		value->value = NULL;
+		ASN1_FreeDecoded(decoding, whole->bytes, ASN1DECFREE_NON_PDU_ID);
+	}
+	return TRUE;
+}
+
+int ASN1 ASN1BERDecOctetString(ASN1decoding_t decoding, ASN1uint32_t tag, ASN1octetstring_t *value)
+{
+	joined whole = {.unit = OCTETS};
+	return take_string(decoding, tag, &whole) && give_string(decoding, &whole, value);
+}
+
+int ASN1 ASN1BERDecBitString(ASN1decoding_t decoding, ASN1uint32_t tag, ASN1bitstring_t *value)
+{
+	joined whole = {.unit = BITS};
+	return take_string(decoding, tag, &whole) && give_string(decoding, &whole, (ASN1octetstring_t *)value);
+}
