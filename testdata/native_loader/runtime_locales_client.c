@@ -491,3 +491,100 @@ static void other_width(void)
 	show(text);
 	note("\n");
 }
+
+/* Wide characters in a stream, which its mode writes as they are, in the bytes of the locale, or in a form of Unicode. */
+static void streams(void)
+{
+	static const char *const modes[] = {"wb", "wt", "wt, ccs=UTF-8", "wt, ccs=UTF-16LE", "wt, ccs=UNICODE"}, *const read_modes[] = {"rb", "rt", "rt, ccs=UTF-8", "rt, ccs=UNICODE"};
+	static const WCHAR letters[] = {'x', 0xe4, 0x3042};
+	char path[MAX_PATH], text[200];
+	GetTempPathA(ARRAYSIZE(path), path);
+	lstrcatA(path, "runtime-locales.txt");
+	for (int mode = 0; mode < ARRAYSIZE(modes); ++mode) {
+		void *stream = crt_fopen(path, modes[mode]);
+		note(" %s", modes[mode]);
+		if (!stream) {
+			note(" none %d\n", *crt__errno());
+			continue;
+		}
+		for (int at = 0; at < ARRAYSIZE(letters); ++at) {
+			*crt__errno() = 0;
+			note(" %x", crt_fputwc(letters[at], stream));
+			note("/%d", *crt__errno());
+		}
+		note(" words %d", crt_fputws(L"m\x3042n\n", stream) >= 0);
+		note(" format %d", print_to(stream, L"c\x3042" L"d"));
+		note(" %d", print_to(stream, L"(%ls)", L"e\x3042" L"f"));
+		note(" %d", print_to(stream, L"(%hs)", "i\xe4j"));
+		if (mode < 2) {
+			note(" %d", print_bytes_to(stream, "(%ls)", L"g\x3042h"));
+			note(" %d", print_bytes_to(stream, "\x82\xa0\xe4"));
+		}
+		note(" error %d ", crt_ferror(stream) != 0);
+		crt_fclose(stream);
+		const HANDLE file = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+		DWORD size = 0;
+		ReadFile(file, text, sizeof text, &size, NULL);
+		CloseHandle(file);
+		for (DWORD at = 0; at < size; ++at)
+			note("%02x", (BYTE)text[at]);
+		note("\n");
+		for (int way = 0; way < ARRAYSIZE(read_modes); ++way) {
+			if (!(stream = crt_fopen(path, read_modes[way])))
+				continue;
+			note("  %s", read_modes[way]);
+			for (int at = 0; at < 9; ++at)
+				note(" %x", crt_fgetwc(stream));
+			crt_ungetwc(0x3044, stream);
+			note(" again %x", crt_fgetwc(stream));
+			WCHAR line[20] = L"";
+			note(" line %d ", crt_fgetws(line, 20, stream) != NULL);
+			show_wide(line);
+			note(" error %d\n", crt_ferror(stream) != 0);
+			crt_fclose(stream);
+		}
+	}
+	/* The mode of a stream that is open already. */
+	void *const stream = crt_fopen(path, "wt");
+	static const int kinds[] = {0x20000, 0x40000, 0x10000, 0x8000, 0x4000, 0x4000, 5};
+	note(" set");
+	for (int at = 0; at < ARRAYSIZE(kinds); ++at) {
+		note(" %x", crt__setmode(crt__fileno(stream), kinds[at]));
+		if (at < 5)
+			crt_fputws(L"\xe4\n", stream);
+		crt_fflush(stream);
+	}
+	crt_fclose(stream);
+	const HANDLE file = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+	DWORD size = 0;
+	ReadFile(file, text, sizeof text, &size, NULL);
+	CloseHandle(file);
+	note(" ");
+	for (DWORD at = 0; at < size; ++at)
+		note("%02x", (BYTE)text[at]);
+	DeleteFileA(path);
+	note("\n");
+}
+
+/* Numbers in hexadecimal digits with an exponent of two. */
+static void powers(void)
+{
+	static const char *const formats[] = {"%a", "%A", "%.0a", "%.1a", "%.3a", "%#.0a", "%20a", "%-20.2a|", "%020.2a", "%+.2a", "% .20a"};
+	static const double values[] = {1.5, -0.1, 0, 1.96875, 1.03125, 5e-324, 1e300};
+	char text[200];
+	WCHAR wide[200];
+	for (int at = 0; at < ARRAYSIZE(formats); ++at) {
+		note("%s", formats[at]);
+		for (int which = 0; which < ARRAYSIZE(values); ++which) {
+			note(" %d", print(text, formats[at], values[which]));
+			note(" %s", text);
+		}
+		note("\n");
+	}
+	const unsigned __int64 infinite = 0x7ff0000000000000, none = 0x7ff8000000000000;
+	note("%d ", print(text, "%a %A %010a", *(const double *)&infinite, *(const double *)&none, *(const double *)&infinite));
+	note("%s ", text);
+	print_wide(wide, L"%.3a", 1.5);
+	show_wide(wide);
+	note("\n");
+}
