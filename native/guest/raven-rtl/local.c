@@ -7,7 +7,7 @@
 /* LocalAlloc, GlobalAlloc and the functions on their blocks, run in the guest over the process heap as Windows runs them in user mode. A fixed block
  * is a heap block. A movable block (LMEM_MOVEABLE, GMEM_MOVEABLE) keeps its handle for life, and the handle is the address its first block started at:
  * what reads a handle as a pointer keeps working until the block first moves, and the first block then stays behind as the handle's anchor. The two
- * tables below hold the movable handles with their current blocks, and the moved blocks with their handles; a program without movable blocks never
+ * tables below hold the movable handles with their current blocks and with their marks, and the moved blocks with their handles; a program without movable blocks never
  * takes their lock. The runtime's own blocks for a program (message buffers, FormatMessage) come from here too, through the Raven* functions. */
 
 #define LAST_ERROR (*(volatile ULONG *)((PUCHAR)NtCurrentTeb() + 0x68))
@@ -15,7 +15,7 @@
 #define LOCAL_ZEROINIT 0x40u
 #define LOCAL_MODIFY 0x80u
 
-static address_map movable_blocks, moved_blocks;
+static address_map movable_blocks, moved_blocks, block_marks;
 static PVOID tables_lock;
 static volatile LONG movable_count;
 
@@ -55,12 +55,14 @@ static void forget_locked(ULONG_PTR address)
 	address_slot *moved = address_map_find(&moved_blocks, address);
 	if (moved) {
 		address_map_drop(&movable_blocks, moved->value);
+		address_map_drop(&block_marks, moved->value);
 		address_map_drop(&moved_blocks, address);
 	}
 	address_slot *handle = address_map_find(&movable_blocks, address);
 	if (handle) {
 		address_map_drop(&moved_blocks, handle->value);
 		address_map_drop(&movable_blocks, address);
+		address_map_drop(&block_marks, address);
 	}
 }
 
@@ -74,16 +76,6 @@ static ULONG_PTR data_of(ULONG_PTR handle)
 	return block;
 }
 
-static BOOLEAN is_movable(ULONG_PTR handle)
-{
-	if (!any_movable())
-		return FALSE;
-	lock_tables();
-	BOOLEAN found = address_map_find(&movable_blocks, handle) != NULL;
-	unlock_tables();
-	return found;
-}
-
 static PVOID allocate(ULONG flags, SIZE_T size)
 {
 	PVOID block = RtlAllocateHeap(PEB_PROCESS_HEAP, flags & LOCAL_ZEROINIT ? HEAP_ZERO_MEMORY : 0, size);
@@ -92,7 +84,10 @@ static PVOID allocate(ULONG flags, SIZE_T size)
 	if (any_movable() || flags & LOCAL_MOVEABLE) {
 		lock_tables();
 		forget_locked((ULONG_PTR)block);
-		BOOLEAN kept = !(flags & LOCAL_MOVEABLE) || address_map_put(&movable_blocks, (ULONG_PTR)block, (ULONG_PTR)block, TRUE);
+		BOOLEAN kept = !(flags & LOCAL_MOVEABLE) || (address_map_put(&movable_blocks, (ULONG_PTR)block, (ULONG_PTR)block, TRUE) &&
+			address_map_put(&block_marks, (ULONG_PTR)block, 0, TRUE));
+		if (!kept)
+			forget_locked((ULONG_PTR)block);
 		unlock_tables();
 		if (!kept) {
 			RtlFreeHeap(PEB_PROCESS_HEAP, 0, block);
@@ -113,6 +108,7 @@ static BOOLEAN release(ULONG_PTR address)
 		if (item) {
 			ULONG_PTR current = item->value;
 			address_map_drop(&movable_blocks, block);
+			address_map_drop(&block_marks, block);
 			if (current != block) {
 				address_map_drop(&moved_blocks, current);
 				RtlFreeHeap(PEB_PROCESS_HEAP, 0, (PVOID)current);
@@ -128,13 +124,48 @@ static SIZE_T size_of(ULONG_PTR block)
 	return RtlSizeHeap(PEB_PROCESS_HEAP, 0, (PVOID)block);
 }
 
-HLOCAL WINAPI RavenLocalAlloc(UINT flags, SIZE_T size)
+/* What tells a call on the global heap from one on the local heap: the two differ in what they say of blocks without a handle. */
+typedef enum { on_local, on_global } heap_side;
+
+#define LOCAL_VALID 0x0f72u
+#define LOCAL_DISCARDED 0x4000u
+#define LOCAL_INVALID 0x8000u
+#define GLOBAL_SHARED 0x2000u
+#define ANY_DISCARDABLE 0x0f00u
+#define MOST_LOCKS 0xffu
+
+/* The marks of a movable block by its handle: how often it is locked in the low byte, and the flags it is told to have. */
+static ULONG_PTR marks_from(heap_side side, UINT flags, ULONG_PTR shared)
 {
-	PVOID block = allocate(flags, size);
-	if (!block)
+	const ULONG_PTR discardable = side == on_global ? 0x100 : ANY_DISCARDABLE;
+	return shared | (flags & discardable ? discardable : 0);
+}
+
+static HLOCAL allocate_block(heap_side side, UINT flags, SIZE_T size)
+{
+	if (side == on_local && flags & ~LOCAL_VALID) {
+		LAST_ERROR = ERROR_INVALID_PARAMETER;
+		return NULL;
+	}
+	/* A fixed block of the global heap has at least one byte. */
+	PVOID block = allocate(flags, side == on_global && !size && !(flags & LOCAL_MOVEABLE) ? 1 : size);
+	if (!block) {
 		LAST_ERROR = ERROR_NOT_ENOUGH_MEMORY;
+		return NULL;
+	}
+	const ULONG_PTR marks = marks_from(side, flags, side == on_global ? flags & GLOBAL_SHARED : 0);
+	if (flags & LOCAL_MOVEABLE && marks) {
+		lock_tables();
+		address_slot *item = address_map_find(&block_marks, (ULONG_PTR)block);
+		if (item)
+			item->value = marks;
+		unlock_tables();
+	}
 	return block;
 }
+
+HLOCAL WINAPI RavenLocalAlloc(UINT flags, SIZE_T size) { return allocate_block(on_local, flags, size); }
+HLOCAL WINAPI RavenGlobalAlloc(UINT flags, SIZE_T size) { return allocate_block(on_global, flags, size); }
 
 HLOCAL WINAPI RavenLocalFree(HLOCAL handle)
 {
@@ -145,23 +176,34 @@ HLOCAL WINAPI RavenLocalFree(HLOCAL handle)
 	return NULL;
 }
 
-/* A movable block without bytes is what Windows calls discarded: it has a handle, and nothing to lock. */
+/* A movable block without bytes is what Windows calls discarded: it has a handle, and nothing to lock. A count that is full stays so. */
 LPVOID WINAPI RavenLocalLock(HLOCAL handle)
 {
-	ULONG_PTR block = data_of((ULONG_PTR)handle);
-	SIZE_T size = size_of(block);
+	if (!handle)
+		return NULL;
+	const ULONG_PTR block = data_of((ULONG_PTR)handle);
+	const SIZE_T size = size_of(block);
 	if (size == (SIZE_T)-1) {
 		LAST_ERROR = ERROR_INVALID_HANDLE;
 		return NULL;
 	}
-	if (!size && is_movable((ULONG_PTR)handle)) {
+	if (!any_movable())
+		return (LPVOID)block;
+	lock_tables();
+	address_slot *item = address_map_find(&block_marks, (ULONG_PTR)handle);
+	if (item && size && (item->value & MOST_LOCKS) < MOST_LOCKS)
+		++item->value;
+	const BOOLEAN discarded = item && !size;
+	unlock_tables();
+	if (discarded) {
 		LAST_ERROR = ERROR_DISCARDED;
 		return NULL;
 	}
 	return (LPVOID)block;
 }
 
-BOOL WINAPI RavenLocalUnlock(HLOCAL handle)
+/* TRUE while the block is still locked. A fixed one always is on the global heap, and never on the local one. */
+static BOOL unlock_block(heap_side side, HLOCAL handle)
 {
 	(void)handle;
 	LAST_ERROR = NO_ERROR;
