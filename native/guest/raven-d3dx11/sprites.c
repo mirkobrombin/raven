@@ -236,3 +236,84 @@ static void set_shaders(sprite *self)
 	CALL(self->device, GSSetConstantBuffers, 0, 1, &self->constants);
 	CALL(self->device, PSSetSamplers, 0, 1, &self->sampler);
 }
+
+/* As many pieces as fit the buffer, and one call for each run of the same texture. */
+static HRESULT draw_pieces(sprite *self, const BYTE *pieces, UINT stride, UINT count)
+{
+#define PIECE(index) ((const sprite_piece *)(pieces + (size_t)(index) * stride))
+	if (!count)
+		return S_OK;
+	set_shaders(self);
+	for (UINT first = 0; first < count;) {
+		void *mapped;
+		if (self->used == self->capacity)
+			self->used = 0;
+		const UINT fitting = MIN(count - first, self->capacity - self->used), start = self->used;
+		const HRESULT result = CALL(self->input, Map, start ? D3D10_MAP_WRITE_NO_OVERWRITE : D3D10_MAP_WRITE_DISCARD, 0, &mapped);
+		if (FAILED(result))
+			return result;
+		vertex *const vertices = (vertex *)mapped + start;
+		for (UINT index = 0; index < fitting; ++index) {
+			const sprite_piece *const from = PIECE(first + index);
+			memcpy(vertices[index].world, &from->matWorld, sizeof vertices[index].world);
+			memcpy(vertices[index].part, &from->TexCoord, sizeof from->TexCoord);
+			memcpy(vertices[index].part + 2, &from->TexSize, sizeof from->TexSize);
+			memcpy(vertices[index].color, &from->ColorModulate, sizeof vertices[index].color);
+			vertices[index].layer = from->TextureIndex;
+		}
+		CALL(self->input, Unmap);
+		self->used += fitting;
+		for (UINT from = 0, to; from < fitting; from = to) {
+			ID3D10ShaderResourceView *const view = PIECE(first + from)->pTexture;
+			D3D10_SHADER_RESOURCE_VIEW_DESC desc = {.ViewDimension = D3D10_SRV_DIMENSION_TEXTURE2D};
+			for (to = from + 1; to < fitting && PIECE(first + to)->pTexture == view; ++to) {
+			}
+			if (view)
+				CALL(view, GetDesc, &desc);
+			CALL(self->device, PSSetShader, desc.ViewDimension == D3D10_SRV_DIMENSION_TEXTURE2DARRAY ? self->layered : self->flat);
+			CALL(self->device, PSSetShaderResources, 0, 1, &view);
+			CALL(self->device, Draw, to - from, start + from);
+		}
+		first += fitting;
+	}
+	return S_OK;
+#undef PIECE
+}
+
+static HRESULT WINAPI sprite_flush(ID3DX10Sprite *iface)
+{
+	sprite *const self = (sprite *)iface;
+	const UINT both = SPRITE_BACK_TO_FRONT | SPRITE_FRONT_TO_BACK;
+	if (!self->begun)
+		return E_FAIL;
+	if (!self->count)
+		return S_OK;
+	/* Begin takes the two orders together; only what comes after refuses them. */
+	if ((self->flags & both) == both)
+		return E_FAIL;
+	if (self->flags & (both | SPRITE_SORT_TEXTURE))
+		qsort_s(self->pieces, self->count, sizeof *self->pieces, in_order, &self->flags);
+	const HRESULT result = draw_pieces(self, (const BYTE *)&self->pieces->own, sizeof *self->pieces, self->count);
+	forget_pieces(self);
+	return result;
+}
+
+static HRESULT WINAPI sprite_draw_now(ID3DX10Sprite *iface, sprite_piece *pieces, UINT count, UINT size, UINT flags)
+{
+	(void)flags;
+	if (!pieces)
+		return E_FAIL;
+	return draw_pieces((sprite *)iface, (const BYTE *)pieces, size > sizeof *pieces ? size : sizeof *pieces, count);
+}
+
+static HRESULT WINAPI sprite_end(ID3DX10Sprite *iface)
+{
+	sprite *const self = (sprite *)iface;
+	const HRESULT result = sprite_flush(iface);
+	if (FAILED(result))
+		return result;
+	if (self->flags & SPRITE_SAVE_STATE)
+		put_back_state(self->device, &self->before);
+	self->begun = FALSE;
+	return S_OK;
+}
