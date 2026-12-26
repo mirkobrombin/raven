@@ -237,3 +237,82 @@ static sprite_piece piece_at(float x, float y, float width, float height, ID3D10
 	const sprite_piece out = {{{{width, 0, 0, 0, 0, height, 0, 0, 0, 0, 1, 0, x, y, 0, 1}}}, {0, 0}, {1, 1}, {1, 1, 1, 1}, view, 0};
 	return out;
 }
+
+static void refusals(ID3DX10Sprite *sprite)
+{
+	D3DXMATRIX matrix;
+	ID3D10Device *same = NULL;
+	void *face = NULL;
+	sprite_piece piece = piece_at(0, 0, 1, 1, plain);
+	HRESULT result = CALL(sprite, GetDevice, NULL);
+	note("device %x", result);
+	result = CALL(sprite, GetDevice, &same);
+	note(" %x %d\n", result, same == device);
+	if (same)
+		CALL(same, Release);
+	result = CALL(sprite, QueryInterface, &IID_ID3DX10Sprite, &face);
+	note("faces %x", result);
+	if (SUCCEEDED(result))
+		CALL(sprite, Release);
+	result = CALL(sprite, QueryInterface, &IID_IUnknown, &face);
+	note(" %x", result);
+	if (SUCCEEDED(result))
+		CALL(sprite, Release);
+	result = CALL(sprite, QueryInterface, &IID_ID3DX10Font, &face);
+	note(" %x %d\n", result, face != NULL);
+	for (int which = 0; which < 2; ++which) {
+		HRESULT (WINAPI *const get)(ID3DX10Sprite *, D3DXMATRIX *) = which ? sprite->lpVtbl->GetProjectionTransform : sprite->lpVtbl->GetViewTransform;
+		HRESULT (WINAPI *const set)(ID3DX10Sprite *, D3DXMATRIX *) = which ? sprite->lpVtbl->SetProjectionTransform : sprite->lpVtbl->SetViewTransform;
+		note("matrix %x", get(sprite, NULL));
+		note(" %x", set(sprite, NULL));
+		result = get(sprite, &matrix);
+		note(" %x:", result);
+		for (int index = 0; index < 16; ++index)
+			note(" %d", thousandths(((float *)&matrix)[index]));
+		note("\n");
+	}
+	static const UINT flags[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 16, 24, 31, 32, 64, 0x80000000, 0xffffffff};
+	for (int index = 0; index < ARRAYSIZE(flags); ++index) {
+		result = CALL(sprite, Begin, flags[index]);
+		note("begin %x: %x", flags[index], result);
+		result = CALL(sprite, Begin, 0);
+		note(" again %x", result);
+		result = CALL(sprite, Flush);
+		note(" flush %x", result);
+		result = CALL(sprite, End);
+		note(" end %x", result);
+		result = CALL(sprite, End);
+		note(" again %x", result);
+		result = CALL(sprite, Flush);
+		note(" flush %x\n", result);
+	}
+	result = CALL(sprite, DrawSpritesBuffered, &piece, 1);
+	note("outside %x", result);
+	result = CALL(sprite, DrawSpritesImmediate, &piece, 1, 0, 0);
+	note(" %x\n", result);
+	result = CALL(sprite, Begin, 0);
+	result = CALL(sprite, DrawSpritesBuffered, NULL, 0);
+	note("draw none %x", result);
+	result = CALL(sprite, DrawSpritesBuffered, &piece, 0);
+	note(" %x", result);
+	result = CALL(sprite, DrawSpritesBuffered, NULL, 1);
+	note(" %x", result);
+	result = CALL(sprite, DrawSpritesImmediate, NULL, 0, 0, 0);
+	note(" at once %x", result);
+	result = CALL(sprite, DrawSpritesImmediate, &piece, 0, 0, 0);
+	note(" %x", result);
+	result = CALL(sprite, DrawSpritesImmediate, NULL, 1, 0, 0);
+	note(" %x", result);
+	static const UINT sizes[] = {1, 64, sizeof(sprite_piece) - 4, sizeof(sprite_piece), sizeof(sprite_piece) + 4, 200};
+	sprite_piece many[4] = {piece, piece, piece, piece};
+	for (int index = 0; index < ARRAYSIZE(sizes); ++index) {
+		result = CALL(sprite, DrawSpritesImmediate, many, 1, sizes[index], 0);
+		note(" %x", result);
+	}
+	for (UINT flag = 1; flag < 64; flag *= 2) {
+		result = CALL(sprite, DrawSpritesImmediate, many, 1, 0, flag);
+		note(" flag %x", result);
+	}
+	result = CALL(sprite, End);
+	note(" %x\n", result);
+}
