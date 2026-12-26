@@ -74,3 +74,99 @@ void attempt(const char *name, Function function)
 		say("%s: number %d", name, number);
 	}
 }
+
+void locks()
+{
+	critical_section section;
+	section.lock();
+	say("section: again %d", section.try_lock());
+	attempt("section locked twice", [&] { section.lock(); });
+	attempt("section locked twice for a time", [&] { say("for a time %d", section.try_lock_for(10)); });
+	say("section itself %d", &section.native_handle() == &section);
+	std::atomic<int> order{0};
+	task_group tasks;
+	int inside = 0;
+	for (int each = 0; each < 4; ++each)
+		tasks.run([&] {
+			critical_section::scoped_lock hold(section);
+			++inside;
+			++order;
+		});
+	say("section: inside %d", inside);
+	section.unlock();
+	tasks.wait();
+	say("section: %d", inside);
+
+	reader_writer_lock shared;
+	shared.lock_read();
+	say("shared: read %d write %d", shared.try_lock_read(), shared.try_lock());
+	shared.unlock();
+	shared.unlock();
+	say("shared: write %d", shared.try_lock());
+	say("shared: read %d write %d", shared.try_lock_read(), shared.try_lock());
+	attempt("shared written twice", [&] { shared.lock(); });
+	attempt("shared read while written", [&] { shared.lock_read(); });
+	shared.unlock();
+	int sum = 0;
+	parallel_for(0, 200, [&](int each) {
+		if (each % 10) {
+			reader_writer_lock::scoped_lock_read hold(shared);
+			if (sum < 0)
+				order = -1;
+		} else {
+			reader_writer_lock::scoped_lock hold(shared);
+			++sum;
+		}
+	});
+	say("shared: %d", sum);
+}
+
+void events()
+{
+	event one;
+	say("event: %x", static_cast<unsigned>(one.wait(20)));
+	one.set();
+	say("event: %x", static_cast<unsigned>(one.wait(20)));
+	say("event: %x", static_cast<unsigned>(one.wait(0)));
+	one.reset();
+	say("event: %x", static_cast<unsigned>(one.wait(0)));
+	event several[3];
+	event *all[] = {&several[0], &several[1], &several[2]};
+	say("events: any %x", static_cast<unsigned>(event::wait_for_multiple(all, 3, false, 20)));
+	several[1].set();
+	say("events: any %x", static_cast<unsigned>(event::wait_for_multiple(all, 3, false, 20)));
+	say("events: all %x", static_cast<unsigned>(event::wait_for_multiple(all, 3, true, 20)));
+	several[0].set();
+	several[2].set();
+	say("events: any %x", static_cast<unsigned>(event::wait_for_multiple(all, 3, false, 20)));
+	say("events: all %x", static_cast<unsigned>(event::wait_for_multiple(all, 3, true, 20)));
+	say("events: none %x", static_cast<unsigned>(event::wait_for_multiple(all, 0, true, 20)));
+	attempt("events: no list", [&] { event::wait_for_multiple(nullptr, 2, true, 20); });
+	event *missing[] = {&several[0], nullptr};
+	attempt("events: a missing one", [&] { event::wait_for_multiple(missing, 2, true, 20); });
+	event go, ready;
+	std::atomic<int> through{0};
+	task_group tasks;
+	tasks.run([&] {
+		ready.set();
+		go.wait();
+		++through;
+	});
+	ready.wait();
+	say("event: before %d", through.load());
+	go.set();
+	tasks.wait();
+	say("event: after %d", through.load());
+}
+
+int fibonacci(int number)
+{
+	if (number < 2)
+		return number;
+	int left, right;
+	structured_task_group tasks;
+	auto first = make_task([&] { left = fibonacci(number - 1); });
+	tasks.run(first);
+	tasks.run_and_wait([&] { right = fibonacci(number - 2); });
+	return left + right;
+}
