@@ -81,3 +81,98 @@ static void names(void)
 static SOCKET agent;
 static BYTE heard[16][256];
 static int heard_size[16], heard_count;
+
+static DWORD WINAPI answer(LPVOID own)
+{
+	const SOCKET socket = (SOCKET)own;
+	for (;;) {
+		SOCKADDR_IN from;
+		int from_size = sizeof from;
+		BYTE question[256], reply[512];
+		const int size = recvfrom(socket, (char *)question, sizeof question, 0, (SOCKADDR *)&from, &from_size);
+		int number = heard_count, at;
+		if (size <= 0)
+			return 0;
+		if (number < (int)ARRAYSIZE(heard)) {
+			CopyMemory(heard[number], question, size);
+			heard_size[number] = size;
+			++heard_count;
+		}
+		/* The version and the name of the community are short, so the kind of the message follows them at once. */
+		at = 2 + 3 + 2 + question[2 + 3 + 1];
+		const BYTE *const request = question + at + 2;
+		const int request_size = 2 + request[1];
+		static const BYTE values[] = {
+			0x30, 0x12, 0x06, 0x08, 0x2b, 6, 1, 2, 1, 1, 1, 0, 0x04, 0x06, 'p', 'r', 'i', 'n', 't', 0xe4,
+			0x30, 0x0f, 0x06, 0x08, 0x2b, 6, 1, 2, 1, 2, 1, 0, 0x02, 0x03, 0xfe, 0x79, 0x60,
+			0x30, 0x11, 0x06, 0x08, 0x2b, 6, 1, 2, 1, 1, 3, 0, 0x43, 0x05, 0x00, 0xff, 0xff, 0xff, 0xfe,
+			0x30, 0x14, 0x06, 0x08, 0x2b, 6, 1, 2, 1, 1, 2, 0, 0x06, 0x08, 0x2b, 6, 1, 4, 1, 0x82, 0x37, 0x01,
+			0x30, 0x0f, 0x06, 0x0a, 0x2b, 6, 1, 2, 1, 4, 0x20, 1, 0x83, 0x40, 0x02, 0x01, 0x05};
+		const int list_size = sizeof values, body = request_size + 3 + 3 + 2 + list_size;
+		int out = 0;
+		/* An answer to another question first, which must be passed over. */
+		for (int round = 0; round < 2; ++round) {
+			out = 0;
+			reply[out++] = 0x30;
+			reply[out++] = 0x81;
+			reply[out++] = (BYTE)(at - 2 + 3 + body);
+			CopyMemory(reply + out, question + 2, at - 2);
+			out += at - 2;
+			reply[out++] = ANSWER;
+			reply[out++] = 0x81;
+			reply[out++] = (BYTE)body;
+			CopyMemory(reply + out, request, request_size);
+			if (!round)
+				reply[out + request_size - 1] ^= 0x55;
+			out += request_size;
+			reply[out++] = 2;
+			reply[out++] = 1;
+			reply[out++] = question[at] == SET ? 2 : 0;
+			reply[out++] = 2;
+			reply[out++] = 1;
+			reply[out++] = question[at] == SET ? 1 : 0;
+			reply[out++] = 0x30;
+			reply[out++] = (BYTE)list_size;
+			CopyMemory(reply + out, values, list_size);
+			out += list_size;
+			sendto(socket, (const char *)reply, out, 0, (const SOCKADDR *)&from, from_size);
+		}
+	}
+}
+
+static void note_value(const any *value)
+{
+	note(" type %x ", value->kind);
+	switch (value->kind) {
+	case 2:
+		note("%d", (int)value->value.number);
+		break;
+	case 0x41: case 0x42: case 0x43:
+		note("%u", (UINT)value->value.gauge);
+		break;
+	case 6:
+		note_name(&value->value.name);
+		break;
+	case 4: case 0x40: case 0x44:
+		for (UINT at = 0; at < value->value.text.length; ++at)
+			note("%02x", value->value.text.stream[at]);
+		break;
+	}
+}
+
+static void ask(LPVOID session, const char *what, BYTE kind, bindings *list)
+{
+	LONG status = 77, wrong = 88;
+	SetLastError(0);
+	const INT done = ask_agent(session, kind, list, &status, &wrong);
+	note("%s: %d status %d wrong %d left %u", what, done, (int)status, (int)wrong, list->count);
+	if (!done)
+		note(" error %u", (UINT)GetLastError());
+	for (UINT at = 0; at < list->count; ++at) {
+		note(" | ");
+		note_name(&list->list[at].name);
+		note_value(&list->list[at].value);
+	}
+	note("\n");
+	free_list(list);
+}
