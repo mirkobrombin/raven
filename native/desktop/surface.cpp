@@ -189,6 +189,8 @@ uint64_t NativeDesktop::allocate_dib(uint32_t width,uint32_t height,uint32_t bit
 		DesktopBitmap record{width,height,bits,{},address,top_down,false,true,shared};
 		record.stride=uint32_t(stride);
 		record.palette=std::move(palette);
+		// Five bits a channel are what 16 bits mean unless the program says otherwise.
+		if (bits==16) record.masks={0x7c00,0x3e0,0x1f};
 		bitmap=objects.add(std::move(record));
 	} catch (const std::bad_alloc &) {
 		if (address) process.unmap_memory(address);

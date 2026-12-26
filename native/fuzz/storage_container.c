@@ -50,6 +50,14 @@ BOOL HeapFree(HANDLE heap, DWORD flags, void *block)
 	return TRUE;
 }
 
+/* Every file here is open for writing, so none is copied. */
+HRESULT copy_of_bytes(ILockBytes *from, ILockBytes **out)
+{
+	(void)from;
+	*out = NULL;
+	return E_OUTOFMEMORY;
+}
+
 void InitializeCriticalSection(CRITICAL_SECTION *section)
 {
 	(void)section;

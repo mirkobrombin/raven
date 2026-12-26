@@ -34,6 +34,8 @@ public:
 	void register_context_api(ApiRegistry &registry);
 	// The transfers with a transparent colour or a mask.
 	void register_placed_images(ApiRegistry &registry);
+	void register_image_copies(ApiRegistry &registry);
+	void register_font_files(ApiRegistry &registry);
 	// Metafiles, and the recording put in front of every drawing call registered so far for the contexts that make them.
 	void register_metafile_api(ApiRegistry &registry);
 	void register_metafile_records(ApiRegistry &registry);
@@ -44,6 +46,8 @@ public:
 	// The contexts that print, and the documents made with them.
 	void register_printer_api(ApiRegistry &registry);
 	void set_host_files(std::function<std::optional<std::vector<uint8_t>>(std::u16string_view)> read) { read_host_file=std::move(read); }
+	// How a program names a host file.
+	void set_dos_paths(std::function<std::u16string(const std::string &)> name) { dos_path=std::move(name); }
 	static std::span<const std::string_view> user_exports();
 	static std::span<const std::string_view> gdi_exports();
 	static std::span<const std::string_view> control_exports();
@@ -84,6 +88,7 @@ private:
 	std::function<void(uint64_t,const DesktopRect *)> updated;
 	std::function<NativeResult(uint64_t,std::span<const uint64_t>)> invoke;
 	std::function<std::optional<std::vector<uint8_t>>(std::u16string_view)> read_host_file;
+	std::function<std::u16string(const std::string &)> dos_path;
 	uint64_t oem_module=0;
 	// The metafile contexts that are recording.
 	std::set<uint64_t> recording_contexts;
@@ -150,6 +155,9 @@ private:
 	void drop_page(uint64_t handle);
 	uint64_t select(uint64_t dc, uint64_t bitmap);
 	uint64_t create_section(std::span<const uint64_t> arguments);
+	// The size 0 is that of the original; these throw the error of the call.
+	uint64_t copy_bitmap(uint64_t handle, uint32_t width, uint32_t height, uint32_t flags);
+	uint64_t copy_icon(uint64_t handle, uint32_t width, uint32_t height, uint32_t flags);
 	uint64_t compatible_bitmap(std::span<const uint64_t> arguments);
 	uint64_t allocate_bitmap(uint32_t width,uint32_t height,uint32_t depth,bool section,bool top_down);
 	uint64_t allocate_dib(uint32_t width,uint32_t height,uint32_t bits,bool top_down,std::vector<uint32_t> palette,uint64_t section=0,uint64_t section_offset=0);
