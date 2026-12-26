@@ -168,3 +168,82 @@ static HRESULT WINAPI list_Clear(list *self)
 		VariantClear(&self->items[--self->count]);
 	return S_OK;
 }
+
+static HRESULT WINAPI list_Copy(list *self, IDispatch **out)
+{
+	list *made;
+	HRESULT status = S_OK;
+	LONG at;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	made = list_new(self->holds == VT_BSTR ? LIST_STRINGS : LIST_UPDATES, FALSE, NULL);
+	if (!made)
+		return E_OUTOFMEMORY;
+	for (at = 0; SUCCEEDED(status) && at < self->count; ++at) {
+		VARIANT *const item = list_open(made, at);
+		status = item ? VariantCopy(item, &self->items[at]) : E_OUTOFMEMORY;
+	}
+	if (FAILED(status)) {
+		thing_Release(made);
+		return status;
+	}
+	*out = (IDispatch *)made;
+	return S_OK;
+}
+
+static HRESULT WINAPI list_RemoveAt(list *self, LONG index)
+{
+	if (self->fixed)
+		return WU_E_NOT_SUPPORTED;
+	if (index < 0 || index > self->count)
+		return WU_E_INVALIDINDEX;
+	/* The place after the last item is none, and removing it is no mistake. */
+	if (index < self->count) {
+		VariantClear(&self->items[index]);
+		list_close(self, index);
+	}
+	return S_OK;
+}
+
+static const void *const list_methods[] = {BASE, (void *)list_get_Item, (void *)list_put_Item, (void *)list_get__NewEnum, (void *)list_get_Count,
+	(void *)list_get_ReadOnly, (void *)list_Add, (void *)list_Clear, (void *)list_Copy, (void *)list_Insert, (void *)list_RemoveAt};
+static const void *const fixed_methods[] = {BASE, (void *)list_get_Item, (void *)list_get__NewEnum, (void *)list_get_Count};
+
+static const thing_kind updates_kind = {{&IID_IUpdateCollection}, updates_members, ARRAYSIZE(updates_members), list_end, .type = L"IUpdateCollection"};
+static const thing_kind strings_kind = {{&IID_IStringCollection}, strings_members, ARRAYSIZE(strings_members), list_end, .type = L"IStringCollection"};
+static const thing_kind fixed_kinds[] = {
+	{{&IID_ICategoryCollection}, fixed_members, ARRAYSIZE(fixed_members), list_end, .type = L"ICategoryCollection"},
+	{{&IID_IUpdateExceptionCollection}, fixed_members, ARRAYSIZE(fixed_members), list_end, .type = L"IUpdateExceptionCollection"},
+	{{&IID_IUpdateHistoryEntryCollection}, fixed_members, ARRAYSIZE(fixed_members), list_end, .type = L"IUpdateHistoryEntryCollection"},
+	{{&IID_IUpdateServiceCollection}, fixed_members, ARRAYSIZE(fixed_members), list_end, .type = L"IUpdateServiceCollection"}};
+
+list *list_new(list_kind kind, BOOL fixed, const IID *iid)
+{
+	const thing_kind *is = kind == LIST_STRINGS ? &strings_kind : &updates_kind;
+	list *made;
+	int index;
+	for (index = 0; kind == LIST_FIXED && index < (int)ARRAYSIZE(fixed_kinds); ++index)
+		if (IsEqualGUID(fixed_kinds[index].faces[0], iid))
+			is = &fixed_kinds[index];
+	made = thing_new(sizeof *made, kind == LIST_FIXED ? fixed_methods : list_methods, is);
+	if (made) {
+		made->holds = kind == LIST_STRINGS ? VT_BSTR : VT_DISPATCH;
+		made->fixed = fixed;
+	}
+	return made;
+}
+
+HRESULT list_count(IDispatch *object, LONG *out)
+{
+	IUpdateCollection *updates;
+	HRESULT status = IDispatch_QueryInterface(object, &IID_IUpdateCollection, (void **)&updates);
+	if (FAILED(status))
+		return status;
+	status = IUpdateCollection_get_Count(updates, out);
+	IUpdateCollection_Release(updates);
+	return status;
+}
+
+HRESULT updates_create(IDispatch **out) { return give_new(list_new(LIST_UPDATES, FALSE, NULL), out); }
+HRESULT strings_create(IDispatch **out) { return give_new(list_new(LIST_STRINGS, FALSE, NULL), out); }
