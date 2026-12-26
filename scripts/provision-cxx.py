@@ -713,16 +713,17 @@ def compiler_environment(arch):
     return dict(line.split("=", 1) for line in said.splitlines() if "=" in line and not line.startswith("="))
 
 
-def change_for_older(source, target):
+def change_for_older(source, target, version):
     """Copies the library's headers and sources with the changes an older version needs."""
     shutil.rmtree(target, ignore_errors=True)
     for folder in ("inc", "src"):
         shutil.copytree(source / "stl" / folder, target / folder)
-    for pattern, old, new, count in OLDER_CHANGES:
+    for pattern, old, new, count in OLDER_CHANGES + (CHANGES_2012 if version <= 110 else []) + (CHANGES_2010 if version <= 100 else []) + (CHANGES_2008 if version <= 90 else []) \
+            + (CHANGES_2005 if version <= 80 else []):
         made = 0
         for path in target.glob(pattern):
             if path.is_file():
-                text, times = re.subn(old, lambda _: new, path.read_text(encoding="utf-8"))
+                text, times = re.subn(old, lambda found: found.expand(new) if "\\g<" in new else new, path.read_text(encoding="utf-8"))
                 if times:
                     path.write_text(text, encoding="utf-8")
                 made += times
@@ -746,39 +747,51 @@ def tool_runner(env):
     return run
 
 
-def build_concurrency(build, output, env):
+def build_concurrency(build, output, env, arch):
     """Builds concrt140.dll, whose import library stays in the build's folder."""
     run = tool_runner(env)
     shutil.rmtree(build, ignore_errors=True)
     build.mkdir(parents=True)
     run("cl", "/c", "/MP", "/O2", "/MD", "/EHsc", "/W3", "/std:c++17", "/D_CONCRTIMP=__declspec(dllexport)", "/D_CRTIMP2=", "/DNOMINMAX",
         *sorted(CONCURRENCY_PARTS.glob("*.cpp")), folder=build)
-    run("link", "/dll", "/release", "/opt:ref,icf", f"/out:{output / 'concrt140.dll'}", "/implib:concrt140.lib", *sorted(build.glob("*.obj")), folder=build)
+    run("link", "/dll", "/release", "/opt:ref,icf", f"/def:{CONCURRENCY_PARTS / f'older-{arch}.def'}",
+        f"/out:{output / 'concrt140.dll'}", "/implib:concrt140.lib", *sorted(build.glob("*.obj")), folder=build)
 
 
 def build_older(source, build, output, env, arch, version, concurrency, test):
     """Builds msvcp<version>.dll over the C runtime of the same version, whose import library is made from the names in its definition file."""
     run = tool_runner(env)
     tree = build / "tree"
-    change_for_older(source, tree)
-    library = [name for name in listed_sources(source, "SOURCES") + ["instances"] if name not in OLDER_LEFT_OUT]
-    extra = [name for name in listed_sources(source, "IMPLIB_SOURCES") + ["winapisupp"] if name not in OLDER_LEFT_OUT]
+    change_for_older(source, tree, version)
+    left_out = OLDER_LEFT_OUT | (OLDEST_LEFT_OUT if version <= 90 else set())
+    library = [name for name in listed_sources(source, "SOURCES") + ["instances"] if name not in left_out]
+    extra = [name for name in listed_sources(source, "IMPLIB_SOURCES") + ["winapisupp"] if name not in left_out]
     tools = Path(env.get("VCToolsInstallDir") or env["VCTOOLSINSTALLDIR"])
     flags = ["/c", "/MP", "/O2", "/Gy", "/W3", "/Zp8", "/std:c++latest", "/permissive-", "/Zc:preprocessor", "/Zc:threadSafeInit-", "/Zc:sizedDealloc-",
              "/Zl", "/GS-", "/EHsc", "/d2FH4-", "/D_CRTBLD", "/D_VCRT_ALLOW_INTERNALS", "/D_HAS_OLD_IOSTREAMS_MEMBERS=1", "/DCRTDLL2", "/D_DLL",
              "/D_NO_CRT_STDIO_INLINE", "/D_USE_STD_VECTOR_ALGORITHMS=0", "/D_X86_" if arch == "x86" else "/D_AMD64_", f"/DRAVEN_CXX_VERSION={version}",
              f"/FI{OLDER_PARTS / 'older.h'}", f"/I{tree / 'inc'}", f"/I{tree / 'src'}", f"/I{tools / 'crt/src/vcruntime'}"]
     for folder, files in (("library", [tree / "src" / f"{name}.cpp" for name in library]), ("extra", [tree / "src" / f"{name}.cpp" for name in extra]),
-                          ("own", sorted(OLDER_PARTS.glob("*.cpp")))):
+                          ("own", [path for path in sorted(OLDER_PARTS.glob("*.cpp")) if path.stem not in left_out])):
         objects = build / folder
         objects.mkdir(parents=True, exist_ok=True)
         run("cl", *flags, *files, folder=objects)
     run("lib", "/out:extra.lib", *sorted((build / "extra").glob("*.obj")), folder=build)
     machine = {"x64": "X64", "x86": "X86"}[arch]
     name = f"msvcp{version}"
+    # The library of 2013 has nearly all the names of those before it, which lists of their own complete. That of 2008 exports its classes whole.
+    newest = OLDER_VERSIONS[0]
+    lists = [OLDER_PARTS / f"msvcp{one}{suffix}.def" for one in OLDER_VERSIONS if one >= version and (one > 90) == (version > 90) for suffix in ("", f"-{arch}")]
     definition = build / f"{name}.def"
-    definition.write_text((OLDER_PARTS / f"{name}.def").read_text() + (OLDER_PARTS / f"{name}-{arch}.def").read_text())
-    run("lib", f"/machine:{machine}", f"/def:{OLDER_PARTS / f'msvcr{version}.def'}", f"/out:msvcr{version}.lib", folder=build)
+    definition.write_text("\n".join(path.read_text() for path in lists if path.exists()).replace(f"LIBRARY msvcp{newest if version > 90 else 90}.dll", f"LIBRARY {name}.dll"))
+    # What the runtime of the version lacks is made in numbers.cpp.
+    runtime = build / f"msvcr{version}.def"
+    asked = (OLDER_PARTS / f"msvcr{newest}.def").read_text().replace(f"LIBRARY msvcr{newest}.dll", f"LIBRARY msvcr{version}.dll")
+    missing = set().union(*(names for first, names in LATER_FUNCTIONS.items() if version <= first))
+    runtime.write_text("".join(line for line in asked.splitlines(True) if line.strip() not in missing)
+                       + "".join(f"\t{name}\n" for first, kinds in OLDEST_FUNCTIONS.items() if version <= first
+                                 for kind, names in kinds.items() if kind in ("any", arch) for name in names))
+    run("lib", f"/machine:{machine}", f"/def:{runtime}", f"/out:msvcr{version}.lib", folder=build)
     run("link", "/dll", "/nodefaultlib", "/release", "/opt:ref,icf", "/largeaddressaware", "/safeseh:no" if arch == "x86" else "/dynamicbase",
         "/entry:raven_library_entry", f"/machine:{machine}", f"/def:{definition}", f"/out:{output / name}.dll", f"/implib:{name}.lib",
         *sorted((build / "library").glob("*.obj")), *sorted((build / "own").glob("*.obj")), "extra.lib", concurrency, f"msvcr{version}.lib",
@@ -787,8 +800,14 @@ def build_older(source, build, output, env, arch, version, concurrency, test):
     client = ROOT / "testdata/native_loader" / "cxx_2013_client.cpp"
     seen = [flag for flag in flags if flag not in ("/MP", "/D_CRTBLD", "/DCRTDLL2")]
     run("cl", *seen, client, f"/Fo{build / 'client.obj'}", folder=build)
-    run("link", "/nodefaultlib", "/release", "/entry:cxx_2013_entry", "/subsystem:console", f"/machine:{machine}", f"/out:{test / 'cxx-2013.exe'}",
-        "client.obj", build / "own" / "runtime.obj", build / "own" / "streams.obj", "extra.lib", f"{name}.lib", f"msvcr{version}.lib", "msvcrt.lib", "kernel32.lib", "user32.lib", folder=build)
+    # What throws errors was the program's own before 2010.
+    thrown = ["thrown.obj"] if version <= 90 else []
+    if thrown:
+        run("cl", *seen, tree / "src/xthrow.cpp", f"/Fo{build / 'thrown.obj'}", folder=build)
+    run("link", "/nodefaultlib", "/release", "/entry:cxx_2013_entry", "/subsystem:console", f"/machine:{machine}",
+        f"/out:{test / OLDER_CLIENTS[version]}.exe",
+        "client.obj", *(build / "own" / f"{part}.obj" for part in ("runtime", "streams", "numbers")), *thrown, "extra.lib", f"{name}.lib", f"msvcr{version}.lib",
+        "msvcrt.lib", "kernel32.lib", "user32.lib", folder=build)
 
 
 def main():
@@ -811,8 +830,9 @@ def main():
         shutil.copy2(build / "out" / "bin" / FOLDERS[args.arch] / name, output / name)
     test = output / "test"
     test.mkdir()
-    build_concurrency(source / "concurrency", output, env)
-    build_older(source, source / "older120", output, env, args.arch, 120, source / "concurrency/concrt140.lib", test)
+    build_concurrency(source / "concurrency", output, env, args.arch)
+    for version in OLDER_VERSIONS:
+        build_older(source, source / f"older{version}", output, env, args.arch, version, source / "concurrency/concrt140.lib", test)
     for notice in ("LICENSE.txt", "NOTICE.txt"):
         shutil.copy2(source / notice, output / notice)
     compiler = shutil.which("cl", path=env.get("PATH") or env.get("Path"))
