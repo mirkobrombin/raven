@@ -837,8 +837,6 @@ CRT int fclose(void *stream)
 {
 	EXPECT(stream, -1);
 	Stream *file = stream;
-	if (!file)
-		return -1;
 	if (file->index > 2) {
 		int fd = file->index;
 		discard_read_ahead(file);
@@ -851,62 +849,43 @@ CRT int fclose(void *stream)
 	return 0;
 }
 
-CRT int remove(const char *path)
-{
-	wchar_t *wide = widen_path(path);
-	BOOL ok;
-	if (!wide)
-		return -1;
-	ok = DeleteFileW(wide);
-	HeapFree(GetProcessHeap(), 0, wide);
-	if (!ok)
-		set_errno(2);
-	return ok ? 0 : -1;
-}
+CRT int _unlink(const char *path);
+CRT int remove(const char *path) { return _unlink(path); }
 
 /* ---- memory, strings and conversions ---- */
-CRT void *_aligned_malloc(size_t size, size_t alignment)
-{
-	char *raw;
-	uintptr_t aligned;
-	if (!alignment || (alignment & (alignment - 1)))
-		return NULL;
-	if (alignment < sizeof(void *))
-		alignment = sizeof(void *);
-	raw = HeapAlloc(GetProcessHeap(), 0, size + alignment + sizeof(void *));
-	if (!raw)
-		return NULL;
-	aligned = ((uintptr_t)raw + sizeof(void *) + alignment - 1) & ~(uintptr_t)(alignment - 1);
-	((void **)aligned)[-1] = raw;
-	return (void *)aligned;
-}
+/* In front of an aligned block, in the last pointer that fits whole: where its allocation begins and how many bytes were asked for. */
+typedef struct {
+	void *allocation;
+	size_t size;
+} AlignedBlock;
 
-/* The block's own allocation sits in the pointer-sized slot below it, rounded down for blocks aligned at an offset. */
+static AlignedBlock *aligned_record(void *block) { return (AlignedBlock *)((uintptr_t)block & ~(uintptr_t)(sizeof(void *) - 1)) - 1; }
+
 CRT void _aligned_free(void *block)
 {
 	if (block)
-		HeapFree(GetProcessHeap(), 0, ((void **)((uintptr_t)block & ~(uintptr_t)(sizeof(void *) - 1)))[-1]);
+		HeapFree(GetProcessHeap(), 0, aligned_record(block)->allocation);
 }
 
+/* The byte at the offset stands on the alignment, not the block's first. */
 CRT void *_aligned_offset_malloc(size_t size, size_t alignment, size_t offset)
 {
-	char *raw;
-	uintptr_t aligned;
-	if (!alignment || (alignment & (alignment - 1)) || (size && offset >= size)) {
-		set_errno(22);
-		return NULL;
-	}
+	EXPECT(alignment && !(alignment & (alignment - 1)) && (!offset || offset < size), NULL);
 	if (alignment < sizeof(void *))
 		alignment = sizeof(void *);
-	raw = HeapAlloc(GetProcessHeap(), 0, size + alignment + 2 * sizeof(void *));
-	if (!raw) {
+	const size_t room = sizeof(AlignedBlock) + sizeof(void *) + alignment - 1;
+	char *const allocation = size + room < size ? NULL : HeapAlloc(GetProcessHeap(), 0, size + room);
+	if (!allocation) {
 		set_errno(12);
 		return NULL;
 	}
-	aligned = (((uintptr_t)raw + 2 * sizeof(void *) + offset + alignment - 1) & ~(uintptr_t)(alignment - 1)) - offset;
-	((void **)(aligned & ~(uintptr_t)(sizeof(void *) - 1)))[-1] = raw;
-	return (void *)aligned;
+	char *const block = (char *)((((uintptr_t)allocation + sizeof(AlignedBlock) + sizeof(void *) - 1 + offset + alignment - 1) & ~(uintptr_t)(alignment - 1)) - offset);
+	*aligned_record(block) = (AlignedBlock){allocation, size};
+	return block;
 }
+
+CRT void *_aligned_malloc(size_t size, size_t alignment) { return _aligned_offset_malloc(size, alignment, 0); }
+
 
 CRT char *_strdup(const char *text)
 {
@@ -947,6 +926,7 @@ CRT char *strncat(char *to, const char *from, size_t count)
 CRT long long strtoll(const char *text, char **end, int base) { return _strtoi64(text, end, base); }
 CRT unsigned long long strtoull(const char *text, char **end, int base) { return whole_number(text, end, base, ~0ULL, 0); }
 
+/* The words of an error; those from 100 on came with the Universal CRT. */
 CRT char *strerror(int code)
 {
 	switch (code) {
