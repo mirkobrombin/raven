@@ -1454,3 +1454,68 @@ static BOOL unpack_tables(font_table *tables, DWORD count, const byte_buffer *bl
 	}
 	return TRUE;
 }
+
+BOOL microtype_unpack(const BYTE *bytes, DWORD size, byte_buffer *font)
+{
+	byte_buffer blocks[3] = {0}, made[5] = {0};
+	font_table tables[MOST_FONT_TABLES];
+	DWORD count = 0;
+	if (size < PACKED_HEADER)
+		return FALSE;
+	const DWORD ends[] = {PACKED_HEADER, get32(bytes + 3) & 0xffffff, get32(bytes + 6) & 0xffffff, size};
+	BOOL read = TRUE;
+	for (int block = 0; read && block < 3; ++block)
+		read = ends[block] <= ends[block + 1] && ends[block + 1] <= size && read_block(bytes + ends[block], ends[block + 1] - ends[block], &blocks[block]);
+	read = read && (count = read_tables(blocks[0].bytes, blocks[0].size, tables)) && unpack_tables(tables, count, blocks, made) &&
+		write_tables(get32(blocks[0].bytes), tables, count, font);
+	for (int block = 0; block < 3; ++block)
+		buffer_free(&blocks[block]);
+	for (int part = 0; part < ARRAYSIZE(made); ++part)
+		buffer_free(&made[part]);
+	return read;
+}
+
+static void put24(BYTE *at, DWORD value)
+{
+	at[0] = (BYTE)(value >> 16);
+	put16(at + 1, value);
+}
+
+/* The first block: the font with its tables in their short forms, and none for the places of the glyphs, which the outlines tell. */
+static BOOL pack_font(const BYTE *bytes, font_table *tables, DWORD count, outline_writer *outlines, byte_buffer *out)
+{
+	font_widths widths;
+	outline_tables glyphs;
+	if (!measure_font(tables, count, &widths, &glyphs.long_places))
+		return FALSE;
+	glyphs.glyphs = widths.glyphs;
+	glyphs.glyf = *table_of(tables, count, FONT_TAG('g', 'l', 'y', 'f'));
+	glyphs.loca = *table_of(tables, count, FONT_TAG('l', 'o', 'c', 'a'));
+	if (!glyphs.glyf.tag || glyphs.loca.size / (glyphs.long_places ? 4 : 2) <= glyphs.glyphs || !pack_outlines(outlines, &glyphs))
+		return FALSE;
+	buffer_add(out, bytes, FONT_HEADER + count * FONT_ENTRY);
+	for (DWORD at = 0; at < count && !out->failed; ++at) {
+		byte_buffer shorter = {0};
+		const DWORD place = out->size, tag = tables[at].tag;
+		const BOOL sizes = tag == FONT_TAG('h', 'd', 'm', 'x'), heights = tag == FONT_TAG('V', 'D', 'M', 'X');
+		const BOOL shortened = sizes ? pack_widths(&tables[at], &widths, &shorter) : heights && pack_heights(&tables[at], &shorter);
+		if (tag == FONT_TAG('g', 'l', 'y', 'f'))
+			buffer_add(out, outlines->outlines.bytes, outlines->outlines.size);
+		else if (tag == FONT_TAG('c', 'v', 't', ' '))
+			pack_values(&tables[at], out);
+		else if (shortened)
+			buffer_add(out, shorter.bytes, shorter.size);
+		else if (tag != FONT_TAG('l', 'o', 'c', 'a'))
+			buffer_add(out, tables[at].bytes, tables[at].size);
+		if ((sizes || heights) && !shortened && !out->failed && tables[at].size >= 2)
+			put16(out->bytes + place, 0xffff - get16(tables[at].bytes));
+		buffer_free(&shorter);
+		if (out->failed)
+			break;
+		BYTE *const entry = out->bytes + FONT_HEADER + at * FONT_ENTRY;
+		put32(entry + 8, tag == FONT_TAG('l', 'o', 'c', 'a') ? 0 : place);
+		put32(entry + 12, out->size - place);
+		pad(out);
+	}
+	return !out->failed;
+}
