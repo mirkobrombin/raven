@@ -177,16 +177,6 @@ LPCWSTR WINAPI StrChrNW(LPCWSTR text, WCHAR wanted, UINT count)
 	return NULL;
 }
 
-LPSTR WINAPI StrChrIA(LPCSTR text, WORD wanted)
-{
-	for (; text && *text; text = CharNextA(text)) {
-		const WORD letter = IsDBCSLeadByte(*text) && text[1] ? (BYTE)text[0] | (BYTE)text[1] << 8 : (BYTE)*text;
-		if (!ChrCmpIA(letter, wanted))
-			return (LPSTR)text;
-	}
-	return NULL;
-}
-
 static LPCWSTR within(LPCWSTR text, LPCWSTR wanted, UINT count, BOOL either_case)
 {
 	const UINT length = wanted ? lstrlenW(wanted) : 0;
