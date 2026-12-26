@@ -1,4 +1,0 @@
-LIBRARY CoreMessagingXP.dll
-EXPORTS
-	DllGetActivationFactory = coremessaging.DllGetActivationFactory
-	DllCanUnloadNow = coremessaging.DllCanUnloadNow

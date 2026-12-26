@@ -1,5 +1,0 @@
-; The restore points of sfc_os.dll, under the library programs ask for them.
-LIBRARY srclient.dll
-EXPORTS
-	SRSetRestorePointA = sfc_os.SRSetRestorePointA
-	SRSetRestorePointW = sfc_os.SRSetRestorePointW

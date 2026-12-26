@@ -1,4 +1,0 @@
-LIBRARY ravenhost.dll
-EXPORTS
-	RavenReadKeyFile@20
-	RavenWriteKeyFile@36

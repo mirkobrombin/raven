@@ -1,4 +1,0 @@
-LIBRARY ravenhost.dll
-EXPORTS
-	RavenInputRead@16
-	RavenGamepadRead@8
