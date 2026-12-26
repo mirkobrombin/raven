@@ -477,3 +477,99 @@ static void pdus(void)
 	SnmpFreePdu(pdu);
 	SnmpFreeVbl(list);
 }
+
+/* ---- Computers and communities ---- */
+
+static void entities(void)
+{
+	static const char *const texts[] = {"127.0.0.1", "10.1.2.3", "nothing.invalid", "", "1.2.3", "300.1.1.1", "public"};
+	for (UINT mode = 0; mode < 3; ++mode) {
+		SnmpSetTranslateMode(mode);
+		for (int at = 0; at < (int)ARRAYSIZE(texts); ++at) {
+			char text[80] = "untouched";
+			if (!mode && at != 2 && at != 3)
+				continue;
+			const HSNMP_ENTITY entity = SnmpStrToEntity(session, texts[at]);
+			UINT error = last();
+			note("mode %u computer |%s|: %d error %u", mode, texts[at], entity != NULL, error);
+			if (entity) {
+				const UINT back = SnmpEntityToStr(entity, sizeof text, text);
+				error = last();
+				note(" back %u error %u %s", back, error, text);
+				SnmpFreeEntity(entity);
+			}
+			note("\n");
+		}
+	}
+	const HSNMP_ENTITY entity = SnmpStrToEntity(session, "10.1.2.3");
+	for (UINT size = 0; size < 12; ++size) {
+		char text[16];
+		FillMemory(text, sizeof text, '#');
+		text[15] = 0;
+		const UINT back = SnmpEntityToStr(entity, size, text), error = last();
+		note("room for %u: %u error %u |", size, back, error);
+		for (int at = 0; at < 12; ++at)
+			note("%c", text[at] ? text[at] : '0');
+		note("|\n");
+	}
+	smiTIMETICKS policy = 7, actual = 7;
+	UINT answer = SnmpGetTimeout(entity, &policy, &actual);
+	note("waits: %u %u %u\n", answer, policy, actual);
+	answer = SnmpSetTimeout(entity, 250);
+	SnmpGetTimeout(entity, &policy, &actual);
+	note("waits set: %u %u %u\n", answer, policy, actual);
+	smiUINT32 retries = 7, made = 7;
+	answer = SnmpGetRetry(entity, &retries, &made);
+	note("tries: %u %u %u\n", answer, retries, made);
+	answer = SnmpSetRetry(entity, 3);
+	SnmpGetRetry(entity, &retries, &made);
+	note("tries set: %u %u %u\n", answer, retries, made);
+	answer = SnmpGetRetry(entity, NULL, NULL);
+	note("tries into nothing: %u error %u\n", answer, last());
+	answer = SnmpSetPort(entity, 1161);
+	note("port: %u\n", answer);
+	answer = SnmpSetPort(entity, 0x12345);
+	UINT error = last();
+	note("large port: %u error %u\n", answer, error);
+	SnmpSetTranslateMode(SNMPAPI_TRANSLATED);
+	char named[80] = "untouched";
+	answer = SnmpEntityToStr(entity, sizeof named, named);
+	note("translated: %u error %u %s\n", answer, last(), named);
+	answer = SnmpEntityToStr(entity, sizeof named, NULL);
+	note("into nothing: %u error %u\n", answer, last());
+	answer = SnmpFreeEntity(entity);
+	note("freed: %u\n", answer);
+	answer = SnmpFreeEntity(entity);
+	note("freed twice: %u error %u\n", answer, last());
+	answer = SnmpSetTimeout(entity, 1);
+	note("waits after: %u error %u\n", answer, last());
+	answer = SnmpSetPort(entity, 1);
+	note("port after: %u error %u\n", answer, last());
+	static smiBYTE community[] = {'p', 'u', 'b', 0, 0xff};
+	for (UINT count = 0; count <= sizeof community; count += 5) {
+		const smiOCTETS given = {count, community};
+		const HSNMP_CONTEXT context = SnmpStrToContext(session, &given);
+		error = last();
+		note("community of %u: %d error %u", count, context != NULL, error);
+		if (context) {
+			smiOCTETS back = {0};
+			answer = SnmpContextToStr(context, &back);
+			error = last();
+			note(" back %u error %u %u:", answer, error, back.len);
+			if (answer && back.ptr) {
+				note_bytes(back.ptr, back.len);
+				SnmpFreeDescriptor(SNMP_SYNTAX_OCTETS, &back);
+			}
+			answer = SnmpFreeContext(context);
+			note(" freed %u", answer);
+			answer = SnmpFreeContext(context);
+			note(" twice %u error %u", answer, last());
+		}
+		note("\n");
+	}
+	const HSNMP_CONTEXT none = SnmpStrToContext(session, NULL);
+	error = last();
+	note("no community: %d error %u\n", none != NULL, error);
+}
+
+/* ---- Messages as bytes ---- */
