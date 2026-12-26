@@ -24,6 +24,22 @@ set(RAVEN_VISUAL_OLDER msvcr70.dll msvcr71.dll msvcr80.dll msvcr90.dll msvcr100.
 set(RAVEN_VISUAL_LATER vcruntime140.dll vcruntime140_1.dll)
 set(RAVEN_VISUAL_RUNTIME64 ${RAVEN_VISUAL_OLDER} ${RAVEN_VISUAL_LATER})
 list(TRANSFORM RAVEN_VISUAL_RUNTIME64 PREPEND ${CMAKE_CURRENT_BINARY_DIR}/)
+# Those of 2010 to 2013 held the Concurrency Runtime too, whose names go on to concrt140.dll when the C++ libraries are here.
+set(RAVEN_VISUAL_CONCURRENT msvcr100.dll msvcr110.dll msvcr120.dll msvcr120_app.dll)
+set(RAVEN_CXX_COMPONENT_DIR "" CACHE PATH "Directory holding Microsoft's C++ library built by scripts/provision-cxx.py --arch x64")
+set(RAVEN_CXX32_COMPONENT_DIR "" CACHE PATH "Directory holding Microsoft's C++ library built by scripts/provision-cxx.py --arch x86")
+set(RAVEN_CONCURRENT_LIBRARY64)
+set(RAVEN_CONCURRENT_LIBRARY32)
+set(RAVEN_CONCURRENT_NAMES64)
+set(RAVEN_CONCURRENT_NAMES32)
+if(RAVEN_CXX_COMPONENT_DIR)
+    set(RAVEN_CONCURRENT_LIBRARY64 ${RAVEN_CXX_COMPONENT_DIR}/concrt140.dll)
+    set(RAVEN_CONCURRENT_NAMES64 --part ${RAVEN_CONCURRENT_LIBRARY64} concrt140 Concurrency)
+endif()
+if(RAVEN_CXX32_COMPONENT_DIR)
+    set(RAVEN_CONCURRENT_LIBRARY32 ${RAVEN_CXX32_COMPONENT_DIR}/concrt140.dll)
+    set(RAVEN_CONCURRENT_NAMES32 --part ${RAVEN_CONCURRENT_LIBRARY32} concrt140 Concurrency)
+endif()
 
 add_library(raven_pixels STATIC graphics/icon_bitmap.cpp graphics/icon_group.cpp graphics/stretch.cpp)
 target_include_directories(raven_pixels PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
@@ -213,7 +229,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
             DEPENDS ${PROJECT_SOURCE_DIR}/scripts/generate-winmd.py ${PROJECT_SOURCE_DIR}/native/guest/raven-winmd/windows.types VERBATIM)
         add_custom_target(windows_winmd ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/WinMetadata/Windows.winmd)
     endif()
-    target_sources(raven_cpu PRIVATE nt/nls.cpp nt/multibyte.cpp nt/startup.cpp nt/launch.cpp nt/file.cpp nt/prefix.cpp nt/system_files.cpp nt/registry.cpp nt/registry_data.cpp nt/registry_network.cpp nt/registry_web.cpp nt/registry_shell.cpp nt/registry_zones.cpp nt/advapi_api.cpp nt/msvcrt_api.cpp nt/profile_api.cpp nt/x86_process.cpp nt/x86_thread_api.cpp nt/x86_compat_api.cpp nt/x86_loader.cpp nt/x86_system_api.cpp nt/registry_words.cpp nt/x86_tls.cpp nt/x86_com.cpp nt/x86_dsound.cpp nt/x86_d3d9.cpp ${CMAKE_CURRENT_BINARY_DIR}/nls-generated/nls-cp1252.h
+    target_sources(raven_cpu PRIVATE nt/nls.cpp nt/multibyte.cpp nt/status_errors.cpp nt/startup.cpp nt/launch.cpp nt/file.cpp nt/prefix.cpp nt/system_files.cpp nt/registry.cpp nt/registry_data.cpp nt/registry_network.cpp nt/registry_web.cpp nt/registry_shell.cpp nt/registry_zones.cpp nt/advapi_api.cpp nt/msvcrt_api.cpp nt/profile_api.cpp nt/x86_process.cpp nt/x86_thread_api.cpp nt/x86_compat_api.cpp nt/x86_loader.cpp nt/x86_system_api.cpp nt/registry_words.cpp nt/x86_tls.cpp nt/x86_com.cpp nt/x86_dsound.cpp nt/x86_d3d9.cpp ${CMAKE_CURRENT_BINARY_DIR}/nls-generated/nls-cp1252.h
         ${CMAKE_CURRENT_BINARY_DIR}/nls-generated/nls-sbcs.h ${CMAKE_CURRENT_BINARY_DIR}/nls-generated/nls-dbcs.h)
     # The browser version of the runtime's WebView2 runtime, which the registry names and the runtime's folder carries: the Chromium
     # version of the page engine it draws with.
@@ -3225,9 +3241,12 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
             add_custom_command(OUTPUT ${RAVEN_VISUAL_RUNTIME64}
                 COMMAND ${Python3_EXECUTABLE} -I ${PROJECT_SOURCE_DIR}/scripts/forward-library.py ${RAVEN_CONTROLS_COMPONENT_DIR}/ucrtbase.dll msvcrt
                     ${CMAKE_CURRENT_BINARY_DIR} ${RAVEN_VISUAL_OLDER}
+                COMMAND ${Python3_EXECUTABLE} -I ${PROJECT_SOURCE_DIR}/scripts/forward-library.py ${RAVEN_CONCURRENT_NAMES64}
+                    ${RAVEN_CONTROLS_COMPONENT_DIR}/ucrtbase.dll msvcrt ${CMAKE_CURRENT_BINARY_DIR} ${RAVEN_VISUAL_CONCURRENT}
                 COMMAND ${Python3_EXECUTABLE} -I ${PROJECT_SOURCE_DIR}/scripts/forward-library.py ${RAVEN_CONTROLS_COMPONENT_DIR}/ucrtbase.dll ucrtbase
                     ${CMAKE_CURRENT_BINARY_DIR} ${RAVEN_VISUAL_LATER}
-                DEPENDS ${PROJECT_SOURCE_DIR}/scripts/forward-library.py ${RAVEN_CONTROLS_COMPONENT_DIR}/ucrtbase.dll VERBATIM)
+                DEPENDS ${PROJECT_SOURCE_DIR}/scripts/forward-library.py ${RAVEN_CONTROLS_COMPONENT_DIR}/ucrtbase.dll
+                    ${RAVEN_CONCURRENT_LIBRARY64} VERBATIM)
             add_custom_target(visual_runtime64 ALL DEPENDS ${RAVEN_VISUAL_RUNTIME64})
             set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${RAVEN_VISUAL_RUNTIME64})
             # The file dialog's picker and the program it runs the host's side through ship with the runtime, as the copies above put them.
@@ -7029,8 +7048,12 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     COMMAND ${Python3_EXECUTABLE} -I ${PROJECT_SOURCE_DIR}/scripts/forward-library.py --also _except_handler3=msvcrt._except_handler3
                         ${CMAKE_CURRENT_BINARY_DIR}/ucrtbase32.dll msvcrt ${CMAKE_CURRENT_BINARY_DIR}/x86 ${RAVEN_VISUAL_OLDER}
                     COMMAND ${Python3_EXECUTABLE} -I ${PROJECT_SOURCE_DIR}/scripts/forward-library.py --also _except_handler3=msvcrt._except_handler3
+                        ${RAVEN_CONCURRENT_NAMES32} ${CMAKE_CURRENT_BINARY_DIR}/ucrtbase32.dll msvcrt ${CMAKE_CURRENT_BINARY_DIR}/x86
+                        ${RAVEN_VISUAL_CONCURRENT}
+                    COMMAND ${Python3_EXECUTABLE} -I ${PROJECT_SOURCE_DIR}/scripts/forward-library.py --also _except_handler3=msvcrt._except_handler3
                         ${CMAKE_CURRENT_BINARY_DIR}/ucrtbase32.dll ucrtbase ${CMAKE_CURRENT_BINARY_DIR}/x86 vcruntime140.dll
-                    DEPENDS ${PROJECT_SOURCE_DIR}/scripts/forward-library.py ${CMAKE_CURRENT_BINARY_DIR}/ucrtbase32.dll VERBATIM)
+                    DEPENDS ${PROJECT_SOURCE_DIR}/scripts/forward-library.py ${CMAKE_CURRENT_BINARY_DIR}/ucrtbase32.dll
+                        ${RAVEN_CONCURRENT_LIBRARY32} VERBATIM)
                 add_custom_target(visual_runtime32 ALL DEPENDS ${visual_runtime32})
                 # Two targets making one file must not do it at the same time.
                 add_dependencies(visual_runtime32 x86_ucrt_component)
