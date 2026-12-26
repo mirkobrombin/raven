@@ -163,3 +163,86 @@ static unsigned named_page(const wchar_t *word, const wchar_t *locale)
 		page = page * 10 + (unsigned)(*word - '0');
 	return !*word && page != 65000 && IsValidCodePage(page) ? page : 0;
 }
+
+/* What a name means: a language with or without its country and a code page, in words, or a name of the system's own, which is told back as it
+ * was given and can only ask for UTF-8. */
+static BOOL understand(const wchar_t *asked, locale_name *out)
+{
+	wchar_t words[160], inner[LOCALE_NAME_MAX_LENGTH], shown[320], language[128], country[128];
+	if (wcslen(asked) >= 131)
+		return FALSE;
+	lstrcpynW(words, asked, ARRAYSIZE(words));
+	wchar_t *const point = wcschr(words, '.');
+	if (point)
+		*point = 0;
+	const wchar_t *const page_word = point ? point + 1 : NULL;
+	wchar_t *const line = wcschr(words, '_');
+	locale_search search = {NULL, NULL, L""};
+	if (!*words) {
+		if (!GetUserDefaultLocaleName(search.found, ARRAYSIZE(search.found)))
+			return FALSE;
+	} else if (line == words) {
+		return FALSE;
+	} else {
+		if (line)
+			*line = 0;
+		search.language = meant_word(words, language_words, ARRAYSIZE(language_words));
+		search.country = line ? meant_word(line + 1, country_words, ARRAYSIZE(country_words)) : NULL;
+		/* A language alone comes before those of its countries, and stands for the one it is most spoken in. */
+		EnumSystemLocalesEx(consider_locale, LOCALE_NEUTRALDATA, (LPARAM)&search, NULL);
+		if (!*search.found)
+			EnumSystemLocalesEx(consider_locale, LOCALE_SPECIFICDATA, (LPARAM)&search, NULL);
+		if (line)
+			*line = '_';
+	}
+	if (*search.found) {
+		lstrcpynW(inner, search.found, ARRAYSIZE(inner));
+		if (!(out->page = named_page(page_word, inner)))
+			return FALSE;
+		ask(inner, LOCALE_SENGLISHLANGUAGENAME, language, ARRAYSIZE(language));
+		ask(inner, LOCALE_SENGLISHCOUNTRYNAME, country, ARRAYSIZE(country));
+		if (out->page == CP_UTF8)
+			swprintf_s(shown, ARRAYSIZE(shown), L"%ls_%ls.utf8", language, country);
+		else
+			swprintf_s(shown, ARRAYSIZE(shown), L"%ls_%ls.%u", language, country, out->page);
+	} else {
+		if ((page_word && !same_word(page_word, L"utf8") && !same_word(page_word, L"utf-8")) || wcslen(words) >= ARRAYSIZE(inner) || !IsValidLocaleName(words))
+			return FALSE;
+		lstrcpynW(inner, words, ARRAYSIZE(inner));
+		out->page = named_page(page_word, inner);
+		lstrcpynW(shown, asked, ARRAYSIZE(shown));
+	}
+	out->inner = kept_wide(inner);
+	out->number = LocaleNameToLCID(inner, 0);
+	out->wide_shown = kept_wide(shown);
+	out->shown = kept_narrow(shown, CP_ACP);
+	return TRUE;
+}
+
+/* ---- making ---- */
+
+static SRWLOCK locales_lock = SRWLOCK_INIT;
+static locale_name *known_names;
+static crt_locale *made_locales;
+static const crt_locale *program_locale = &c_locale;
+
+/* Names that were understood once are kept. The caller holds the lock. */
+static const locale_name *name_of(const char *asked)
+{
+	wchar_t wide[160];
+	if (!strcmp(asked, "C"))
+		return &c_name;
+	for (const locale_name *known = known_names; known; known = known->next)
+		if (!strcmp(known->asked, asked))
+			return known;
+	locale_name *const name = calloc(1, sizeof *name);
+	char *const copy = _strdup(asked);
+	if (!name || !copy || !MultiByteToWideChar(CP_ACP, 0, asked, -1, wide, ARRAYSIZE(wide)) || !understand(wide, name)) {
+		free(name);
+		free(copy);
+		return NULL;
+	}
+	name->asked = copy;
+	name->next = known_names;
+	return known_names = name;
+}
