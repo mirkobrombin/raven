@@ -1,4 +1,0 @@
-NAME raven-shelldisp.dll
-EXPORTS
-	DllCanUnloadNow PRIVATE
-	DllGetClassObject PRIVATE
