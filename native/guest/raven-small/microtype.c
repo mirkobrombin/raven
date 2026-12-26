@@ -1286,3 +1286,85 @@ enum { VERTICAL_HEADER = 6, SMALLEST_SIZE = 8 };
 
 /* How high and low a font reaches at a size, for a share of it in 2048ths. */
 static int expected_reach(int size, int share) { return (size * share + 1024) / 2048; }
+
+static BOOL unpack_heights(byte_reader *from, byte_buffer *out)
+{
+	const DWORD begun = from->at;
+	const BYTE *const head = take(from, VERTICAL_HEADER);
+	const DWORD groups = get16(head + 2), ratios = get16(head + 4);
+	buffer_add(out, head, VERTICAL_HEADER);
+	const BYTE *const shapes = take(from, ratios * 4);
+	if (from->overrun)
+		return FALSE;
+	buffer_add(out, shapes, ratios * 4);
+	const BYTE *const places = take(from, ratios * 2);
+	if (from->overrun || !ratios || out->failed)
+		return FALSE;
+	const DWORD offsets = out->size;
+	buffer_add(out, places, ratios * 2);
+	if (begun + get16(places) > from->size)
+		return FALSE;
+	from->at = begun + get16(places);
+	for (DWORD group = 0; group < groups; ++group) {
+		const DWORD packed = from->at - begun, unpacked = out->size;
+		const BYTE *const shares = take(from, 6);
+		const DWORD count = get16(shares);
+		const int above = (short)get16(shares + 2), below = (short)get16(shares + 4);
+		difference_reader differences = {from, 0, 0};
+		int size = SMALLEST_SIZE, first = 0;
+		if (from->overrun || count > (from->size - from->at) * 8)
+			return FALSE;
+		buffer_room(out, 4);
+		for (DWORD at = 0; at < count; ++at) {
+			size += take_difference(&differences);
+			const int high = expected_reach(size, above) + take_difference(&differences), low = take_difference(&differences) - expected_reach(size, below);
+			if (!at)
+				first = size;
+			buffer_word(out, size++);
+			buffer_word(out, high);
+			buffer_word(out, low);
+		}
+		if (out->failed || from->overrun)
+			return FALSE;
+		put16(out->bytes + unpacked, count);
+		out->bytes[unpacked + 2] = (BYTE)first;
+		out->bytes[unpacked + 3] = (BYTE)(size - 1);
+		/* Groups change their places as they grow, and several shapes may name one. */
+		for (DWORD ratio = 0; ratio < ratios; ++ratio)
+			if (get16(places + ratio * 2) == packed)
+				put16(out->bytes + offsets + ratio * 2, unpacked);
+	}
+	pad(out);
+	return !out->failed;
+}
+
+static BOOL pack_group(const font_table *table, DWORD place, byte_buffer *out)
+{
+	const DWORD count = place + 4 <= table->size ? get16(table->bytes + place) : 0;
+	const BYTE *const records = table->bytes + place + 4;
+	if (!count || count > (table->size - place - 4) / 6)
+		return FALSE;
+	__int64 above = 0, below = 0;
+	for (DWORD at = 0; at < count; ++at) {
+		const int size = get16(records + at * 6), high = (short)get16(records + at * 6 + 2), low = (short)get16(records + at * 6 + 4);
+		if (!size)
+			return FALSE;
+		above += (high * 65536 + size / 2) / size;
+		below += (low * 65536 - size / 2) / size;
+	}
+	const int high_share = ((int)((above + count / 2) / count) + 16) >> 5, low_share = (-(int)((below - count / 2) / (int)count) + 16) >> 5;
+	buffer_word(out, count);
+	buffer_word(out, high_share);
+	buffer_word(out, low_share);
+	difference_writer differences = {out, 0, 0};
+	int expected = SMALLEST_SIZE;
+	for (DWORD at = 0; at < count && out->size < table->size; ++at) {
+		const int size = get16(records + at * 6);
+		add_difference(&differences, size - expected);
+		add_difference(&differences, (short)get16(records + at * 6 + 2) - expected_reach(size, high_share));
+		add_difference(&differences, (short)get16(records + at * 6 + 4) + expected_reach(size, low_share));
+		expected = size + 1;
+	}
+	end_differences(&differences);
+	return TRUE;
+}
