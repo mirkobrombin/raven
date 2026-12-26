@@ -390,3 +390,101 @@
 	" max 7fffffffffffffff",
 	" lowest 8000000000000000",
 	" epsilon 0",
+	" round_error 0",
+	" denorm_min 0",
+	" infinity 0",
+	" quiet_NaN 0",
+	" signaling_NaN 0",
+	"limits of _K: digits 64 19 21",
+	" min 0",
+	" max ffffffffffffffff",
+	" lowest 0",
+	" epsilon 0",
+	" round_error 0",
+	" denorm_min 0",
+	" infinity 0",
+	" quiet_NaN 0",
+	" signaling_NaN 0",
+	"limits of M: digits 24 6 8",
+	" min 800000",
+	" max 7f7fffff",
+	" lowest ff7fffff",
+	" epsilon 34000000",
+	" round_error 3f000000",
+	" denorm_min 1",
+	" infinity 7f800000",
+	" quiet_NaN 7fc00000",
+	" signaling_NaN 1",
+	"limits of N: digits 53 15 17",
+	" min 10000000000000",
+	" max 7fefffffffffffff",
+	" lowest ffefffffffffffff",
+	" epsilon 3cb0000000000000",
+	" round_error 3fe0000000000000",
+	" denorm_min 1",
+	" infinity 7ff0000000000000",
+	" quiet_NaN 7ff8000000000000",
+	" signaling_NaN 1",
+	"limits of O: digits 53 15 17",
+	" min 10000000000000",
+	" max 7fefffffffffffff",
+	" lowest ffefffffffffffff",
+	" epsilon 3cb0000000000000",
+	" round_error 3fe0000000000000",
+	" denorm_min 1",
+	" infinity 7ff0000000000000",
+	" quiet_NaN 7ff8000000000000",
+	" signaling_NaN 1",
+#ifdef _WIN64
+	"size of streambuf: 14",
+#else
+	"size of streambuf: 15",
+#endif
+#ifdef _WIN64
+	"size of codecvt: 3",
+#else
+	"size of codecvt: 4",
+#endif
+#ifdef _WIN64
+	"size of wide ctype: 6",
+#else
+	"size of wide ctype: 8",
+#endif
+#ifdef _WIN64
+	"size of narrow ctype: 5",
+#else
+	"size of narrow ctype: 6",
+#endif
+	"size of locale information: 9",
+	"?_Lock@?$basic_streambuf@DU?$char_traits: 1",
+#ifdef _WIN64
+	"?do_out@?$codecvt@_WDH@std@@MEBAHAEAHPEB: 5",
+#else
+	"?do_out@?$codecvt@_WDH@std@@MBEHAAHPB_W1: 5",
+#endif
+#ifdef _WIN64
+	"?do_length@?$codecvt@_WDH@std@@MEBAHAEBH: 7",
+#else
+	"?do_length@?$codecvt@_WDH@std@@MBEHABHPB: 7",
+#endif
+#ifdef _WIN64
+	"?do_is@?$ctype@_W@std@@MEBA_NF_W@Z: 2",
+#else
+	"?do_is@?$ctype@_W@std@@MBE_NF_W@Z: 2",
+#endif
+#ifdef _WIN64
+	"?do_tolower@?$ctype@D@std@@MEBADD@Z: 2",
+#else
+	"?do_tolower@?$ctype@D@std@@MBEDD@Z: 2",
+#endif
+	"category generic",
+	" -1 Unknown error: -1 1",
+	" 0 No error: 0 1",
+	" 1 Operation not permitted: 1 1",
+	" 2 No such file or directory: 2 1",
+	" 5 Input/output error: 5 1",
+	" 13 Permission denied: 13 1",
+	" 22 Invalid argument: 22 1",
+	" 42 Illegal byte sequence: 42 1",
+	" 100 Unknown error: 100 1",
+	" 101 Unknown error: 101 1",
