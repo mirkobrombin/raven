@@ -600,3 +600,70 @@ static void effects(void)
 	pool = UNTOUCHED;
 	result = D3DX10CreateEffectPoolFromFileA("missing.fx", NULL, NULL, "fx_4_0", 0, 0, device, NULL, &pool, NULL, &also);
 	note("missing pool %x %x %d\n", result, also, pool == UNTOUCHED ? 2 : pool != NULL);
+
+	/* The same as steps a program takes itself, and on the threads of a pump. */
+	data_processor *processor = NULL;
+	FRESH;
+	result = D3DX10CreateAsyncEffectCreateProcessor("own", scale, NULL, "fx_4_0", 0, 0, device, NULL, &errors, &processor);
+	note("processor %x", result);
+	if (SUCCEEDED(result)) {
+		result = CALL(processor, Process, (void *)source, sizeof source - 1);
+		note(" %x", result);
+		result = CALL(processor, CreateDeviceObject, (void **)&effect);
+		note(" %x", result);
+		result = CALL(processor, Destroy);
+		show_effect(" by steps", result, effect, errors, also);
+	}
+	processor = NULL;
+	result = D3DX10CreateAsyncEffectCreateProcessor("own", scale, NULL, "fx_4_0", 0, 0, NULL, NULL, NULL, &processor);
+	note("processor without a device %x\n", result);
+	if (SUCCEEDED(result))
+		CALL(processor, Destroy);
+	thread_pump *pump = NULL;
+	result = D3DX10CreateThreadPump(1, 1, &pump);
+	if (SUCCEEDED(result)) {
+		FRESH;
+		result = D3DX10CreateEffectFromMemory(source, sizeof source - 1, "own", scale, NULL, "fx_4_0", 0, 0, device, NULL, pump, &effect, &errors, &also);
+		note("pumped %x", result);
+		result = CALL(pump, WaitForAllItems);
+		show_effect(" in the end", result, effect, errors, also);
+		CALL(pump, Release);
+	}
+}
+
+static void devices(void)
+{
+	ID3D10Device *own = NULL;
+	ID3D10Device1 *newer = NULL;
+	IDXGISwapChain *chain = NULL;
+	HRESULT result = D3DX10CreateDevice(NULL, KIND, NULL, 0, &own);
+	note("device %x %d", result, own != NULL);
+	if (own) {
+		result = D3DX10GetFeatureLevel1(own, &newer);
+		note(" newer %x %d", result, newer != NULL);
+		if (newer) {
+			note(" level %x", CALL(newer, GetFeatureLevel));
+			CALL(newer, Release);
+		}
+		result = D3DX10UnsetAllDeviceObjects(own);
+		note(" unset %x", result);
+		note(" left %d", CALL(own, Release));
+	}
+	result = D3DX10UnsetAllDeviceObjects(NULL);
+	note(" unset none %x\n", result);
+	const HWND window = CreateWindowExA(0, "STATIC", "chain", WS_OVERLAPPED, 0, 0, 64, 64, NULL, NULL, NULL, NULL);
+	DXGI_SWAP_CHAIN_DESC desc = {.BufferDesc = {64, 64, {0, 0}, DXGI_FORMAT_R8G8B8A8_UNORM}, .SampleDesc = {1, 0}, .BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT, .BufferCount = 1,
+		.OutputWindow = window, .Windowed = TRUE};
+	own = NULL;
+	result = D3DX10CreateDeviceAndSwapChain(NULL, KIND, NULL, 0, &desc, &chain, &own);
+	note("device and chain %x %d %d\n", result, chain != NULL, own != NULL);
+	if (chain)
+		CALL(chain, Release);
+	if (own)
+		CALL(own, Release);
+	start();
+	set_own_state();
+	result = D3DX10UnsetAllDeviceObjects(device);
+	note("unset %x ", result);
+	show_state("state");
+}
