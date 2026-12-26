@@ -661,3 +661,99 @@ static HRESULT read_ticket(IStream *stream, HRESULT refused, asked_settings *ask
 		*message = message_of(FAILED(error) ? error : refused);
 	return refused;
 }
+
+/* ---- settings ---- */
+
+/* A paper that is only told by its sides, in the hundredths of a millimetre a ticket and a driver may differ by. */
+static int paper_by_sides(const provider *self, int width, int height)
+{
+	DWORD count, places;
+	int found = 0;
+	WORD *const numbers = ask_list(self, DC_PAPERS, sizeof *numbers, &count);
+	POINT *const sizes = ask_list(self, DC_PAPERSIZE, sizeof *sizes, &places);
+	for (DWORD at = 0; at < count && at < places && !found; ++at) {
+		const int across = sizes[at].x * MICRONS_PER_TENTH - width, down = sizes[at].y * MICRONS_PER_TENTH - height;
+		if (across > -1000 && across < 1000 && down > -1000 && down < 1000)
+			found = numbers[at];
+	}
+	CoTaskMemFree(numbers);
+	CoTaskMemFree(sizes);
+	return found;
+}
+
+static void put_paper(const provider *self, const asked_settings *asked, DEVMODEW *mode)
+{
+	const int paper = asked->paper ? asked->paper : asked->width > 0 && asked->height > 0 ? paper_by_sides(self, asked->width, asked->height) : 0;
+	if (paper) {
+		mode->dmPaperSize = (short)paper;
+		mode->dmFields = (mode->dmFields | DM_PAPERSIZE) & ~(DWORD)(DM_PAPERWIDTH | DM_PAPERLENGTH | DM_FORMNAME);
+		const POINT size = paper_size(self, mode);
+		mode->dmPaperWidth = (short)size.x;
+		mode->dmPaperLength = (short)size.y;
+	} else if (asked->width > 0 && asked->height > 0) {
+		mode->dmPaperSize = DMPAPER_USER;
+		mode->dmPaperWidth = (short)(asked->width / MICRONS_PER_TENTH);
+		mode->dmPaperLength = (short)(asked->height / MICRONS_PER_TENTH);
+		mode->dmFields = (mode->dmFields | DM_PAPERSIZE | DM_PAPERWIDTH | DM_PAPERLENGTH) & ~(DWORD)DM_FORMNAME;
+	}
+}
+
+/* What a ticket of a scope has no say in is left as it is. */
+static void put_settings(const provider *self, const asked_settings *asked, EPrintTicketScope scope, DEVMODEW *mode)
+{
+	put_paper(self, asked, mode);
+	if (asked->orientation) {
+		mode->dmOrientation = (short)asked->orientation;
+		mode->dmFields |= DM_ORIENTATION;
+	}
+	if (asked->color && (asked->color == DMCOLOR_MONOCHROME || ask_number(self, DC_COLORDEVICE))) {
+		mode->dmColor = (short)asked->color;
+		mode->dmFields |= DM_COLOR;
+	}
+	if (asked->across > 0) {
+		mode->dmPrintQuality = (short)asked->across;
+		mode->dmYResolution = (short)(asked->down > 0 ? asked->down : asked->across);
+		mode->dmFields |= DM_PRINTQUALITY | DM_YRESOLUTION;
+	}
+	if (scope != kPTPageScope && asked->collation) {
+		mode->dmCollate = asked->collation > 0 ? DMCOLLATE_TRUE : DMCOLLATE_FALSE;
+		mode->dmFields |= DM_COLLATE;
+	}
+	if (scope != kPTJobScope)
+		return;
+	if (asked->copies > 0) {
+		mode->dmCopies = (short)min(asked->copies, 32767);
+		mode->dmFields |= DM_COPIES;
+	}
+	if (asked->side) {
+		mode->dmDuplex = (short)asked->side;
+		mode->dmFields |= DM_DUPLEX;
+	}
+	if (asked->bin) {
+		mode->dmDefaultSource = (short)asked->bin;
+		mode->dmFields |= DM_DEFAULTSOURCE;
+	}
+}
+
+/* The settings of the printer with those of a ticket, which may bring whole ones along, put into them. */
+static HRESULT merge_ticket(const provider *self, const asked_settings *asked, EPrintTicketScope scope, DEVMODEW **mode)
+{
+	if (asked->settings) {
+		DEVMODEW *const whole = settings_of(self, asked->settings);
+		if (whole) {
+			CoTaskMemFree(*mode);
+			*mode = whole;
+		}
+	}
+	put_settings(self, asked, scope, *mode);
+	DEVMODEW *const checked = settings_of(self, *mode);
+	if (!checked)
+		return E_FAIL;
+	/* The size of a paper the driver knows is told beside its number. */
+	const POINT size = paper_size(self, checked);
+	checked->dmPaperWidth = (short)size.x;
+	checked->dmPaperLength = (short)size.y;
+	CoTaskMemFree(*mode);
+	*mode = checked;
+	return S_OK;
+}
