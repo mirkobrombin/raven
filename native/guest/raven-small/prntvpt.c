@@ -853,3 +853,80 @@ EXPORT HRESULT WINAPI PTGetPrintCapabilities(HPTPROVIDER handle, IStream *ticket
 	CoTaskMemFree(mode);
 	return error;
 }
+
+/* A ticket the printer can follow, of a ticket and of another whose settings come before its. */
+EXPORT HRESULT WINAPI PTMergeAndValidatePrintTicket(HPTPROVIDER handle, IStream *base, IStream *delta, EPrintTicketScope scope, IStream *out, BSTR *message)
+{
+	const provider *const self = check(handle);
+	DEVMODEW *mode = NULL;
+	text_buffer text = {0};
+	if (message)
+		*message = NULL;
+	if (!self)
+		return HRESULT_FROM_WIN32(ERROR_INVALID_HANDLE);
+	if (!base || !out)
+		return E_INVALIDARG;
+	HRESULT error = settings_of_ticket(self, base, E_PRINTTICKET_FORMAT, scope, &mode, message);
+	if (SUCCEEDED(error) && delta)
+		error = settings_of_ticket(self, delta, E_DELTA_PRINTTICKET_FORMAT, scope, &mode, message);
+	if (SUCCEEDED(error)) {
+		write_ticket(self, mode, scope, &text);
+		error = put_text(&text, out);
+	}
+	CoTaskMemFree(mode);
+	return SUCCEEDED(error) ? S_PT_NO_CONFLICT : error;
+}
+
+EXPORT HRESULT WINAPI PTConvertPrintTicketToDevMode(HPTPROVIDER handle, IStream *ticket, EDefaultDevmodeType begin_with, EPrintTicketScope scope, ULONG *size, PDEVMODEW *out, BSTR *message)
+{
+	const provider *const self = check(handle);
+	DEVMODEW *mode = NULL;
+	if (message)
+		*message = NULL;
+	if (!self)
+		return HRESULT_FROM_WIN32(ERROR_INVALID_HANDLE);
+	if (!ticket || !size || !out)
+		return E_INVALIDARG;
+	const HRESULT error = settings_of_ticket(self, ticket, E_PRINTTICKET_FORMAT, scope, &mode, message);
+	if (FAILED(error)) {
+		CoTaskMemFree(mode);
+		return error;
+	}
+	*size = mode->dmSize + mode->dmDriverExtra;
+	*out = mode;
+	return S_OK;
+}
+
+EXPORT HRESULT WINAPI PTConvertDevModeToPrintTicket(HPTPROVIDER handle, ULONG size, PDEVMODEW mode, EPrintTicketScope scope, IStream *out)
+{
+	const provider *const self = check(handle);
+	text_buffer text = {0};
+	if (!self)
+		return HRESULT_FROM_WIN32(ERROR_INVALID_HANDLE);
+	if (!mode || !out || size < offsetof(DEVMODEW, dmFields) + sizeof(DWORD) || mode->dmSize + mode->dmDriverExtra > size)
+		return E_INVALIDARG;
+	DEVMODEW *const whole = settings_of(self, mode);
+	if (!whole)
+		return HRESULT_FROM_WIN32(ERROR_INVALID_PRINTER_NAME);
+	write_ticket(self, whole, scope, &text);
+	CoTaskMemFree(whole);
+	return put_text(&text, out);
+}
+
+/* The second version of the schema, which drivers of version 4 have, and what applications for .NET 3 went through. */
+EXPORT HRESULT WINAPI PTGetPrintDeviceCapabilities(HPTPROVIDER provider, IStream *ticket, IStream *capabilities, BSTR *message)
+{
+	return E_NOTIMPL;
+}
+
+EXPORT HRESULT WINAPI PTGetPrintDeviceResources(HPTPROVIDER provider, const WCHAR *locale, IStream *ticket, IStream *resources, BSTR *message)
+{
+	return E_NOTIMPL;
+}
+
+BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved)
+{
+	if (reason == DLL_PROCESS_ATTACH)
+		DisableThreadLibraryCalls(instance);
+	return TRUE;
+}
