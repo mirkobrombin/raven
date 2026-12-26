@@ -263,3 +263,35 @@ static DWORD check_list(PCCTL_CONTEXT list, DWORD encoding, DWORD type, void *su
 	}
 	return error;
 }
+
+BOOL WINAPI CertVerifyCTLUsage(DWORD encoding, DWORD type, void *subject, CTL_USAGE *usage, DWORD flags, CTL_VERIFY_USAGE_PARA *how, CTL_VERIFY_USAGE_STATUS *status)
+{
+	const BOOL limited = how && how->cbSize >= sizeof *how;
+	CTL_FIND_USAGE_PARA wanted = {sizeof wanted};
+	DWORD error = (DWORD)CRYPT_E_NO_VERIFY_USAGE_CHECK, entry = 0, signer_index = 0;
+	PCCERT_CONTEXT signer = NULL;
+	PCCTL_CONTEXT list = NULL;
+	if (usage)
+		wanted.SubjectUsage = *usage;
+	if (limited)
+		wanted.ListIdentifier = how->ListIdentifier;
+	for (DWORD store = 0; error && limited && store < how->cCtlStore; ++store)
+		while (error && (list = CertFindCTLInStore(how->rghCtlStore[store], encoding, flags & CERT_VERIFY_ALLOW_MORE_USAGE_FLAG ? 0 : CTL_FIND_SAME_USAGE_FLAG, CTL_FIND_USAGE,
+			&wanted, list)))
+			error = check_list(list, encoding, type, subject, flags, how, &signer, &signer_index, &entry);
+	if (status && status->cbSize >= sizeof *status) {
+		status->dwError = error;
+		status->dwFlags = 0;
+		status->dwCtlEntryIndex = entry;
+		status->dwSignerIndex = signer_index;
+		if (status->ppCtl)
+			*status->ppCtl = error ? NULL : CertDuplicateCTLContext(list);
+		if (status->ppSigner)
+			*status->ppSigner = signer ? CertDuplicateCertificateContext(signer) : NULL;
+	}
+	if (list)
+		CertFreeCTLContext(list);
+	if (signer)
+		CertFreeCertificateContext(signer);
+	return !error || refuse(error);
+}
