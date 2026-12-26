@@ -149,96 +149,14 @@ static void paint_letter(void *context, void *sheet, const RECT *from, const REC
 
 static INT draw_text(font *self, ID3DXSprite *sprite, const void *text, BOOL wide, INT count, RECT *rect, DWORD format, D3DCOLOR color)
 {
-	if (count < 0)
-		count = lstrlenA(text);
-	*length = count ? MultiByteToWideChar(CP_ACP, 0, text, count, NULL, 0) : 0;
-	WCHAR *const out = ALLOC((*length + 1) * sizeof *out);
-	if (out && *length)
-		MultiByteToWideChar(CP_ACP, 0, text, count, out, *length);
-	return out;
-}
-
-static HRESULT WINAPI font_preload_text_a(ID3DXFont *iface, const char *text, INT count)
-{
-	INT length;
-	if (!text)
-		return D3DERR_INVALIDCALL;
-	WCHAR *const wide = counted_wide(text, count, &length);
-	const HRESULT result = wide ? font_preload_text_w(iface, wide, length) : E_OUTOFMEMORY;
-	FREE(wide);
-	return result;
-}
-
-/* Text in a rectangle. A line is a run of the text; tabs and the marks of keys are worked out as it is measured and drawn. */
-
-typedef struct {
-	const WCHAR *text;
-	INT length;
-	LONG width;
-} text_line;
-
-typedef struct {
-	font *self;
-	DWORD format;
-	LONG tab;
-	ID3DXSprite *sprite;
-	D3DCOLOR color;
-	HRESULT result;
-} text_work;
-
-static BOOL marks_key(const text_work *work, const WCHAR *text, INT left)
-{
-	return *text == '&' && !(work->format & DT_NOPREFIX) && left > 1;
-}
-
-/* Draws or only measures a run; the answer is its width. */
-static LONG run_of(text_work *work, const WCHAR *text, INT length, LONG x, LONG y, BOOL draw)
-{
-	LONG width = 0, key_at = -1, key_width = 0;
-	font *const self = work->self;
-	while (length > 0) {
-		if (*text == '\t' && work->format & DT_EXPANDTABS) {
-			width = (width / work->tab + 1) * work->tab;
-			++text;
-			--length;
-			continue;
-		}
-		const BOOL key = marks_key(work, text, length);
-		if (key) {
-			++text;
-			--length;
-		}
-		/* As much as has no tab and no other mark in it. */
-		INT part = 1;
-		while (part < length && !(text[part] == '\t' && work->format & DT_EXPANDTABS) && !marks_key(work, text + part, length - part))
-			++part;
-		INT *const places = ALLOC(part * (sizeof *places + sizeof(WORD)));
-		WORD *const indices = (WORD *)(places + part);
-		SIZE size = {0, 0};
-		if (!places) {
-			work->result = E_OUTOFMEMORY;
-			return width;
-		}
-		GetTextExtentExPointW(self->context, text, part, 0, NULL, places, &size);
-		if (key && *text != '&') {
-			key_at = width;
-			key_width = places[0];
-		}
-		if (draw) {
-			GetGlyphIndicesW(self->context, text, part, indices, 0);
-			for (INT index = 0; index < part; ++index) {
-				glyph *own;
-				if (text[index] < ' ' || FAILED(find_glyph(self, indices[index], &own)) || IsRectEmpty(&own->box))
-					continue;
-				const D3DXVECTOR3 place = {(float)(x + width + (index ? places[index - 1] : 0) + own->place.x), (float)(y + own->place.y), 0};
-				refresh_sheets(self);
-				ID3DXSprite_Draw(work->sprite, self->sheets[own->sheet].texture, &own->box, NULL, &place, work->color);
-			}
-		}
-		width += size.cx;
-		text += part;
-		length -= part;
-		FREE(places);
+	painter one = {sprite, color};
+	/* Without a sprite of the program's, one of the font's own draws at once. */
+	const BOOL own = !sprite && text && !(format & DT_CALCRECT) && lettering_takes(format);
+	if (own) {
+		if (!self->sprite && FAILED(D3DXCreateSprite(self->device, &self->sprite)))
+			return 0;
+		one.sprite = self->sprite;
+		ID3DXSprite_Begin(one.sprite, D3DXSPRITE_ALPHABLEND | D3DXSPRITE_SORT_TEXTURE);
 	}
 	if (draw && key_at >= 0 && !(work->format & DT_HIDEPREFIX)) {
 		/* The line under a key: a stretch of the dash would not fit every width, so it is drawn as the font's own line of dashes. */
