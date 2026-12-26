@@ -690,3 +690,46 @@ static void names(void)
 	note(" empty %d", RegisterClipboardFormatW(L""));
 	note(" error %d\n", error());
 }
+
+int raven_entry(void)
+{
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	const WCHAR *line = GetCommandLineW();
+	WNDCLASSW kind = {0};
+	if (*line == '"') {
+		for (++line; *line && *line != '"'; ++line)
+			;
+		if (*line)
+			++line;
+	} else
+		while (*line && *line != ' ')
+			++line;
+	while (*line == ' ')
+		++line;
+	if (*line)
+		ExitProcess(as_child(line));
+	updated_formats = (void *)GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetUpdatedClipboardFormats");
+	kind.lpfnWndProc = procedure;
+	kind.lpszClassName = L"RavenClips";
+	kind.hInstance = GetModuleHandleW(NULL);
+	RegisterClassW(&kind);
+	if (opened(NULL)) {
+		EmptyClipboard();
+		CloseClipboard();
+	}
+	base = GetClipboardSequenceNumber();
+	names();
+	first = made(L"first");
+	second = made(L"second");
+	ownership();
+	messages();
+	updates();
+	made_formats();
+	handles();
+	ends();
+	measured_end();
+	return 0;
+}
