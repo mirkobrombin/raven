@@ -184,3 +184,95 @@ static void set_projection(font *self, ID3DX10Sprite *sprite, float *height)
 	CALL(sprite, SetProjectionTransform, &seen);
 	*height = high;
 }
+
+static INT draw_text(font *self, ID3DX10Sprite *sprite, const void *text, BOOL wide, INT count, RECT *rect, UINT format, D3DXCOLOR color)
+{
+	static const float factor[4] = {0};
+	painter one = {sprite, color, 0, (float)self->letters.sheet_size};
+	const BOOL draws = text && !(format & DT_CALCRECT) && lettering_takes(format), own = draws && !sprite;
+	if (own) {
+		if (!self->sprite && FAILED(D3DX10CreateSprite(self->device, 0, &self->sprite)))
+			return 0;
+		one.sprite = self->sprite;
+		CALL(one.sprite, Begin, SPRITE_SORT_TEXTURE);
+	}
+	if (draws) {
+		set_projection(self, one.sprite, &one.height);
+		CALL(self->device, OMSetBlendState, self->blend, factor, 0xffffffff);
+		CALL(self->device, OMSetDepthStencilState, self->depth, 0);
+	}
+	const INT height = lettering_draw(&self->letters, text, wide, count, rect, format, paint_letter, &one);
+	if (own)
+		CALL(one.sprite, End);
+	return height;
+}
+
+static INT WINAPI font_draw_a(ID3DX10Font *iface, ID3DX10Sprite *sprite, const char *text, INT count, RECT *rect, UINT format, D3DXCOLOR color)
+{
+	return draw_text((font *)iface, sprite, text, FALSE, count, rect, format, color);
+}
+
+static INT WINAPI font_draw_w(ID3DX10Font *iface, ID3DX10Sprite *sprite, const WCHAR *text, INT count, RECT *rect, UINT format, D3DXCOLOR color)
+{
+	return draw_text((font *)iface, sprite, text, TRUE, count, rect, format, color);
+}
+
+static const ID3DX10FontVtbl font_methods = {font_query, font_add, font_release, font_get_device, font_get_desc_a, font_get_desc_w, font_metrics_a, font_metrics_w,
+	font_get_context, font_glyph_data, font_preload_characters, font_preload_glyphs, font_preload_text_a, font_preload_text_w, font_draw_a, font_draw_w};
+
+HRESULT WINAPI D3DX10CreateFontIndirectW(ID3D10Device *device, const font_desc_w *desc, ID3DX10Font **out)
+{
+	const D3D10_BLEND_DESC blend = {.BlendEnable = {TRUE}, .SrcBlend = D3D10_BLEND_SRC_ALPHA, .DestBlend = D3D10_BLEND_INV_SRC_ALPHA, .BlendOp = D3D10_BLEND_OP_ADD,
+		.SrcBlendAlpha = D3D10_BLEND_ONE, .DestBlendAlpha = D3D10_BLEND_ONE, .BlendOpAlpha = D3D10_BLEND_OP_ADD, .RenderTargetWriteMask = {15}};
+	const D3D10_DEPTH_STENCILOP_DESC keep = {D3D10_STENCIL_OP_KEEP, D3D10_STENCIL_OP_KEEP, D3D10_STENCIL_OP_KEEP, D3D10_COMPARISON_ALWAYS};
+	const D3D10_DEPTH_STENCIL_DESC depth = {.DepthFunc = D3D10_COMPARISON_ALWAYS, .FrontFace = keep, .BackFace = keep};
+	if (!device || !desc || !out)
+		return D3DERR_INVALIDCALL;
+	*out = NULL;
+	font *const self = ALLOC(sizeof *self);
+	if (!self)
+		return E_OUTOFMEMORY;
+	self->ID3DX10Font_iface.lpVtbl = &font_methods;
+	self->references = 1;
+	self->device = device;
+	CALL(device, AddRef);
+	HRESULT result = lettering_open(&self->letters, desc, &sheets, self);
+	if (SUCCEEDED(result))
+		result = CALL(device, CreateBlendState, &blend, &self->blend);
+	if (SUCCEEDED(result))
+		result = CALL(device, CreateDepthStencilState, &depth, &self->depth);
+	if (FAILED(result)) {
+		font_free(self);
+		return result;
+	}
+	*out = &self->ID3DX10Font_iface;
+	return S_OK;
+}
+
+HRESULT WINAPI D3DX10CreateFontIndirectA(ID3D10Device *device, const font_desc_a *desc, ID3DX10Font **out)
+{
+	font_desc_w wide;
+	if (!desc)
+		return D3DERR_INVALIDCALL;
+	lettering_widen(desc, &wide);
+	return D3DX10CreateFontIndirectW(device, &wide, out);
+}
+
+HRESULT WINAPI D3DX10CreateFontW(ID3D10Device *device, INT height, UINT width, UINT weight, UINT levels, BOOL italic, UINT charset, UINT precision,
+	UINT quality, UINT pitch, const WCHAR *face, ID3DX10Font **out)
+{
+	font_desc_w desc = {height, width, weight, levels, italic, (BYTE)charset, (BYTE)precision, (BYTE)quality, (BYTE)pitch, {0}};
+	if (face)
+		lstrcpynW(desc.FaceName, face, LF_FACESIZE);
+	return D3DX10CreateFontIndirectW(device, &desc, out);
+}
+
+HRESULT WINAPI D3DX10CreateFontA(ID3D10Device *device, INT height, UINT width, UINT weight, UINT levels, BOOL italic, UINT charset, UINT precision,
+	UINT quality, UINT pitch, const char *face, ID3DX10Font **out)
+{
+	font_desc_a desc = {height, width, weight, levels, italic, (BYTE)charset, (BYTE)precision, (BYTE)quality, (BYTE)pitch, {0}};
+	if (face)
+		lstrcpynA(desc.FaceName, face, LF_FACESIZE);
+	return D3DX10CreateFontIndirectA(device, &desc, out);
+}
+#endif
