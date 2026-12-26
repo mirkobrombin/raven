@@ -819,8 +819,12 @@ void register_properties(ApiRegistry &registry, KernelContext &context)
 		answer_sized(call, call[2], call[3], image);
 	});
 	registry.add("CertEnumCertificateContextProperties", 2, [](ApiCall &call) {
-		const auto known = certificate_encoding(call, call[0]).properties();
-		const auto next = known.upper_bound(call.u32(1));
+		auto known = certificate_encoding(call, call[0]).properties();
+		auto next = known.begin();
+		if (call.u32(1))
+			next = find_property(known, call.u32(1));
+		if (call.u32(1) && next != known.end())
+			++next;
 		call.ret(next == known.end() ? 0 : next->first);
 	});
 	// CryptAcquireCertificatePrivateKey(certificate, flags, parameters, provider, use, whether the caller releases it): the provider with

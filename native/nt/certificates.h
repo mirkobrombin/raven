@@ -234,6 +234,33 @@ std::vector<uint8_t> written_element(uint32_t kind, const Encoding &encoded);
 // The elements up to the closing one; nothing for bytes that are cut short.
 std::optional<std::vector<StoreElement>> read_elements(std::span<const uint8_t> bytes);
 
+// An element of an encoding that begins with it: its tag, and where its content lies. The content of one that is cut short has no place.
+struct DerElement {
+	uint8_t tag = 0;
+	size_t content = 0, length = 0;
+
+	size_t size() const { return content + length; }
+	explicit operator bool() const { return content != 0; }
+};
+DerElement first_element(std::span<const uint8_t> bytes);
+
+// What an element of a store is.
+enum class ElementKind { certificate, revocation_list, trust_list };
+
+// CERT_*_PROP_ID, the properties that are worked out when nobody gave them.
+constexpr uint32_t property_sha1 = 3, property_md5 = 4, property_access_state = 14, property_signature_hash = 15, property_key_identifier = 20, property_key_md5 = 25,
+	property_issuer_serial_md5 = 28, property_subject_md5 = 29, property_signature_name = 89, property_key_bits = 92, property_sha256 = 107;
+std::vector<uint8_t> worked_out_property(ElementKind kind, const Encoding &encoded, uint32_t number);
+// CertGet*ContextProperty(context, property, buffer, size).
+void answer_property(ApiCall &call, NativeObjects &objects, ElementKind kind);
+
+// The trust list in a message, whose signers nobody has checked: where it lies in the bytes. Nothing for bytes that hold none.
+std::optional<std::pair<size_t, size_t>> trust_list_in(std::span<const uint8_t> message);
+
+// The same trust list laid out for a quick search, as its first extension asks: the entries lie in buckets, and the extension says where
+// each begins. Nothing for a list without that extension.
+std::optional<std::vector<uint8_t>> sorted_trust_list(std::span<const uint8_t> content);
+
 // Whether a program added an authority to the root store and it has been taken away since.
 bool withdrawn_root(const Encoding &certificate);
 
@@ -241,6 +268,18 @@ bool withdrawn_root(const Encoding &certificate);
 // whether the new one is later than it. The error, or zero with the element the store holds in `kept`.
 uint32_t place_in_store(std::vector<Encoding> &held, const Encoding &encoded, uint32_t disposition, const std::function<bool(const Encoding &)> &same,
 	const std::function<bool(const Encoding &)> &newer, Encoding &kept);
+// The element a CERT_CONTEXT, a CRL_CONTEXT or a CTL_CONTEXT stands for.
+Encoding certificate_encoding(ApiCall &call, uint64_t certificate);
+// Where a walk through the elements of a store goes on after the context it gave last, which it takes back.
+template<typename Contexts>
+size_t after_previous(ApiCall &call, Contexts &contexts, const std::vector<Encoding> &elements, uint64_t previous)
+{
+	if (!previous)
+		return 0;
+	const auto at = find_element(elements, certificate_encoding(call, previous));
+	contexts.release(previous);
+	return size_t(at - elements.begin()) + (at != elements.end());
+}
 // Serves a call through another function of the registry.
 uint64_t serve(const ApiRegistry &registry, ApiCall &call, std::string_view name, std::vector<uint64_t> arguments);
 // A time of a certificate as a FILETIME, zero for none, and the present one.
@@ -248,8 +287,6 @@ uint64_t filetime_of(const ASN1_TIME *time);
 uint64_t now_ticks();
 // The certificate in an encoding, or null.
 X509Pointer parse_certificate(std::span<const uint8_t> bytes);
-// The element a CERT_CONTEXT, or a CRL_CONTEXT, stands for.
-Encoding certificate_encoding(ApiCall &call, uint64_t certificate);
 // The bytes a CRYPT_*_BLOB leads to.
 std::vector<uint8_t> blob_bytes(ApiCall &call, uint64_t blob);
 // A DER value: its tag, its length and its content.
@@ -270,6 +307,7 @@ void register_certificates_api(ApiRegistry &registry, KernelContext &context);
 void register_pfx_api(ApiRegistry &registry, KernelContext &context);
 void register_certificate_codec_api(ApiRegistry &registry, KernelContext &context);
 void register_revocation_api(ApiRegistry &registry, KernelContext &context);
+void register_trust_lists_api(ApiRegistry &registry, KernelContext &context);
 void register_certificate_files_api(ApiRegistry &registry, KernelContext &context);
 void register_system_stores_api(ApiRegistry &registry, KernelContext &context, NativeRegistry &hive);
 void register_certificate_names_api(ApiRegistry &registry, KernelContext &context);
