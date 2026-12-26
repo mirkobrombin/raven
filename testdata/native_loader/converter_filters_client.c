@@ -344,3 +344,61 @@ static IBaseFilter *make(const char *name, const GUID *id)
 		note("%s: %x\n", name, (UINT)status);
 	return filter;
 }
+
+static void look(const char *name, const GUID *id)
+{
+	IBaseFilter *const filter = make(name, id);
+	FILTER_INFO info;
+	WCHAR *vendor = NULL;
+	CLSID class;
+	if (!filter)
+		return;
+	HRESULT status = IBaseFilter_QueryFilterInfo(filter, &info);
+	note("%s: info %x \"%S\"", name, (UINT)status, info.achName);
+	status = IBaseFilter_GetClassID(filter, &class);
+	note(" class %x", (UINT)status);
+	note(" %d", IsEqualGUID(&class, id));
+	note(" vendor %x\n", (UINT)IBaseFilter_QueryVendorInfo(filter, &vendor));
+	tell_faces((IUnknown *)filter, "it");
+	for (int at = 0; at < 4; ++at) {
+		IPin *const pin = pin_at(filter, at);
+		if (!pin)
+			break;
+		tell_pin(pin);
+		tell_types(pin, "own");
+		IPin_Release(pin);
+	}
+	for (int at = 0; at < ARRAYSIZE(pin_names); ++at) {
+		IPin *pin = NULL;
+		note(" %x", (UINT)IBaseFilter_FindPin(filter, pin_names[at], &pin));
+		if (pin)
+			IPin_Release(pin);
+	}
+	note("\n");
+	tell_state(filter);
+	note(" left %d\n", (int)IBaseFilter_Release(filter));
+}
+
+/* ---- a stream ---- */
+
+static BYTE input_bytes[4096];
+
+static void hand_in(IMemInputPin *memory, IMemAllocator *allocator, LONG size, REFERENCE_TIME start, REFERENCE_TIME stop, BOOL key)
+{
+	IMediaSample *sample = NULL;
+	BYTE *bytes;
+	HRESULT status = IMemAllocator_GetBuffer(allocator, &sample, NULL, NULL, 0);
+	if (FAILED(status)) {
+		note("  no buffer %x\n", (UINT)status);
+		return;
+	}
+	IMediaSample_GetPointer(sample, &bytes);
+	CopyMemory(bytes, input_bytes, size);
+	IMediaSample_SetActualDataLength(sample, size);
+	IMediaSample_SetTime(sample, start >= 0 ? &start : NULL, stop >= 0 ? &stop : NULL);
+	IMediaSample_SetSyncPoint(sample, key);
+	status = IMemInputPin_Receive(memory, sample);
+	note("  sent %x", (UINT)status);
+	IMediaSample_Release(sample);
+	note("\n");
+}
