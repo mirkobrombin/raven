@@ -5278,6 +5278,7 @@ private:
 			list.insert(list.end(), code.begin(), code.end());
 		out.instructions = std::move(list);
 		reflection();
+		out.needs = needs();
 		out.warnings = warnings;
 	}
 };
@@ -5316,7 +5317,7 @@ Generated Generator::run(const std::string &entry, const std::string &target)
 		if (candidate.name == entry && candidate.body && !candidate.owner)
 			function = &candidate;
 	if (!function)
-		fail(0, "entry point '" + entry + "' not found");
+		fail(0, "X3501: '" + entry + "': entrypoint not found");
 	collect_globals(*function);
 	if (stage == Stage::hull || stage == Stage::domain)
 		tessellation(*function);
