@@ -89,3 +89,96 @@ BOOL WINAPI WintrustRemoveActionID(GUID *action)
 	}
 	return TRUE;
 }
+
+static FARPROC function_named(const WCHAR *path, const WCHAR *function)
+{
+	WCHAR library[MAX_PATH], wide[256];
+	char name[256];
+	DWORD library_size = sizeof library, name_size = sizeof wide;
+	HMODULE module;
+	if (RegGetValueW(HKEY_LOCAL_MACHINE, path, L"$DLL", RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ, NULL, library, &library_size) ||
+		RegGetValueW(HKEY_LOCAL_MACHINE, path, function, RRF_RT_REG_SZ, NULL, wide, &name_size) ||
+		!WideCharToMultiByte(CP_ACP, 0, wide, -1, name, sizeof name, NULL, NULL))
+		return NULL;
+	if (!(module = GetModuleHandleW(library)))
+		module = LoadLibraryW(library);
+	return module ? GetProcAddress(module, name) : NULL;
+}
+
+/* ---- what the steps build their findings with ---- */
+
+static void *give(DWORD size) { return HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, size); }
+
+static void take_back(void *block)
+{
+	if (block)
+		HeapFree(GetProcessHeap(), 0, block);
+}
+
+/* One more place at the end of a list; NULL when there is no memory for it. */
+static void *longer(void **list, DWORD count, DWORD each)
+{
+	void *const made = *list ? HeapReAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, *list, (SIZE_T)(count + 1) * each) : give(each);
+	if (!made) {
+		SetLastError(ERROR_OUTOFMEMORY);
+		return NULL;
+	}
+	*list = made;
+	return (BYTE *)made + (SIZE_T)count * each;
+}
+
+static BOOL add_store(CRYPT_PROVIDER_DATA *data, HCERTSTORE store)
+{
+	HCERTSTORE *const place = longer((void **)&data->pahStores, data->chStores, sizeof *place);
+	if (!place)
+		return FALSE;
+	*place = CertDuplicateStore(store);
+	++data->chStores;
+	return TRUE;
+}
+
+static BOOL add_signer(CRYPT_PROVIDER_DATA *data, BOOL counter, DWORD index, CRYPT_PROVIDER_SGNR *signer)
+{
+	CRYPT_PROVIDER_SGNR *place;
+	if (signer->cbStruct > sizeof *signer || (counter && index >= data->csSigners))
+		return refuse(ERROR_INVALID_PARAMETER);
+	CRYPT_PROVIDER_SGNR **const list = counter ? &data->pasSigners[index].pasCounterSigners : &data->pasSigners;
+	DWORD *const count = counter ? &data->pasSigners[index].csCounterSigners : &data->csSigners;
+	if (!(place = longer((void **)list, *count, sizeof *place)))
+		return FALSE;
+	CopyMemory(place, signer, signer->cbStruct);
+	++*count;
+	return TRUE;
+}
+
+static BOOL add_certificate(CRYPT_PROVIDER_DATA *data, DWORD index, BOOL counter, DWORD counter_index, PCCERT_CONTEXT certificate)
+{
+	CRYPT_PROVIDER_CERT *place;
+	if (index >= data->csSigners || (counter && counter_index >= data->pasSigners[index].csCounterSigners))
+		return refuse(ERROR_INVALID_PARAMETER);
+	CRYPT_PROVIDER_SGNR *const signer = counter ? &data->pasSigners[index].pasCounterSigners[counter_index] : &data->pasSigners[index];
+	if (!(place = longer((void **)&signer->pasCertChain, signer->csCertChain, sizeof *place)))
+		return FALSE;
+	place->cbStruct = sizeof *place;
+	place->pCert = CertDuplicateCertificateContext(certificate);
+	++signer->csCertChain;
+	return TRUE;
+}
+
+/* What a provider keeps for itself goes by the provider: it has one piece. */
+static BOOL add_private_data(CRYPT_PROVIDER_DATA *data, CRYPT_PROVIDER_PRIVDATA *own)
+{
+	CRYPT_PROVIDER_PRIVDATA *place = NULL;
+	if (own->cbStruct > sizeof *own)
+		return refuse(ERROR_INVALID_PARAMETER);
+	for (DWORD at = 0; !place && at < data->csProvPrivData; ++at)
+		if (IsEqualGUID(&data->pasProvPrivData[at].gProviderID, &own->gProviderID))
+			place = &data->pasProvPrivData[at];
+	if (!place) {
+		if (!(place = longer((void **)&data->pasProvPrivData, data->csProvPrivData, sizeof *place)))
+			return FALSE;
+		++data->csProvPrivData;
+	}
+	CopyMemory(place, own, own->cbStruct);
+	return TRUE;
+}
