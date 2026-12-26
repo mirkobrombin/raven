@@ -180,3 +180,90 @@ EXPORT HRESULT WINAPI RtwqCancelDeadline(HANDLE request)
 }
 
 /* ---- files whose operations end in a queue ---- */
+
+/* What a program starts an operation on a file with: the overlapped structure is inside the result, right behind its table. */
+typedef struct joined {
+	struct joined *next;
+	DWORD queue;
+} joined;
+
+static HANDLE port;
+static joined *files;
+
+static DWORD WINAPI watch(void *unused)
+{
+	(void)unused;
+	for (;;) {
+		DWORD bytes = 0;
+		ULONG_PTR key = 0;
+		OVERLAPPED *operation = NULL;
+		const BOOL done = GetQueuedCompletionStatus(port, &bytes, &key, &operation, INFINITE);
+		if (!operation)
+			continue;
+		const DWORD error = done ? ERROR_SUCCESS : GetLastError();
+		IMFAsyncResult *const result = (IMFAsyncResult *)((BYTE *)operation - offsetof(MFASYNCRESULT, overlapped));
+		((MFASYNCRESULT *)result)->dwBytesTransferred = bytes;
+		IMFAsyncResult_SetStatus(result, HRESULT_FROM_WIN32(error));
+		MFPutWorkItemEx((DWORD)key, result);
+	}
+	return 0;
+}
+
+EXPORT HRESULT WINAPI RtwqJoinWorkQueue(DWORD queue, HANDLE file, HANDLE *cookie)
+{
+	HRESULT error = S_OK;
+	if (!cookie)
+		return E_POINTER;
+	*cookie = NULL;
+	if (FAILED(error = MFLockWorkQueue(queue)))
+		return error;
+	joined *const made = HeapAlloc(GetProcessHeap(), 0, sizeof *made);
+	AcquireSRWLockExclusive(&lock);
+	if (made && !port && (port = CreateIoCompletionPort(INVALID_HANDLE_VALUE, NULL, 0, 1))) {
+		const HANDLE thread = CreateThread(NULL, 0, watch, NULL, 0, NULL);
+		if (thread)
+			CloseHandle(thread);
+	}
+	if (!made)
+		error = E_OUTOFMEMORY;
+	else if (file == INVALID_HANDLE_VALUE)
+		error = HRESULT_FROM_WIN32(ERROR_INVALID_HANDLE);
+	else if (!port || !CreateIoCompletionPort(file, port, queue, 0))
+		error = HRESULT_FROM_WIN32(GetLastError());
+	if (SUCCEEDED(error)) {
+		made->queue = queue;
+		made->next = files;
+		files = made;
+		*cookie = made;
+	}
+	ReleaseSRWLockExclusive(&lock);
+	if (FAILED(error)) {
+		HeapFree(GetProcessHeap(), 0, made);
+		MFUnlockWorkQueue(queue);
+	}
+	return error;
+}
+
+EXPORT HRESULT WINAPI RtwqUnjoinWorkQueue(DWORD queue, HANDLE cookie)
+{
+	AcquireSRWLockExclusive(&lock);
+	joined **place = &files;
+	while (*place && ((HANDLE)*place != cookie || (*place)->queue != queue))
+		place = &(*place)->next;
+	joined *const found = *place;
+	if (found)
+		*place = found->next;
+	ReleaseSRWLockExclusive(&lock);
+	if (!found)
+		return MF_E_NOT_FOUND;
+	HeapFree(GetProcessHeap(), 0, found);
+	return MFUnlockWorkQueue(queue);
+}
+
+BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved)
+{
+	(void)reserved;
+	if (reason == DLL_PROCESS_ATTACH)
+		DisableThreadLibraryCalls(instance);
+	return TRUE;
+}
