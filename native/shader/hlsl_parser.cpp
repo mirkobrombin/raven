@@ -2,6 +2,7 @@
 #include "d3dbc.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstring>
 #include <map>
 #include <stdexcept>
@@ -50,7 +51,7 @@ const std::map<std::string, ObjectKind> &object_names()
 		{"BlendState", ObjectKind::blend_state}, {"DepthStencilState", ObjectKind::depth_stencil_state},
 		{"RasterizerState", ObjectKind::rasterizer_state}, {"VertexShader", ObjectKind::vertex_shader}, {"PixelShader", ObjectKind::pixel_shader},
 		{"GeometryShader", ObjectKind::geometry_shader}, {"HullShader", ObjectKind::hull_shader}, {"DomainShader", ObjectKind::domain_shader},
-		{"ComputeShader", ObjectKind::compute_shader}, {"string", ObjectKind::string}, {"RenderTargetView", ObjectKind::render_target_view},
+		{"ComputeShader", ObjectKind::compute_shader}, {"vertexshader", ObjectKind::vertex_shader}, {"pixelshader", ObjectKind::pixel_shader}, {"string", ObjectKind::string}, {"RenderTargetView", ObjectKind::render_target_view},
 		{"DepthStencilView", ObjectKind::depth_stencil_view}};
 	return names;
 }
@@ -70,6 +71,21 @@ std::optional<Type> numeric_name(const std::string &text)
 			return Type::make_matrix(kind, uint8_t(rest[0] - '0'), uint8_t(rest[2] - '0'));
 	}
 	return std::nullopt;
+}
+
+bool same_letters(std::string_view text, std::string_view lower)
+{
+	return std::ranges::equal(text, lower, [](char one, char other) { return std::tolower(static_cast<unsigned char>(one)) == other; });
+}
+
+// The words of the first effect files, which may be written with capitals as well: "Float", "TEXTURE"; empty for any other.
+std::string_view old_type_word(std::string_view text)
+{
+	static constexpr std::string_view words[] = {"float", "dword", "string", "vector", "matrix", "texture", "pixelshader", "vertexshader"};
+	for (const auto word : words)
+		if (same_letters(text, word))
+			return word;
+	return {};
 }
 
 class Parser {
@@ -134,8 +150,17 @@ private:
 		for (const auto &[name, type] : program.aliases)
 			if (name == token.text)
 				return true;
-		return false;
+		// Such a word is also a good name for a variable, unless another name follows.
+		return !old_type_word(token.text).empty() && peek(ahead + 1).kind == TokenKind::identifier;
 	}
+
+	bool is_known_type(const std::string &name) const
+	{
+		return numeric_name(name) || object_names().contains(name) || find_struct(name) ||
+			std::ranges::any_of(program.aliases, [&](const auto &alias) { return alias.first == name; });
+	}
+
+	bool is_word(std::string_view lower, size_t ahead = 0) const { return peek(ahead).kind == TokenKind::identifier && same_letters(peek(ahead).text, lower); }
 
 	// A template argument list such as <float4> or <float, 3>.
 	std::vector<std::string> template_arguments()
@@ -223,7 +248,9 @@ private:
 			result.row_major = row_major;
 			return result;
 		}
-		const auto name = identifier();
+		auto name = identifier();
+		if (const auto word = old_type_word(name); !word.empty() && !is_known_type(name))
+			name = word;
 		if (auto numeric = numeric_name(name))
 			result = *numeric;
 		else if (name == "vector" || name == "matrix") {
@@ -538,7 +565,7 @@ private:
 			expect(";");
 			return;
 		}
-		if (is("technique") || is("technique10") || is("technique11")) {
+		if (is_word("technique") || is("technique10") || is("technique11")) {
 			program.techniques.push_back(technique());
 			accept(";");
 			return;
@@ -690,7 +717,7 @@ private:
 				variable.has_states = true;
 			} else if (accept("="))
 				// A Direct3D 9 effect gives a shader variable its program as compile vs_2_0 f().
-				variable.initializer = is("{") ? initializer_list() : is("compile") || is("asm") ? state_value() : assignment();
+				variable.initializer = is("{") ? initializer_list() : is("compile") || is_word("asm") ? state_value() : assignment();
 			list.push_back(std::move(variable));
 			if (!accept(","))
 				break;
@@ -737,7 +764,7 @@ private:
 	ExprPtr state_value()
 	{
 		const uint32_t line = peek().line;
-		if (is("asm") && is("{", 1))
+		if (is_word("asm") && is("{", 1))
 			return assembled(line);
 		if (accept("compile")) {
 			auto compiled = node(Expr::Kind::call, "CompileShader", line);
@@ -785,7 +812,7 @@ private:
 		Technique item;
 		item.line = peek().line;
 		const auto word = identifier();
-		if (word != "technique" && word != "technique10" && word != "technique11")
+		if (!same_letters(word, "technique") && word != "technique10" && word != "technique11")
 			fail("expected a technique before '" + word + "'");
 		item.version = word == "technique11" ? 11 : 10;
 		if (peek().kind == TokenKind::identifier)
@@ -795,7 +822,9 @@ private:
 		while (!accept("}")) {
 			Pass pass;
 			pass.line = peek().line;
-			if (!accept("pass"))
+			if (is_word("pass"))
+				++at;
+			else
 				fail("expected a pass before '" + peek().text + "'");
 			if (peek().kind == TokenKind::identifier)
 				pass.name = identifier();
@@ -826,7 +855,7 @@ private:
 		list->line = peek().line;
 		expect("{");
 		while (!accept("}")) {
-			list->operands.push_back(is("{") ? initializer_list() : is("compile") || is("asm") ? state_value() : assignment());
+			list->operands.push_back(is("{") ? initializer_list() : is("compile") || is_word("asm") ? state_value() : assignment());
 			if (!is("}"))
 				expect(",");
 		}
