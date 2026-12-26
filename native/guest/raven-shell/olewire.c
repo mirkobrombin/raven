@@ -336,12 +336,21 @@ BYTE *__RPC_USER CLIPFORMAT_UserMarshal(ULONG *flags, BYTE *buffer, CLIPFORMAT *
 BYTE *__RPC_USER CLIPFORMAT_UserUnmarshal(ULONG *flags, BYTE *buffer, CLIPFORMAT *format)
 {
 	WCHAR name[256];
-	ULONG mark, value, length;
-	BYTE *at = get_number(get_number(get_number(aligned_in(buffer, 4), &mark), &value), &length);
-	if ((mark != WDT_REMOTE_CALL && mark != WDT_INPROC_CALL) || length > ARRAYSIZE(name))
+	ULONG mark, value, room, first, length;
+	BYTE *at = get_number(get_number(aligned_in(buffer, 4), &mark), &value);
+	if (mark == WDT_INPROC_CALL) {
+		*format = (CLIPFORMAT)value;
+		return at;
+	}
+	if (mark != WDT_REMOTE_CALL)
 		RaiseException(RPC_S_INVALID_TAG, 0, 0, NULL);
+	at = get_number(get_number(get_number(at, &room), &first), &length);
+	if (first || !length || length != room || length > ARRAYSIZE(name))
+		RaiseException(RPC_S_INVALID_BOUND, 0, 0, NULL);
 	CopyMemory(name, at, length * sizeof(WCHAR));
-	*format = (CLIPFORMAT)(length ? RegisterClipboardFormatW(name) : value);
+	if (name[length - 1])
+		RaiseException(RPC_S_INVALID_BOUND, 0, 0, NULL);
+	*format = (CLIPFORMAT)RegisterClipboardFormatW(name);
 	return at + length * sizeof(WCHAR);
 }
 
@@ -408,18 +417,17 @@ void __RPC_USER WdtpInterfacePointer_UserFree(IUnknown *object)
 
 /* --- Media: the kind, what it holds, and the object that releases it. --- */
 
-/* The format whose copy the handle of a medium is. */
-static CLIPFORMAT format_of(DWORD medium)
+static data_kind kind_of(DWORD medium)
 {
 	switch (medium) {
 	case TYMED_GDI:
-		return CF_BITMAP;
+		return DATA_BITMAP;
 	case TYMED_MFPICT:
-		return CF_METAFILEPICT;
+		return DATA_PICTURE;
 	case TYMED_ENHMF:
-		return CF_ENHMETAFILE;
+		return DATA_ENHANCED;
 	default:
-		return CF_DIB;
+		return DATA_GLOBAL;
 	}
 }
 
@@ -437,7 +445,7 @@ ULONG __RPC_USER STGMEDIUM_UserSize(ULONG *flags, ULONG start, STGMEDIUM *medium
 	else if (medium->tymed == TYMED_FILE)
 		at += 4 + (medium->lpszFileName ? (ULONG)(lstrlenW(medium->lpszFileName) + 1) * sizeof(WCHAR) : 0);
 	else if (medium->tymed != TYMED_NULL)
-		at = data_size(flags, at, format_of(medium->tymed), medium->hGlobal);
+		at = data_size(flags, at, kind_of(medium->tymed), medium->hGlobal);
 	return WdtpInterfacePointer_UserSize(flags, *flags, at, medium->pUnkForRelease, &IID_IUnknown);
 }
 
@@ -453,7 +461,7 @@ BYTE *__RPC_USER STGMEDIUM_UserMarshal(ULONG *flags, BYTE *buffer, STGMEDIUM *me
 		CopyMemory(at, medium->lpszFileName, size);
 		at += size;
 	} else if (medium->tymed != TYMED_NULL) {
-		at = data_write(flags, at, format_of(medium->tymed), medium->hGlobal);
+		at = data_write(flags, at, kind_of(medium->tymed), medium->hGlobal);
 	}
 	return WdtpInterfacePointer_UserMarshal(flags, *flags, at, medium->pUnkForRelease, &IID_IUnknown);
 }
@@ -474,7 +482,7 @@ BYTE *__RPC_USER STGMEDIUM_UserUnmarshal(ULONG *flags, BYTE *buffer, STGMEDIUM *
 			CopyMemory(medium->lpszFileName, at, size);
 		at += size;
 	} else if (kind != TYMED_NULL) {
-		at = data_read(at, format_of(kind), &medium->hGlobal);
+		at = data_read(at, kind_of(kind), &medium->hGlobal);
 	}
 	return WdtpInterfacePointer_UserUnmarshal(flags, at, &medium->pUnkForRelease, &IID_IUnknown);
 }
