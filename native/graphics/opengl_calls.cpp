@@ -161,3 +161,88 @@ template<typename T> T argument(ApiCall &call, const std::array<uint64_t, 4> &fl
 	if constexpr (std::is_pointer_v<T>) return static_cast<T>(const_cast<void *>(rooms[index].data));
 	else return scalar_argument<T>(call, floating, index);
 }
+
+template<typename Result, typename... Args, size_t... Index>
+void make_call(ApiCall &call, void (*host)(), std::span<const Passed> passed, std::type_identity<Result(Args...)>, std::index_sequence<Index...>)
+{
+	const auto function = reinterpret_cast<Result (*)(Args...)>(host);
+	std::array<uint64_t, 4> floating{};
+	if constexpr ((std::is_floating_point_v<Args> || ...)) floating = float_arguments(call);
+	std::vector<Room> rooms(sizeof...(Args));
+	Room *queried = nullptr;
+	for (const auto &one : passed) {
+		([&] {
+			if constexpr (std::is_pointer_v<Args>)
+				if (one.index == Index) prepare<std::remove_pointer_t<Args>>(call, one, rooms[Index]);
+		}(), ...);
+		if (one.kind == Passed::query && rooms[one.index].data) queried = &rooms[one.index];
+	}
+	const auto run = [&]() -> uint64_t {
+		if constexpr (std::is_void_v<Result>) {
+			function(argument<Args>(call, floating, rooms, Index)...);
+			return 0;
+		} else return uint64_t(function(argument<Args>(call, floating, rooms, Index)...));
+	};
+	// A query writes the same values each time it is asked, so asking twice over different fills shows how many it writes.
+	std::vector<uint8_t> first;
+	if (queried) {
+		std::ranges::fill(queried->bytes, uint8_t(0x5a));
+		run();
+		first = queried->bytes;
+		std::ranges::fill(queried->bytes, uint8_t(0xa5));
+	}
+	const auto result = run();
+	if (queried) {
+		size_t size = 0;
+		for (size_t index = 0; index < first.size(); ++index)
+			if (first[index] != 0x5a || queried->bytes[index] != 0xa5) size = index + 1;
+		size = (size + queried->element - 1) / queried->element * queried->element;
+		if (size) call.write(queried->address, std::span(queried->bytes).first(size));
+	}
+	for (const auto &room : rooms)
+		if (room.written) call.write(room.address, room.bytes);
+	if constexpr (!std::is_void_v<Result>) call.ret(result);
+}
+
+template<typename Function> struct Shape;
+template<typename Result, typename... Args> struct Shape<Result(Args...)> {
+	static constexpr uint32_t count = sizeof...(Args);
+	static void make(ApiCall &call, void (*host)(), std::span<const Passed> passed)
+	{
+		make_call(call, host, passed, std::type_identity<Result(Args...)>{}, std::index_sequence_for<Args...>{});
+	}
+};
+
+struct Row {
+	const char *name;
+	uint32_t count, wide;
+	void (*make)(ApiCall &, void (*)(), std::span<const Passed>);
+	std::array<Passed, 6> passed;
+	uint8_t pointers;
+};
+
+#define RAVEN_GL_ALIAS(...)
+#define RAVEN_GL_WRITTEN(...)
+#define RAVEN_GL_WITHHELD(...)
+#define RAVEN_GL_ROW(name, by, wide, function, ...) row_of<function>(#name, wide __VA_OPT__(, ) __VA_ARGS__),
+
+// The pointers of a row come as lists in braces, which name no type of their own.
+template<typename Function> constexpr Row row_of(const char *name, uint32_t wide, Passed a = {no_pointer}, Passed b = {no_pointer},
+	Passed c = {no_pointer}, Passed d = {no_pointer}, Passed e = {no_pointer}, Passed f = {no_pointer})
+{
+	const std::array all{a, b, c, d, e, f};
+	uint8_t pointers = 0;
+	while (pointers < all.size() && all[pointers].index != no_pointer) ++pointers;
+	return {name, Shape<Function>::count, wide, Shape<Function>::make, all, pointers};
+}
+
+constexpr Row rows[] = {
+#include "opengl_calls.inc"
+};
+
+#undef RAVEN_GL_ALIAS
+#undef RAVEN_GL_WRITTEN
+#undef RAVEN_GL_WITHHELD
+#undef RAVEN_GL_ROW
+
+}
