@@ -619,3 +619,92 @@ SchedulerPolicy::SchedulerPolicy(const SchedulerPolicy &other)
 	_Initialize(0, nullptr);
 	*this = other;
 }
+
+SchedulerPolicy &SchedulerPolicy::operator=(const SchedulerPolicy &other)
+{
+	memcpy(_M_pPolicyBag, other._M_pPolicyBag, sizeof(default_values));
+	return *this;
+}
+
+SchedulerPolicy::~SchedulerPolicy()
+{
+	delete _M_pPolicyBag;
+}
+
+unsigned int SchedulerPolicy::GetPolicyValue(PolicyElementKey key) const
+{
+	if (static_cast<unsigned int>(key) >= MaxPolicyElementKey)
+		throw invalid_scheduler_policy_key("MaxPolicyElementKey");
+	const unsigned int value = values_of(_M_pPolicyBag)[key];
+	return value == MaxExecutionResources && (key == MinConcurrency || key == MaxConcurrency) ? raven::processor_count() : value;
+}
+
+unsigned int SchedulerPolicy::SetPolicyValue(PolicyElementKey key, unsigned int value)
+{
+	if (key == MinConcurrency)
+		throw invalid_scheduler_policy_key("MinConcurrency");
+	if (key == MaxConcurrency)
+		throw invalid_scheduler_policy_key("MaxConcurrency");
+	if (static_cast<unsigned int>(key) >= MaxPolicyElementKey)
+		throw invalid_scheduler_policy_key("MaxPolicyElementKey");
+	check_value(key, value);
+	unsigned int &kept = values_of(_M_pPolicyBag)[key];
+	const unsigned int before = kept;
+	kept = value;
+	return before;
+}
+
+void SchedulerPolicy::SetConcurrencyLimits(unsigned int least, unsigned int most)
+{
+	if (least > most && least != MaxExecutionResources)
+		throw invalid_scheduler_policy_thread_specification();
+	if (!most)
+		throw invalid_scheduler_policy_value("MaxConcurrency");
+	unsigned int *values = values_of(_M_pPolicyBag);
+	values[MinConcurrency] = least;
+	values[MaxConcurrency] = most;
+}
+
+Scheduler *Scheduler::Create(const SchedulerPolicy &policy)
+{
+	return new raven::Engine(policy);
+}
+
+void Scheduler::SetDefaultSchedulerPolicy(const SchedulerPolicy &policy)
+{
+	raven::Guard guard(raven::default_lock);
+	if (raven::default_engine)
+		throw default_scheduler_exists();
+	SchedulerPolicy *own = new SchedulerPolicy(policy);
+	delete raven::default_policy;
+	raven::default_policy = own;
+}
+
+void Scheduler::ResetDefaultSchedulerPolicy()
+{
+	raven::Guard guard(raven::default_lock);
+	delete raven::default_policy;
+	raven::default_policy = nullptr;
+}
+
+unsigned int CurrentScheduler::Id()
+{
+	const raven::ThreadContext *context = known_context();
+	return context && context->schedulers ? context->schedulers->engine->Id() : UINT_MAX;
+}
+
+SchedulerPolicy CurrentScheduler::GetPolicy()
+{
+	return current_engine()->GetPolicy();
+}
+
+Scheduler *CurrentScheduler::Get()
+{
+	return current_engine();
+}
+
+unsigned int CurrentScheduler::GetNumberOfVirtualProcessors()
+{
+	const raven::ThreadContext *context = known_context();
+	return context && context->schedulers ? context->schedulers->engine->GetNumberOfVirtualProcessors() : UINT_MAX;
+}
