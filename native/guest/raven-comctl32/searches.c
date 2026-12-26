@@ -83,3 +83,97 @@ static WORD unit_a(const char *text)
 	BYTE first = (BYTE)text[0];
 	return IsDBCSLeadByte(first) && text[1] ? (WORD)(first | (BYTE)text[1] << 8) : first;
 }
+
+/* A character of one byte is compared with the low byte of what is searched for. */
+static BOOL same_a(WORD left, WORD right, BOOL ignore_case)
+{
+	if (left <= 0xff)
+		right &= 0xff;
+	if (left == right)
+		return TRUE;
+	if (!ignore_case)
+		return FALSE;
+	char a[2], b[2];
+	int a_size = 0, b_size = 0;
+	a[a_size++] = (char)left;
+	if (left > 0xff)
+		a[a_size++] = (char)(left >> 8);
+	b[b_size++] = (char)right;
+	if (right > 0xff)
+		b[b_size++] = (char)(right >> 8);
+	return CompareStringA(GetThreadLocale(), NORM_IGNORECASE, a, a_size, b, b_size) == CSTR_EQUAL;
+}
+
+static BOOL same_w(WCHAR left, WCHAR right, BOOL ignore_case)
+{
+	if (left == right)
+		return TRUE;
+	return ignore_case && CompareStringW(GetThreadLocale(), NORM_IGNORECASE, &left, 1, &right, 1) == CSTR_EQUAL;
+}
+
+static LPSTR find_first_a(LPCSTR text, WORD wanted, BOOL ignore_case)
+{
+	if (!text)
+		return NULL;
+	for (; *text; text = CharNextA(text))
+		if (same_a(unit_a(text), wanted, ignore_case))
+			return (LPSTR)text;
+	return NULL;
+}
+
+static LPWSTR find_first_w(LPCWSTR text, WCHAR wanted, BOOL ignore_case)
+{
+	if (!text)
+		return NULL;
+	for (; *text; ++text)
+		if (same_w(*text, wanted, ignore_case))
+			return (LPWSTR)text;
+	return NULL;
+}
+
+static LPSTR find_last_a(LPCSTR text, LPCSTR end, WORD wanted, BOOL ignore_case)
+{
+	if (!text)
+		return NULL;
+	LPCSTR found = NULL;
+	for (; *text && (!end || text < end); text = CharNextA(text))
+		if (same_a(unit_a(text), wanted, ignore_case))
+			found = text;
+	return (LPSTR)found;
+}
+
+static LPWSTR find_last_w(LPCWSTR text, LPCWSTR end, WCHAR wanted, BOOL ignore_case)
+{
+	if (!text)
+		return NULL;
+	LPCWSTR found = NULL;
+	for (; *text && (!end || text < end); ++text)
+		if (same_w(*text, wanted, ignore_case))
+			found = text;
+	return (LPWSTR)found;
+}
+
+LPSTR WINAPI StrChrA(LPCSTR text, WORD wanted)
+{
+	return find_first_a(text, wanted, FALSE);
+}
+
+LPSTR WINAPI StrChrIA(LPCSTR text, WORD wanted)
+{
+	return find_first_a(text, wanted, TRUE);
+}
+
+LPWSTR WINAPI StrChrW(LPCWSTR text, WCHAR wanted)
+{
+	return find_first_w(text, wanted, FALSE);
+}
+
+LPWSTR WINAPI StrChrIW(LPCWSTR text, WCHAR wanted)
+{
+	return find_first_w(text, wanted, TRUE);
+}
+
+LPSTR WINAPI StrRChrA(LPCSTR text, LPCSTR end, WORD wanted)
+{
+	return find_last_a(text, end, wanted, FALSE);
+}
