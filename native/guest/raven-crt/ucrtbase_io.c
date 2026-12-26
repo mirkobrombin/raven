@@ -1051,14 +1051,12 @@ typedef struct {
 	int sec, min, hour, mday, mon, year, wday, yday, isdst;
 } BrokenTime;
 
-static const char *const day_names[] = {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"};
-static const char *const month_names[] = {"January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"};
-
 /* Where the text of a time goes, in bytes or in wide characters; what does not fit is counted alone. */
 typedef struct {
 	char *bytes;
 	wchar_t *wide;
 	size_t used, capacity;
+	const TimeNames *names;
 } TimeText;
 
 static void time_letter(TimeText *to, wchar_t letter)
@@ -1072,10 +1070,23 @@ static void time_letter(TimeText *to, wchar_t letter)
 	++to->used;
 }
 
-static void time_words(TimeText *to, const char *text, size_t limit)
+/* A character of a name or a format, which in bytes takes the form it has in the code page of the locale's times. */
+static void time_wide_letter(TimeText *to, wchar_t letter)
 {
-	while (*text && limit--)
-		time_letter(to, (unsigned char)*text++);
+	char bytes[8];
+	if (to->wide || letter < 0x80) {
+		time_letter(to, letter);
+		return;
+	}
+	const int length = WideCharToMultiByte(locale_now()->times->page, 0, &letter, 1, bytes, sizeof bytes, NULL, NULL);
+	for (int at = 0; at < length; ++at)
+		time_letter(to, (unsigned char)bytes[at]);
+}
+
+static void time_name(TimeText *to, const wchar_t *name)
+{
+	while (*name)
+		time_wide_letter(to, *name++);
 }
 
 /* A number with at least `digits` digits, filled up in front with `fill`. */
@@ -1115,14 +1126,8 @@ static void time_zone(TimeText *to, int daylight, BOOL name)
 	GetTimeZoneInformation(&zone);
 	if (name) {
 		const wchar_t *const words = daylight > 0 ? zone.DaylightName : zone.StandardName;
-		if (to->wide) {
-			for (int at = 0; at < 32 && words[at]; ++at)
-				time_letter(to, words[at]);
-		} else {
-			char text[128];
-			const int length = WideCharToMultiByte(CP_ACP, 0, words, -1, text, sizeof text, NULL, NULL);
-			time_words(to, text, length > 0 ? (size_t)length : 0);
-		}
+		for (int at = 0; at < 32 && words[at]; ++at)
+			time_wide_letter(to, words[at]);
 		return;
 	}
 	const long minutes = -(zone.Bias + (daylight > 0 ? zone.DaylightBias : zone.StandardBias));
@@ -1132,8 +1137,63 @@ static void time_zone(TimeText *to, int daylight, BOOL name)
 
 static void time_parts(TimeText *to, const char *parts, const BrokenTime *time, BOOL older);
 
+/* A date or a time in a format of the locale, where a letter that repeats asks for a longer form and a text between quotes stands for itself. */
+static void time_format(TimeText *to, const wchar_t *format, const BrokenTime *time)
+{
+	const TimeNames *const names = to->names;
+	const int year = time->year + 1900, month = time->mon % 12, day = time->wday % 7, noon = time->hour >= 12, hour = time->hour % 12 ? time->hour % 12 : 12;
+	for (const wchar_t *at = format; *at;) {
+		const wchar_t letter = *at;
+		int count = 1;
+		if (letter == '\'') {
+			for (++at; *at && (*at != '\'' || at[1] == '\''); ++at) {
+				at += *at == '\'';
+				time_wide_letter(to, *at);
+			}
+			at += *at != 0;
+			continue;
+		}
+		while (at[count] == letter)
+			++count;
+		at += count;
+		switch (letter) {
+		case 'd': count > 2 ? time_name(to, count == 3 ? names->_W_wday_abbr[day] : names->_W_wday[day]) : time_number(to, time->mday, count, '0'); break;
+		case 'M': count > 2 ? time_name(to, count == 3 ? names->_W_month_abbr[month] : names->_W_month[month]) : time_number(to, time->mon + 1, count, '0'); break;
+		case 'y': count > 2 ? time_number(to, year, 4, '0') : time_number(to, year % 100, count, '0'); break;
+		case 'H': time_number(to, time->hour, count > 1 ? 2 : 1, '0'); break;
+		case 'h': time_number(to, hour, count > 1 ? 2 : 1, '0'); break;
+		case 'm': time_number(to, time->min, count > 1 ? 2 : 1, '0'); break;
+		case 's': time_number(to, time->sec, count > 1 ? 2 : 1, '0'); break;
+		case 't':
+			if (count > 1)
+				time_name(to, names->_W_ampm[noon]);
+			else if (*names->_W_ampm[noon])
+				time_wide_letter(to, *names->_W_ampm[noon]);
+			break;
+		case 'g': break;
+		default:
+			while (count--)
+				time_wide_letter(to, letter);
+		}
+	}
+}
+
+/* The date, which a locale with a calendar of its own has the system write. */
+static void time_date(TimeText *to, const wchar_t *format, const BrokenTime *time)
+{
+	const int calendar = to->names->ww_caltype;
+	if (calendar <= CAL_GREGORIAN_US || (calendar >= CAL_GREGORIAN_ME_FRENCH && calendar <= CAL_GREGORIAN_XLIT_FRENCH)) {
+		time_format(to, format, time);
+		return;
+	}
+	const SYSTEMTIME date = {(WORD)(time->year + 1900), (WORD)(time->mon + 1), (WORD)time->wday, (WORD)time->mday};
+	wchar_t text[256];
+	if (GetDateFormatEx(to->names->_W_ww_locale_name, 0, &date, format, text, ARRAYSIZE(text), NULL))
+		time_name(to, text);
+}
+
 /* One conversion of a time's format. With # a number goes without its zeros in front, and the date and the date with the time are the long
- * ones. The runtimes before the Universal CRT write the date with the time in the user's short form. */
+ * ones. The Universal CRT writes the date with the time of the C locale in a form of its own, the runtimes before it do not. */
 static void time_part(TimeText *to, wchar_t letter, BOOL brief, const BrokenTime *time, BOOL older)
 {
 	const int year = time->year + 1900, two = brief ? 1 : 2, since_monday = (time->wday + 6) % 7;
