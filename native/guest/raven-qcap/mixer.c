@@ -485,8 +485,7 @@ static const filter_class mixer_class = {.pause = mixer_pause, .stop = mixer_sto
 
 HRESULT new_mixer(REFCLSID identity, IUnknown *outer, REFIID iid, void **out)
 {
-	mixer *const made = (mixer *)make_filter(sizeof *made, identity, &mixer_class);
-	(void)outer;
+	mixer *const made = (mixer *)make_filter(sizeof *made, identity, outer, &mixer_class);
 	if (!made)
 		return E_OUTOFMEMORY;
 	made->config.lpVtbl = &config_table;

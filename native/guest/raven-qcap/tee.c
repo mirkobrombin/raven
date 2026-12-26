@@ -284,8 +284,7 @@ static const filter_class tee_class = {.pause = tee_pause, .stop = tee_stop, .de
 
 HRESULT new_tee(REFCLSID identity, IUnknown *outer, REFIID iid, void **out)
 {
-	tee *const made = (tee *)make_filter(sizeof *made, identity, &tee_class);
-	(void)outer;
+	tee *const made = (tee *)make_filter(sizeof *made, identity, outer, &tee_class);
 	if (!made)
 		return E_OUTOFMEMORY;
 	made->smart = same(identity, &CLSID_SmartTee);

@@ -316,9 +316,8 @@ static const filter_class writer_class = {.pause = writer_pause, .run = writer_r
 
 HRESULT new_writer(REFCLSID identity, IUnknown *outer, REFIID iid, void **out)
 {
-	writer *const made = (writer *)make_filter(sizeof *made, identity, &writer_class);
+	writer *const made = (writer *)make_filter(sizeof *made, identity, outer, &writer_class);
 	pin *input;
-	(void)outer;
 	if (!made)
 		return E_OUTOFMEMORY;
 	made->sink.lpVtbl = &sink_table;
