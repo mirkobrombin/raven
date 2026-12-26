@@ -185,3 +185,101 @@ static void sums(void)
 /* The states of the processor that a context may carry. The machine's own are masked, so that every machine gives the same lines. */
 static BYTE __attribute__((aligned(64))) room[2][8192];
 static void show_status(const char *title, NTSTATUS status) { note("%s %x", title, status); }
+
+static void contexts(void)
+{
+	NATIVE(NTSTATUS, RtlGetExtendedContextLength, (ULONG, ULONG *));
+	NATIVE(NTSTATUS, RtlGetExtendedContextLength2, (ULONG, ULONG *, ULONGLONG));
+	NATIVE(NTSTATUS, RtlInitializeExtendedContext, (void *, ULONG, LONG **));
+	NATIVE(NTSTATUS, RtlInitializeExtendedContext2, (void *, ULONG, LONG **, ULONGLONG));
+	NATIVE(void *, RtlLocateLegacyContext, (LONG *, ULONG *));
+	NATIVE(void *, RtlLocateExtendedFeature, (LONG *, ULONG, ULONG *));
+	NATIVE(ULONGLONG, RtlGetExtendedFeaturesMask, (LONG *));
+	NATIVE(void, RtlSetExtendedFeaturesMask, (LONG *, ULONGLONG));
+	NATIVE(ULONGLONG, RtlGetEnabledExtendedFeatures, (ULONGLONG));
+	NATIVE(NTSTATUS, RtlCopyExtendedContext, (LONG *, ULONG, LONG *));
+	NATIVE(NTSTATUS, RtlCopyContext, (void *, ULONG, void *));
+	static const ULONG machines[] = {0x10000, 0x100000, 0x200000, 0x400000, 0};
+	if (!HAS(RtlGetExtendedContextLength) || !HAS(RtlGetExtendedContextLength2) || !HAS(RtlInitializeExtendedContext) || !HAS(RtlInitializeExtendedContext2) ||
+		!HAS(RtlLocateLegacyContext) || !HAS(RtlLocateExtendedFeature) || !HAS(RtlGetExtendedFeaturesMask) || !HAS(RtlSetExtendedFeaturesMask) ||
+		!HAS(RtlGetEnabledExtendedFeatures) || !HAS(RtlCopyExtendedContext))
+		return;
+	note("enabled %x", (UINT)RtlGetEnabledExtendedFeatures(1));
+	note(" %x", (UINT)RtlGetEnabledExtendedFeatures(7));
+	note(" %x", (UINT)RtlGetEnabledExtendedFeatures(0));
+	note("\n");
+	for (int machine = 0; machine < ARRAYSIZE(machines); ++machine)
+		for (int bit = -1; bit < 32; ++bit) {
+			const ULONG flags = machines[machine] | (bit < 0 ? 0 : 1u << bit);
+			ULONG length = 0xdead, narrow = 0xdead;
+			note("length %x:", flags);
+			const BOOL whole = (flags & 0x40) != 0;
+			NTSTATUS status = RtlGetExtendedContextLength(flags, &length);
+			note(" %x %x", status, whole && !status ? 0 : length);
+			status = RtlGetExtendedContextLength2(flags, &narrow, 4);
+			note(" %x %x", status, narrow);
+			narrow = 0xdead;
+			status = RtlGetExtendedContextLength2(flags, &narrow, 0);
+			note(" %x %x\n", status, narrow);
+		}
+	for (int machine = 0; machine < 2; ++machine) {
+		static const ULONG parts[] = {1, 2, 4, 8, 0x10, 0x20, 0x7, 0xb, 0x3f, 0x40, 0x41, 0x48, 0x4b, 0x7f};
+		for (int part = 0; part < ARRAYSIZE(parts); ++part)
+			for (int offset = 0; offset < 70; offset = offset * 4 + 3) {
+				const ULONG flags = machines[machine] | parts[part];
+				LONG *more = NULL;
+				ULONG length = 0;
+				memset(room[0], 0xcc, sizeof room[0]);
+				const NTSTATUS status = RtlInitializeExtendedContext2(room[0] + offset, flags, &more, 4);
+				note("made %x %d: %x", flags, offset, status);
+				if (status) {
+					note("\n");
+					continue;
+				}
+				const int at = (int)((BYTE *)more - room[0]);
+				note(" at %d", at);
+				for (int index = 0; index < 6; ++index)
+					note(" %d", more[index]);
+				BYTE *const legacy = RtlLocateLegacyContext(more, &length);
+				note(" legacy %d %d", legacy ? (int)(legacy - room[0]) : -1, length);
+				note(" flags %x", *(ULONG *)(legacy + (machine ? 0x30 : 0)));
+				for (int feature = 0; feature < 5; ++feature) {
+					length = 7;
+					BYTE *const place = RtlLocateExtendedFeature(more, feature, &length);
+					note(" [%d %d]", place ? (int)(place - room[0]) : -1, length);
+				}
+				/* Windows itself reads nowhere for a context without the extended states. */
+				if (flags & 0x40)
+					note(" mask %x", (UINT)RtlGetExtendedFeaturesMask(more));
+				int touched = 0;
+				UINT sum = 2166136261u;
+				for (int index = 0; index < (int)sizeof room[0]; ++index)
+					if (room[0][index] != 0xcc) {
+						++touched;
+						sum = ((sum ^ index) * 16777619u ^ room[0][index]) * 16777619u;
+					}
+				note(" touched %d %x", touched, sum);
+				if (parts[part] & 0x40) {
+					RtlSetExtendedFeaturesMask(more, ~0ull);
+					note(" all %x", (UINT)RtlGetExtendedFeaturesMask(more) & 4);
+					RtlSetExtendedFeaturesMask(more, 3);
+					note(" old %x", (UINT)RtlGetExtendedFeaturesMask(more));
+				}
+				note("\n");
+			}
+		/* Copies of each part, from a context that is full of numbers into one that is full of others. */
+		for (int part = 0; part < ARRAYSIZE(parts); ++part)
+			for (int kind = 0; kind < 4; ++kind) {
+				LONG *from = NULL, *to = NULL;
+				const ULONG all = machines[machine] | (machine ? 0x5f : 0x7f), flags = machines[machine] | parts[part];
+				RtlInitializeExtendedContext2(room[0], all, &from, 4);
+				RtlInitializeExtendedContext2(room[1], kind & 1 ? all & ~0x40u : all, &to, 4);
+				BYTE *const first = RtlLocateLegacyContext(from, NULL), *const second = RtlLocateLegacyContext(to, NULL);
+				const UINT place = machine ? 0x30 : 0, size = machine ? 0x4d0 : 0x2cc;
+				for (UINT index = 0; index < size; ++index)
+					if (index < place || index >= place + 4) {
+						first[index] = (BYTE)(index * 7 + 1);
+						second[index] = 0xcc;
+					}
+				for (int row = 0; row < 2; ++row) {
+					BYTE *const high = RtlLocateExtendedFeature(row ? to : from, 2, NULL);
