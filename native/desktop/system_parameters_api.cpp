@@ -305,3 +305,101 @@ void NativeWindows::register_system_parameters(ApiRegistry &registry)
 		mask.resize(8);
 		return mask;
 	};
+
+	const auto inform = [=, this](ApiCall &call, bool ansi) {
+		const uint32_t action = call.u32(0), parameter = call.u32(1), how = call.u32(3);
+		const uint64_t pointer = call[2];
+		const bool keep = how & keep_for_user;
+		// A change that was made: the windows are told when it is the user's too.
+		const auto changed = [&](std::u16string_view part = {}) {
+			apply_panel();
+			if (keep && (how & tell_windows)) {
+				tell_setting(action, part);
+				call.set_last_error(0);
+			}
+			call.ret(1);
+		};
+		const auto text_setting = [&](const char16_t *path, const char16_t *name, int64_t value) {
+			set_panel_value({path, name, text_type, registry_text(digits(value))}, keep);
+		};
+		const auto answer = [&](uint32_t value) {
+			if (!pointer) {
+				call.fail(error_no_access);
+				return;
+			}
+			call.store<uint32_t>(pointer, value);
+			call.ret(1);
+		};
+		if (call.pointer_width() == 4 && (action == 0x78 || action == 0x7a)) {
+			call.fail(120);
+			return;
+		}
+		if (const auto *setting = setting_asked(action)) {
+			const auto value = panel_number(*setting);
+			// Four steps of the keyboard's delay, whatever is written.
+			answer(action == 0x16 ? value & 3 : value);
+			return;
+		}
+		if (const auto *setting = setting_changed(action)) {
+			uint32_t value = action >= 0x2000 || action == 0x71 ? uint32_t(pointer) : parameter;
+			if (setting->range == SettingRange::truth)
+				value = value != 0;
+			else if (setting->range == SettingRange::clamp)
+				value = std::clamp(value, setting->least, setting->most);
+			else if (value < setting->least || value > setting->most) {
+				if (setting->range == SettingRange::refuse)
+					call.fail(error_parameter);
+				else
+					call.ret(0);
+				return;
+			}
+			// The state of the input methods is told only when it changes.
+			if (action == 0x6f && value == panel_number(*setting)) {
+				call.ret(1);
+				return;
+			}
+			ControlPanelValue stored{setting->path, setting->name, text_type, {}};
+			switch (setting->form) {
+			case SettingForm::answer: stored.data = registry_text(value ? u"Yes" : u"No"); break;
+			case SettingForm::smoothing: stored.data = registry_text(value ? u"2" : u"0"); break;
+			case SettingForm::text: stored.data = registry_text(digits(value)); break;
+			default:
+				stored.type = number_type;
+				stored.data.resize(4);
+				std::memcpy(stored.data.data(), &value, 4);
+			}
+			set_panel_value(std::move(stored), keep && setting->form != SettingForm::unkept);
+			changed();
+			return;
+		}
+		if (action >= 0x1000 && action < 0x1056) {
+			const auto [place, bit] = effect(action);
+			auto mask = effects();
+			if (!(action & 1)) {
+				answer((mask[place] & bit) != 0);
+				return;
+			}
+			constexpr uint32_t without_effect = 0x1027;
+			if (action != without_effect) {
+				mask[place] = uint8_t(pointer ? mask[place] | bit : mask[place] & ~bit);
+				set_panel_value({desktop_place, u"UserPreferencesMask", binary_type, mask}, keep);
+			}
+			changed();
+			return;
+		}
+		if (const auto *block = setting_block(action)) {
+			if (!block_call(call, *block, action, parameter, pointer, keep))
+				call.ret(0);
+			else if (action == block->set)
+				changed(block->told ? u"WindowMetrics" : u"");
+			else
+				call.ret(1);
+			return;
+		}
+		if (const auto done = sizes(call, action, pointer, ansi, 96, keep)) {
+			if (!*done)
+				call.ret(0);
+			else if (action & 1)
+				call.ret(1);
+			else
+				changed(u"WindowMetrics");
