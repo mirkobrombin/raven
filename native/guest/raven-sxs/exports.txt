@@ -1,4 +1,0 @@
-CreateAssemblyCache
-CreateAssemblyNameObject
-SxsLookupClrGuid
-SxspGenerateManifestPathOnAssemblyIdentity
