@@ -488,3 +488,58 @@ static void show_handle(const char *name, void *handle, ULONG own, HMODULE libra
 		note("\n");
 	}
 }
+
+static void show_handles(void)
+{
+	const HMODULE library = GetModuleHandleW(L"ole32.dll");
+	HWND window = GetDesktopWindow();
+	CLIPFORMAT text = CF_TEXT, own = RegisterClipboardFormatW(L"MyFormat");
+	HGLOBAL none = NULL, data = GlobalAlloc(GMEM_FIXED, 16);
+	HDC screen = GetDC(NULL);
+	HBITMAP picture = CreateBitmap(4, 2, 1, 1, "\1\0\2");
+	memset(data, 0x5a, 16);
+	show_handle("CLIPFORMAT", &text, 0, library);
+	show_handle("CLIPFORMAT", &own, own, library);
+	show_handle("HWND", &window, (ULONG)(ULONG_PTR)window, library);
+	show_handle("HDC", &screen, (ULONG)(ULONG_PTR)screen, library);
+	show_handle("HGLOBAL", &none, 0, library);
+	show_handle("HGLOBAL", &data, (ULONG)(ULONG_PTR)data, library);
+	show_handle("HBITMAP", &none, 0, library);
+	show_handle("HBITMAP", &picture, (ULONG)(ULONG_PTR)picture, library);
+	show_handle("HMETAFILEPICT", &none, 0, library);
+	show_handle("HENHMETAFILE", &none, 0, library);
+	show_handle("HMETAFILE", &none, 0, library);
+	show_handle("HPALETTE", &none, 0, library);
+	static const struct {
+		WORD version, count;
+		PALETTEENTRY entries[2];
+	} colours = {0x300, 2, {{1, 2, 3, 0}, {4, 5, 6, 0}}};
+	HPALETTE palette = CreatePalette((const LOGPALETTE *)&colours);
+	HDC recorder = CreateMetaFileW(NULL);
+	HMETAFILE records = CloseMetaFile(recorder);
+	const RECT frame = {0, 0, 100, 100};
+	recorder = CreateEnhMetaFileW(NULL, NULL, &frame, NULL);
+	HENHMETAFILE enhanced = CloseEnhMetaFile(recorder);
+	HGLOBAL placed = GlobalAlloc(GMEM_MOVEABLE, sizeof(METAFILEPICT));
+	METAFILEPICT *const place = GlobalLock(placed);
+	place->mm = MM_ANISOTROPIC;
+	place->xExt = 100;
+	place->yExt = 200;
+	place->hMF = records;
+	GlobalUnlock(placed);
+	show_handle("HPALETTE", &palette, (ULONG)(ULONG_PTR)palette, library);
+	show_handle("HMETAFILE", &records, (ULONG)(ULONG_PTR)records, library);
+	show_handle("HMETAFILEPICT", &placed, (ULONG)(ULONG_PTR)placed, library);
+	show_handle("HENHMETAFILE", &enhanced, (ULONG)(ULONG_PTR)enhanced, library);
+	GlobalFree(placed);
+	DeleteMetaFile(records);
+	DeleteEnhMetaFile(enhanced);
+	DeleteObject(palette);
+	ReleaseDC(NULL, screen);
+	DeleteObject(picture);
+	GlobalFree(data);
+}
+
+/* ---- caches ---- */
+
+static BOOL CALLBACK go_on(ULONG_PTR wanted) { return (BOOL)wanted; }
