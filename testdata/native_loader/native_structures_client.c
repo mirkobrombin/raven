@@ -283,3 +283,61 @@ static void contexts(void)
 					}
 				for (int row = 0; row < 2; ++row) {
 					BYTE *const high = RtlLocateExtendedFeature(row ? to : from, 2, NULL);
+					if (high)
+						memset(high, row ? 0x33 : 0x55, 256);
+				}
+				if (kind & 2)
+					RtlSetExtendedFeaturesMask(from, 4);
+				const NTSTATUS status = RtlCopyExtendedContext(to, flags, from);
+				note("copy %x %d:", flags, kind);
+				show_status("", status);
+				note(" flags %x ranges", *(ULONG *)(second + place));
+				for (UINT index = 0, start = 0; index <= size; ++index) {
+					const BOOL same = index < size && (index < place || index >= place + 4) && second[index] == (BYTE)(index * 7 + 1) && second[index] != 0xcc;
+					if (same && !start)
+						start = index + 1;
+					else if (!same && start) {
+						if (index + 1 - start > 2)
+							note(" %x-%x", start - 1, index);
+						start = 0;
+					}
+				}
+				BYTE *const high = RtlLocateExtendedFeature(to, 2, NULL);
+				note(" high %x", high ? high[5] : 0);
+				note(" mask %x", high ? (UINT)RtlGetExtendedFeaturesMask(to) : 0);
+				note("\n");
+			}
+	}
+	/* The plain copy takes contexts by themselves; what each has says how much goes over. */
+	if (!HAS(RtlCopyContext))
+		return;
+	static const ULONG held[] = {0, 1, 0xb, 0x40, 0x4b, 0x5f};
+	for (int machine = 0; machine < 2; ++machine)
+		for (int first = 0; first < ARRAYSIZE(held); ++first)
+			for (int second = 0; second < ARRAYSIZE(held); ++second)
+				for (int part = 0; part < ARRAYSIZE(held); ++part) {
+					LONG *from = NULL, *to = NULL;
+					memset(room[0], 0xcc, sizeof room[0]);
+					memset(room[1], 0x11, sizeof room[1]);
+					RtlInitializeExtendedContext2(room[0], machines[machine] | held[first], &from, 4);
+					RtlInitializeExtendedContext2(room[1], machines[machine] | held[second], &to, 4);
+					if (held[first] & 0x40) {
+						RtlSetExtendedFeaturesMask(from, 4);
+						memset(RtlLocateExtendedFeature(from, 2, NULL), 0xcc, 256);
+					}
+					BYTE *const source = RtlLocateLegacyContext(from, NULL), *const target = RtlLocateLegacyContext(to, NULL);
+					const NTSTATUS status = RtlCopyContext(target, machines[machine] | held[part], source);
+					note("plain %x %x %x:", machines[machine] | held[first], held[second], held[part]);
+					show_status("", status);
+					note(" flags %x", *(ULONG *)(target + (machine ? 0x30 : 0)));
+					UINT legacy = 0, extended = 0;
+					for (UINT index = 0; index < sizeof room[1]; ++index)
+						if (room[1][index] == 0xcc) {
+							if (room[1] + index < (BYTE *)to)
+								++legacy;
+							else
+								++extended;
+						}
+					note(" changed %d %d\n", legacy, extended);
+				}
+}
