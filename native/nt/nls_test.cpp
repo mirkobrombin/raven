@@ -48,8 +48,10 @@ int main(int argc,char **argv)
 				const auto bytes=raven::encode_double_byte(*page,character,true);
 				if (bytes<0) continue;
 				const std::string encoded=bytes>0xff ? std::string{char(bytes>>8),char(bytes)} : std::string(1,char(bytes));
-				bool invalid=false;
-				check(raven::decode_double_byte(*page,encoded,&invalid)==std::u16string(1,character) && !invalid,"double-byte page does not round-trip");
+				// The single bytes of private use have a character, and are refused all the same.
+				const bool refused=encoded.size()==1 && character>=0xe000 && character<0xf900;
+				size_t valid=0;
+				check(raven::decode_double_byte(*page,encoded,&valid)==std::u16string(1,character) && valid==(refused ? size_t(1) : std::u16string::npos),"double-byte page does not round-trip");
 			}
 		}
 		check(raven::encode_ansi(u"\u3042A\u0e01",932)=="\x82\xa0" "A?" && raven::encode_ansi(u"\u4e2d",936)=="\xd6\xd0",

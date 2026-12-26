@@ -155,10 +155,9 @@ bool NativeEnvironment::multibyte_information(std::string_view name)
 		}
 		std::u16string text;
 		bool invalid=false,insufficient=false;
+		size_t valid=std::u16string::npos;
 		if (dbcs) {
-			text=decode_double_byte(*dbcs,std::string_view(reinterpret_cast<const char *>(input.data()),input.size()),&invalid);
-			// Asked to refuse them, the function writes nothing when there are bytes of no character.
-			if (invalid && (flags & 8)) text.clear();
+			text=decode_double_byte(*dbcs,std::string_view(reinterpret_cast<const char *>(input.data()),input.size()),&valid);
 			result=text.size();
 			if (capacity && text.size()>size_t(capacity)) { text.resize(size_t(capacity));insufficient=true; }
 		} else if (code_page==1252 || single || ascii || latin1) {
@@ -171,6 +170,7 @@ bool NativeEnvironment::multibyte_information(std::string_view name)
 				if ((flags & 2) && !single && !ascii && !latin1 && found!=decompositions.end() && found->value==value) {
 					text.push_back(char16_t(found->first));text.push_back(char16_t(found->second));
 				} else text.push_back(char16_t(value));
+				if (value>=0xe000 && value<0xf900 && valid==std::u16string::npos) valid=text.size();
 			}
 			result=text.size();
 			if (capacity && text.size()>size_t(capacity)) { text.resize(size_t(capacity));insufficient=true; }
@@ -192,6 +192,10 @@ bool NativeEnvironment::multibyte_information(std::string_view name)
 				if (insufficient && result+1==needed/2 && !text.empty() && text.back()>=0xd800 && text.back()<=0xdbff)
 					insufficient=false;
 			}
+		}
+		if (valid!=std::u16string::npos) {
+			invalid=true;
+			if (flags & 8) text.resize(std::min(text.size(),valid));
 		}
 		if (capacity && !text.empty()) {
 			std::vector<uint8_t> bytes(text.size()*2);

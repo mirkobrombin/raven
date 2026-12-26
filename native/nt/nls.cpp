@@ -106,8 +106,10 @@ const NativeDoubleBytePage *native_double_byte_page(uint32_t code_page)
 	return nullptr;
 }
 
-std::u16string decode_double_byte(const NativeDoubleBytePage &page,std::string_view text,bool *invalid)
+std::u16string decode_double_byte(const NativeDoubleBytePage &page,std::string_view text,size_t *valid)
 {
+	if (valid) *valid=std::u16string::npos;
+	const auto refuse=[&](size_t written) { if (valid && *valid==std::u16string::npos) *valid=written; };
 	std::u16string result;
 	result.reserve(text.size());
 	for (size_t at=0;at<text.size();++at) {
@@ -116,17 +118,19 @@ std::u16string decode_double_byte(const NativeDoubleBytePage &page,std::string_v
 		if (!slot) {
 			// The bytes the page has no character for are of private use, and not valid either.
 			const auto character=char16_t(page.bytes[byte]);
-			if (character>=0xe000 && character<0xf900 && invalid) *invalid=true;
 			result.push_back(character);
+			if (character>=0xe000 && character<0xf900) refuse(result.size());
 			continue;
 		}
 		// A lead byte takes the byte after it as its trail, whatever that byte is.
-		auto character=at+1<text.size() ? page.pairs[(slot-1)*256U+static_cast<unsigned char>(text[at+1])] : uint16_t(0);
-		if (at+1<text.size()) ++at;
+		const bool alone=at+1==text.size();
+		auto character=!alone ? page.pairs[(slot-1)*256U+static_cast<unsigned char>(text[at+1])] : uint16_t(0);
+		if (!alone) ++at;
 		// The page's tables also hold the default character where a lead byte has no character at all.
 		if (character==page.default_wide && encode_double_byte(page,char16_t(character),true)!=(byte<<8 | static_cast<unsigned char>(text[at]))) character=0;
-		if (!character && invalid) *invalid=true;
 		result.push_back(char16_t(character ? character : page.default_wide));
+		// A lead byte that ends the text is refused before anything is written for it.
+		if (!character) refuse(result.size()-alone);
 	}
 	return result;
 }
