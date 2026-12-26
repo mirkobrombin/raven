@@ -46,11 +46,11 @@ template <typename T> struct Reply {
 };
 
 constexpr const char *atom_names[]={"WM_PROTOCOLS","WM_DELETE_WINDOW","WM_NAME","WM_CLASS","_NET_WM_NAME","UTF8_STRING","STRING","TEXT",
-	"CLIPBOARD","TARGETS","text/plain;charset=utf-8","text/plain","RAVEN_SELECTION","INCR","_NET_WM_STATE","_NET_WM_STATE_MAXIMIZED_VERT",
+	"CLIPBOARD","TARGETS","RAVEN_SELECTION","INCR","_NET_WM_STATE","_NET_WM_STATE_MAXIMIZED_VERT",
 	"_NET_WM_STATE_MAXIMIZED_HORZ","_NET_WM_MOVERESIZE","_MOTIF_WM_HINTS","_NET_WM_WINDOW_TYPE","_NET_WM_WINDOW_TYPE_POPUP_MENU","ATOM","WM_CHANGE_STATE","WM_STATE",
 	"_NET_WM_STATE_FULLSCREEN","_XEMBED_INFO"};
 enum Atom { wm_protocols, wm_delete_window, wm_name, wm_class, net_wm_name, utf8_string, string_type, text_type, clipboard, targets,
-	text_utf8, text_plain, raven_selection, incr, net_wm_state, maximized_vert, maximized_horz, net_wm_moveresize, motif_hints,
+	raven_selection, incr, net_wm_state, maximized_vert, maximized_horz, net_wm_moveresize, motif_hints,
 	window_type, window_type_popup, atom_type, wm_change_state, wm_state, full_screen_state, xembed_info, atom_count };
 
 }
@@ -110,7 +110,25 @@ struct XcbPresentation::State {
 	// An input-only window over the rectangle the pointer is kept in while it is held to a window.
 	xcb_window_t confinement=0;
 	uint64_t constrained_window=0;
-	std::string source_text;
+	// A client's request for the selection, until the program's answer comes, and an answer that is under way in pieces.
+	struct SelectionRequest {
+		xcb_window_t requestor=0;
+		xcb_atom_t property=XCB_NONE,target=XCB_NONE;
+		xcb_timestamp_t time=0;
+	};
+	struct Transfer {
+		xcb_atom_t type=XCB_NONE;
+		std::string data;
+		size_t sent=0;
+	};
+	std::vector<std::string> source_forms;
+	std::map<uint64_t,SelectionRequest> selection_requests;
+	uint64_t last_request=0;
+	std::map<std::pair<xcb_window_t,xcb_atom_t>,Transfer> transfers;
+	std::map<xcb_atom_t,std::string> atom_texts;
+	std::map<std::string,xcb_atom_t> named_atoms;
+	SelectionOffer known_offer;
+	bool piece_arrived=false;
 	bool owns_selection=false, selection_present=false, selection_arrived=false;
 	xcb_atom_t selection_property=XCB_NONE;
 	uint64_t selection_counter=0;
@@ -764,22 +782,37 @@ struct XcbPresentation::State {
 		if (x || y) queue({target,0,0,0,DesktopEventKind::pointer_relative,x,y});
 	}
 
-	void selection_request(const xcb_selection_request_event_t &request) {
+	std::string atom_text(xcb_atom_t atom) {
+		if (const auto known=atom_texts.find(atom); known!=atom_texts.end()) return known->second;
+		Reply name(xcb_get_atom_name_reply(connection,xcb_get_atom_name(connection,atom),nullptr));
+		const auto text=name ? std::string(xcb_get_atom_name_name(name.value),size_t(xcb_get_atom_name_name_length(name.value))) : std::string();
+		return atom_texts.emplace(atom,text).first->second;
+	}
+
+	xcb_atom_t named_atom(const std::string &text) {
+		if (const auto known=named_atoms.find(text); known!=named_atoms.end()) return known->second;
+		Reply atom(xcb_intern_atom_reply(connection,xcb_intern_atom(connection,0,uint16_t(text.size()),text.data()),nullptr));
+		return named_atoms.emplace(text,atom ? atom->atom : xcb_atom_t(XCB_NONE)).first->second;
+	}
+
+	void selection_reply(const SelectionRequest &request,bool given) {
 		xcb_selection_notify_event_t reply{};
 		reply.response_type=XCB_SELECTION_NOTIFY; reply.time=request.time; reply.requestor=request.requestor;
-		reply.selection=request.selection; reply.target=request.target;
-		const auto target=request.property ? request.property : request.target;
-		if (owns_selection && request.selection==atoms[clipboard]) {
-			if (request.target==atoms[targets]) {
-				const xcb_atom_t offered[]={atoms[targets],atoms[utf8_string],atoms[string_type],atoms[text_type],atoms[text_utf8],atoms[text_plain]};
-				property(request.requestor,target,atoms[atom_type],32,uint32_t(std::size(offered)),offered);
-				reply.property=target;
-			} else if ((request.target==atoms[utf8_string] || request.target==atoms[string_type] || request.target==atoms[text_type] ||
-				request.target==atoms[text_utf8] || request.target==atoms[text_plain]) && source_text.size()+256<request_bytes) {
-				property(request.requestor,target,request.target==atoms[text_type] ? atoms[utf8_string] : request.target,8,
-					uint32_t(source_text.size()),source_text.data());
-				reply.property=target;
-			}
+		reply.selection=atoms[clipboard]; reply.target=request.target; reply.property=given ? request.property : xcb_atom_t(XCB_NONE);
+		xcb_send_event(connection,0,request.requestor,XCB_EVENT_MASK_NO_EVENT,reinterpret_cast<const char *>(&reply));
+		xcb_flush(connection);
+	}
+
+	// What a client asks for goes to the program that owns it, which may still have to render it, and comes back with answer_selection.
+	void selection_request(const xcb_selection_request_event_t &event) {
+		const SelectionRequest request{event.requestor,event.property ? event.property : event.target,event.target,event.time};
+		if (!owns_selection || event.selection!=atoms[clipboard]) { selection_reply(request,false); return; }
+		if (event.target==atoms[targets]) {
+			std::vector<xcb_atom_t> offered{atoms[targets]};
+			for (const auto &form : source_forms) offered.push_back(named_atom(form));
+			property(request.requestor,request.property,atoms[atom_type],32,uint32_t(offered.size()),offered.data());
+			selection_reply(request,true);
+			return;
 		}
 		xcb_send_event(connection,0,request.requestor,XCB_EVENT_MASK_NO_EVENT,reinterpret_cast<const char *>(&reply));
 		xcb_flush(connection);
