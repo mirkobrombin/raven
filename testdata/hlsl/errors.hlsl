@@ -1,7 +1,7 @@
 // error: undeclared ps_4_0 undeclared identifier 'missing'
 // error: wrong_return ps_4_0 cannot convert
 // error: bad_semantic ps_4_0 invalid pixel shader output semantic
-// error: nowhere ps_4_0 entry point 'nowhere' not found
+// error: nowhere ps_4_0 X3501: 'nowhere': entrypoint not found
 // error: recursive ps_4_0 recursive calls are not allowed
 
 float4 undeclared() : SV_Target
