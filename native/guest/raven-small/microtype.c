@@ -517,3 +517,83 @@ static BOOL write_block(const byte_buffer *plain, byte_buffer *out)
 }
 
 /* ---- numbers of one to three bytes ---- */
+
+typedef struct {
+	const BYTE *bytes;
+	DWORD size, at;
+	BOOL overrun;
+} byte_reader;
+
+static const BYTE *take(byte_reader *self, DWORD size)
+{
+	static const BYTE none[16];
+	const BYTE *const at = self->bytes + self->at;
+	if (size > self->size - self->at) {
+		self->overrun = TRUE;
+		self->at = self->size;
+		return size <= sizeof none ? none : NULL;
+	}
+	self->at += size;
+	return at;
+}
+
+static DWORD take_byte(byte_reader *self) { return *take(self, 1); }
+static int take_word(byte_reader *self) { return (short)get16(take(self, 2)); }
+
+static DWORD take_count(byte_reader *self)
+{
+	const DWORD code = take_byte(self);
+	return code == 253 ? get16(take(self, 2)) : code == 254 ? 506 + take_byte(self) : code == 255 ? 253 + take_byte(self) : code;
+}
+
+static void write_count(byte_buffer *out, DWORD value)
+{
+	if (value < 253) {
+		buffer_byte(out, value);
+	} else if (value < 506) {
+		buffer_byte(out, 255);
+		buffer_byte(out, value - 253);
+	} else if (value < 762) {
+		buffer_byte(out, 254);
+		buffer_byte(out, value - 506);
+	} else {
+		buffer_byte(out, 253);
+		buffer_word(out, value);
+	}
+}
+
+/* ---- what instructions push ---- */
+
+enum { NPUSHB = 0x40, NPUSHW = 0x41, PUSHB = 0xb0, PUSHW = 0xb8, FEW_PUSHED = 8, MOST_PUSHED = 255 };
+enum { NEGATIVE = 250, SAME_AROUND_ONE = 251, SAME_AROUND_TWO = 252, WHOLE_WORD = 253, PLUS_500 = 254, PLUS_250 = 255 };
+
+typedef struct {
+	short *values;
+	DWORD count, room;
+	BOOL failed;
+} pushed_values;
+
+static void add_pushed(pushed_values *self, int value)
+{
+	if (self->count == self->room) {
+		const DWORD room = self->room * 2 + 64;
+		short *const grown = self->values ? HeapReAlloc(GetProcessHeap(), 0, self->values, room * sizeof *grown) : HeapAlloc(GetProcessHeap(), 0, room * sizeof *grown);
+		if (!grown) {
+			self->failed = TRUE;
+			return;
+		}
+		self->values = grown;
+		self->room = room;
+	}
+	self->values[self->count++] = (short)value;
+}
+
+static int take_pushed(byte_reader *self, DWORD code)
+{
+	int sign = 1;
+	if (code == NEGATIVE) {
+		sign = -1;
+		code = take_byte(self);
+	}
+	return sign * (code == WHOLE_WORD ? take_word(self) : code == PLUS_500 ? 500 + (int)take_byte(self) : code == PLUS_250 ? 250 + (int)take_byte(self) : (int)code);
+}
