@@ -142,3 +142,32 @@ static void show_file(HDC canvas)
 		note(" %d\n", from_font[0] == 0xcc && from_font[1] == 0xcc);
 	}
 }
+
+void raven_entry(void)
+{
+	const HMODULE library = GetModuleHandleW(L"gdi32.dll");
+	const HDC canvas = CreateCompatibleDC(NULL);
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	short_info = (void *)GetProcAddress(library, "GdiRealizationInfo");
+	long_info = (void *)GetProcAddress(library, "GetFontRealizationInfo");
+	about_file = (void *)GetProcAddress(library, "GetFontFileInfo");
+	file_data = (void *)GetProcAddress(library, "GetFontFileData");
+	note("there %d %d", short_info != NULL, long_info != NULL);
+	note(" %d %d\n", about_file != NULL, file_data != NULL);
+	for (int kind = 0; kind < 3; ++kind) {
+		const HFONT font = CreateFontW(-20, 0, 0, 0, kind == 1 ? FW_BOLD : FW_NORMAL, kind == 2, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, 0, 0, L"Arial");
+		const HGDIOBJ old = SelectObject(canvas, font);
+		note("font %d\n", kind);
+		if (short_info && long_info)
+			show_numbers(canvas);
+		if (about_file && file_data)
+			show_file(canvas);
+		SelectObject(canvas, old);
+		DeleteObject(font);
+	}
+	DeleteDC(canvas);
+	measured_end();
+}
