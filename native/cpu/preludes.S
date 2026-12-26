@@ -2308,14 +2308,34 @@ raven_prelude_dpi_set:
 	bts r9d, 31
 	lea rax, [rcx + 0x5]
 	cmp rax, 0x4
-	ja .Ldpi_set_slow
-	mov rax, rcx
-	xchg qword ptr [r10 + 0x760], rax
-	test rax, rax
-	jne .Ldpi_set_2c
-	mov rax, 0xffffffffffffffff
-.Ldpi_set_2c:
+	ja .Ldpi_set_number
+	lea r8, [rip + .Ldpi_set_named]
+	mov ecx, dword ptr [r8 + rax * 4]
+	jmp .Ldpi_set_store
+.Ldpi_set_number:
+	cmp rcx, 0x12
+	je .Ldpi_set_store
+	cmp rcx, 0x22
+	je .Ldpi_set_store
+	cmp rcx, 0x6010
+	je .Ldpi_set_store
+	cmp rcx, 0x6011
+	je .Ldpi_set_store
+	cmp rcx, 0x40006010
+	je .Ldpi_set_store
+	/* The mark of the process's own context: the thread has none again. */
+	cmp rcx, r9
+	jne .Ldpi_set_slow
+	xor ecx, ecx
+.Ldpi_set_store:
+	mov eax, dword ptr gs:0x940
+	mov dword ptr gs:0x940, ecx
+	test eax, eax
+	cmovz eax, r9d
 	ret
+	.balign 4
+.Ldpi_set_named:
+	.long 0x40006010, 0x22, 0x12, 0x6011, 0x6010
 .Ldpi_set_slow:
 	.byte 0xe9
 	.long 0
@@ -2326,11 +2346,13 @@ raven_prelude_dpi_get:
 	mov r10, qword ptr [rip + 0]
 	test r10, r10
 	je .Ldpi_get_slow
-	mov rax, qword ptr [r10 + 0x760]
-	test rax, rax
-	jne .Ldpi_get_1f
-	mov rax, 0xffffffffffffffff
-.Ldpi_get_1f:
+	mov eax, dword ptr gs:0x940
+	test eax, eax
+	jne .Ldpi_get_own
+	mov eax, dword ptr [r10 + 0x760]
+	test eax, eax
+	je .Ldpi_get_slow
+.Ldpi_get_own:
 	ret
 .Ldpi_get_slow:
 	.byte 0xe9
@@ -3211,6 +3233,15 @@ raven_prelude_string_compare:
 	jae .Lstring_compare_d8
 	cmp ebx, 0x80
 	jae .Lstring_compare_d8
+	/* A hyphen or an apostrophe is set aside unless the flags ask otherwise, which the runtime knows how to do. */
+	cmp eax, 0x2d
+	je .Lstring_compare_d8
+	cmp eax, 0x27
+	je .Lstring_compare_d8
+	cmp ebx, 0x2d
+	je .Lstring_compare_d8
+	cmp ebx, 0x27
+	je .Lstring_compare_d8
 	lea esi, [rax - 0x61]
 	cmp esi, 0x19
 	ja .Lstring_compare_7b
@@ -3379,6 +3410,14 @@ raven_prelude_string_lstrcmp_w:
 	jae .Lstring_lstrcmp_w_slow
 	cmp r9d, 0x80
 	jae .Lstring_lstrcmp_w_slow
+	cmp eax, 0x2d
+	je .Lstring_lstrcmp_w_slow
+	cmp eax, 0x27
+	je .Lstring_lstrcmp_w_slow
+	cmp r9d, 0x2d
+	je .Lstring_lstrcmp_w_slow
+	cmp r9d, 0x27
+	je .Lstring_lstrcmp_w_slow
 	lea r10d, [rax - 0x61]
 	cmp r10d, 0x19
 	ja .Lstring_lstrcmp_w_38
