@@ -1,0 +1,1 @@
+network_management -lws2_32 -luser32
