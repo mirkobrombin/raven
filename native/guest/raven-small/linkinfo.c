@@ -434,3 +434,43 @@ EXPORT int WINAPI CompareLinkInfoReferents(const link_info *one, const link_info
 }
 
 /* ---- The parts of a path ---- */
+
+EXPORT BOOL WINAPI GetCanonicalPathInfoW(LPCWSTR path, LPWSTR whole, DWORD *remote, LPWSTR root, LPWSTR *rest)
+{
+	place at;
+	if (!find_place(path, &at))
+		return FALSE;
+	lstrcpyW(whole, at.path);
+	*remote = at.remote;
+	if (at.remote)
+		lstrcpyW(root, at.root);
+	*rest = whole + (at.rest - at.path);
+	return TRUE;
+}
+
+EXPORT BOOL WINAPI GetCanonicalPathInfoA(LPCSTR path, LPSTR whole, DWORD *remote, LPSTR root, LPSTR *rest)
+{
+	WCHAR wide[MAX_PATH];
+	place at;
+	if (!find_place(widened(path, wide), &at))
+		return FALSE;
+	if (!WideCharToMultiByte(CP_ACP, 0, at.path, -1, whole, MAX_PATH, NULL, NULL) ||
+		(at.remote && !WideCharToMultiByte(CP_ACP, 0, at.root, -1, root, MAX_PATH, NULL, NULL)))
+		return FALSE;
+	*remote = at.remote;
+	*rest = whole + WideCharToMultiByte(CP_ACP, 0, at.path, (int)(at.rest - at.path), NULL, 0, NULL, NULL);
+	return TRUE;
+}
+
+EXPORT BOOL WINAPI GetCanonicalPathInfo(LPCSTR path, LPSTR whole, DWORD *remote, LPSTR root, LPSTR *rest)
+{
+	return GetCanonicalPathInfoA(path, whole, remote, root, rest);
+}
+
+BOOL WINAPI DllMain(HINSTANCE module, DWORD reason, void *reserved)
+{
+	(void)reserved;
+	if (reason == DLL_PROCESS_ATTACH)
+		DisableThreadLibraryCalls(module);
+	return TRUE;
+}
