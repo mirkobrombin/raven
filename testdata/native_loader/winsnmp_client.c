@@ -379,3 +379,101 @@ static void lists(void)
 		note("put at %u: %u error %u", places[at], answer, error);
 		note_list(list);
 		note("\n");
+	}
+	const smiOID second = {ARRAYSIZE(other_ids), other_ids};
+	answer = SnmpSetVb(list, 1, &second, NULL);
+	error = last();
+	note("a name alone: %u error %u", answer, error);
+	note_list(list);
+	answer = SnmpSetVb(list, 1, NULL, &values[0]);
+	error = last();
+	note("\na value alone: %u error %u", answer, error);
+	note_list(list);
+	answer = SnmpSetVb(list, 0, NULL, &values[0]);
+	error = last();
+	note("\na value alone at the end: %u error %u", answer, error);
+	note_list(list);
+	const HSNMP_VBL copy = SnmpDuplicateVbl(session, list);
+	answer = SnmpDeleteVb(list, 1);
+	error = last();
+	note("\ndeleted: %u error %u", answer, error);
+	note_list(list);
+	note("\ncopy: %d", copy != NULL);
+	note_list(copy);
+	const HSNMP_VBL none = SnmpDuplicateVbl(NULL, list);
+	note("\ncopy without a session: %d error %u\n", none != NULL, SnmpGetLastError(NULL));
+	answer = SnmpGetVb(list, 1, NULL, NULL);
+	error = last();
+	note("into nothing: %u error %u\n", answer, error);
+	answer = SnmpFreeVbl(copy);
+	note("freed: %u\n", answer);
+	answer = SnmpFreeVbl(copy);
+	note("freed twice: %u error %u\n", answer, last());
+	answer = SnmpCountVbl(NULL);
+	note("count nothing: %u error %u\n", answer, last());
+	SnmpFreeVbl(list);
+}
+
+/* ---- Messages before they are sent ---- */
+
+static HSNMP_VBL one_value(int number)
+{
+	static smiUINT32 ids[] = {1, 3, 6, 1, 2, 1, 1, 3, 0};
+	const smiOID name = {ARRAYSIZE(ids), ids};
+	const smiVALUE value = {.syntax = SNMP_SYNTAX_INT, .value.sNumber = number};
+	return SnmpCreateVbl(session, &name, &value);
+}
+
+static void pdus(void)
+{
+	static const int kinds[] = {SNMP_PDU_GET, SNMP_PDU_GETNEXT, SNMP_PDU_RESPONSE, SNMP_PDU_SET, SNMP_PDU_V1TRAP, SNMP_PDU_GETBULK, SNMP_PDU_INFORM, SNMP_PDU_TRAP,
+		0, 5, 0xa8, -1};
+	const HSNMP_VBL list = one_value(4);
+	for (int at = 0; at < (int)ARRAYSIZE(kinds); ++at) {
+		const HSNMP_PDU pdu = SnmpCreatePdu(session, kinds[at], 11, 3, 4, list);
+		const UINT error = last();
+		note("message %x: %d error %u", kinds[at], pdu != NULL, error);
+		if (pdu) {
+			note_pdu(pdu);
+			SnmpFreePdu(pdu);
+		}
+		note("\n");
+	}
+	HSNMP_PDU pdu = SnmpCreatePdu(session, SNMP_PDU_GET, 0, 0, 0, NULL);
+	smiINT32 request = 0;
+	SnmpGetPduData(pdu, NULL, &request, NULL, NULL, NULL);
+	note("without values: %d number given %d", pdu != NULL, request != 0);
+	smiINT kind = SNMP_PDU_GETBULK, repeaters = 2, repetitions = 9;
+	request = 55;
+	UINT answer = SnmpSetPduData(pdu, &kind, &request, &repeaters, &repetitions, &list), error = last();
+	note("\nset: %u error %u", answer, error);
+	note_pdu(pdu);
+	kind = 0x33;
+	answer = SnmpSetPduData(pdu, &kind, NULL, NULL, NULL, NULL);
+	error = last();
+	note("\nset no kind: %u error %u", answer, error);
+	kind = SNMP_PDU_GET;
+	answer = SnmpSetPduData(pdu, &kind, NULL, &repeaters, &repetitions, NULL);
+	error = last();
+	note("\nset another kind: %u error %u", answer, error);
+	note_pdu(pdu);
+	answer = SnmpSetPduData(pdu, NULL, NULL, NULL, NULL, NULL);
+	error = last();
+	note("\nset nothing: %u error %u", answer, error);
+	const HSNMP_PDU copy = SnmpDuplicatePdu(session, pdu);
+	note("\ncopy: %d", copy != NULL);
+	note_pdu(copy);
+	answer = SnmpFreePdu(copy);
+	note("\nfreed: %u", answer);
+	answer = SnmpFreePdu(copy);
+	note("\nfreed twice: %u error %u", answer, last());
+	answer = SnmpGetPduData(copy, &kind, NULL, NULL, NULL, NULL);
+	note("\nread after: %u error %u", answer, last());
+	answer = SnmpGetPduData(pdu, NULL, NULL, NULL, NULL, NULL);
+	error = last();
+	note("\nread nothing: %u error %u\n", answer, error);
+	const HSNMP_PDU bad = SnmpCreatePdu(session, SNMP_PDU_GET, 1, 0, 0, (HSNMP_VBL)0x7777);
+	note("bad list: %d error %u\n", bad != NULL, last());
+	SnmpFreePdu(pdu);
+	SnmpFreeVbl(list);
+}
