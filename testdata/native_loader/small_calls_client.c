@@ -707,3 +707,84 @@ static void show_provider(void)
 	SetLastError(0);
 	other = query(provider, &first_set, L"two", 1);
 	note("query another %d", other != NULL);
+	note(" %lu", GetLastError());
+	note("\n");
+	const ULONGLONG *values = (const ULONGLONG *)(made + 1);
+	error = set(provider, made, 1, 40);
+	note("set %lu", error);
+	error = add(provider, made, 1, 5);
+	note(" %lu", error);
+	error = take(provider, made, 1, 2);
+	note(" %lu: %lu\n", error, (DWORD)values[0]);
+	error = set_long(provider, made, 2, 100);
+	note("set long %lu", error);
+	error = add_long(provider, made, 2, 11);
+	note(" %lu: %lu\n", error, (DWORD)values[1]);
+	error = set_long(provider, made, 1, 100);
+	note("set the short one long %lu: %lu\n", error, (DWORD)values[0]);
+	error = set(provider, made, 2, 100);
+	note("set the long one short %lu: %lu\n", error, (DWORD)values[1]);
+	error = set(provider, made, 3, 100);
+	note("set an unknown one %lu\n", error);
+	error = refer(provider, made, 5, &value);
+	note("refer %lu %d\n", error, *(ULONG **)&values[2] == &value);
+	error = refer(provider, made, 1, &value);
+	note("refer another %lu\n", error);
+	error = set(provider, made, 5, 100);
+	note("set the referred one %lu\n", error);
+	error = drop(provider, made);
+	note("drop %lu\n", error);
+	SetLastError(0);
+	other = query(provider, &first_set, L"one", 1);
+	note("query the dropped one %d", other != NULL);
+	note(" %lu", GetLastError());
+	note("\n");
+	error = stop(provider);
+	note("stop %lu\n", error);
+}
+
+/* ---- counters for Visual Basic ---- */
+
+static void show_counters(void)
+{
+	double (WINAPI *value_of)(HANDLE, LONG *) = entry("pdh.dll", "PdhVbGetDoubleCounterValue");
+	PDH_HQUERY query;
+	PDH_HCOUNTER counter;
+	LONG status;
+	PdhOpenQueryA(NULL, 0, &query);
+	PdhAddCounterA(query, "\\System\\System Up Time", 0, &counter);
+	if (value_of) {
+		double value = value_of(counter, &status);
+		note("value before %08lx", status);
+		note(" %d\n", (int)(value * 10));
+		PdhCollectQueryData(query);
+		value = value_of(counter, &status);
+		note("value after %08lx", status);
+		note(" %d\n", value > 0);
+		value = value_of(NULL, &status);
+		note("value of nothing %08lx", status);
+		note(" %d\n", (int)(value * 10));
+	}
+	static BYTE about[4096];
+	DWORD size = 0;
+	status = PdhGetCounterInfoA(counter, FALSE, &size, (PDH_COUNTER_INFO_A *)about);
+	note("about without room %08lx %d\n", status, size > sizeof(PDH_COUNTER_INFO_A));
+	const DWORD needed = size;
+	size = sizeof(PDH_COUNTER_INFO_A);
+	status = PdhGetCounterInfoA(counter, FALSE, &size, (PDH_COUNTER_INFO_A *)about);
+	note("about small %08lx %d\n", status, size == needed);
+	size = needed;
+	status = PdhGetCounterInfoA(counter, FALSE, &size, (PDH_COUNTER_INFO_A *)about);
+	const PDH_COUNTER_INFO_A *info = (const PDH_COUNTER_INFO_A *)about;
+	note("about %08lx", status);
+	note(" %lx", info->dwType);
+	note(" %ld %ld", info->lScale, info->lDefaultScale);
+	note(" '%s'\n", info->szCounterName);
+	status = PdhGetCounterInfoA(counter, FALSE, NULL, NULL);
+	note("about without a size %08lx\n", status);
+	status = PdhGetCounterInfoA(NULL, FALSE, &size, NULL);
+	note("about nothing %08lx\n", status);
+	PdhCloseQuery(query);
+}
+
+/* ---- names of services ---- */
