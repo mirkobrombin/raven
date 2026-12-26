@@ -407,3 +407,101 @@ LRESULT ansi_to_narrow(const struct ansi_way *way, HWND window, UINT message, WP
 }
 
 /* ---- a narrow message to a wide procedure ---- */
+
+/* Passes on what the message became, unless a narrow procedure at the other end takes it as it was. */
+static LRESULT hand(const struct ansi_way *way, HWND window, UINT message, WPARAM wide, LPARAM lengthy, struct ansi_passage *passage, BOOL *handled)
+{
+	LRESULT answer;
+	BOOL taken = FALSE;
+	if (way->sent) {
+		passage->sent_wide = wide;
+		passage->sent_lengthy = lengthy;
+		ansi_passage_begin(passage);
+	}
+	answer = ask(way, window, message, wide, lengthy, handled);
+	if (way->sent)
+		taken = ansi_passage_end(passage);
+	if (taken)
+		*handled = FALSE;
+	return answer;
+}
+
+LRESULT ansi_to_wide(const struct ansi_way *way, HWND window, UINT message, WPARAM wide, LPARAM lengthy)
+{
+	const enum carried kind = carried_to(window, message);
+	struct ansi_passage passage = {NULL, window, message, wide, lengthy};
+	struct text first, second, third, fourth;
+	LRESULT answer;
+	BOOL handled;
+	switch (kind) {
+	case CHARACTER:
+		return hand(way, window, message, wide_character(wide), lengthy, &passage, &handled);
+	case GIVEN_TEXT:
+	case ITEM_TEXT:
+		answer = hand(way, window, message, wide, (LPARAM)widen(&first, (const char *)lengthy), &passage, &handled);
+		text_done(&first);
+		return answer;
+	case CREATION: {
+		const CREATESTRUCTA *const given = (const CREATESTRUCTA *)lengthy;
+		CREATESTRUCTW made = *(const CREATESTRUCTW *)lengthy;
+		MDICREATESTRUCTW document;
+		third.heap = fourth.heap = NULL;
+		made.lpszName = widen(&first, given->lpszName);
+		made.lpszClass = widen(&second, given->lpszClass);
+		if (given->dwExStyle & WS_EX_MDICHILD && given->lpCreateParams) {
+			const MDICREATESTRUCTA *const asked = given->lpCreateParams;
+			document = *(const MDICREATESTRUCTW *)asked;
+			document.szClass = widen(&third, asked->szClass);
+			document.szTitle = widen(&fourth, asked->szTitle);
+			made.lpCreateParams = &document;
+		}
+		answer = hand(way, window, message, wide, (LPARAM)&made, &passage, &handled);
+		text_done(&first);
+		text_done(&second);
+		text_done(&third);
+		text_done(&fourth);
+		return answer;
+	}
+	case DOCUMENT: {
+		const MDICREATESTRUCTA *const given = (const MDICREATESTRUCTA *)lengthy;
+		MDICREATESTRUCTW made = *(const MDICREATESTRUCTW *)lengthy;
+		made.szClass = widen(&first, given->szClass);
+		made.szTitle = widen(&second, given->szTitle);
+		answer = hand(way, window, message, wide, (LPARAM)&made, &passage, &handled);
+		text_done(&first);
+		text_done(&second);
+		return answer;
+	}
+	case FETCHED_TEXT:
+	case FETCHED_NAME:
+	case FETCHED_LINE: {
+		const SIZE_T room = kind == FETCHED_LINE ? *(const WORD *)lengthy : lengthy ? room_of(wide) : 0;
+		WCHAR *const from = text_room(&first, (room + 1) * sizeof *from);
+		if (!from)
+			return 0;
+		from[0] = 0;
+		if (kind == FETCHED_LINE)
+			*(WORD *)from = (WORD)room;
+		answer = hand(way, window, message, kind == FETCHED_LINE ? wide : room, (LPARAM)from, &passage, &handled);
+		if (handled && answer >= 0)
+			answer = store_narrow((char *)lengthy, room, from, room, answer);
+		text_done(&first);
+		return answer;
+	}
+	case TEXT_LENGTH:
+	case ITEM_LENGTH: {
+		answer = hand(way, window, message, wide, 0, &passage, &handled);
+		if (!handled || answer <= 0)
+			return answer;
+		const SIZE_T room = room_of(answer) + 1;
+		WCHAR *const from = text_room(&first, room * sizeof *from);
+		if (!from)
+			return answer;
+		from[0] = 0;
+		const LRESULT length = kind == TEXT_LENGTH ? ask(way, window, WM_GETTEXT, room, (LPARAM)from, &handled) :
+			ask(way, window, message == LB_GETTEXTLEN ? LB_GETTEXT : CB_GETLBTEXT, wide, (LPARAM)from, &handled);
+		if (handled && length > 0)
+			answer = WideCharToMultiByte(CP_ACP, 0, from, (int)min((SIZE_T)length, room), NULL, 0, NULL, NULL);
+		text_done(&first);
+		return answer;
+	}
