@@ -1278,6 +1278,7 @@
         "native/guest/raven-crt/ucrtbase_visual.c",
         "native/guest/raven-crt/undecorate.c",
         "native/guest/raven-crt/undecorate.h",
+        "native/guest/raven-crypt32/actions.c",
         "native/guest/raven-d3d10/block.c",
         "native/guest/raven-d3d10/d3d10.def",
         "native/guest/raven-d3d10/d3d10_1.def",
