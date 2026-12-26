@@ -1532,10 +1532,6 @@ void NativeWindows::register_manager_api(ApiRegistry &registry)
 	};
 	registry.add("EnumDisplayDevicesA", 4, [=](ApiCall &call) { display_device(call, false); });
 	registry.add("EnumDisplayDevicesW", 4, [=](ApiCall &call) { display_device(call, true); });
-	// Programs declare how they handle scaling; the host's windows are not scaled by a second layer, so every declaration is accepted.
-	registry.add("SetProcessDPIAware", 0, [](ApiCall &call) { call.ret(1); });
-	registry.add("IsProcessDPIAware", 0, [](ApiCall &call) { call.ret(1); });
-	registry.add("SetProcessDpiAwarenessContext", 1, [](ApiCall &call) { call.ret(1); });
 	// The mouse as a pointer is a choice the process makes once; asking again for the other one is refused.
 	registry.add("EnableMouseInPointer", 1, [this](ApiCall &call) {
 		const bool enable = call.u32(0) != 0;

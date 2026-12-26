@@ -95,6 +95,7 @@ uint64_t NativeWindows::desktop_window()
 	DesktopWindow record{id, 0, {}, 0, 0, screen.screen_x, screen.screen_y};
 	record.style = 0x96000000;
 	record.visible = true;
+	record.dpi_context = dpi_context::per_monitor;
 	desktop = objects.add(std::move(record));
 	if (!desktop)
 		throw uint32_t(8);
@@ -317,31 +318,11 @@ bool NativeWindows::system_dispatch(std::string_view name)
 			result = 1;
 		} else if (name == "CheckMenuItem") {
 			const auto args = process.api_arguments(3);
-			auto *menu = objects.edit_menu(args[0]);
-			if (!menu)
+			result = UINT32_MAX;
+			if (!objects.menu(args[0]))
 				throw uint32_t(1401);
-			const bool by_position = uint32_t(args[2]) & 0x400;
-			DesktopMenuItem *found = nullptr;
-			const auto search = [&](auto &&self, DesktopMenu &level) -> void {
-				if (by_position) {
-					if (!found && uint32_t(args[1]) < level.items.size())
-						found = &level.items[uint32_t(args[1])];
-					return;
-				}
-				for (auto &item : level.items) {
-					if (!item.submenu && item.id == uint32_t(args[1])) {
-						found = &item;
-						return;
-					}
-					if (item.submenu)
-						if (auto *child = objects.edit_menu(item.submenu)) {
-							self(self, *child);
-							if (found)
-								return;
-						}
-				}
-			};
-			search(search, *menu);
+			const auto place = objects.find_item(args[0], uint32_t(args[1]), uint32_t(args[2]) & 0x400);
+			auto *found = place.found ? &objects.edit_menu(place.menu)->items[place.index] : nullptr;
 			if (!found) {
 				result = UINT32_MAX;
 			} else {
