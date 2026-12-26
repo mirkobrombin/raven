@@ -1768,6 +1768,7 @@
         "native/guest/raven-small/softpub.def",
         "native/guest/raven-small/srclient.def",
         "native/guest/raven-small/srvcli.def",
+        "native/guest/raven-small/t2embed.c",
         "native/guest/raven-small/twain_32.c",
         "native/guest/raven-small/twain_32.def",
         "native/guest/raven-small/twaindsm.def",
