@@ -398,11 +398,6 @@ void NativeWindows::register_menu_api(ApiRegistry &registry)
 			call.fail(1401);
 			return;
 		}
-		const auto info = read_item_info(call, call[3]);
-		if (info.size < 48) {
-			call.fail(87);
-			return;
-		}
 		// As InsertMenu: before the item named, wherever it is, otherwise last.
 		uint64_t target = call[0];
 		size_t position = menu->items.size();
@@ -412,45 +407,71 @@ void NativeWindows::register_menu_api(ApiRegistry &registry)
 			position = where.index;
 		}
 		DesktopMenuItem item{};
-		to_item(call, info, item, target);
+		to_item(call, info, item);
 		menu->items.insert(menu->items.begin() + ptrdiff_t(position), item);
+		adopt(target, item);
 		call.ret(1);
 	});
-	registry.add("SetMenuItemInfoW", 4, [this, locate, to_item](ApiCall &call) {
-		const auto where = locate(call[0], call.u32(1), call.u32(2) ? by_position : 0);
-		if (!where.found) {
-			call.fail(1456);
+	registry.add("SetMenuItemInfoW", 4, [this, locate, check_item, to_item, adopt, let_go](ApiCall &call) {
+		const auto info = call[3] ? read_item_info(call, call[3]) : ItemInfo{};
+		if (!check_item(call, info, true)) {
+			call.fail(87);
 			return;
 		}
-		to_item(call, read_item_info(call, call[3]), objects.edit_menu(where.menu)->items[where.index], where.menu);
+		const auto where = locate(call[0], call.u32(1), call.u32(2) ? by_position : 0);
+		if (!where.found) {
+			call.fail(objects.menu(call[0]) ? 1456 : 1401);
+			return;
+		}
+		auto &item = objects.edit_menu(where.menu)->items[where.index];
+		const auto previous = item.submenu;
+		to_item(call, info, item);
+		const auto now = item;
+		adopt(where.menu, now);
+		let_go(previous, now, where.menu);
 		call.ret(1);
 	});
-	registry.add("GetMenuItemInfoW", 4, [this, locate](ApiCall &call) {
-		const auto where = locate(call[0], call.u32(1), call.u32(2) ? by_position : 0);
-		if (!where.found) {
-			call.fail(1456);
+	registry.add("GetMenuItemInfoW", 4, [this, locate, check_item](ApiCall &call) {
+		auto info = call[3] ? read_item_info(call, call[3]) : ItemInfo{};
+		if (!check_item(call, info, false)) {
+			call.fail(87);
 			return;
 		}
-		auto info = read_item_info(call, call[3]);
+		const auto where = locate(call[0], call.u32(1), call.u32(2) ? by_position : 0);
+		if (!where.found) {
+			call.fail(objects.menu(call[0]) ? 1456 : 1401);
+			return;
+		}
 		const auto &item = objects.menu(where.menu)->items[where.index];
 		if (info.mask & 0x100) info.type = item.type;
-		if (info.mask & 0x10) info.type = item.type;
+		if (info.mask & 0x10) {
+			info.type = item.type | (item.bitmap_item ? type_bitmap : 0);
+			info.bitmap_item = item.bitmap_item;
+		}
 		if (info.mask & 1) info.state = item.state;
 		if (info.mask & 2) info.id = item.id;
-		if (info.mask & 4) info.submenu = item.submenu;
+		// The submenu field is written even when nobody asks for it: it is then empty.
+		info.submenu = info.mask & 4 ? item.submenu : 0;
 		if (info.mask & 8) {
 			info.bitmap_checked = item.bitmap_checked;
 			info.bitmap_unchecked = item.bitmap_unchecked;
 		}
 		if (info.mask & 0x20) info.data = item.data;
 		if (info.mask & 0x80) info.bitmap_item = item.bitmap_item;
-		if (info.mask & 0x40) {
-			if (info.type_data) {
-				const size_t capacity = info.length;
-				call.put_wide(info.type_data, item.text.substr(0, capacity ? capacity - 1 : 0), capacity);
-				info.length = uint32_t(std::min(item.text.size(), capacity ? capacity - 1 : 0));
+		const auto length = uint32_t(item.text.size());
+		if (info.mask & 0x10 && info.type & (type_bitmap | type_separator | type_owner_draw)) {
+			info.type_data = item.bitmap_item;
+			info.length = length;
+		} else if (info.mask & 0x50) {
+			const uint32_t room = info.length;
+			if (!info.type_data || !room) {
+				info.type_data = 0;
+				info.length = length;
 			} else {
-				info.length = uint32_t(item.text.size());
+				info.length = std::min(length, room - 1);
+				call.put_wide(info.type_data, item.text.substr(0, info.length), room);
+				if (info.mask & 0x10 && !info.length)
+					info.type_data = 0;
 			}
 		}
 		write_item_info(call, call[3], info);
@@ -479,6 +500,11 @@ void NativeWindows::register_menu_api(ApiRegistry &registry)
 			return;
 		}
 		const uint32_t mask = call.load<uint32_t>(call[1] + 4);
+		// The styles are the six highest bits.
+		if (mask & 0x10 && call.load<uint32_t>(call[1] + 8) & 0x03ffffffU) {
+			call.fail(87);
+			return;
+		}
 		std::vector<uint64_t> wanted{call[0]};
 		for (size_t at = 0; at < wanted.size() && at < 10000; ++at) {
 			auto *menu = objects.edit_menu(wanted[at]);
