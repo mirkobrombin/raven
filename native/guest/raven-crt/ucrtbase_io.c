@@ -661,7 +661,86 @@ static wint_t read_raw_unit(Stream *stream, BOOL text)
 	}
 	return unit;
 }
-CRT wint_t ungetwc(wint_t c, void *stream) { return c == 0xffff || c > 255 ? (wint_t)0xffff : (wint_t)ungetc((int)c, stream); }
+
+/* A character of UTF-8. Bytes that are none read as the character that stands for them, and an end inside one is an error. */
+static wint_t read_utf8_unit(Stream *stream, Descriptor *entry)
+{
+	char bytes[4];
+	size_t count = 0;
+	unsigned value = 0;
+	if (entry->half_to_read) {
+		const wchar_t half = entry->half_to_read;
+		entry->half_to_read = 0;
+		return half;
+	}
+	for (;;) {
+		const int next = stream_get(stream);
+		if (next < 0) {
+			stream->error |= count != 0;
+			return 0xffff;
+		}
+		bytes[count++] = (char)next;
+		character_state state = {0};
+		const int taken = read_utf8(&value, bytes, count, &state);
+		if (taken >= 0)
+			break;
+		if (taken == -1) {
+			if (count > 1)
+				push_byte(stream, (unsigned char)next);
+			return 0xfffd;
+		}
+	}
+	if (value < 0x10000)
+		return (wint_t)value;
+	entry->half_to_read = (wchar_t)(0xdc00 + (value & 0x3ff));
+	return (wint_t)(0xd800 + ((value - 0x10000) >> 10));
+}
+
+CRT wint_t fgetwc(void *stream)
+{
+	Descriptor *const entry = descriptor_of(((Stream *)stream)->index);
+	const int form = entry ? entry->form : FORM_LOCALE;
+	if (form == FORM_RAW || form == FORM_UTF16)
+		return read_raw_unit(stream, form == FORM_UTF16 && entry->text);
+	if (form == FORM_UTF8)
+		return read_utf8_unit(stream, entry);
+	char bytes[2];
+	const int first = stream_get(stream);
+	size_t count = 1;
+	if (first < 0)
+		return 0xffff;
+	bytes[0] = (char)first;
+	if (isleadbyte(first)) {
+		const int second = stream_get(stream);
+		if (second >= 0)
+			bytes[count++] = (char)second;
+	}
+	/* A character of UTF-8 with more than two bytes fails here, and comes with the next call, whose bytes go on with it. */
+	wchar_t wide = 0;
+	return mbtowc(&wide, bytes, count) < 0 ? 0xffff : wide;
+}
+CRT wint_t getwc(void *stream) { return fgetwc(stream); }
+
+CRT wint_t ungetwc(wint_t c, void *stream)
+{
+	Descriptor *const entry = descriptor_of(((Stream *)stream)->index);
+	const int form = entry ? entry->form : FORM_LOCALE;
+	char bytes[WIDE_FORM];
+	character_state state = {0};
+	const wchar_t unit = (wchar_t)c;
+	int size = 2;
+	if (c == 0xffff || ((Stream *)stream)->pushed_count)
+		return 0xffff;
+	if (form == FORM_RAW || form == FORM_UTF16)
+		memcpy(bytes, &unit, 2);
+	else
+		size = form == FORM_UTF8 ? encode_utf8(bytes, unit, &state) : narrow_character(bytes, unit, &state);
+	if (size <= 0)
+		return 0xffff;
+	while (size)
+		push_byte(stream, (unsigned char)bytes[--size]);
+	return c;
+}
 
 /* Where the next character comes from. A line's end put back in text mode takes the carriage return before it along. */
 CRT long long _ftelli64(void *stream)
@@ -672,8 +751,8 @@ CRT long long _ftelli64(void *stream)
 	if (!SetFilePointerEx(file->handle, zero, &position, FILE_CURRENT))
 		return -1;
 	const unsigned at = file->buffer_position;
-	const int with_return = file->text && file->pushed == '\n' && at > 1 && file->buffer[at - 1] == '\n' && file->buffer[at - 2] == '\r';
-	return position.QuadPart - (long long)(file->buffer_length - at) - (file->pushed >= 0 ? 1 : 0) - with_return;
+	const int with_return = stream_text(file) && file->pushed_count == 1 && file->pushed == '\n' && at > 1 && file->buffer[at - 1] == '\n' && file->buffer[at - 2] == '\r';
+	return position.QuadPart - (long long)(file->buffer_length - at) - file->pushed_count - with_return;
 }
 
 CRT int _fseeki64(void *stream, long long offset, int origin)
@@ -689,7 +768,7 @@ CRT int _fseeki64(void *stream, long long offset, int origin)
 	}
 	target.QuadPart = offset;
 	file->buffer_length = file->buffer_position = 0;
-	file->pushed = -1;
+	file->pushed_count = 0;
 	file->end_of_file = 0;
 	return SetFilePointerEx(file->handle, target, &ignored, (DWORD)origin) ? 0 : -1;
 }
