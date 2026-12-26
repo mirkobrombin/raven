@@ -182,3 +182,95 @@ static BOOL add_private_data(CRYPT_PROVIDER_DATA *data, CRYPT_PROVIDER_PRIVDATA 
 	CopyMemory(place, own, own->cbStruct);
 	return TRUE;
 }
+
+/* An action that has no step at all is none that is known. */
+BOOL WINAPI WintrustLoadFunctionPointers(GUID *action, CRYPT_PROVIDER_FUNCTIONS *functions)
+{
+	FARPROC found[STEP_COUNT];
+	BOOL any = FALSE;
+	if (!action || !functions || functions->cbStruct != sizeof *functions)
+		return FALSE;
+	for (int step = 0; step < STEP_COUNT; ++step) {
+		WCHAR path[PATH_ROOM];
+		step_key(path, step, action);
+		found[step] = function_named(path, L"$Function");
+		any = any || found[step];
+	}
+	if (!any)
+		return FALSE;
+	functions->pfnAlloc = give;
+	functions->pfnFree = take_back;
+	functions->pfnAddStore2Chain = add_store;
+	functions->pfnAddSgnr2Chain = add_signer;
+	functions->pfnAddCert2Chain = add_certificate;
+	functions->pfnAddPrivData2Chain = add_private_data;
+	functions->pfnInitialize = (PFN_PROVIDER_INIT_CALL)found[STEP_INITIALIZE];
+	functions->pfnObjectTrust = (PFN_PROVIDER_OBJTRUST_CALL)found[STEP_OBJECT];
+	functions->pfnSignatureTrust = (PFN_PROVIDER_SIGTRUST_CALL)found[STEP_SIGNATURE];
+	functions->pfnCertificateTrust = (PFN_PROVIDER_CERTTRUST_CALL)found[STEP_CERTIFICATE];
+	functions->pfnCertCheckPolicy = (PFN_PROVIDER_CERTCHKPOLICY_CALL)found[STEP_CERTIFICATE_CHECK];
+	functions->pfnFinalPolicy = (PFN_PROVIDER_FINALPOLICY_CALL)found[STEP_FINAL];
+	functions->pfnTestFinalPolicy = (PFN_PROVIDER_TESTFINALPOLICY_CALL)found[STEP_TEST];
+	functions->pfnCleanupPolicy = (PFN_PROVIDER_CLEANUP_CALL)found[STEP_CLEANUP];
+	functions->psUIpfns = NULL;
+	return TRUE;
+}
+
+/* ---- the action of a purpose ---- */
+
+static BOOL usage_key(WCHAR *path, const char *usage)
+{
+	const int length = wsprintfW(path, L"%sUsages\\", TRUST_KEY);
+	return MultiByteToWideChar(CP_ACP, 0, usage, -1, path + length, PATH_ROOM - length) || refuse(ERROR_INVALID_PARAMETER);
+}
+
+static LSTATUS put_narrow(HKEY key, const WCHAR *name, const char *text)
+{
+	WCHAR wide[256];
+	return MultiByteToWideChar(CP_ACP, 0, text, -1, wide, ARRAYSIZE(wide)) ? put_text(key, name, wide) : ERROR_INVALID_PARAMETER;
+}
+
+BOOL WINAPI WintrustAddDefaultForUsage(const char *usage, CRYPT_PROVIDER_REGDEFUSAGE *defaults)
+{
+	WCHAR path[PATH_ROOM], id[40];
+	HKEY key;
+	LSTATUS status;
+	if (!usage || !defaults || defaults->cbStruct < sizeof *defaults || !defaults->pgActionID)
+		return refuse(ERROR_INVALID_PARAMETER);
+	if (!usage_key(path, usage))
+		return FALSE;
+	if ((status = RegCreateKeyExW(HKEY_LOCAL_MACHINE, path, 0, NULL, 0, KEY_WRITE, NULL, &key, NULL)))
+		return refuse(status);
+	id_text(id, defaults->pgActionID);
+	status = put_text(key, L"DefaultId", id);
+	if (!status && defaults->pwszDllName)
+		status = put_text(key, L"$DLL", defaults->pwszDllName);
+	if (!status && defaults->pwszLoadCallbackDataFunctionName)
+		status = put_narrow(key, L"CallbackAllocFunction", defaults->pwszLoadCallbackDataFunctionName);
+	if (!status && defaults->pwszFreeCallbackDataFunctionName)
+		status = put_narrow(key, L"CallbackFreeFunction", defaults->pwszFreeCallbackDataFunctionName);
+	RegCloseKey(key);
+	return !status || refuse(status);
+}
+
+static BOOL id_of(const WCHAR *text, GUID *id)
+{
+	static const BYTE places[16] = {7, 5, 3, 1, 12, 10, 17, 15, 20, 22, 25, 27, 29, 31, 33, 35};
+	BYTE *const bytes = (BYTE *)id;
+	if (lstrlenW(text) != 38)
+		return FALSE;
+	for (int at = 0; at < 16; ++at) {
+		BYTE value = 0;
+		for (int half = 0; half < 2; ++half) {
+			const WCHAR digit = text[places[at] + half], small = digit | 0x20;
+			if (digit >= '0' && digit <= '9')
+				value = (BYTE)(value << 4 | (digit - '0'));
+			else if (small >= 'a' && small <= 'f')
+				value = (BYTE)(value << 4 | (small - 'a' + 10));
+			else
+				return FALSE;
+		}
+		bytes[at] = value;
+	}
+	return TRUE;
+}
