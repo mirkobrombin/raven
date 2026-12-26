@@ -164,3 +164,63 @@ static void all_characters(void)
 	font_place(entry + 8, begun);
 	font_place(entry + 12, size);
 }
+
+static void show_text(const WCHAR *text)
+{
+	note("\"");
+	for (; *text; ++text)
+		if (*text < ' ')
+			note("\\%x", *text);
+		else
+			note("%c", (char)*text);
+	note("\"");
+}
+
+static void lay_out(font_type *font, const WCHAR *text, INT count, const RECT *rect, UINT format)
+{
+	RECT measured = {0}, drawn = {0};
+	if (rect)
+		measured = drawn = *rect;
+	show_text(text);
+	const INT height = CALL(font, DrawTextW, NULL, text, count, rect ? &measured : NULL, format | DT_CALCRECT, COLOR);
+	note(" %x: %d %d,%d,%d,%d |", format, height, measured.left, measured.top, measured.right, measured.bottom);
+	const INT again = CALL(font, DrawTextW, &own_sprite, text, count, rect ? &drawn : NULL, format, COLOR);
+	note(" | %d", again);
+	note("%s", rect && memcmp(&drawn, rect, sizeof drawn) ? " changed" : "");
+	note("\n");
+}
+
+static void layouts(font_type *font)
+{
+	static const WCHAR *const texts[] = {L"", L"A", L"AB", L"A\nA", L"A\r\nA", L"A\rA", L"A\n\rA", L"A\n", L"\n", L"\n\n", L"A\n\nB", L"AB CD E", L"A  B   C", L" AB", L"AB ",
+		L"AAAAAAAAAA", L"AAAAAAAA B", L"A\tB", L"\tA", L"\t\t\tA\tA", L"A&B", L"&A", L"&&A", L"A&", L"A&&B", L"AB CD\nEEEE AA B", L"A\nB\nC\nD\nE\nA", L"A      \nB", L"AAAA    BBBB",
+		L"AB CDE\r\n\r\nE A", L"      ", L"\t\t\t\t", L"E&E E\tA"};
+	static const UINT formats[] = {0, DT_SINGLELINE, DT_WORDBREAK, DT_WORDBREAK | DT_SINGLELINE, DT_EXPANDTABS, DT_EXPANDTABS | DT_WORDBREAK, DT_NOPREFIX, DT_CENTER, DT_RIGHT,
+		DT_CENTER | DT_WORDBREAK, DT_RIGHT | DT_WORDBREAK, DT_BOTTOM, DT_VCENTER, DT_BOTTOM | DT_SINGLELINE, DT_VCENTER | DT_SINGLELINE, DT_BOTTOM | DT_WORDBREAK, DT_NOCLIP,
+		DT_NOCLIP | DT_WORDBREAK, DT_NOCLIP | DT_CENTER | DT_VCENTER, DT_CENTER | DT_RIGHT, DT_VCENTER | DT_BOTTOM};
+	static const RECT rects[] = {{10, 10, 50, 50}, {-10, 5, 25, 300}, {10, 10, -30, 40}, {0, 0, 20, 15}};
+	for (int text = 0; text < ARRAYSIZE(texts); ++text)
+		for (int format = 0; format < ARRAYSIZE(formats); ++format) {
+			lay_out(font, texts[text], -1, NULL, formats[format]);
+			for (int rect = 0; rect < ARRAYSIZE(rects); ++rect)
+				lay_out(font, texts[text], -1, &rects[rect], formats[format]);
+		}
+	static const UINT rarer[] = {DT_EXTERNALLEADING, DT_END_ELLIPSIS, DT_PATH_ELLIPSIS, DT_WORD_ELLIPSIS, DT_EDITCONTROL, DT_EDITCONTROL | DT_WORDBREAK, DT_RTLREADING, DT_HIDEPREFIX,
+		DT_PREFIXONLY, DT_NOFULLWIDTHCHARBREAK, DT_MODIFYSTRING, DT_INTERNAL, DT_TABSTOP | 0x400, DT_TABSTOP | DT_EXPANDTABS | 0x400, DT_TABSTOP | DT_EXPANDTABS | 0x100 };
+	static const int some[] = {1, 11, 15, 17, 20, 25, 26, 32};
+	for (int text = 0; text < ARRAYSIZE(some); ++text)
+		for (int format = 0; format < ARRAYSIZE(rarer); ++format)
+			lay_out(font, texts[some[text]], -1, rects, rarer[format]);
+	/* Counts that are not the length, and text in the narrow form. */
+	static const int counts[] = {-1, 0, 1, 2, 3, 6};
+	for (int count = 0; count < ARRAYSIZE(counts); ++count) {
+		lay_out(font, L"AB CDE", counts[count], rects, 0);
+		RECT rect = rects[0];
+		const INT height = CALL(font, DrawTextA, &own_sprite, "AB CDE", counts[count], &rect, 0, COLOR);
+		note(" narrow %d\n", height);
+	}
+	INT height = CALL(font, DrawTextW, &own_sprite, NULL, -1, NULL, 0, COLOR);
+	note(" nothing %d", height);
+	height = CALL(font, DrawTextA, &own_sprite, NULL, -1, NULL, 0, COLOR);
+	note(" %d\n", height);
+}
