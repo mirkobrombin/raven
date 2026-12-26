@@ -4127,6 +4127,27 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_test(NAME native_icu_converter_x${width} COMMAND raven --run-process --execution=native ${icu_converter_client})
                     set_tests_properties(native_icu_converter_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                         ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/icu-converter-prefix${width})
+                    # A program that ships its own icuuc.dll gets that one, not the runtime's.
+                    set(own_icu ${CMAKE_CURRENT_BINARY_DIR}/own-icu${width})
+                    set(no_icu ${CMAKE_CURRENT_BINARY_DIR}/no-icu${width})
+                    add_custom_command(OUTPUT ${own_icu}/icuuc.dll ${own_icu}/client.exe ${no_icu}/client.exe
+                        COMMAND ${CMAKE_COMMAND} -E make_directory ${own_icu} ${no_icu}
+                        COMMAND ${remote_compiler} -shared -nostdlib -DOWN_LIBRARY -Wl,--entry,0,--kill-at,--no-insert-timestamp
+                            -o ${own_icu}/icuuc.dll ${PROJECT_SOURCE_DIR}/testdata/native_loader/own_icu_client.c
+                        COMMAND ${remote_compiler} -nostdlib -O1 -Wl,--entry,${remote_entry},--no-insert-timestamp
+                            -o ${own_icu}/client.exe ${PROJECT_SOURCE_DIR}/testdata/native_loader/own_icu_client.c ${own_icu}/icuuc.dll -lkernel32
+                        COMMAND ${remote_compiler} -nostdlib -O1 -DNO_LIBRARY -Wl,--entry,${remote_entry},--no-insert-timestamp -o ${no_icu}/client.exe
+                            ${PROJECT_SOURCE_DIR}/testdata/native_loader/own_icu_client.c ${PROJECT_SOURCE_DIR}/testdata/native_loader/own_icu.def -lkernel32
+                        DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/own_icu_client.c ${PROJECT_SOURCE_DIR}/testdata/native_loader/own_icu.def VERBATIM)
+                    add_custom_target(own_icu_fixture_x${width} ALL DEPENDS ${own_icu}/client.exe ${no_icu}/client.exe)
+                    add_test(NAME native_own_icu_x${width} COMMAND raven --run-process --execution=native ${own_icu}/client.exe)
+                    set_tests_properties(native_own_icu_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                        ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/own-icu-prefix${width})
+                    # A program without one gets the runtime's, also from a prefix that holds an older copy with a newer time.
+                    add_test(NAME native_no_own_icu_x${width} COMMAND sh -c "set -e; for folder in system32 syswow64; do mkdir -p \"$RAVEN_PREFIX/drive_c/windows/$folder\"; cp \"$2\" \"$RAVEN_PREFIX/drive_c/windows/$folder/icuuc.dll\"; done; exec \"$1\" --run-process --execution=native \"$3\""
+                        sh $<TARGET_FILE:raven> ${own_icu}/icuuc.dll ${no_icu}/client.exe)
+                    set_tests_properties(native_no_own_icu_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                        ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/no-own-icu-prefix${width})
                     set(crt_rest_client ${CMAKE_CURRENT_BINARY_DIR}/crt-rest${width}.exe)
                     add_custom_command(OUTPUT ${crt_rest_client}
                         COMMAND ${remote_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector

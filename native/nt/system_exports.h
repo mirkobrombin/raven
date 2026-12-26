@@ -42,7 +42,7 @@ bool runtime_answers(std::string_view dll);
 // whatever copies a program ships or an installer leaves in the system directory.
 inline constexpr std::string_view runtime_components[]{"msi.dll", "cabinet.dll", "sxs.dll", "rpcrt4.dll", "msxml3.dll", "libxslt.dll", "atl100.dll", "atl.dll",
 	"libjpeg.dll", "libtiff.dll", "propsys.dll", "mlang.dll", "windowscodecs.dll", "gdiplus.dll", "urlmon.dll", "riched20.dll", "msftedit.dll", "msvfw32.dll", "advpack.dll", "mspatcha.dll", "vbscript.dll", "scrrun.dll", "wshom.ocx", "msscript.ocx", "jscript.dll",
-	"mscoree.dll", "taskschd.dll", "mstask.dll", "dxcore.dll", "dsdmo.dll", "webservices.dll", "hlink.dll", "oleacc.dll", "hid.dll", "ncrypt.dll", "wininet.dll", "icu.dll", "icuuc.dll", "icuin.dll", "raven-accprop.dll", "raven-deployment.dll", "raven-netlist.dll", "raven-bits.dll", "raven-uisettings.dll", "bcp47langs.dll", "bcp47mrm.dll", "ninput.dll", "dcomp.dll", "dcompi.dll", "raven-twinapi.dll", "coremessaging.dll", "coremessagingxp.dll", "microsoft.internal.frameworkudk.dll",
+	"mscoree.dll", "taskschd.dll", "mstask.dll", "dxcore.dll", "dsdmo.dll", "webservices.dll", "hlink.dll", "oleacc.dll", "hid.dll", "ncrypt.dll", "wininet.dll", "icu.dll", "raven-accprop.dll", "raven-deployment.dll", "raven-netlist.dll", "raven-bits.dll", "raven-uisettings.dll", "bcp47langs.dll", "bcp47mrm.dll", "ninput.dll", "dcomp.dll", "dcompi.dll", "raven-twinapi.dll", "coremessaging.dll", "coremessagingxp.dll", "microsoft.internal.frameworkudk.dll",
 	"microsoft.ui.windowing.core.dll", "xmllite.dll", "d3dcompiler_47.dll", "windows.ui.xaml.dll",
 	"wing32.dll", "url.dll", "winnls32.dll", "dciman32.dll", "vdmdbg.dll", "nddeapi.dll", "sfc_os.dll", "riched32.dll", "wmi.dll", "icmp.dll",
 	"coml2.dll", "srclient.dll", "mapistub.dll", "ieframe.dll", "shdocvw.dll", "esent.dll", "samlib.dll", "regapi.dll", "utildll.dll", "resutils.dll", "feclient.dll", "sas.dll",
@@ -54,9 +54,10 @@ inline constexpr std::string_view runtime_components[]{"msi.dll", "cabinet.dll",
 // Whether the runtime brings its own library of this name to every program: one of runtime_components, or the C runtime.
 bool runtime_brings(std::string_view dll);
 // The runtime's components that stand in for a library only when the program does not ship its own: the common controls, DirectSound,
-// DirectInput, the playing cards, the manager of scanners, and the C++ libraries of Visual C++ 6.
+// DirectInput, the playing cards, the manager of scanners, the C++ libraries of Visual C++ 6, and ICU, whose releases programs ship under
+// the names Windows uses.
 inline constexpr std::string_view fallback_components[]{"comctl32.dll", "dsound.dll", "dinput8.dll", "dinput.dll", "ctl3d32.dll", "cards.dll", "twain_32.dll", "twaindsm.dll",
-	"msvcp60.dll", "msvcirt.dll"};
+	"msvcp60.dll", "msvcirt.dll", "icuuc.dll", "icuin.dll"};
 // The DirectX libraries and C runtimes of one version, which programs ship or have the redistributable install: the runtime's answer when nobody did.
 inline constexpr std::string_view versioned_components[]{
 	"xaudio2_0.dll", "xaudio2_1.dll", "xaudio2_2.dll", "xaudio2_3.dll", "xaudio2_4.dll", "xaudio2_5.dll", "xaudio2_6.dll", "xaudio2_7.dll",
