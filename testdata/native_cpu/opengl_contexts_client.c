@@ -229,3 +229,89 @@ static void computed(void)
 	check(glUnmapNamedBuffer(buffer), "the end of a mapping");
 	check(!glGetError(), "the calls of OpenGL 4");
 }
+
+static void modern(HDC dc)
+{
+	CALL(PFNWGLCREATECONTEXTATTRIBSARBPROC, wglCreateContextAttribsARB);
+	CALL(PFNWGLMAKECONTEXTCURRENTARBPROC, wglMakeContextCurrentARB);
+	CALL(PFNWGLGETCURRENTREADDCARBPROC, wglGetCurrentReadDCARB);
+	const HGLRC old = wglGetCurrentContext();
+	const int impossible[] = {WGL_CONTEXT_MAJOR_VERSION_ARB, 9, WGL_CONTEXT_MINOR_VERSION_ARB, 1, 0};
+	check(!wglCreateContextAttribsARB(dc, NULL, impossible) && GetLastError() == (0xc0070000 | ERROR_INVALID_VERSION_ARB), "OpenGL 9.1");
+	const int nobody[] = {WGL_CONTEXT_MAJOR_VERSION_ARB, 3, WGL_CONTEXT_MINOR_VERSION_ARB, 2, WGL_CONTEXT_PROFILE_MASK_ARB, 0x10, 0};
+	check(!wglCreateContextAttribsARB(dc, NULL, nobody) && GetLastError() == (0xc0070000 | ERROR_INVALID_PROFILE_ARB), "an unknown profile");
+	const int core[] = {WGL_CONTEXT_MAJOR_VERSION_ARB, 4, WGL_CONTEXT_MINOR_VERSION_ARB, 5, WGL_CONTEXT_PROFILE_MASK_ARB,
+		WGL_CONTEXT_CORE_PROFILE_BIT_ARB, WGL_CONTEXT_FLAGS_ARB, WGL_CONTEXT_DEBUG_BIT_ARB, 0};
+	const HGLRC context = wglCreateContextAttribsARB(dc, old, core);
+	check(context != NULL, "a context of OpenGL 4.5");
+	if (!context) return;
+	check(wglMakeContextCurrentARB(dc, dc, context) && wglGetCurrentContext() == context && wglGetCurrentReadDCARB() == dc, "making it current");
+	GLint profile = 0, major = 0, count = 0;
+	glGetIntegerv(GL_CONTEXT_PROFILE_MASK, &profile);
+	glGetIntegerv(GL_MAJOR_VERSION, &major);
+	glGetIntegerv(GL_NUM_EXTENSIONS, &count);
+	check(profile == GL_CONTEXT_CORE_PROFILE_BIT && major == 4 && count > 20, "its version and profile");
+	CALL(PFNGLGETSTRINGIPROC, glGetStringi);
+	int named = 0;
+	for (GLint index = 0; index < count; ++index) {
+		const char *extension = (const char *)glGetStringi(GL_EXTENSIONS, index);
+		if (extension && !lstrcmpA(extension, "GL_ARB_compute_shader")) named = 1;
+	}
+	check(named && !glGetStringi(GL_EXTENSIONS, count) && glGetError() == GL_INVALID_VALUE, "its extensions one by one");
+	CALL(PFNGLDEBUGMESSAGECALLBACKPROC, glDebugMessageCallback);
+	CALL(PFNGLDEBUGMESSAGEINSERTPROC, glDebugMessageInsert);
+	glEnable(GL_DEBUG_OUTPUT_SYNCHRONOUS);
+	glDebugMessageCallback(message, &messages);
+	/* Messages of low severity are off until the program asks for them. */
+	glDebugMessageInsert(GL_DEBUG_SOURCE_APPLICATION, GL_DEBUG_TYPE_MARKER, 1, GL_DEBUG_SEVERITY_LOW, -1, "a mark");
+	check(!told, "a message of low severity");
+	glDebugMessageInsert(GL_DEBUG_SOURCE_APPLICATION, GL_DEBUG_TYPE_MARKER, 1, GL_DEBUG_SEVERITY_MEDIUM, -1, "a mark");
+	check(told == &messages, "a message of the program's own");
+	glEnable(0x7fff);
+	check(glGetError() == GL_INVALID_ENUM && messages >= 1, "a message about an error");
+	void *listener = NULL;
+	glGetPointerv(GL_DEBUG_CALLBACK_FUNCTION, &listener);
+	check(listener == (void *)message, "the function that gets them");
+	glDebugMessageCallback(NULL, NULL);
+	computed();
+	check(wglMakeCurrent(dc, old) && wglDeleteContext(context), "the end of it");
+}
+
+static HDC window_with(HWND *window, int format)
+{
+	*window = CreateWindowExA(0, "STATIC", "OpenGL contexts", WS_POPUP, 0, 0, 64, 64, NULL, NULL, NULL, NULL);
+	HDC dc = GetDC(*window);
+	PIXELFORMATDESCRIPTOR descriptor = {0};
+	descriptor.nSize = sizeof(descriptor);
+	descriptor.nVersion = 1;
+	descriptor.dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER;
+	if (!format) format = ChoosePixelFormat(dc, &descriptor);
+	check(DescribePixelFormat(dc, format, sizeof(descriptor), &descriptor) >= format && SetPixelFormat(dc, format, &descriptor), "a pixel format");
+	return dc;
+}
+
+void raven_entry(void)
+{
+	HWND first, second;
+	int chosen = 1;
+	HDC dc = window_with(&first, 0);
+	const HGLRC plain = wglCreateContext(dc);
+	check(plain && wglMakeCurrent(dc, plain), "a plain context");
+	formats(dc, &chosen);
+	old_names();
+	HDC other = window_with(&second, chosen);
+	if (chosen != 1) check(!wglMakeCurrent(other, plain), "a window with another format");
+	const HGLRC context = wglCreateContext(other);
+	check(context && wglMakeCurrent(other, context), "a context of the chosen format");
+	GLint samples = 0;
+	glGetIntegerv(GL_SAMPLES, &samples);
+	check(chosen == 1 || samples >= 4, "the samples of the window");
+	modern(other);
+	check(wglMakeCurrent(NULL, NULL) && wglDeleteContext(context) && wglDeleteContext(plain), "the end");
+	DestroyWindow(second);
+	DestroyWindow(first);
+	char line[64];
+	wsprintfA(line, failures ? "%u of %u checks failed\r\n" : "%u of %u checks passed\r\n", failures ? failures : checks, checks);
+	say(line);
+	ExitProcess(failures ? 1 : 0);
+}
