@@ -148,14 +148,31 @@ std::optional<bool> signed_by(std::span<const uint8_t> encoded, EVP_PKEY *key)
 
 }
 
+namespace {
+
+auto find_property(Encoding::Properties &properties, uint32_t number)
+{
+	return std::find_if(properties.begin(), properties.end(), [number](const auto &property) { return property.first == number; });
+}
+
+void put_property(Encoding::Properties &properties, uint32_t number, std::vector<uint8_t> value)
+{
+	if (const auto known = find_property(properties, number); known != properties.end())
+		properties.erase(known);
+	if (!value.empty())
+		properties.emplace(properties.begin(), number, std::move(value));
+}
+
+}
+
 std::vector<uint8_t> Encoding::property(uint32_t number) const
 {
 	const std::lock_guard guard(given->lock);
-	const auto known = given->properties.find(number);
+	const auto known = find_property(given->properties, number);
 	return known == given->properties.end() ? std::vector<uint8_t>() : known->second;
 }
 
-std::map<uint32_t, std::vector<uint8_t>> Encoding::properties() const
+Encoding::Properties Encoding::properties() const
 {
 	const std::lock_guard guard(given->lock);
 	return given->properties;
@@ -164,10 +181,7 @@ std::map<uint32_t, std::vector<uint8_t>> Encoding::properties() const
 void Encoding::give(uint32_t number, std::vector<uint8_t> value) const
 {
 	const std::lock_guard guard(given->lock);
-	if (value.empty())
-		given->properties.erase(number);
-	else
-		given->properties[number] = std::move(value);
+	put_property(given->properties, number, std::move(value));
 }
 
 std::shared_ptr<EVP_PKEY> Encoding::key() const
@@ -190,8 +204,8 @@ void Encoding::inherit(const Encoding &other, bool other_first) const
 	auto their_key = other.key();
 	const std::lock_guard guard(given->lock);
 	for (auto &[number, value] : theirs)
-		if (other_first || !given->properties.contains(number))
-			given->properties[number] = std::move(value);
+		if (const auto known = find_property(given->properties, number); known == given->properties.end() || (other_first && known->second != value))
+			put_property(given->properties, number, std::move(value));
 	if (their_key && (other_first || !given->key))
 		given->key = std::move(their_key);
 }
@@ -241,18 +255,57 @@ uint32_t place_in_store(std::vector<Encoding> &held, const Encoding &encoded, ui
 	const auto found = disposition == add_always ? held.end() : std::find_if(held.begin(), held.end(), same);
 	kept = encoded;
 	if (found == held.end()) {
-		held.push_back(encoded);
+		hold_element(held, encoded);
 	} else if (disposition == use_existing) {
 		kept = *found;
 		kept.inherit(encoded, false);
 	} else if (disposition == add_new || (disposition >= add_newer && !newer(*found))) {
 		return 0x80092005;
-	} else {
-		if (disposition == replace_inherit || disposition == add_newer_inherit)
-			kept.inherit(*found, false);
+	} else if (disposition == replace_inherit || disposition == add_newer_inherit) {
+		// What takes over the properties takes the place as well.
+		kept.inherit(*found, false);
 		*found = kept;
+	} else {
+		held.erase(found);
+		hold_element(held, kept);
 	}
 	return 0;
+}
+
+uint64_t HeldContexts::create(ApiCall &call, const Encoding &element, const std::function<std::vector<uint8_t>(uint64_t)> &image)
+{
+	const auto block = allocator.allocate(image(0).size(), true);
+	if (!block)
+		return 0;
+	call.write(block, image(block));
+	name_context(block, element);
+	const std::lock_guard guard(lock);
+	references[block] = 1;
+	return block;
+}
+
+uint64_t HeldContexts::share(uint64_t context)
+{
+	const std::lock_guard guard(lock);
+	if (const auto held = references.find(context); held != references.end())
+		++held->second;
+	return context;
+}
+
+bool HeldContexts::release(uint64_t context, const std::function<void()> &last)
+{
+	{
+		const std::lock_guard guard(lock);
+		const auto held = references.find(context);
+		if (held == references.end() || --held->second)
+			return false;
+		references.erase(held);
+	}
+	if (last)
+		last();
+	forget_context(context);
+	allocator.release(context);
+	return true;
 }
 
 uint64_t serve(const ApiRegistry &registry, ApiCall &call, std::string_view name, std::vector<uint64_t> arguments)
@@ -649,13 +702,14 @@ void register_stores(ApiRegistry &registry, KernelContext &context)
 			call.fail(error_invalid_handle);
 			return;
 		}
-		collection->members.push_back(member);
+		constexpr uint32_t takes_elements = 1;
+		collection->gather_from({member, (call.u32(2) & takes_elements) != 0, call.u32(3)});
 		call.ret(1);
 	});
 	registry.add("CertRemoveStoreFromCollection", 2, [&objects](ApiCall &call) {
 		const auto collection = objects.object_as<CertificateStore>(call[0]), member = objects.object_as<CertificateStore>(call[1]);
 		if (collection && member)
-			if (const auto at = std::find(collection->members.begin(), collection->members.end(), member); at != collection->members.end())
+			if (const auto at = std::find_if(collection->members.begin(), collection->members.end(), [&](const auto &held) { return held.store == member; }); at != collection->members.end())
 				collection->members.erase(at);
 	});
 	// A store changes only when the program changes it, so there is nothing to synchronize or to write out.
@@ -678,10 +732,6 @@ void register_stores(ApiRegistry &registry, KernelContext &context)
 		serve(registry, call, "CertFreeCertificateContext", {call[0]});
 		call.ret(1);
 	});
-	// No store holds a trust list.
-	for (const auto &[name, count] : {std::pair<const char *, uint32_t>{"CertEnumCTLsInStore", 2}, {"CertFindCTLInStore", 6}})
-		registry.add(name, count, [&objects](ApiCall &call) { call.fail(objects.object_as<CertificateStore>(call[0]) ? error_not_found : error_invalid_handle); });
-	registry.add("CertFreeCTLContext", 1, [](ApiCall &call) { call.ret(1); });
 	// Every chain is built by the default engine, which a null handle names as well.
 	registry.add("CertCreateCertificateChainEngine", 2, [](ApiCall &call) {
 		if (!call[0] || !call[1]) {
