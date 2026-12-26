@@ -10,6 +10,8 @@
 #define KNOWN_BITS (ACCESS_BITS | SHARE_BITS | STGM_CREATE | STGM_CONVERT | STGM_TRANSACTED | STGM_PRIORITY | STGM_NOSCRATCH | \
 	STGM_NOSNAPSHOT | STGM_DIRECT_SWMR | STGM_DELETEONRELEASE | STGM_SIMPLE)
 #define STATE_WRITABLE(mode) (((mode) & ACCESS_BITS) != STGM_READ)
+/* A storage opened only for reading but in a transaction takes changes, which can never be committed. */
+#define TAKES_CHANGES(mode) (STATE_WRITABLE(mode) || ((mode) & STGM_TRANSACTED))
 
 /* What an open storage or stream is: a handle in the tree of what is open, which lets a parent
  * invalidate everything below it when it goes away or changes under them. */
@@ -170,9 +172,7 @@ static HRESULT child_mode_status(DWORD mode, BOOL is_stream)
 		return STG_E_INVALIDFUNCTION;
 	if (is_stream && (mode & STGM_TRANSACTED))
 		return STG_E_INVALIDFUNCTION;
-	if ((mode & SHARE_BITS) != STGM_SHARE_EXCLUSIVE)
-		return STG_E_INVALIDFLAG;
-	if (mode & STGM_PRIORITY)
+	if ((mode & SHARE_BITS) != STGM_SHARE_EXCLUSIVE || (mode & STGM_PRIORITY))
 		return STG_E_INVALIDFUNCTION;
 	return S_OK;
 }
@@ -660,9 +660,9 @@ static HRESULT WINAPI storage_CreateStream(IStorage *iface, const WCHAR *name, D
 		return STG_E_REVERTED;
 	if ((object->mode & STGM_SIMPLE) && (mode & STGM_CREATE))
 		return STG_E_INVALIDFLAG;
-	if (!STATE_WRITABLE(mode) && !STATE_WRITABLE(object->mode))
-		return STG_E_ACCESSDENIED;
-	if (!STATE_WRITABLE(object->mode))
+	if ((object->mode & ACCESS_BITS) == STGM_WRITE && (mode & ACCESS_BITS) != STGM_WRITE)
+		return STG_E_INVALIDFLAG;
+	if (!TAKES_CHANGES(object->mode))
 		return STG_E_ACCESSDENIED;
 	EnterCriticalSection(&vol->lock);
 	existing = element_find(object->base.item, name);
@@ -711,8 +711,10 @@ static HRESULT WINAPI storage_OpenStream(IStorage *iface, const WCHAR *name, voi
 		return status;
 	if (object->base.reverted)
 		return STG_E_REVERTED;
-	if (STATE_WRITABLE(mode) && !STATE_WRITABLE(object->mode))
+	if ((object->mode & ACCESS_BITS) == STGM_WRITE)
 		return STG_E_ACCESSDENIED;
+	if (STATE_WRITABLE(mode) && !TAKES_CHANGES(object->mode))
+		return STG_E_INVALIDFLAG;
 	EnterCriticalSection(&vol->lock);
 	found = lstrlenW(name) < 32 ? element_find(object->base.item, name) : NULL;
 	if (!found || found->kind != KIND_STREAM) {
@@ -772,7 +774,7 @@ static HRESULT WINAPI storage_CreateStorage(IStorage *iface, const WCHAR *name, 
 		return STG_E_INVALIDFUNCTION;
 	EnterCriticalSection(&vol->lock);
 	existing = element_find(object->base.item, name);
-	if (!STATE_WRITABLE(object->mode)) {
+	if (!TAKES_CHANGES(object->mode)) {
 		status = existing && existing->kind == KIND_STREAM ? STG_E_FILEALREADYEXISTS : STG_E_ACCESSDENIED;
 	} else if (existing && !(mode & STGM_CREATE)) {
 		status = STG_E_FILEALREADYEXISTS;
@@ -815,7 +817,7 @@ static HRESULT WINAPI storage_OpenStorage(IStorage *iface, const WCHAR *name, IS
 		return status;
 	if (object->base.reverted)
 		return STG_E_REVERTED;
-	if (STATE_WRITABLE(mode) && !STATE_WRITABLE(object->mode))
+	if (STATE_WRITABLE(mode) && !TAKES_CHANGES(object->mode))
 		return STG_E_ACCESSDENIED;
 	EnterCriticalSection(&vol->lock);
 	found = lstrlenW(name) < 32 ? element_find(object->base.item, name) : NULL;
@@ -942,7 +944,7 @@ static HRESULT WINAPI storage_MoveElementTo(IStorage *iface, const WCHAR *name, 
 		return STG_E_INVALIDFUNCTION;
 	if (object->base.reverted)
 		return STG_E_REVERTED;
-	if (!STATE_WRITABLE(object->mode) && flags == STGMOVE_MOVE)
+	if (!TAKES_CHANGES(object->mode) && flags == STGMOVE_MOVE)
 		return STG_E_ACCESSDENIED;
 	EnterCriticalSection(&object->base.vol->lock);
 	found = lstrlenW(name) < 32 ? element_find(object->base.item, name) : NULL;
@@ -1043,7 +1045,7 @@ static HRESULT WINAPI storage_DestroyElement(IStorage *iface, const WCHAR *name)
 		return STG_E_INVALIDPOINTER;
 	if (object->base.reverted)
 		return STG_E_REVERTED;
-	if (!STATE_WRITABLE(object->mode))
+	if (!TAKES_CHANGES(object->mode))
 		return STG_E_ACCESSDENIED;
 	EnterCriticalSection(&vol->lock);
 	found = lstrlenW(name) < 32 ? element_find(object->base.item, name) : NULL;
@@ -1071,7 +1073,7 @@ static HRESULT WINAPI storage_RenameElement(IStorage *iface, const WCHAR *name, 
 		return STG_E_INVALIDNAME;
 	if (object->base.reverted)
 		return STG_E_REVERTED;
-	if (!STATE_WRITABLE(object->mode))
+	if (!TAKES_CHANGES(object->mode))
 		return STG_E_ACCESSDENIED;
 	EnterCriticalSection(&vol->lock);
 	found = lstrlenW(name) < 32 ? element_find(object->base.item, name) : NULL;
@@ -1100,7 +1102,7 @@ static HRESULT WINAPI storage_SetElementTimes(IStorage *iface, const WCHAR *name
 
 	if (object->base.reverted)
 		return STG_E_REVERTED;
-	if (!STATE_WRITABLE(object->mode))
+	if (!TAKES_CHANGES(object->mode))
 		return STG_E_ACCESSDENIED;
 	EnterCriticalSection(&vol->lock);
 	found = name ? element_find(object->base.item, name) : object->base.item;
@@ -1123,7 +1125,7 @@ static HRESULT WINAPI storage_SetClass(IStorage *iface, REFCLSID clsid)
 
 	if (object->base.reverted)
 		return STG_E_REVERTED;
-	if (!STATE_WRITABLE(object->mode))
+	if (!TAKES_CHANGES(object->mode))
 		return STG_E_ACCESSDENIED;
 	EnterCriticalSection(&object->base.vol->lock);
 	object->base.item->clsid = *clsid;
@@ -1138,7 +1140,7 @@ static HRESULT WINAPI storage_SetStateBits(IStorage *iface, DWORD bits, DWORD ma
 
 	if (object->base.reverted)
 		return STG_E_REVERTED;
-	if (!STATE_WRITABLE(object->mode))
+	if (!TAKES_CHANGES(object->mode))
 		return STG_E_ACCESSDENIED;
 	EnterCriticalSection(&object->base.vol->lock);
 	object->base.item->state_bits = (object->base.item->state_bits & ~mask) | (bits & mask);
@@ -1209,22 +1211,27 @@ static HRESULT create_mode_status(DWORD mode)
 
 static HRESULT open_mode_status(DWORD mode)
 {
+	const DWORD share = mode & SHARE_BITS;
+
 	if ((mode & ~KNOWN_BITS) || (mode & ACCESS_BITS) == ACCESS_BITS || (mode & SHARE_BITS) > STGM_SHARE_DENY_NONE)
-		return STG_E_INVALIDFLAG;
-	if (mode & STGM_PRIORITY) {
-		if (mode & STGM_DELETEONRELEASE)
-			return STG_E_INVALIDFUNCTION;
-		return mode & ~STGM_PRIORITY ? STG_E_INVALIDFLAG : S_OK;
-	}
-	if (mode & (STGM_CREATE | STGM_CONVERT))
 		return STG_E_INVALIDFLAG;
 	if (mode & STGM_DELETEONRELEASE)
 		return STG_E_INVALIDFUNCTION;
-	if (mode & (STGM_TRANSACTED | STGM_DIRECT_SWMR))
+	if (mode & (STGM_CREATE | STGM_CONVERT))
+		return STG_E_INVALIDFLAG;
+	if (mode & STGM_PRIORITY)
+		return (mode & ACCESS_BITS) == STGM_READ && !(mode & STGM_TRANSACTED) ? S_OK : STG_E_INVALIDFLAG;
+	if (mode & STGM_NOSCRATCH)
+		return (mode & STGM_TRANSACTED) && STATE_WRITABLE(mode) ? S_OK : STG_E_INVALIDFLAG;
+	if (mode & STGM_NOSNAPSHOT)
+		return (mode & STGM_TRANSACTED) && share != STGM_SHARE_EXCLUSIVE && share != STGM_SHARE_DENY_WRITE ? S_OK : STG_E_INVALIDFLAG;
+	if (mode & STGM_TRANSACTED)
 		return S_OK;
-	if ((mode & SHARE_BITS) == STGM_SHARE_EXCLUSIVE)
+	if (share == STGM_SHARE_EXCLUSIVE)
 		return S_OK;
-	return (mode & ACCESS_BITS) == STGM_READ && (mode & SHARE_BITS) == STGM_SHARE_DENY_WRITE ? S_OK : STG_E_INVALIDFLAG;
+	if (mode & STGM_DIRECT_SWMR)
+		return share == STGM_SHARE_DENY_WRITE || (share == STGM_SHARE_DENY_NONE && !STATE_WRITABLE(mode)) ? S_OK : STG_E_INVALIDFLAG;
+	return share == STGM_SHARE_DENY_WRITE && !STATE_WRITABLE(mode) ? S_OK : STG_E_INVALIDFLAG;
 }
 
 static HRESULT temp_path(WCHAR *path)
