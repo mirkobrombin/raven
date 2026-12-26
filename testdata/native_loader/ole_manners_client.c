@@ -622,3 +622,94 @@ static void show_cache(void)
 }
 
 /* ---- the handler of a class nobody has ---- */
+
+static void show_handler(void)
+{
+	IOleObject *object = NULL;
+	IPersistStorage *stored;
+	IStorage *storage;
+	IStream *stream = NULL;
+	ULONG words[16] = {0}, size = 0;
+	CLSID kind;
+	HRESULT status = OleCreateDefaultHandler(&some_class, NULL, &IID_IOleObject, (void **)&object);
+	note("handler %08lx\n", status);
+	status = StgCreateDocfile(NULL, STGM_CREATE | STGM_SHARE_EXCLUSIVE | STGM_READWRITE | STGM_DELETEONRELEASE, 0, &storage);
+	IOleObject_QueryInterface(object, &IID_IPersistStorage, (void **)&stored);
+	status = IPersistStorage_InitNew(stored, storage);
+	note("new %08lx\n", status);
+	status = IStorage_OpenStream(storage, L"\001Ole", NULL, STGM_READ | STGM_SHARE_EXCLUSIVE, 0, &stream);
+	note("stream %08lx\n", status);
+	if (stream) {
+		IStream_Read(stream, words, sizeof words, &size);
+		note("holds %lu:", size);
+		for (ULONG at = 0; at < size / 4; ++at)
+			note(" %lx", words[at]);
+		note("\n");
+		IStream_Release(stream);
+	}
+	status = IPersistStorage_GetClassID(stored, &kind);
+	note("class %08lx", status);
+	note(" %d", IsEqualGUID(&kind, &some_class));
+	note(" %lx", kind.Data1);
+	note("\n");
+	status = IPersistStorage_IsDirty(stored);
+	note("changed %08lx\n", status);
+	IPersistStorage_Release(stored);
+	IOleObject_Release(object);
+	IStorage_Release(storage);
+}
+
+static void show_classes(void)
+{
+	IUnknown *made = NULL;
+	WCHAR *name = NULL;
+	CLSID id;
+	HRESULT status = CoGetClassObject(&free_marshaler, CLSCTX_INPROC_SERVER, NULL, &IID_IUnknown, (void **)&made);
+	note("marshaler %08lx\n", status);
+	if (made)
+		IUnknown_Release(made);
+	status = ProgIDFromCLSID(&font_class, &name);
+	note("font %08lx %S\n", status, name ? name : L"none");
+	CoTaskMemFree(name);
+	status = ProgIDFromCLSID(&picture_class, &name);
+	note("picture %08lx %S\n", status, name ? name : L"none");
+	CoTaskMemFree(name);
+	status = CLSIDFromProgID(L"StdFont", &id);
+	note("font %08lx", status);
+	note(" %d", IsEqualGUID(&id, &font_class));
+	note("\n");
+	status = CLSIDFromString(L"StdPicture", &id);
+	note("picture %08lx", status);
+	note(" %d", IsEqualGUID(&id, &picture_class));
+	note("\n");
+	status = CLSIDFromProgID(L"no.such", &id);
+	note("nobody %08lx", status);
+	note(" %d", IsEqualGUID(&id, &GUID_NULL));
+	note("\n");
+	status = CLSIDFromString(L"{11111111-0000-0000-2222-44444444444}", &id);
+	note("broken %08lx", status);
+	note(" %d", IsEqualGUID(&id, &GUID_NULL));
+	note("\n");
+}
+
+void raven_entry(void)
+{
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	show_without_com();
+	show_dropping();
+	CoInitialize(NULL);
+	OleInitialize(NULL);
+	show_classes();
+	show_stream();
+	show_storages();
+	show_sets();
+	show_monikers();
+	show_handles();
+	show_handler();
+	show_cache();
+	DeleteFileW(file);
+	measured_end();
+}
