@@ -333,3 +333,80 @@ const WindowsZone *find_zone(std::u16string_view key)
 	const auto found = std::ranges::find_if(zones, [&](const WindowsZone &zone) { return same_name(zone.key, key); });
 	return found == std::end(zones) ? nullptr : &*found;
 }
+
+const WindowsZone *host_zone()
+{
+	static const WindowsZone *const found = []() -> const WindowsZone * {
+		std::string place;
+		if (const char *given = std::getenv("TZ"); given && *given) {
+			place = *given == ':' ? given + 1 : given;
+		} else {
+			std::error_code error;
+			auto link = std::filesystem::path("/etc/localtime");
+			for (int depth = 0; depth < 4 && std::filesystem::is_symlink(link, error) && link.string().find("zoneinfo/") == std::string::npos; ++depth) {
+				const auto target = std::filesystem::read_symlink(link, error);
+				link = target.is_absolute() ? target : link.parent_path() / target;
+			}
+			place = link.string();
+		}
+		if (const auto at = place.find("zoneinfo/"); at != place.npos)
+			place = place.substr(at + 9);
+		else if (place.starts_with('/'))
+			place = "UTC";
+		for (const std::string_view other : {"posix/", "right/"})
+			if (place.starts_with(other))
+				place.erase(0, other.size());
+		const auto *zone = zone_of_place(place);
+		// What the clock shows is right in any case: a name whose clock is another one is not its name.
+		return zone && rules_now(*zone).bias == rules_here(year_now()).bias ? zone : nullptr;
+	}();
+	return found;
+}
+
+ZoneRules rules_of(const WindowsZone &zone, int year)
+{
+	year = std::clamp(year, first_year_kept, 2100);
+#if __cpp_lib_chrono >= 201907L
+	try {
+		const auto *place = *zone.place ? std::chrono::locate_zone(zone.place) : nullptr;
+		if (place) {
+			using namespace std::chrono;
+			const sys_seconds start{seconds(start_of(year))}, end{seconds(start_of(year + 1))};
+			const auto minutes_of = [](const sys_info &about) { return int(duration_cast<minutes>(about.offset).count()); };
+			auto about = place->get_info(start);
+			const int first = minutes_of(about);
+			std::vector<Change> changes;
+			while (about.end < end) {
+				const auto next = place->get_info(about.end);
+				if (minutes_of(next) != minutes_of(about))
+					changes.push_back({time_t(next.begin.time_since_epoch().count()), minutes_of(about), minutes_of(next)});
+				about = next;
+			}
+			auto rules = rules_from(year, first, changes);
+			// A clock that is never moved keeps the hour it would be moved by.
+			if (!rules.standard[1])
+				rules.daylight_bias = zone.known.daylight_bias;
+			return rules;
+		}
+	} catch (const std::runtime_error &) {
+		// The system has no database, or none that knows the place.
+	}
+#endif
+	return zone.known;
+}
+
+ZoneRules rules_now(const WindowsZone &zone) { return rules_of(zone, year_now()); }
+
+std::optional<std::pair<int, int>> changing_years(const WindowsZone &zone)
+{
+	const int begin = first_year_kept, end = year_now() + 5;
+	int first = begin, last = end;
+	const auto oldest = rules_of(zone, begin), newest = rules_of(zone, end);
+	while (first < end && rules_of(zone, first + 1) == oldest)
+		++first;
+	if (first == end)
+		return std::nullopt;
+	while (last > begin && rules_of(zone, last - 1) == newest)
+		--last;
+	return std::pair(first, last);
+}
