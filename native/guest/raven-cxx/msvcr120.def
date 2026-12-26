@@ -96,3 +96,20 @@ EXPORTS
 	rand_s
 	realloc
 	setlocale
+	setvbuf
+	sprintf_s
+	sqrt
+	sqrtf
+	strcspn
+	strtod
+	strtof
+	tolower
+	ungetc
+	ungetwc
+	wcsnlen
+	_vsnprintf
+	strcmp
+	strlen
+	wcslen
+	memcpy_s
+	swprintf_s
