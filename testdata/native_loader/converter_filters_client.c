@@ -728,3 +728,74 @@ static AM_MEDIA_TYPE picture_type(const GUID *kind, picture_format *format, int 
 	format->video.bmiHeader.biSizeImage = line * (height < 0 ? -height : height);
 	return (AM_MEDIA_TYPE){MEDIATYPE_Video, *kind, TRUE, FALSE, format->video.bmiHeader.biSizeImage, FORMAT_VideoInfo, NULL, sizeof(VIDEOINFOHEADER) + rest * 4, (BYTE *)format};
 }
+
+static void pictures(void)
+{
+	picture_format format;
+	/* Four blocks of 4x4 pixels, each of one colour. */
+	static const WORD blocks[] = {0xfc00, 0x83e0, 0x801f, 0xffff, 0x0000};
+	CopyMemory(input_bytes, blocks, sizeof blocks);
+	AM_MEDIA_TYPE type = picture_type(&kind_cram, &format, 8, 8, 16, mmioFOURCC('C', 'R', 'A', 'M'), 0);
+	convert("cram", &class_pictures, &type, sizeof blocks, 9);
+	SetRect(&format.video.rcSource, 0, 0, 8, 8);
+	format.video.rcTarget = format.video.rcSource;
+	convert("cram with places", &class_pictures, &type, sizeof blocks, 0);
+	type = picture_type(&kind_none, &format, 8, 8, 24, mmioFOURCC('1', '1', '1', '1'), 0);
+	convert("unknown", &class_pictures, &type, 100, 1);
+	for (int at = 0; at < 4096; ++at)
+		input_bytes[at] = (BYTE)(at * 13 + 16);
+	type = picture_type(&MEDIASUBTYPE_YUY2, &format, 8, 4, 16, mmioFOURCC('Y', 'U', 'Y', '2'), 0);
+	convert("yuy2", &class_pictures, &type, 64, 2);
+	type = picture_type(&MEDIASUBTYPE_RGB24, &format, 8, 4, 24, BI_RGB, 0);
+	convert("rgb24", &class_pictures, &type, 96, 1);
+}
+
+/* Only what is offered: Windows' own converter stops this program as its graph pauses. */
+static void colours(void)
+{
+	static const struct {
+		const char *name;
+		const GUID *kind;
+		int bits, height;
+		DWORD compression, rest;
+	} kinds[] = {
+		{"rgb32", &MEDIASUBTYPE_RGB32, 32, 4, BI_RGB, 0}, {"rgb24", &MEDIASUBTYPE_RGB24, 24, 4, BI_RGB, 0}, {"rgb565", &MEDIASUBTYPE_RGB565, 16, 4, BI_BITFIELDS, 3},
+		{"rgb555", &MEDIASUBTYPE_RGB555, 16, 4, BI_RGB, 0}, {"rgb8", &MEDIASUBTYPE_RGB8, 8, 4, BI_RGB, 256}, {"rgb4", &MEDIASUBTYPE_RGB4, 4, 4, BI_RGB, 16},
+		{"rgb1", &MEDIASUBTYPE_RGB1, 1, 4, BI_RGB, 2}, {"argb32", &MEDIASUBTYPE_ARGB32, 32, 4, BI_RGB, 0}, {"rgb24 down", &MEDIASUBTYPE_RGB24, 24, -4, BI_RGB, 0},
+		{"yuy2", &MEDIASUBTYPE_YUY2, 16, 4, 0x32595559, 0}
+	};
+	picture_format format;
+	for (int at = 0; at < 4096; ++at)
+		input_bytes[at] = (BYTE)(at * 13 + 16);
+	for (int kind = 0; kind < ARRAYSIZE(kinds); ++kind) {
+		AM_MEDIA_TYPE type = picture_type(kinds[kind].kind, &format, 6, kinds[kind].height, kinds[kind].bits, kinds[kind].compression, kinds[kind].rest);
+		if (kinds[kind].rest == 3) {
+			format.rest[0] = 0xf800;
+			format.rest[1] = 0x7e0;
+			format.rest[2] = 0x1f;
+		} else
+			for (DWORD at = 0; at < kinds[kind].rest; ++at)
+				format.rest[at] = at * 0x10203;
+		convert(kinds[kind].name, &class_colours, &type, format.video.bmiHeader.biSizeImage, 0);
+	}
+}
+
+void raven_entry(void)
+{
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+	CoCreateInstance(&CLSID_InfTee, NULL, CLSCTX_INPROC_SERVER, &IID_IBaseFilter, (void **)&neighbour);
+	look("sound", &class_sound);
+	look("pictures", &class_pictures);
+	look("colours", &class_colours);
+	sounds();
+	told_format();
+	pictures();
+	colours();
+	IBaseFilter_Release(neighbour);
+	CoUninitialize();
+	measured_end();
+}
