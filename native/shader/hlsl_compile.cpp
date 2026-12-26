@@ -52,7 +52,8 @@ private:
 
 }
 
-std::vector<uint8_t> signature(const std::vector<SignatureElement> &elements, bool streams)
+// The second mask of an element: the components read of an input, those never written of an output.
+std::vector<uint8_t> signature(const std::vector<SignatureElement> &elements, bool streams, bool written)
 {
 	const size_t entry = streams ? 28 : 24;
 	Strings names(8 + entry * elements.size());
@@ -71,7 +72,7 @@ std::vector<uint8_t> signature(const std::vector<SignatureElement> &elements, bo
 		out.u32(element.system_value);
 		out.u32(element.component_type);
 		out.u32(element.reg);
-		out.u32(uint32_t(element.mask) | uint32_t(element.used) << 8);
+		out.u32(uint32_t(element.mask) | (written ? ~uint32_t(element.mask) & 15 : uint32_t(element.used)) << 8);
 	}
 	names.write(out);
 	return out.take();
@@ -173,7 +174,9 @@ std::vector<uint8_t> resource_definitions(const Generated &generated, uint32_t f
 	out.u32(uint32_t(generated.bindings.size()));
 	out.u32(generated.bindings.empty() ? 0 : uint32_t(bindings_at));
 	out.u32(generated.minor | generated.major << 8 | program_type(generated.stage) << 16);
-	out.u32(flags);
+	// Windows' compiler always notes that no part of the shader was moved to the processor.
+	constexpr uint32_t no_preshader = 1 << 8;
+	out.u32(flags | no_preshader);
 	out.u32(creator);
 	if (sm5) {
 		// Shader model 5.1 marks its larger bindings, which add the space and range, with a different tag.
@@ -348,14 +351,14 @@ std::vector<uint8_t> bytecode(const Generated &generated, uint32_t flags)
 	const bool streams = generated.stage == Stage::geometry && generated.major >= 5;
 	std::vector<Chunk> chunks;
 	chunks.push_back({{'R', 'D', 'E', 'F'}, resource_definitions(generated, flags)});
-	chunks.push_back({{'I', 'S', 'G', 'N'}, signature(generated.inputs, false)});
+	chunks.push_back({{'I', 'S', 'G', 'N'}, signature(generated.inputs, false, false)});
 	// The patch constants a hull shader writes and a domain shader reads, after the outputs of the one and before those of the other.
 	const bool patches = generated.stage == Stage::hull || generated.stage == Stage::domain;
 	if (patches && generated.stage == Stage::domain)
-		chunks.push_back({{'P', 'C', 'S', 'G'}, signature(generated.patch_constants, false)});
-	chunks.push_back({streams ? std::array<char, 4>{'O', 'S', 'G', '5'} : std::array<char, 4>{'O', 'S', 'G', 'N'}, signature(generated.outputs, streams)});
+		chunks.push_back({{'P', 'C', 'S', 'G'}, signature(generated.patch_constants, false, false)});
+	chunks.push_back({streams ? std::array<char, 4>{'O', 'S', 'G', '5'} : std::array<char, 4>{'O', 'S', 'G', 'N'}, signature(generated.outputs, streams, true)});
 	if (patches && generated.stage == Stage::hull)
-		chunks.push_back({{'P', 'C', 'S', 'G'}, signature(generated.patch_constants, false)});
+		chunks.push_back({{'P', 'C', 'S', 'G'}, signature(generated.patch_constants, false, true)});
 	// Shader model 4 has what it borrowed from model 5 in a part of the newer name.
 	const bool extended = generated.major >= 5 || std::any_of(generated.bindings.begin(), generated.bindings.end(), [](const ReflectedBinding &binding) {
 		return binding.input_type >= 4;

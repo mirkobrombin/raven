@@ -596,8 +596,8 @@ std::vector<uint8_t> assemble(const Graph &graph, const std::vector<Placement> &
 		statistics.u32(count);
 	std::vector<Chunk> chunks;
 	chunks.push_back({{'R', 'D', 'E', 'F'}, resource_definitions(generated, 0)});
-	chunks.push_back({{'I', 'S', 'G', 'N'}, signature(inputs, false)});
-	chunks.push_back({{'O', 'S', 'G', 'N'}, signature(outputs, false)});
+	chunks.push_back({{'I', 'S', 'G', 'N'}, signature(inputs, false, false)});
+	chunks.push_back({{'O', 'S', 'G', 'N'}, signature(outputs, false, true)});
 	chunks.push_back({major >= 5 ? std::array<char, 4>{'S', 'H', 'E', 'X'} : std::array<char, 4>{'S', 'H', 'D', 'R'}, std::move(code)});
 	chunks.push_back({{'S', 'T', 'A', 'T'}, statistics.take()});
 	return container(chunks);
