@@ -166,3 +166,83 @@ void order_by_script(Units &units)
 	if (first != units.end() && first->script != control_script)
 		std::for_each(units.begin(), first, [&](Unit &unit) { take_run(unit, *first); });
 }
+
+void find_embeddings(Units &units, const TextItemSettings &settings)
+{
+	uint8_t base = settings.level, level = base;
+	bool told = settings.overridden;
+	std::vector<uint8_t> outer;
+	for (size_t i = 0; i < units.size(); ++i) {
+		auto &unit = units[i];
+		if (unit.direction == TextDirection::paragraph) {
+			// Only the first line keeps a deeper level and the direction the program told.
+			base &= 1;
+			level = base;
+			told = false;
+			outer.clear();
+		}
+		unit.embedding = unit.direction == TextDirection::segment ? base & 1 : level;
+		unit.told = told;
+		const bool begins_right = unit.direction == TextDirection::right_embedding || unit.direction == TextDirection::right_override;
+		if (begins_right || unit.direction == TextDirection::left_embedding || unit.direction == TextDirection::left_override) {
+			outer.push_back(level);
+			level = uint8_t(std::min(62, level + (bool(level & 1) == begins_right ? 2 : 1)));
+			told = unit.direction == TextDirection::right_override || unit.direction == TextDirection::left_override;
+			unit.turns_right = begins_right;
+		} else if (unit.direction == TextDirection::embedding_end) {
+			unit.turns_right = !outer.empty() && (level & 1);
+			if (i + 1 < units.size()) {
+				units[i + 1].after_end = true;
+				units[i + 1].ended = level;
+			}
+			if (!outer.empty()) {
+				level = outer.back();
+				told = false;
+				outer.pop_back();
+			}
+		}
+	}
+}
+
+void find_parts(Units &units, const TextItemSettings &settings)
+{
+	bool after_arabic = settings.arabic_numbers;
+	for (size_t i = 0; i < units.size(); ++i) {
+		auto &unit = units[i];
+		if (unit.direction == TextDirection::mark || unit.joins) {
+			if (i && units[i - 1].part != Part::paragraph && units[i - 1].part != Part::embedding && units[i - 1].part != Part::segment) {
+				unit.part = units[i - 1].part;
+				unit.direction = units[i - 1].direction;
+				if (unit.joins)
+					unit.script = units[i - 1].script;
+			} else {
+				unit.direction = TextDirection::neutral;
+			}
+			continue;
+		}
+		switch (unit.direction) {
+		case TextDirection::left: unit.part = Part::left; after_arabic = false; break;
+		case TextDirection::right: unit.part = Part::right; after_arabic = false; break;
+		case TextDirection::arabic: unit.part = Part::right; after_arabic = true; break;
+		case TextDirection::european_number:
+			unit.part = after_arabic ? Part::arabic_letter_number : Part::number;
+			if (settings.numbers_apart && !unit.substituted) {
+				unit.part = Part::left;
+				if (unit.script == digit_script)
+					unit.script = latin_script;
+			}
+			break;
+		case TextDirection::arabic_number: unit.part = Part::arabic_number; break;
+		case TextDirection::paragraph: unit.part = Part::paragraph; break;
+		case TextDirection::segment: unit.part = Part::segment; break;
+		case TextDirection::left_embedding: case TextDirection::left_override: case TextDirection::right_embedding:
+		case TextDirection::right_override: case TextDirection::embedding_end: unit.part = Part::embedding; break;
+		default: break;
+		}
+	}
+}
+
+bool number(Part part)
+{
+	return part == Part::number || part == Part::arabic_letter_number || part == Part::arabic_number;
+}
