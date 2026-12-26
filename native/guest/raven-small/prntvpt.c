@@ -369,3 +369,100 @@ static void add_printable(const provider *self, const DEVMODEW *mode, text_buffe
 	end(out, "Property");
 	DeleteDC(device);
 }
+
+static void list_papers(const provider *self, text_buffer *out)
+{
+	DWORD count, places, names;
+	WORD *const numbers = ask_list(self, DC_PAPERS, sizeof *numbers, &count);
+	POINT *const sizes = ask_list(self, DC_PAPERSIZE, sizeof *sizes, &places);
+	WCHAR *const shown = ask_list(self, DC_PAPERNAMES, PAPER_NAME * sizeof *shown, &names);
+	begin_feature(out, "psk:PageMediaSize", TRUE);
+	for (DWORD at = 0; at < count && at < places && at < names; ++at) {
+		WCHAR name[PAPER_NAME + 1];
+		lstrcpynW(name, shown + at * PAPER_NAME, ARRAYSIZE(name));
+		add_paper(out, numbers[at], sizes[at], name);
+	}
+	end(out, "Feature");
+	CoTaskMemFree(numbers);
+	CoTaskMemFree(sizes);
+	CoTaskMemFree(shown);
+}
+
+static void list_bins(const provider *self, text_buffer *out)
+{
+	DWORD count, names;
+	WORD *const numbers = ask_list(self, DC_BINS, sizeof *numbers, &count);
+	WCHAR *const shown = ask_list(self, DC_BINNAMES, BIN_NAME * sizeof *shown, &names);
+	if (count > 1) {
+		begin_feature(out, "psk:JobInputBin", TRUE);
+		for (DWORD at = 0; at < count && at < names; ++at) {
+			WCHAR name[BIN_NAME + 1];
+			lstrcpynW(name, shown + at * BIN_NAME, ARRAYSIZE(name));
+			add_bin(out, numbers[at], name);
+		}
+		end(out, "Feature");
+	}
+	CoTaskMemFree(numbers);
+	CoTaskMemFree(shown);
+}
+
+static void list_resolutions(const provider *self, text_buffer *out)
+{
+	DWORD count;
+	LONG *const pairs = ask_list(self, DC_ENUMRESOLUTIONS, 2 * sizeof *pairs, &count);
+	if (count) {
+		begin_feature(out, "psk:PageResolution", TRUE);
+		for (DWORD at = 0; at < count; ++at)
+			add_resolution(out, pairs[at * 2], pairs[at * 2 + 1], TRUE);
+		end(out, "Feature");
+	}
+	CoTaskMemFree(pairs);
+}
+
+static void write_capabilities(const provider *self, const DEVMODEW *mode, text_buffer *out)
+{
+	const int copies = ask_number(self, DC_COPIES);
+	begin_document(out, "PrintCapabilities");
+	begin(out, "ParameterDef", "ns0000:PageDevmodeSnapshot");
+	add_value(out, "Property", "psf:DataType", "QName", "xsd:string", 0);
+	add_bounds(out, "base64", "psf:MinLength", 0, "psf:MaxLength", 174760, "psk:Optional");
+	end(out, "ParameterDef");
+	begin(out, "ParameterDef", "psk:JobCopiesAllDocuments");
+	add_value(out, "Property", "psf:DataType", "QName", "xsd:integer", 0);
+	add_value(out, "Property", "psf:Multiple", "integer", NULL, 1);
+	add_value(out, "Property", "psf:DefaultValue", "integer", NULL, 1);
+	add_bounds(out, "copies", "psf:MinValue", 1, "psf:MaxValue", max(copies, 1), "psk:Unconditional");
+	end(out, "ParameterDef");
+	if (ask_number(self, DC_DUPLEX))
+		add_choices(out, "psk:JobDuplexAllDocumentsContiguously", sides, ARRAYSIZE(sides), -1);
+	list_bins(self, out);
+	if (ask_number(self, DC_COLLATE))
+		add_choices(out, "psk:DocumentCollate", collations, ARRAYSIZE(collations), -1);
+	list_papers(self, out);
+	add_choices(out, "psk:PageOrientation", orientations, ARRAYSIZE(orientations), -1);
+	list_resolutions(self, out);
+	if (ask_number(self, DC_COLORDEVICE))
+		add_choices(out, "psk:PageOutputColor", colors, ARRAYSIZE(colors), -1);
+	else
+		add_choices(out, "psk:PageOutputColor", colors + 1, 1, -1);
+	add_printable(self, mode, out);
+	end(out, "PrintCapabilities");
+}
+
+static HRESULT put_text(text_buffer *text, IStream *stream)
+{
+	ULONG written = 0;
+	HRESULT error = text->failed ? E_OUTOFMEMORY : IStream_Write(stream, text->text, text->size, &written);
+	if (SUCCEEDED(error) && written != text->size)
+		error = STG_E_MEDIUMFULL;
+	CoTaskMemFree(text->text);
+	return error;
+}
+
+/* ---- reading ---- */
+
+/* What a ticket asks for; 0 where it says nothing. */
+typedef struct {
+	int orientation, side, collation, color, copies, bin, paper, width, height, across, down;
+	DEVMODEW *settings;
+} asked_settings;
