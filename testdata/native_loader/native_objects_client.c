@@ -59,3 +59,90 @@ static void show(const char *when, const parameters *all)
 	counted("runtime", all, &all->runtime);
 	note("\n");
 }
+
+static void process_parameters(void)
+{
+	NATIVE(LONG, RtlCreateProcessParameters, parameters **, UNICODE_STRING *, UNICODE_STRING *, UNICODE_STRING *, UNICODE_STRING *, WCHAR *, UNICODE_STRING *, UNICODE_STRING *, UNICODE_STRING *, UNICODE_STRING *)
+	NATIVE(LONG, RtlCreateProcessParametersEx, parameters **, UNICODE_STRING *, UNICODE_STRING *, UNICODE_STRING *, UNICODE_STRING *, WCHAR *, UNICODE_STRING *, UNICODE_STRING *, UNICODE_STRING *, UNICODE_STRING *, ULONG)
+	NATIVE(parameters *, RtlNormalizeProcessParams, parameters *)
+	NATIVE(parameters *, RtlDeNormalizeProcessParams, parameters *)
+	NATIVE(LONG, RtlDestroyProcessParameters, parameters *)
+	NATIVE(void, RtlInitUnicodeString, UNICODE_STRING *, const WCHAR *)
+	static WCHAR environment[] = L"A=1\0B=2\0";
+	UNICODE_STRING image, libraries, folder, command, title, desktop, shell, runtime;
+	parameters *all = (void *)7;
+	RtlInitUnicodeString(&image, L"C:\\folder\\program.exe");
+	RtlInitUnicodeString(&libraries, L"C:\\libraries");
+	RtlInitUnicodeString(&folder, L"C:\\Windows\\");
+	RtlInitUnicodeString(&command, L"program and more");
+	RtlInitUnicodeString(&title, L"title");
+	RtlInitUnicodeString(&desktop, L"desk");
+	RtlInitUnicodeString(&shell, L"");
+	RtlInitUnicodeString(&runtime, L"run");
+	LONG status = RtlCreateProcessParameters(&all, &image, &libraries, &folder, &command, environment, &title, &desktop, &shell, &runtime);
+	note("full %x\n", (UINT)status);
+	if (status)
+		return;
+	show("made", all);
+	const parameters *const same = RtlNormalizeProcessParams(all);
+	note("normal %d\n", same == all);
+	show("normal", all);
+	RtlNormalizeProcessParams(all);
+	RtlDeNormalizeProcessParams(all);
+	show("back", all);
+	RtlDeNormalizeProcessParams(all);
+	note("destroyed %x\n", (UINT)RtlDestroyProcessParameters(all));
+	status = RtlCreateProcessParametersEx(&all, &image, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 1);
+	note("least %x\n", (UINT)status);
+	note(" title %d/%d %d desktop %d/%d %d", all->title.Length, all->title.MaximumLength, all->title.Buffer != NULL, all->desktop.Length, all->desktop.MaximumLength, all->desktop.Buffer != NULL);
+	note(" shell %d/%d %d runtime %d/%d %d", all->shell.Length, all->shell.MaximumLength, all->shell.Buffer != NULL, all->runtime.Length, all->runtime.MaximumLength, all->runtime.Buffer != NULL);
+	note(" command %d/%d image %d/%d folder %d flags %x\n", all->command.Length, all->command.MaximumLength, all->image.Length, all->image.MaximumLength, all->folder.MaximumLength, (UINT)all->flags);
+	note("destroyed %x\n", (UINT)RtlDestroyProcessParameters(all));
+	status = RtlCreateProcessParametersEx(&all, &image, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 2);
+	note("flags %x\n", (UINT)status);
+	if (!status)
+		RtlDestroyProcessParameters(all);
+	note("nothing %d", RtlNormalizeProcessParams(NULL) == NULL);
+	note(" %d", RtlDeNormalizeProcessParams(NULL) == NULL);
+	note("\n");
+}
+
+static void completion(void)
+{
+	NATIVE(LONG, NtCreateIoCompletion, HANDLE *, ACCESS_MASK, OBJECT_ATTRIBUTES *, ULONG)
+	NATIVE(LONG, NtOpenIoCompletion, HANDLE *, ACCESS_MASK, OBJECT_ATTRIBUTES *)
+	NATIVE(LONG, NtSetIoCompletion, HANDLE, ULONG_PTR, ULONG_PTR, LONG, SIZE_T)
+	NATIVE(LONG, NtQueryIoCompletion, HANDLE, ULONG, void *, ULONG, ULONG *)
+	NATIVE(void, RtlInitUnicodeString, UNICODE_STRING *, const WCHAR *)
+	UNICODE_STRING name;
+	OBJECT_ATTRIBUTES object;
+	InitializeObjectAttributes(&object, &name, 0, NULL, NULL);
+	WCHAR path[80];
+	HANDLE first = NULL, second = NULL;
+	ULONG depth = 77;
+	DWORD session = 0;
+	ProcessIdToSessionId(GetCurrentProcessId(), &session);
+	wsprintfW(path, L"\\Sessions\\%d\\BaseNamedObjects\\RavenCompletion", (int)session);
+	RtlInitUnicodeString(&name, path);
+	LONG status = NtOpenIoCompletion(&second, IO_COMPLETION_ALL_ACCESS, &object);
+	note("absent %x\n", (UINT)status);
+	status = NtCreateIoCompletion(&first, IO_COMPLETION_ALL_ACCESS, &object, 1);
+	note("made %x", (UINT)status);
+	status = NtOpenIoCompletion(&second, IO_COMPLETION_ALL_ACCESS, &object);
+	note(" opened %x\n", (UINT)status);
+	status = NtSetIoCompletion(first, 1, 2, 3, 4);
+	note("sent %x", (UINT)status);
+	status = NtQueryIoCompletion(second, 0, &depth, sizeof depth, NULL);
+	note(" waiting %x %d\n", (UINT)status, (int)depth);
+	status = NtOpenIoCompletion(&second, IO_COMPLETION_ALL_ACCESS, NULL);
+	note("nameless %x\n", (UINT)status);
+	CloseHandle(first);
+	CloseHandle(second);
+}
+
+static int calls;
+
+static void NTAPI called(void *first, void *second, void *third)
+{
+	calls = calls * 1000 + (int)(INT_PTR)first * 100 + (int)(INT_PTR)second * 10 + (int)(INT_PTR)third;
+}
