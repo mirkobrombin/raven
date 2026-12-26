@@ -322,3 +322,100 @@ private:
 		else
 			marks.back() = uint8_t(marks.back() + mark);
 	}
+
+	void add_punctuation(uint8_t weight, uint8_t mark, uint8_t cased)
+	{
+		last = uint16_t(0x600 | weight);
+		last_kind = Last::letter;
+		if (flags & ignore_symbols)
+			return;
+		if (flags & punctuation_as_symbols) {
+			add_element(last, mark, cased);
+			return;
+		}
+		if (flags & linguistic_ignore_marks)
+			mark = plain_weight;
+		if (flags & linguistic_ignore_case)
+			cased = plain_weight;
+		if (flags & ignore_case)
+			cased &= uint8_t(~0x18);
+		if (flags & ignore_width)
+			cased &= uint8_t(~1);
+		const uint16_t place = uint16_t(0xffff - primary.size() / 2);
+		aside.insert(aside.end(), {uint8_t(place >> 8), uint8_t(place), weight, uint8_t(mark << 3 | cased)});
+	}
+
+	void add_repeat(char16_t unit, uint8_t mark)
+	{
+		const bool prolonged = unit == 0x30fc || unit == 0xff70;
+		if (flags & linguistic_ignore_marks)
+			mark = plain_weight;
+		switch (last_kind) {
+		case Last::none:
+			add_element(empty_weight, plain_weight, plain_weight);
+			return;
+		case Last::ideograph:
+			// Weights of 5 and one byte of the ideograph's own.
+			primary.insert(primary.end(), {5, uint8_t(last >> 8)});
+			add_levels(mark, plain_weight, 5);
+			last = uint16_t(0x500 | last >> 8);
+			last_kind = Last::letter;
+			return;
+		case Last::private_use:
+			primary.insert(primary.end(), {uint8_t(private_weight >> 16), uint8_t(private_weight >> 8), uint8_t(private_weight)});
+			return;
+		case Last::letter:
+			break;
+		}
+		if (last >> 8 == 0x22 && !kana.empty()) {
+			const uint8_t kept = kana.back() & (kana_small | kana_katakana);
+			add_element(prolonged ? vowel_of(last) : last, mark, plain_weight);
+			kana.push_back(uint8_t(kept | (unit == 0xff70 ? kana_half : 0) | (prolonged ? 0x50 : 0x40)));
+			return;
+		}
+		add_element(last, mark, plain_weight);
+	}
+
+	// The vowel that a kana ends with, which the mark for a long one draws out.
+	static uint16_t vowel_of(uint16_t weight)
+	{
+		static const std::vector<std::pair<uint16_t, uint16_t>> vowels = [] {
+			// By rows of the table of sounds, the letters each vowel ends.
+			static constexpr std::u16string_view rows[]{u"\u30a2\u30ab\u30b5\u30bf\u30ca\u30cf\u30de\u30e4\u30e9\u30ef", u"\u30a4\u30ad\u30b7\u30c1\u30cb\u30d2\u30df\u30ea\u30f0",
+				u"\u30a6\u30af\u30b9\u30c4\u30cc\u30d5\u30e0\u30e6\u30eb", u"\u30a8\u30b1\u30bb\u30c6\u30cd\u30d8\u30e1\u30ec\u30f1",
+				u"\u30aa\u30b3\u30bd\u30c8\u30ce\u30db\u30e2\u30e8\u30ed\u30f2"};
+			std::vector<std::pair<uint16_t, uint16_t>> result;
+			for (const auto &row : rows)
+				for (const char16_t letter : row)
+					result.emplace_back(unit_table()[letter].value, unit_table()[row[0]].value);
+			std::sort(result.begin(), result.end());
+			return result;
+		}();
+		const auto found = std::lower_bound(vowels.begin(), vowels.end(), std::pair<uint16_t, uint16_t>(weight, 0));
+		return found != vowels.end() && found->first == weight ? found->second : weight;
+	}
+
+	void add_rule(const LanguageRule &rule)
+	{
+		const std::span<const Element> own(elements + rule.elements, rule.element_count);
+		switch (RuleKind(rule.kind)) {
+		case RuleKind::letters:
+			if (flags & ignore_symbols && own.size() == 1 && is_symbol(uint8_t(own[0].primary >> 8)))
+				break;
+			add_elements(own);
+			break;
+		case RuleKind::punctuation:
+			add_punctuation(uint8_t(own[0].primary), own[0].mark, own[0].cased);
+			break;
+		case RuleKind::mark:
+			add_mark(own[0].mark);
+			break;
+		case RuleKind::nothing:
+			break;
+		}
+	}
+
+	static constexpr bool is_symbol(uint8_t script)
+	{
+		return script >= 7 && script <= 0xc;
+	}
