@@ -19,19 +19,25 @@ EXPORTS
  GetProcessHeaps=RavenGetProcessHeaps
  GetProcessHeap=RavenGetProcessHeap
  LocalAlloc=RavenLocalAlloc
- GlobalAlloc=RavenLocalAlloc
+ GlobalAlloc=RavenGlobalAlloc
  LocalFree=RavenLocalFree
  GlobalFree=RavenLocalFree
  LocalLock=RavenLocalLock
  GlobalLock=RavenLocalLock
  LocalUnlock=RavenLocalUnlock
- GlobalUnlock=RavenLocalUnlock
+ GlobalUnlock=RavenGlobalUnlock
+ LocalFlags=RavenLocalFlags
+ GlobalFlags=RavenLocalFlags
+ GlobalFix=RavenLocalLock
+ GlobalWire=RavenLocalLock
+ GlobalUnfix=RavenGlobalUnlock
+ GlobalUnWire=RavenGlobalUnlock
  LocalSize=RavenLocalSize
  GlobalSize=RavenLocalSize
  LocalHandle=RavenLocalHandle
  GlobalHandle=RavenLocalHandle
  LocalReAlloc=RavenLocalReAlloc
- GlobalReAlloc=RavenLocalReAlloc
+ GlobalReAlloc=RavenGlobalReAlloc
  RavenLocalBlock
  RavenLocalRelease
  RavenLocalBlockSize

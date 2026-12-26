@@ -205,9 +205,48 @@ LPVOID WINAPI RavenLocalLock(HLOCAL handle)
 /* TRUE while the block is still locked. A fixed one always is on the global heap, and never on the local one. */
 static BOOL unlock_block(heap_side side, HLOCAL handle)
 {
-	(void)handle;
-	LAST_ERROR = NO_ERROR;
-	return FALSE;
+	ULONG_PTR left = 0;
+	BOOLEAN movable = FALSE, held = FALSE;
+	if (!handle) {
+		LAST_ERROR = ERROR_NOT_LOCKED;
+		return FALSE;
+	}
+	if (any_movable()) {
+		lock_tables();
+		address_slot *item = address_map_find(&block_marks, (ULONG_PTR)handle);
+		movable = item != NULL;
+		if (item && item->value & MOST_LOCKS) {
+			held = TRUE;
+			left = --item->value & MOST_LOCKS;
+		}
+		unlock_tables();
+	}
+	if (!movable && side == on_global)
+		return TRUE;
+	if (!held)
+		LAST_ERROR = ERROR_NOT_LOCKED;
+	else if (!left)
+		LAST_ERROR = NO_ERROR;
+	return left != 0;
+}
+
+BOOL WINAPI RavenLocalUnlock(HLOCAL handle) { return unlock_block(on_local, handle); }
+BOOL WINAPI RavenGlobalUnlock(HLOCAL handle) { return unlock_block(on_global, handle); }
+
+UINT WINAPI RavenLocalFlags(HLOCAL handle)
+{
+	const SIZE_T size = handle ? size_of(data_of((ULONG_PTR)handle)) : (SIZE_T)-1;
+	if (size == (SIZE_T)-1) {
+		LAST_ERROR = ERROR_INVALID_HANDLE;
+		return LOCAL_INVALID;
+	}
+	if (!any_movable())
+		return 0;
+	lock_tables();
+	const address_slot *item = address_map_find(&block_marks, (ULONG_PTR)handle);
+	const UINT flags = item ? (UINT)item->value | (size ? 0 : LOCAL_DISCARDED) : 0;
+	unlock_tables();
+	return flags;
 }
 
 SIZE_T WINAPI RavenLocalSize(HLOCAL handle)
@@ -234,10 +273,38 @@ HLOCAL WINAPI RavenLocalHandle(LPCVOID block)
 	return (HLOCAL)handle;
 }
 
-/* A new block takes the bytes the old one had, up to the new size. A movable handle keeps its value and leads to the new block; a fixed block is
- * replaced. LMEM_MODIFY changes what kind of block this is, not its bytes. */
-HLOCAL WINAPI RavenLocalReAlloc(HLOCAL handle, SIZE_T size, UINT flags)
+/* LMEM_MODIFY changes what a block is, not its bytes: whether a movable one may be discarded. A movable block never becomes fixed again; a fixed one
+ * of the global heap becomes movable with a handle of its own, and one of the local heap stays what it is. */
+static HLOCAL modify_block(heap_side side, HLOCAL handle, ULONG_PTR block, SIZE_T size, UINT flags)
 {
+	BOOLEAN movable = FALSE;
+	if (any_movable()) {
+		lock_tables();
+		address_slot *item = address_map_find(&block_marks, (ULONG_PTR)handle);
+		movable = item != NULL;
+		if (item)
+			item->value = marks_from(side, flags, item->value & (MOST_LOCKS | GLOBAL_SHARED));
+		unlock_tables();
+	}
+	if (movable || side == on_local || !(flags & LOCAL_MOVEABLE))
+		return handle;
+	const HLOCAL made = allocate_block(side, LOCAL_MOVEABLE | GLOBAL_SHARED | (flags & ANY_DISCARDABLE), size);
+	if (made) {
+		RtlCopyMemory(made, (PVOID)block, size);
+		release((ULONG_PTR)handle);
+	}
+	return made;
+}
+
+/* A new block takes the bytes the old one had, up to the new size. A movable handle keeps its value and leads to the new block; a fixed block is
+ * replaced. A block is not discarded while it is locked, which no error tells. */
+static HLOCAL resize_block(heap_side side, HLOCAL handle, SIZE_T size, UINT flags)
+{
+	if (!handle) {
+		if (!(flags & LOCAL_MODIFY))
+			LAST_ERROR = ERROR_NOT_ENOUGH_MEMORY;
+		return NULL;
+	}
 	ULONG_PTR block = data_of((ULONG_PTR)handle);
 	SIZE_T old = size_of(block);
 	if (old == (SIZE_T)-1) {
