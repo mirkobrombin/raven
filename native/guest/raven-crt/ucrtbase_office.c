@@ -828,7 +828,7 @@ CRT int _makepath_s(char *path, size_t size, const char *drive, const char *dire
 	if (!path || !size) {
 		return refuse(22);
 	}
-#define PUT(character) do { if (length + 1 >= size) goto overflow; path[length++] = (character); } while (0)
+#define PUT(character) do { if (length == size) goto overflow; path[length++] = (character); } while (0)
 	if (drive && *drive) {
 		PUT(drive[0]);
 		PUT(':');
@@ -848,41 +848,15 @@ CRT int _makepath_s(char *path, size_t size, const char *drive, const char *dire
 		for (const char *at = extension; *at; ++at)
 			PUT(*at);
 	}
+	PUT(0);
 #undef PUT
-	path[length] = 0;
 	return 0;
 overflow:
 	path[0] = 0;
-	set_errno(34);
-	return 34;
+	return refuse(34);
 }
 
-/* ---- environment and files ---- */
-CRT int _dupenv_s(char **value, size_t *length, const char *name)
-{
-	if (!value || !name) {
-		set_errno(22);
-		return 22;
-	}
-	const char *found = getenv(name);
-	*value = found ? _strdup(found) : NULL;
-	if (length)
-		*length = *value ? strlen(*value) + 1 : 0;
-	return found && !*value ? 12 : 0;
-}
-
-CRT int _wdupenv_s(wchar_t **value, size_t *length, const wchar_t *name)
-{
-	if (!value || !name) {
-		set_errno(22);
-		return 22;
-	}
-	const wchar_t *found = _wgetenv(name);
-	*value = found ? _wcsdup(found) : NULL;
-	if (length)
-		*length = *value ? wcslen(*value) + 1 : 0;
-	return found && !*value ? 12 : 0;
-}
+/* ---- files ---- */
 
 CRT int _access_s(const char *path, int mode) { return _access(path, mode) ? *_errno() : 0; }
 CRT int _sopen_s(int *fd, const char *path, int flags, int share, int permission) { return _sopen_dispatch(path, flags, share, permission, fd, 1); }
@@ -893,12 +867,13 @@ CRT int _wsopen_s(int *fd, const wchar_t *path, int flags, int share, int permis
 
 CRT int _chdrive(int drive)
 {
-	char root[3] = {(char)('A' + drive - 1), ':', 0};
+	const char root[4] = {(char)('A' + drive - 1), ':', '\\', 0};
 	if (drive < 1 || drive > 26) {
-		set_errno(13);
+		*__doserrno() = ERROR_INVALID_DRIVE;
+		refuse(13);
 		return -1;
 	}
-	return SetCurrentDirectoryA(root) ? 0 : -1;
+	return SetCurrentDirectoryA(root) ? 0 : windows_failure();
 }
 
 typedef struct {
@@ -911,7 +886,7 @@ CRT unsigned _getdiskfree(unsigned drive, RavenDiskFree *out)
 	char root[4] = {(char)('A' + drive - 1), ':', '\\', 0};
 	DWORD sectors, bytes, available, total;
 	if (!out || drive > 26)
-		return 22;
+		return refuse(22);
 	if (!GetDiskFreeSpaceA(drive ? root : NULL, &sectors, &bytes, &available, &total))
 		return GetLastError();
 	out->total_clusters = total;
@@ -924,12 +899,17 @@ CRT unsigned _getdiskfree(unsigned drive, RavenDiskFree *out)
 CRT int tmpnam_s(char *buffer, size_t size)
 {
 	char name[MAX_PATH];
-	if (!buffer || !size)
-		return 22;
+	if (!buffer)
+		return refuse(22);
+	if (!size) {
+		set_errno(34);
+		return 34;
+	}
 	if (!tmpnam(name))
 		return 13;
 	if (strlen(name) + 1 > size) {
 		buffer[0] = 0;
+		set_errno(34);
 		return 34;
 	}
 	memcpy(buffer, name, strlen(name) + 1);
@@ -942,8 +922,7 @@ CRT void setbuf(void *stream, char *buffer) { setvbuf(stream, buffer, buffer ? 0
 CRT int clearerr_s(void *stream)
 {
 	if (!stream) {
-		set_errno(22);
-		return 22;
+		return refuse(22);
 	}
 	clearerr(stream);
 	return 0;
@@ -988,14 +967,13 @@ CRT wchar_t *_wctime64(const long long *time)
 
 CRT int _wctime64_s(wchar_t *buffer, size_t size, const long long *time)
 {
-	if (!buffer || !size || !time)
-		return 22;
-	buffer[0] = 0;
-	if (size < 26)
-		return 34;
+	if (buffer && size)
+		buffer[0] = 0;
+	if (!buffer || size < 26 || !time)
+		return refuse(22);
 	const wchar_t *text = _wctime64(time);
 	if (!text)
-		return 22;
+		return refuse(22);
 	memcpy(buffer, text, (wcslen(text) + 1) * sizeof(wchar_t));
 	return 0;
 }
@@ -1004,10 +982,10 @@ static int clock_string_s(wchar_t *buffer, size_t size, char *(*make)(char *))
 {
 	char text[16];
 	if (!buffer || !size)
-		return 22;
+		return refuse(22);
 	if (size < 9) {
 		buffer[0] = 0;
-		return 34;
+		return refuse(34);
 	}
 	make(text);
 	for (size_t at = 0; at < 9; ++at)
@@ -1022,9 +1000,11 @@ CRT int _wstrtime_s(wchar_t *buffer, size_t size) { return clock_string_s(buffer
 /* A block can shrink where it is; growing it would move it, which _expand never does. */
 CRT void *_expand(void *block, size_t size)
 {
-	if (!block)
-		return NULL;
-	return HeapReAlloc(GetProcessHeap(), HEAP_REALLOC_IN_PLACE_ONLY, block, size ? size : 1);
+	EXPECT(block, NULL);
+	void *const same = HeapReAlloc(GetProcessHeap(), HEAP_REALLOC_IN_PLACE_ONLY, block, size ? size : 1);
+	if (!same)
+		set_errno(12);
+	return same;
 }
 
 /* The old contents are as large as what is left of the raw allocation past the aligned start. */
