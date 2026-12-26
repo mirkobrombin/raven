@@ -85,3 +85,92 @@ struct Job {
 	Collection *collection;
 	unsigned int group;
 };
+
+// A scheduler: a queue of jobs and the threads that take them. As many run at once as it has processors, and one that waits makes room for
+// another, so that tasks waiting for each other always come to an end.
+class Engine : public Concurrency::Scheduler {
+public:
+	explicit Engine(const Concurrency::SchedulerPolicy &policy);
+	unsigned int Id() const override;
+	unsigned int GetNumberOfVirtualProcessors() const override;
+	Concurrency::SchedulerPolicy GetPolicy() const override;
+	unsigned int Reference() override;
+	unsigned int Release() override;
+	void RegisterShutdownEvent(HANDLE event) override;
+	void Attach() override;
+	Concurrency::ScheduleGroup *CreateScheduleGroup() override;
+	Concurrency::ScheduleGroup *CreateScheduleGroup(Concurrency::location &placement) override;
+	void ScheduleTask(Concurrency::TaskProc function, void *data) override;
+	void ScheduleTask(Concurrency::TaskProc function, void *data, Concurrency::location &placement) override;
+	bool IsAvailableLocation(const Concurrency::location &placement) const override;
+	~Engine() override;
+
+	void submit(void(__cdecl *function)(void *), void *data, Collection *collection, unsigned int group);
+	// Takes the newest job of a collection that no thread has begun, for the thread that waits for the collection.
+	Job *take(const Collection *collection);
+	void begin_wait();
+	void end_wait();
+	void oversubscribe(int change);
+
+private:
+	static DWORD WINAPI run(void *data);
+	void work(ThreadContext &context);
+	void unlink(Job *job);
+	void start_or_wake();
+	void close_when_done();
+
+	Concurrency::SchedulerPolicy policy_;
+	unsigned int id_;
+	unsigned int processors_;
+	volatile LONG references_ = 1;
+	SRWLOCK lock_ = SRWLOCK_INIT;
+	CONDITION_VARIABLE more_ = CONDITION_VARIABLE_INIT;
+	Job *first_ = nullptr;
+	Job *last_ = nullptr;
+	int running_ = 0;
+	int idle_ = 0;
+	int threads_ = 0;
+	int allowed_;
+	bool closing_ = false;
+	HANDLE *events_ = nullptr;
+	unsigned int event_count_ = 0;
+};
+
+Engine *current_engine();
+// Leaves the scheduler the thread attached itself to last; false when it attached itself to none.
+bool detach();
+unsigned int processor_count();
+void run_chore_job(Job &job);
+int next_object_id();
+unsigned long highest_bit(size_t value);
+
+// Around a wait of a thread that may be one of a scheduler's.
+class WaitScope {
+public:
+	explicit WaitScope(ThreadContext &context) : engine_(context.worker_of)
+	{
+		if (engine_)
+			engine_->begin_wait();
+	}
+	~WaitScope()
+	{
+		if (engine_)
+			engine_->end_wait();
+	}
+	WaitScope(const WaitScope &) = delete;
+
+private:
+	Engine *engine_;
+};
+
+class Guard {
+public:
+	explicit Guard(SRWLOCK &lock) : lock_(lock) { AcquireSRWLockExclusive(&lock_); }
+	~Guard() { ReleaseSRWLockExclusive(&lock_); }
+	Guard(const Guard &) = delete;
+
+private:
+	SRWLOCK &lock_;
+};
+
+}
