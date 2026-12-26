@@ -235,3 +235,90 @@ public:
 		key.push_back(0);
 		return key;
 	}
+
+private:
+	static void append(std::vector<uint8_t> &key, std::vector<uint8_t> &level, uint8_t plain, bool below = false)
+	{
+		while (!level.empty() && (level.back() == plain || (below && level.back() < plain)))
+			level.pop_back();
+		key.insert(key.end(), level.begin(), level.end());
+	}
+
+	// What tells apart texts that differ only in their kana: small letters, the marks that repeat, hiragana and katakana, and the width.
+	void append_kana(std::vector<uint8_t> &key)
+	{
+		std::vector<uint8_t> level;
+		const auto list = [&](uint8_t plain, auto weight_of) {
+			level.clear();
+			for (const uint8_t each : kana)
+				level.push_back(weight_of(each));
+			append(key, level, plain);
+		};
+		if (!(flags & ignore_marks))
+			list(0xc6, [](uint8_t each) { return uint8_t(each & kana_small ? 0xc4 : 0xc6); });
+		key.push_back(0xff);
+		if (!(flags & ignore_marks))
+			list(3, [](uint8_t each) { return uint8_t(each >> 4 ? each >> 4 : 3); });
+		key.push_back(2);
+		list(0xe4, [&](uint8_t each) { return uint8_t(each & kana_katakana || flags & ignore_kana ? 0xc4 : 0xe4); });
+		key.push_back(0xff);
+		list(0xc5, [&](uint8_t each) { return uint8_t(each & kana_half || flags & ignore_width ? 0xc4 : 0xc5); });
+		key.push_back(0xff);
+	}
+
+	void put_weight(uint16_t weight)
+	{
+		primary.push_back(uint8_t(weight >> 8));
+		primary.push_back(uint8_t(weight));
+	}
+
+	uint8_t cased_weight(uint8_t cased, uint8_t script) const
+	{
+		if (flags & linguistic_ignore_case && (has_linguistic_case(script) || (script == 3 && (cased & 0xdf) == 7)))
+			cased = plain_weight;
+		if ((flags & (ignore_case | ignore_width)) == (ignore_case | ignore_width))
+			cased = plain_weight;
+		else if (flags & ignore_case)
+			cased &= uint8_t(~0x18);
+		else if (flags & ignore_width)
+			cased &= uint8_t(~1);
+		if (flags & ignore_kana)
+			cased &= uint8_t(~0x20);
+		return cased;
+	}
+
+	void add_levels(uint8_t mark, uint8_t cased, uint8_t script)
+	{
+		marks.push_back(flags & linguistic_ignore_marks && has_linguistic_marks(script) ? plain_weight : mark);
+		cases.push_back(cased_weight(cased, script));
+	}
+
+	void add_element(uint16_t weight, uint8_t mark, uint8_t cased)
+	{
+		put_weight(weight);
+		last = weight;
+		last_kind = weight == empty_weight ? Last::none : Last::letter;
+		if (weight != empty_weight)
+			add_levels(mark, cased, uint8_t(weight >> 8));
+	}
+
+	void add_elements(std::span<const Element> several)
+	{
+		for (const Element &element : several)
+			add_element(element.primary, element.mark, element.cased);
+		// Nothing repeats what is more than one letter.
+		if (several.size() > 1)
+			last_kind = Last::none;
+	}
+
+	void add_mark(uint8_t mark)
+	{
+		if (flags & ignore_marks)
+			return;
+		if (flags & linguistic_ignore_marks)
+			mark = plain_weight;
+		if (marks.empty())
+			marks.push_back(mark);
+		else
+			marks.back() = uint8_t(marks.back() + mark);
+	}
