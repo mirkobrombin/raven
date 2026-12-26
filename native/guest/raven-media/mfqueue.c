@@ -358,12 +358,26 @@ __declspec(dllexport) HRESULT WINAPI MFLockSharedWorkQueue(PCWSTR class, LONG pr
 		if (queue->class && !lstrcmpiW(queue->class, class))
 			break;
 	if (queue)
-		++queue->references;
-	else if ((queue = add_queue(last_queue + 0x10000, SHARED_THREADS, FALSE, class)))
-		last_queue = queue->id;
-	*out = queue ? queue->id : 0;
+		*out = queue->class;
 	ReleaseSRWLockExclusive(&queues_lock);
-	return queue ? S_OK : E_OUTOFMEMORY;
+	if (!queue)
+		return MF_E_INVALID_WORKQUEUE;
+	if (!out->task)
+		*out = class_of_platform();
+	return S_OK;
+}
+
+/* Work that takes long gets more threads, so that the rest does not wait for it. */
+__declspec(dllexport) HRESULT WINAPI RavenSetLongRunning(DWORD id, BOOL longer)
+{
+	if (!platform_running())
+		return MF_E_SHUTDOWN;
+	AcquireSRWLockExclusive(&queues_lock);
+	work_queue *const queue = find_queue(id);
+	if (queue && !queue->window && queue->limit > 1)
+		queue->limit = longer || id == MFASYNC_CALLBACK_QUEUE_LONG_FUNCTION ? LONG_FUNCTION_THREADS : SHARED_THREADS;
+	ReleaseSRWLockExclusive(&queues_lock);
+	return queue ? S_OK : MF_E_INVALID_WORKQUEUE;
 }
 
 /* Work that waits for a time or an event --------------------------------------------------------------------- */
@@ -377,6 +391,7 @@ typedef struct waiting_item {
 	HANDLE wait;
 	IMFAsyncResult *result;
 	DWORD queue;
+	BOOL timed;
 	period_callback periodic;
 	IUnknown *context;
 } waiting_item;
@@ -432,6 +447,7 @@ static HRESULT wait_for(HANDLE event, DWORD milliseconds, DWORD queue, IMFAsyncR
 		return E_OUTOFMEMORY;
 	item->result = result;
 	item->queue = queue;
+	item->timed = milliseconds != INFINITE;
 	/* The lock keeps the item from being taken before it knows its wait. */
 	AcquireSRWLockExclusive(&waiting_lock);
 	if (!event && !never)
@@ -472,15 +488,20 @@ __declspec(dllexport) HRESULT WINAPI MFScheduleWorkItem(IMFAsyncCallback *callba
 __declspec(dllexport) HRESULT WINAPI MFPutWaitingWorkItem(HANDLE event, LONG priority, IMFAsyncResult *result, MFWORKITEM_KEY *key)
 {
 	(void)priority;
-	return event && result ? wait_for(event, INFINITE, queue_of(result), result, key) : E_INVALIDARG;
+	return result ? wait_for(event, INFINITE, queue_of(result), result, key) : E_INVALIDARG;
 }
 
+/* The callback of what waits for an event is still told when that is cancelled, with it as the outcome; one that waits for a time is not. */
 __declspec(dllexport) HRESULT WINAPI MFCancelWorkItem(MFWORKITEM_KEY key)
 {
 	waiting_item *item = key >> 32 ? NULL : take_waiting((DWORD)key);
 	if (!item)
 		return MF_E_NOT_FOUND;
 	UnregisterWaitEx(item->wait, NULL);
+	if (item->result && !item->timed) {
+		IMFAsyncResult_SetStatus(item->result, MF_E_OPERATION_CANCELLED);
+		put_item(item->queue, 0, item->result);
+	}
 	free_waiting(item);
 	return S_OK;
 }

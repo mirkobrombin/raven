@@ -33,5 +33,18 @@ static inline BOOL guid_equal(REFGUID left, REFGUID right)
 BOOL platform_running(void);
 /* The media source over a file. */
 HRESULT open_source(IMFByteStream *bytes, IMFMediaSource **out);
+/* The class of the multimedia scheduler a queue is in: an empty name and task 0 for none. */
+typedef struct {
+	WCHAR name[64];
+	DWORD task;
+	LONG priority;
+} queue_class;
+HRESULT queue_exists(DWORD id);
+/* Puts a queue into a class, or takes it out of the one it is in for no name. */
+HRESULT set_queue_class(DWORD id, const WCHAR *name, DWORD task, LONG priority);
+/* The class of a queue, or of the whole platform when it has none. */
+HRESULT get_queue_class(DWORD id, queue_class *out);
+queue_class class_of_platform(void);
+HRESULT task_of_class(const WCHAR *name, DWORD *task);
 /* Drops the work that waits for a time or an event. */
 void cancel_waiting_items(void);
