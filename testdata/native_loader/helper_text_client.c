@@ -393,3 +393,100 @@ static void on_canvas(font_type *font)
 	}
 }
 #endif
+
+/* Glyphs that the font doesn't have, and texts and characters made ready before they are drawn. */
+static void ready(font_type *font)
+{
+	static const UINT glyphs[] = {8, 9, 10, 100, 0xffff, 0x10000};
+	RECT box;
+	POINT place;
+	for (int index = 0; index < ARRAYSIZE(glyphs); ++index) {
+		HRESULT result = CALL(font, GetGlyphData, glyphs[index], NULL, NULL, NULL);
+		note("glyph %x: %x", glyphs[index], result);
+		SetRect(&box, 5, 5, 5, 5);
+		place.x = place.y = 5;
+		result = CALL(font, GetGlyphData, glyphs[index], NULL, &box, &place);
+		note(" %x %d,%d,%d,%d %d,%d\n", result, box.left, box.top, box.right, box.bottom, place.x, place.y);
+	}
+	HRESULT result = CALL(font, PreloadCharacters, 'A', 'E');
+	note("ready %x", result);
+	result = CALL(font, PreloadCharacters, 'E', 'A');
+	note(" %x", result);
+	result = CALL(font, PreloadGlyphs, 0, 5);
+	note(" %x", result);
+	result = CALL(font, PreloadGlyphs, 5, 0);
+	note(" %x", result);
+	result = CALL(font, PreloadGlyphs, 5, 200);
+	note(" %x", result);
+	result = CALL(font, PreloadTextW, L"AB", -1);
+	note(" %x", result);
+	result = CALL(font, PreloadTextW, L"AB", 0);
+	note(" %x", result);
+	result = CALL(font, PreloadTextW, NULL, -1);
+	note(" %x", result);
+	result = CALL(font, PreloadTextW, NULL, 0);
+	note(" %x", result);
+	result = CALL(font, PreloadTextA, "AB", 1);
+	note(" %x", result);
+	result = CALL(font, PreloadTextA, NULL, 0);
+	note(" %x", result);
+	result = CALL(font, PreloadTextA, NULL, -1);
+	note(" %x\n", result);
+	result = CALL(font, GetDevice, NULL);
+	note("asked %x", result);
+	result = CALL(font, GetDescA, NULL);
+	note(" %x", result);
+	result = CALL(font, GetDescW, NULL);
+	note(" %x", result);
+	const HDC context = CALL(font, GetDC);
+	note(" align %x", GetTextAlign(context));
+	note(" mode %d", GetBkMode(context));
+	note(" map %d", GetMapMode(context));
+	note("\n");
+}
+
+__declspec(dllexport) void raven_entry(void)
+{
+	DWORD count = 0;
+#if DIRECT3D == 9
+	IDirect3D9 *const direct3d = Direct3DCreate9(D3D_SDK_VERSION);
+	const HWND window = CreateWindowExA(0, "STATIC", "text", WS_OVERLAPPED, 0, 0, 64, 64, NULL, NULL, NULL, NULL);
+	D3DPRESENT_PARAMETERS presented = {.Windowed = TRUE, .SwapEffect = D3DSWAPEFFECT_DISCARD, .hDeviceWindow = window, .BackBufferWidth = 64, .BackBufferHeight = 64};
+	HRESULT result = CALL(direct3d, CreateDevice, 0, D3DDEVTYPE_HAL, window, D3DCREATE_SOFTWARE_VERTEXPROCESSING, &presented, &device);
+	if (FAILED(result))
+		result = CALL(direct3d, CreateDevice, 0, D3DDEVTYPE_NULLREF, window, D3DCREATE_SOFTWARE_VERTEXPROCESSING, &presented, &device);
+#else
+	HRESULT (WINAPI *const create)(IDXGIAdapter *, D3D10_DRIVER_TYPE, HMODULE, UINT, D3D10_FEATURE_LEVEL1, UINT, ID3D10Device1 **) =
+		(void *)GetProcAddress(LoadLibraryA("d3d10_1.dll"), "D3D10CreateDevice1");
+	const HRESULT result = create(NULL, KIND, NULL, 0, D3D10_FEATURE_LEVEL_10_1, D3D10_1_SDK_VERSION, (ID3D10Device1 **)&device);
+#endif
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	make_font(&file, L"RavenHelper", 0);
+	/* The box of all letters begins where they are drawn from: Windows cuts what is wider than that box. */
+	for (DWORD table = 0; table < file.tables; ++table)
+		if (font_read(file.bytes + 12 + table * 16) == 0x68656164)
+			file.bytes[font_read(file.bytes + 20 + table * 16) + 37] = 0;
+	all_characters();
+	AddFontMemResourceEx(file.bytes, file.size, NULL, &count);
+	font_type *font = NULL;
+	const HRESULT made = SUCCEEDED(result) ? CREATE_FONT(device, -20, 0, FW_NORMAL, 1, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, DEFAULT_QUALITY, DEFAULT_PITCH, L"RavenHelper", &font) : E_FAIL;
+	note("device %x fonts %d font %x\n", result, count, made);
+	if (SUCCEEDED(made)) {
+#if DIRECT3D == 10
+		whole_pieces = TRUE;
+		lay_out(font, L"AB", -1, NULL, 0);
+		whole_pieces = FALSE;
+#endif
+		layouts(font);
+		sizes();
+		breaks(font);
+#if DIRECT3D == 10
+		on_canvas(font);
+#endif
+		ready(font);
+	}
+	measured_end();
+}
