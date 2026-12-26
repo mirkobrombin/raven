@@ -248,3 +248,80 @@ static void show_atoms(void)
 }
 
 /* ---- drawing ---- */
+
+static void show_drawing(void)
+{
+	int (WINAPI *get)(HDC, DWORD) = entry("gdi32.dll", "GetRelAbs");
+	int (WINAPI *set)(HDC, int) = entry("gdi32.dll", "SetRelAbs");
+	DEVMODEW *(WINAPI *widened)(const DEVMODEA *) = entry("gdi32.dll", "GdiConvertToDevmodeW");
+	HDC dc = CreateCompatibleDC(NULL);
+	int value;
+	if (get && set) {
+		value = get(dc, 0);
+		note("relative %d", value);
+		value = set(dc, RELATIVE);
+		note(" %d", value);
+		value = get(dc, 0);
+		note(" %d", value);
+		value = set(dc, 3);
+		note(" %d", value);
+		value = get(dc, 0);
+		note(" %d", value);
+		value = get(NULL, 0);
+		note(" %d\n", value);
+	}
+	if (widened) {
+		static const WORD sizes[] = {0, 40, 72, 100, 124, 148, 156, 200};
+		for (int at = 0; at < ARRAYSIZE(sizes); ++at) {
+			struct {
+				DEVMODEA mode;
+				BYTE more[100];
+			} from;
+			FillMemory(&from, sizeof from, 0x11);
+			lstrcpyA((char *)from.mode.dmDeviceName, "device \xe9");
+			lstrcpyA((char *)from.mode.dmFormName, "form");
+			from.mode.dmSize = sizes[at];
+			from.mode.dmDriverExtra = 8;
+			DEVMODEW *to = widened(&from.mode);
+			note("mode %d:", sizes[at]);
+			if (!to) {
+				note(" none\n");
+				continue;
+			}
+			note(" %d %d", to->dmSize, to->dmDriverExtra);
+			note(" %d", (int)HeapSize(GetProcessHeap(), 0, to));
+			note(" %lx %x", to->dmFields, to->dmDeviceName[7]);
+			if (to->dmSize > FIELD_OFFSET(DEVMODEW, dmBitsPerPel))
+				note(" %x %x", to->dmFormName[0], to->dmLogPixels);
+			note(" %x\n", *((BYTE *)to + to->dmSize));
+			HeapFree(GetProcessHeap(), 0, to);
+		}
+	}
+	HFONT font = CreateFontA(-20, 0, 0, 0, 400, 0, 0, 0, ANSI_CHARSET, 0, 0, 0, 0, "Arial");
+	SelectObject(dc, font);
+	ABC narrow[256], wide[256];
+	static const UINT spans[][2] = {{'A', 'Z'}, {0x80, 0xff}, {'Z', 'A'}, {250, 260}, {0x141, 0x142}, {0, 0}};
+	for (int at = 0; at < ARRAYSIZE(spans); ++at) {
+		ZeroMemory(narrow, sizeof narrow);
+		SetLastError(0);
+		value = GetCharABCWidthsA(dc, spans[at][0], spans[at][1], narrow);
+		note("widths %x: %d", spans[at][0], value);
+		BOOL same = TRUE;
+		for (UINT letter = spans[at][0]; value && letter <= spans[at][1] && letter < 256; ++letter) {
+			const char one = (char)letter;
+			WCHAR as;
+			MultiByteToWideChar(1252, 0, &one, 1, &as, 1);
+			GetCharABCWidthsW(dc, as, as, wide);
+			same = same && !memcmp(wide, narrow + letter - spans[at][0], sizeof(ABC));
+		}
+		note(" %d\n", same);
+	}
+	value = GetCharABCWidthsA(dc, 'A', 'B', NULL);
+	note("widths nowhere: %d\n", value);
+	value = GetCharABCWidthsA(NULL, 'A', 'B', narrow);
+	note("widths of nothing: %d\n", value);
+	DeleteDC(dc);
+	DeleteObject(font);
+}
+
+/* ---- pictures of another size ---- */
