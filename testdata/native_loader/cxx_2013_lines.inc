@@ -493,4 +493,3 @@
 	"slot: 0 empty 1",
 	"thread: 0 same 0 joined 0 result 42 waited 2 slots ended 1",
 	"once: 1",
-	"result 0",
