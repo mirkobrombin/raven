@@ -1,5 +1,6 @@
 #include <atomic>
 #include "kernel_context.h"
+#include "loader.h"
 #include "actctx.h"
 #include "apiset.h"
 #include "msix.h"
@@ -341,7 +342,7 @@ void register_system_api(ApiRegistry &registry, KernelContext &context)
 		const bool wide = call.pointer_width() == 8;
 		const uint16_t length = call.load<uint16_t>(call[0]);
 		const uint64_t text = wide ? call.load<uint64_t>(call[0] + 8) : call.load<uint32_t>(call[0] + 4);
-		const auto name = text ? call.wide(text, length / 2) : std::u16string();
+		const auto name = text ? call.counted(text, length / 2) : std::u16string();
 		call.store<uint8_t>(call[1], apiset_implemented(std::string(name.begin(), name.end())));
 		call.ret(0);
 	});
@@ -586,12 +587,13 @@ void register_system_api(ApiRegistry &registry, KernelContext &context)
 	registry.add("IsProcessorFeaturePresent", 1, [](ApiCall &call) {
 		call.ret(call.process.processor().feature_present(call.u32(0)));
 	});
-	const auto system_information = [](ApiCall &call) {
-		// A 32-bit program sees the 36-byte layout and its own address range; GetNativeSystemInfo still names the x64 processor.
+	const auto system_information = [](ApiCall &call, bool native) {
+		// A 32-bit program sees the 36-byte layout and its own address range. GetSystemInfo names the 32-bit processor it runs on as far as it knows,
+		// GetNativeSystemInfo the x64 one.
 		if (call.pointer_width() == 4) {
 			const uint32_t processors = std::max(1U, std::min(32U, std::thread::hardware_concurrency()));
 			const uint32_t mask = processors >= 32 ? ~0U : (1U << processors) - 1;
-			const uint32_t fields[9] = {9, 4096, 0x10000, 0x7ffeffff, mask, processors, 8664, 65536, 6};
+			const uint32_t fields[9] = {native ? 9U : 0U, 4096, 0x10000, 0x7ffeffff, mask, processors, native ? 8664U : 586U, 65536, 6};
 			std::vector<uint8_t> bytes(36);
 			std::memcpy(bytes.data(), fields, sizeof fields);
 			call.write(call[0], bytes);
@@ -613,7 +615,7 @@ void register_system_api(ApiRegistry &registry, KernelContext &context)
 		std::memcpy(bytes.data() + 44, &level, 2);
 		call.write(call[0], bytes);
 	};
-	// The processor state the system saves for threads: the x87 and SSE registers, and for 64-bit programs on a processor that has
+	// The processor state the system saves for threads: the x87 and SSE registers, and on a processor that has
 	// them the YMM registers of AVX. A program asks this before it uses AVX: the .NET runtime runs the code compiled ahead for AVX2,
 	// as paint.net's is, only when the answer has AVX, and compiles every method again otherwise.
 	const auto avx_enabled = [](ApiCall &call) {
@@ -729,10 +731,10 @@ void register_system_api(ApiRegistry &registry, KernelContext &context)
 	});
 	// The number of file handles a process may have is no longer limited: the request is answered as asked.
 	registry.add("SetHandleCount", 1, [](ApiCall &call) { call.ret(call.u32(0)); });
-	registry.add("GetSystemInfo", 1, system_information);
+	registry.add("GetSystemInfo", 1, [system_information](ApiCall &call) { system_information(call, false); });
 	// Large pages are 2 MiB on x64, as Windows reports; programs use the size only after they hold the lock-pages privilege.
 	registry.add("GetLargePageMinimum", 0, [](ApiCall &call) { call.ret(0x200000); });
-	registry.add("GetNativeSystemInfo", 1, system_information);
+	registry.add("GetNativeSystemInfo", 1, [system_information](ApiCall &call) { system_information(call, true); });
 	// GetVersion and GetVersionEx report what the program's manifest declares it supports, as Windows does; RtlGetVersion tells the truth.
 	registry.add("GetVersion", 0, [](ApiCall &call) {
 		const auto version = activation_contexts().reported_version();
@@ -1751,8 +1753,7 @@ void register_system_api(ApiRegistry &registry, KernelContext &context)
 				call.fail(6);
 				return;
 			}
-			text = found->second->runtime_api ? u"C:\\Windows\\System32\\" + widen_ascii(found->first) :
-				!found->second->file.empty() ? paths.dos(found->second->file) : paths.library_location(context.launch.image_path, widen_ascii(found->first), context.entry.image.is_64);
+			text = module_location(*found->second, context.entry, context.launch.image_path, paths);
 		}
 		const size_t capacity = call.u32(2);
 		if (!capacity) {
