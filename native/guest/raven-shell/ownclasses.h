@@ -8,6 +8,9 @@
 #include <windows.h>
 #include <objbase.h>
 
+/* Whether the calling thread is in an apartment: what COM's calls answer one that is not. */
+HRESULT raven_com_ready(void);
+
 /* Whether the component serves a class, and an object of it. */
 BOOL raven_own_class(REFCLSID clsid);
 HRESULT raven_make_own(REFCLSID clsid, REFIID iid, void **out);

@@ -34,6 +34,18 @@ static HRESULT make_automation(REFCLSID clsid, REFIID iid, void **out)
 	return status;
 }
 
+static HRESULT make_free_marshaler(REFIID iid, void **out)
+{
+	IUnknown *marshaler;
+	HRESULT status = CoCreateFreeThreadedMarshaler(NULL, &marshaler);
+	*out = NULL;
+	if (SUCCEEDED(status)) {
+		status = IUnknown_QueryInterface(marshaler, iid, out);
+		IUnknown_Release(marshaler);
+	}
+	return status;
+}
+
 static HRESULT make_application(REFIID iid, void **out)
 {
 	return make_automation(&CLSID_Shell, iid, out);
@@ -47,6 +59,8 @@ static HRESULT make_explorer_windows(REFIID iid, void **out)
 static const CLSID global_options_class = {0x0000034b, 0x0000, 0x0000, {0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
 static const CLSID global_interface_table_class = {0x00000323, 0x0000, 0x0000, {0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
 
+static const CLSID free_marshaler_class = {0x0000033a, 0x0000, 0x0000, {0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
+
 static const struct {
 	const CLSID *clsid;
 	HRESULT (*make)(REFIID iid, void **out);
@@ -54,6 +68,7 @@ static const struct {
 	{&CLSID_FileOpenDialog, raven_make_open_dialog}, {&CLSID_FileSaveDialog, raven_make_save_dialog}, {&CLSID_ShellLink, raven_make_shell_link},
 	{&CLSID_TaskbarList, raven_make_taskbar_list}, {&CLSID_KnownFolderManager, raven_make_known_folder_manager},
 	{&global_options_class, raven_make_global_options}, {&global_interface_table_class, raven_make_global_interface_table},
+	{&free_marshaler_class, make_free_marshaler},
 	{&CLSID_ShellDesktop, make_desktop}, {&CLSID_FileOperation, raven_make_file_operation},
 	{&CLSID_EnumerableObjectCollection, raven_make_collection}, {&CLSID_DestinationList, raven_make_destination_list},
 	{&CLSID_ApplicationDestinations, raven_make_destinations}, {&CLSID_ApplicationDocumentLists, raven_make_document_lists},

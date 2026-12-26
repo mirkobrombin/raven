@@ -16,7 +16,9 @@
 #include <ole2.h>
 #include <string.h>
 
-static const WCHAR drop_target_property[] = L"RavenOleDropTarget";
+#include "ownclasses.h"
+
+static const WCHAR drop_target_property[] = L"OleDropTargetInterface";
 
 HRESULT WINAPI RegisterDragDrop(HWND window, IDropTarget *target)
 {
@@ -24,6 +26,9 @@ HRESULT WINAPI RegisterDragDrop(HWND window, IDropTarget *target)
 		return E_INVALIDARG;
 	if (!window || !IsWindow(window))
 		return DRAGDROP_E_INVALIDHWND;
+	/* The target belongs to the apartment of the thread, and it takes OleInitialize to have one that hears of drops. */
+	if (FAILED(raven_com_ready()))
+		return E_OUTOFMEMORY;
 	if (GetPropW(window, drop_target_property))
 		return DRAGDROP_E_ALREADYREGISTERED;
 	IDropTarget_AddRef(target);
@@ -39,6 +44,8 @@ HRESULT WINAPI RevokeDragDrop(HWND window)
 	IDropTarget *target;
 	if (!window || !IsWindow(window))
 		return DRAGDROP_E_INVALIDHWND;
+	if (FAILED(raven_com_ready()))
+		return RPC_E_WRONG_THREAD;
 	target = (IDropTarget *)RemovePropW(window, drop_target_property);
 	if (!target)
 		return DRAGDROP_E_NOTREGISTERED;
@@ -89,6 +96,9 @@ HRESULT WINAPI DoDragDrop(IDataObject *data, IDropSource *source, DWORD allowed,
 	HWND tracker;
 	MSG message;
 
+	hr = raven_com_ready();
+	if (FAILED(hr))
+		return hr;
 	if (!data || !source || !effect)
 		return E_INVALIDARG;
 	*effect = DROPEFFECT_NONE;

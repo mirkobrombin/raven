@@ -866,15 +866,30 @@ static HRESULT create_instance(REFCLSID clsid, LPUNKNOWN outer, DWORD context, R
 	return raven_create_registered(clsid, outer, context, iid, out);
 }
 
+/* What a thread that never joined an apartment is told, unless others make the multithreaded one that it is then in. */
+HRESULT raven_com_ready(void)
+{
+	APTTYPE type;
+	APTTYPEQUALIFIER qualifier;
+	return CoGetApartmentType(&type, &qualifier);
+}
+
 HRESULT WINAPI CoCreateInstance(REFCLSID clsid, LPUNKNOWN outer, DWORD context, REFIID iid, LPVOID *out)
 {
-	return create_instance(clsid, outer, context, iid, out);
+	const HRESULT ready = raven_com_ready();
+	if (out && FAILED(ready))
+		*out = NULL;
+	return out && FAILED(ready) ? ready : create_instance(clsid, outer, context, iid, out);
 }
 
 HRESULT WINAPI CoGetClassObject(REFCLSID clsid, DWORD context, LPVOID server, REFIID iid, LPVOID *out)
 {
 	if (!out)
 		return E_INVALIDARG;
+	*out = NULL;
+	const HRESULT ready = raven_com_ready();
+	if (FAILED(ready))
+		return ready;
 	if (raven_own_class(clsid))
 		return raven_own_class_object(clsid, iid, out);
 	return raven_registered_class_object(clsid, context, iid, out);
@@ -891,7 +906,9 @@ HRESULT WINAPI CoCreateInstanceEx(REFCLSID clsid, LPUNKNOWN outer, DWORD context
 		results[index].pItf = NULL;
 		results[index].hr = E_NOINTERFACE;
 	}
-	const HRESULT result = create_instance(clsid, outer, context, &IID_IUnknown, (void **)&object);
+	HRESULT result = raven_com_ready();
+	if (SUCCEEDED(result))
+		result = create_instance(clsid, outer, context, &IID_IUnknown, (void **)&object);
 	if (FAILED(result)) {
 		for (DWORD index = 0; index < count; ++index)
 			results[index].hr = result;
