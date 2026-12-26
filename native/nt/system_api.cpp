@@ -550,66 +550,7 @@ void register_system_api(ApiRegistry &registry, KernelContext &context)
 		const auto a = call.load<uint64_t>(call[0]), b = call.load<uint64_t>(call[1]);
 		call.ret(uint32_t(a < b ? -1 : a > b ? 1 : 0));
 	});
-	};
-	const auto zone_information = [zone_for_year, current_year](ApiCall &call, bool dynamic) {
-		std::vector<uint8_t> bytes;
-		const bool has_daylight = zone_for_year(current_year(), dynamic, bytes);
-		call.write(call[0], bytes);
-		// Daylight time is whatever the clock is ahead of the year's standard time by, whatever the zone calls it: America/Vancouver's
-		// lasting daylight time is named MST, a standard time to the host.
-		int32_t bias;
-		std::memcpy(&bias, bytes.data(), 4);
-		call.ret(!has_daylight ? 0 : zone_at(::time(nullptr)).offset_minutes != -bias ? 2 : 1);
-	};
-	// A year's rules for the zone named, or for the current zone when none is. The host has one zone: a dynamic zone with another key
-	// name is not found.
-	registry.add("GetTimeZoneInformationForYear", 3, [zone_for_year, current_year](ApiCall &call) {
-		if (!call[2]) {
-			call.fail(87);
-			return;
-		}
-		const int year = uint16_t(call[0]) ? int(uint16_t(call[0])) : current_year();
-		std::vector<uint8_t> bytes;
-		zone_for_year(year, true, bytes);
-		if (call[1] && call.read(call[1] + 172, 256) != std::vector<uint8_t>(bytes.begin() + 172, bytes.begin() + 428)) {
-			call.fail(2);
-			return;
-		}
-		bytes.resize(172);
-		call.write(call[2], bytes);
-		call.ret(1);
-	});
-	registry.add("GetTimeZoneInformation", 1, [zone_information](ApiCall &call) { zone_information(call, false); });
-	registry.add("GetDynamicTimeZoneInformation", 1, [zone_information](ApiCall &call) { zone_information(call, true); });
-	// The reverse of the call below: a local time becomes UTC by taking the zone's offset off.
-	registry.add("TzSpecificLocalTimeToSystemTime", 3, [](ApiCall &call) {
-		const auto ticks = ticks_from(call.read(call[1], 16));
-		if (!ticks) {
-			call.fail(87);
-			return;
-		}
-		int offset;
-		if (call[0])
-			offset = -call.load<int32_t>(call[0]);
-		else
-			offset = zone_at(time_t((*ticks - filetime_epoch_offset) / 10000000ULL)).offset_minutes;
-		call.write(call[2], system_time(*ticks - int64_t(offset) * 600000000LL));
-		call.ret(1);
-	});
-	registry.add("SystemTimeToTzSpecificLocalTime", 3, [](ApiCall &call) {
-		const auto ticks = ticks_from(call.read(call[1], 16));
-		if (!ticks) {
-			call.fail(87);
-			return;
-		}
-		int offset;
-		if (call[0])
-			offset = -call.load<int32_t>(call[0]);
-		else
-			offset = zone_at(time_t((*ticks - filetime_epoch_offset) / 10000000ULL)).offset_minutes;
-		call.write(call[2], system_time(*ticks + int64_t(offset) * 600000000LL));
-		call.ret(1);
-	});
+	register_time_zone_api(registry);
 
 	registry.add("GetCurrentProcess", 0, [](ApiCall &call) { call.ret(current_process); });
 	registry.add("GetCurrentThread", 0, [](ApiCall &call) { call.ret(current_thread); });
@@ -1415,25 +1356,6 @@ void register_system_api(ApiRegistry &registry, KernelContext &context)
 	registry.add("UnregisterSuspendResumeNotification", 1, [](ApiCall &call) { call.ret(1); });
 	// Giving pages back changes nothing the program can see here.
 	registry.add("DiscardVirtualMemory", 2, [](ApiCall &call) { call.ret(0); });
-	// The display is 96 dpi and every process counts as aware of it (IsProcessDPIAware): the awareness a process asks for is kept and
-	// read back, PROCESS_SYSTEM_DPI_AWARE until it asks.
-	auto dpi_awareness = std::make_shared<uint32_t>(1);
-	registry.add("SetProcessDpiAwareness", 1, [dpi_awareness](ApiCall &call) {
-		if (call.u32(0) > 2) {
-			call.ret(0x80070057U);
-			return;
-		}
-		*dpi_awareness = call.u32(0);
-		call.ret(0);
-	});
-	registry.add("GetProcessDpiAwareness", 2, [dpi_awareness](ApiCall &call) {
-		if (!call[1]) {
-			call.ret(0x80070057U);
-			return;
-		}
-		call.store<uint32_t>(call[1], *dpi_awareness);
-		call.ret(0);
-	});
 	registry.add("GetVersionExA", 1, [](ApiCall &call) {
 		const auto size = call.load<uint32_t>(call[0]);
 		if (size != 148 && size != 156) {
