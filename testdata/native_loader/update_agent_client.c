@@ -465,3 +465,101 @@ static void strings(void)
 	}
 	IStringCollection_Release(list); SysFreeString(word); SysFreeString(other);
 }
+
+static void lists(void)
+{
+	IUpdateCollection *updates = NULL; IWebProxy *proxy = NULL; IUnknown *manager = NULL; HRESULT result; LONG at = 77;
+	result = CoCreateInstance(&collection_class, NULL, CLSCTX_INPROC_SERVER, &IID_IUpdateCollection, (void **)&updates);
+	note("updates %08lx\n", result);
+	if (updates) {
+		result = IUpdateCollection_Insert(updates, 0, NULL); note("insert nothing %08lx\n", result);
+		result = IUpdateCollection_get_Item(updates, 0, NULL); note("item nowhere %08lx\n", result);
+		result = IUpdateCollection_get_Count(updates, NULL); note("count nowhere %08lx\n", result);
+		collection(updates); IUpdateCollection_Release(updates);
+	}
+	result = CoCreateInstance(&proxy_class, NULL, CLSCTX_INPROC_SERVER, &IID_IWebProxy, (void **)&proxy); note("proxy %08lx\n", result);
+	if (proxy) {
+		BSTR address = SysAllocString(L"http://proxy.example:8080"), out = NULL; IStringCollection *bypass = NULL; VARIANT_BOOL flag = 7;
+		result = IWebProxy_put_Address(proxy, address); IWebProxy_get_Address(proxy, &out); text("address", result, out);
+		IWebProxy_get_AutoDetect(proxy, &flag); note("detect after %d\n", flag);
+		result = IWebProxy_put_AutoDetect(proxy, VARIANT_FALSE); IWebProxy_get_AutoDetect(proxy, &flag); note("undetect %08lx %d\n", result, flag);
+		result = IWebProxy_put_BypassProxyOnLocal(proxy, VARIANT_TRUE); IWebProxy_get_BypassProxyOnLocal(proxy, &flag); note("local %08lx %d\n", result, flag);
+		result = IWebProxy_put_UserName(proxy, address); out = NULL; IWebProxy_get_UserName(proxy, &out); text("user", result, out);
+		result = IWebProxy_SetPassword(proxy, address); note("password %08lx\n", result);
+		result = IWebProxy_get_BypassList(proxy, &bypass); note("bypass %08lx %d\n", result, bypass != NULL);
+		if (bypass) IStringCollection_Release(bypass);
+		bypass = NULL; CoCreateInstance(&strings_class, NULL, CLSCTX_INPROC_SERVER, &IID_IStringCollection, (void **)&bypass);
+		IStringCollection_Add(bypass, address, &at);
+		result = IWebProxy_put_BypassList(proxy, bypass); note("bypass set %08lx\n", result); IStringCollection_Release(bypass);
+		bypass = NULL; result = IWebProxy_get_BypassList(proxy, &bypass); at = 77; flag = 7;
+		if (bypass) { IStringCollection_get_Count(bypass, &at); IStringCollection_get_ReadOnly(bypass, &flag); IStringCollection_Release(bypass); }
+		note("bypass now %08lx %ld %d\n", result, at, flag);
+		result = IWebProxy_put_BypassList(proxy, NULL); note("bypass none %08lx\n", result);
+		SysFreeString(address); IWebProxy_Release(proxy);
+	}
+	result = CoCreateInstance(&services_class, NULL, CLSCTX_INPROC_SERVER, &services2_id, (void **)&manager); note("services %08lx\n", result);
+	if (manager) {
+		static const WCHAR *const all[] = {L"Services", L"AddService", L"RegisterServiceWithAU", L"RemoveService", L"UnregisterServiceWithAU", L"AddScanPackageService", L"SetOption",
+			L"ClientApplicationID", L"QueryServiceRegistration", L"AddService2"};
+		static const WCHAR *const ids[] = {L"9482f4b4-e343-43b6-b170-9a65bc822c77", L"00000000-0000-0000-0000-000000000001", L"bad"};
+		IDispatch *list = NULL;
+		names("services", (IDispatch *)manager, all, ARRAYSIZE(all));
+		result = SLOT(manager, 7, void *, IDispatch **)(manager, &list); note("list %08lx\n", result);
+		if (list) {
+			result = SLOT(list, 9, void *, LONG *)(list, &at); note("some %08lx %d\n", result, at > 0);
+			for (LONG i = 0; i < at; ++i) {
+				IDispatch *service = NULL; BSTR id = NULL; VARIANT_BOOL flags[6] = {7, 7, 7, 7, 7, 7}; BSTR texts[4] = {0}; HRESULT results[10]; DATE dates[2] = {0}; VARIANT certificate; IUnknown *urls = NULL;
+				VariantInit(&certificate); SLOT(list, 7, void *, LONG, IDispatch **)(list, i, &service);
+				if (!service) continue;
+				SLOT(service, 15, void *, BSTR *)(service, &id);
+				if (id && !lstrcmpiW(id, ids[0])) {
+					results[0] = SLOT(service, 7, void *, BSTR *)(service, &texts[0]); results[1] = SLOT(service, 8, void *, VARIANT *)(service, &certificate);
+					results[2] = SLOT(service, 9, void *, DATE *)(service, &dates[0]); results[3] = SLOT(service, 10, void *, VARIANT_BOOL *)(service, &flags[0]);
+					results[4] = SLOT(service, 11, void *, VARIANT_BOOL *)(service, &flags[1]); results[5] = SLOT(service, 12, void *, DATE *)(service, &dates[1]);
+					results[6] = SLOT(service, 13, void *, VARIANT_BOOL *)(service, &flags[2]); results[7] = SLOT(service, 14, void *, IUnknown **)(service, &urls);
+					results[8] = SLOT(service, 16, void *, VARIANT_BOOL *)(service, &flags[3]); results[9] = SLOT(service, 17, void *, VARIANT_BOOL *)(service, &flags[4]);
+					note("service %ls", id);
+					note(" %ls", texts[0]);
+					note(" certificate %d", V_VT(&certificate));
+					note(" expires %d", (int)dates[0]);
+					note(" issued %d", (int)dates[1]);
+					note(" urls %d", urls != NULL);
+					note("\n");
+					note("managed %d registered %d windows %d package %d can %d\n", flags[0], flags[1], flags[2], flags[3], flags[4]);
+					for (int r = 0; r < 10; ++r) note("%08lx ", results[r]);
+					result = SLOT(service, 18, void *, BSTR *)(service, &texts[1]); text("url", result, texts[1]);
+					result = SLOT(service, 19, void *, BSTR *)(service, &texts[2]); text("prefix", result, texts[2]);
+					SysFreeString(texts[0]); VariantClear(&certificate); if (urls) IUnknown_Release(urls);
+				}
+				SysFreeString(id); IDispatch_Release(service);
+			}
+			IDispatch_Release(list);
+		}
+		for (int i = 0; i < ARRAYSIZE(ids); ++i) {
+			BSTR id = SysAllocString(ids[i]), said = NULL; IDispatch *registration = NULL; int state = 77; VARIANT_BOOL flag = 7;
+			result = SLOT(manager, 16, void *, BSTR, IDispatch **)(manager, id, &registration); note("registration %ls %08lx %d\n", ids[i], result, registration != NULL);
+			if (registration) {
+				result = SLOT(registration, 7, void *, int *)(registration, &state); note("state %08lx %d\n", result, state);
+				result = SLOT(registration, 8, void *, BSTR *)(registration, &said); text("id", result, said);
+				result = SLOT(registration, 9, void *, VARIANT_BOOL *)(registration, &flag); note("pending %08lx %d\n", result, flag);
+				IUnknown *service = NULL; result = SLOT(registration, 10, void *, IUnknown **)(registration, &service); note("its service %08lx %d\n", result, service != NULL);
+				if (service) IUnknown_Release(service);
+				IDispatch_Release(registration);
+			}
+			SysFreeString(id);
+		}
+		IUnknown_Release(manager);
+	}
+}
+
+void raven_entry(void)
+{
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	CoInitialize(NULL);
+	classes(); automatic(); agent(); session(); strings(); lists();
+	CoUninitialize();
+	measured_end();
+}
