@@ -1038,3 +1038,87 @@ static void pack_instructions(outline_writer *self, const BYTE *code, DWORD size
 	write_all_pushed(&self->pushed, &self->values);
 	buffer_add(&self->code, code + pushing, size - pushing);
 }
+
+static BOOL pack_simple(outline_writer *self, DWORD contours, const BYTE *given, byte_reader *from)
+{
+	byte_buffer *const out = &self->outlines;
+	const BYTE *const ends = take(from, contours * 2);
+	const DWORD size = get16(take(from, 2));
+	const BYTE *const code = take(from, size);
+	if (from->overrun)
+		return FALSE;
+	const DWORD count = get16(ends + contours * 2 - 2) + 1;
+	point *const points = room_for_points(&self->points, count);
+	if (!points || !read_points(from, points, count))
+		return FALSE;
+	const box around = box_of(points, count);
+	BYTE computed[8];
+	put16(computed, around.left);
+	put16(computed + 2, around.bottom);
+	put16(computed + 4, around.right);
+	put16(computed + 6, around.top);
+	if (memcmp(computed, given, sizeof computed)) {
+		buffer_word(out, BOX_FOLLOWS);
+		buffer_word(out, contours);
+		buffer_add(out, given, sizeof computed);
+	} else {
+		buffer_word(out, contours);
+	}
+	for (DWORD contour = 0; contour < contours; ++contour) {
+		const DWORD end = get16(ends + contour * 2), before = contour ? get16(ends + contour * 2 - 2) : 0;
+		if (end < before)
+			return FALSE;
+		write_count(out, end - before);
+	}
+	const DWORD flags = out->size;
+	buffer_room(out, count);
+	for (DWORD at = 0; at < count; ++at) {
+		const BYTE flag = write_step(out, (short)(points[at].x - (at ? points[at - 1].x : 0)), (short)(points[at].y - (at ? points[at - 1].y : 0)));
+		if (out->failed)
+			return FALSE;
+		out->bytes[flags + at] = points[at].on ? flag : flag | OFF_CURVE;
+	}
+	pack_instructions(self, code, size);
+	return TRUE;
+}
+
+static BOOL pack_glyph(outline_writer *self, const BYTE *glyph, DWORD size)
+{
+	byte_reader from = {glyph, size, 0, FALSE};
+	if (!size) {
+		buffer_word(&self->outlines, 0);
+		return TRUE;
+	}
+	const int contours = take_word(&from);
+	const BYTE *const around = take(&from, 8);
+	if (from.overrun)
+		return FALSE;
+	if (contours > 0)
+		return contours < BOX_FOLLOWS && pack_simple(self, contours, around, &from);
+	buffer_word(&self->outlines, contours);
+	if (!contours)
+		return TRUE;
+	buffer_add(&self->outlines, around, 8);
+	if (!copy_parts(&from, &self->outlines))
+		return !from.overrun;
+	const DWORD length = get16(take(&from, 2));
+	const BYTE *const code = take(&from, length);
+	if (from.overrun)
+		return FALSE;
+	pack_instructions(self, code, length);
+	return TRUE;
+}
+
+static BOOL pack_outlines(outline_writer *self, const outline_tables *font)
+{
+	for (DWORD glyph = 0; glyph < font->glyphs; ++glyph) {
+		const DWORD from = place_of(font, glyph), to = place_of(font, glyph + 1);
+		if (from > to || to > font->glyf.size || !pack_glyph(self, font->glyf.bytes + from, to - from))
+			return FALSE;
+	}
+	return !self->outlines.failed && !self->pushed.failed && !self->code.failed && !self->values.failed;
+}
+
+/* ---- control values ---- */
+
+enum { LEAST_NEGATIVE = 239, LEAST_POSITIVE = 248, VALUE_WORD = 238, STEP = 238 };
