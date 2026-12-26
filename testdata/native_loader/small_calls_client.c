@@ -404,3 +404,71 @@ static void show_menu(const char *what, HMENU menu)
 			show_menu("inside", about.hSubMenu);
 	}
 }
+
+static void show_verbs(void)
+{
+	HMENU menu, inside;
+	BOOL done;
+	inside = (HMENU)1;
+	done = OleUIAddVerbMenuW(NULL, NULL, NULL, 0, 0, 0, FALSE, 0, &inside);
+	note("verbs nowhere %d %d\n", done, inside != NULL);
+	menu = CreatePopupMenu();
+	AppendMenuW(menu, MF_STRING, 1, L"first");
+	AppendMenuW(menu, MF_STRING, 2, L"second");
+	done = OleUIAddVerbMenuW(NULL, NULL, menu, 1, 10, 20, FALSE, 0, NULL);
+	note("verbs without a place %d\n", done);
+	show_menu("then", menu);
+	inside = (HMENU)1;
+	done = OleUIAddVerbMenuW(NULL, NULL, menu, 1, 10, 20, FALSE, 0, &inside);
+	note("verbs of nothing %d %d\n", done, inside != NULL);
+	show_menu("then", menu);
+	done = OleUIAddVerbMenuW(NULL, L"thing", menu, 1, 10, 20, FALSE, 0, &inside);
+	note("verbs of a name %d %d\n", done, inside != NULL);
+	show_menu("then", menu);
+	done = OleUIAddVerbMenuW(NULL, L"thing", menu, 5, 10, 20, TRUE, 30, &inside);
+	note("verbs past the end %d %d\n", done, inside != NULL);
+	show_menu("then", menu);
+	IOleObject *object = NULL;
+	static const CLSID nobody = {0x11111111, 0, 0, {0x22, 0x22, 0x44, 0x44, 0x44, 0x44, 0x44, 0x44}};
+	HRESULT status = OleCreateDefaultHandler(&nobody, NULL, &IID_IOleObject, (void **)&object);
+	note("object %08lx\n", status);
+	if (SUCCEEDED(status)) {
+		done = OleUIAddVerbMenuW(object, L"thing", menu, 0, 10, 20, TRUE, 30, &inside);
+		note("verbs of an unknown class %d %d\n", done, inside != NULL);
+		show_menu("then", menu);
+		IOleObject_Release(object);
+	}
+	DestroyMenu(menu);
+	static const char *const verbs[][2] = {{"0", "&Edit,0,2"}, {"1", "&Open,0,2"}, {"2", "&Hide,0,1"}, {"-3", "&Gone,0,0"}, {"4", "&Play,0,3"}, {"5", "&Gray,1,2"}};
+	static const char *const verb_sets[] = {"0", "1", "01", "20", "3", "013", "0145", "5", "015", "45", "10"};
+	for (int set = 0; set < ARRAYSIZE(verb_sets); ++set) {
+		const CLSID own = {0x5d4a2e13, 0x7a11, 0x4c55, {0x9a, 0x01, 0x10, 0x20, 0x30, 0x40, 0x50, (BYTE)set}};
+		char key[96], more[128];
+		wsprintfA(key, "Software\\Classes\\CLSID\\{5D4A2E13-7A11-4C55-9A01-1020304050%02X}", set);
+		RegSetValueA(HKEY_CURRENT_USER, key, REG_SZ, "Whole Name", 10);
+		wsprintfA(more, "%s\\AuxUserType\\2", key);
+		if (set != 1)
+			RegSetValueA(HKEY_CURRENT_USER, more, REG_SZ, "Short", 5);
+		for (const char *verb = verb_sets[set]; *verb; ++verb) {
+			wsprintfA(more, "%s\\Verb\\%s", key, verbs[*verb - '0'][0]);
+			RegSetValueA(HKEY_CURRENT_USER, more, REG_SZ, verbs[*verb - '0'][1], lstrlenA(verbs[*verb - '0'][1]));
+		}
+		status = OleCreateDefaultHandler(&own, NULL, &IID_IOleObject, (void **)&object);
+		if (FAILED(status))
+			break;
+		for (int way = 0; way < 4; ++way) {
+			menu = CreatePopupMenu();
+			AppendMenuW(menu, MF_STRING, 1, L"first");
+			inside = (HMENU)1;
+			done = OleUIAddVerbMenuW(object, way & 2 ? NULL : L"thing", menu, 1, 10, way == 3 ? 11 : 0, way & 1, 30, &inside);
+			note("verbs %s", verb_sets[set]);
+			note(" %d: %d %d\n", way, done, inside != NULL);
+			show_menu("then", menu);
+			DestroyMenu(menu);
+		}
+		IOleObject_Release(object);
+		RegDeleteTreeA(HKEY_CURRENT_USER, key);
+	}
+}
+
+/* ---- names of folders on the web ---- */
