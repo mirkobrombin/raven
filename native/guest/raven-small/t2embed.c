@@ -607,3 +607,100 @@ static void skip_bytes(document_reader *self, DWORD size)
 	for (DWORD part; size && !self->failed; size -= part)
 		read_bytes(self, nothing, part = min(size, sizeof nothing));
 }
+
+/* A document that is bound to places is opened from one of them, or from below one. */
+static BOOL right_place(const WCHAR *places, DWORD letters, const place_name *opened)
+{
+	const DWORD given = opened && opened->text ? opened->length / sizeof(WCHAR) : 0;
+	BOOL bound = FALSE;
+	for (DWORD at = 0; at < letters;) {
+		const DWORD length = lstrlenW(places + at);
+		if (!length)
+			break;
+		bound = TRUE;
+		if (length <= given && CompareStringW(LOCALE_INVARIANT, NORM_IGNORECASE, places + at, length, opened->text, length) == CSTR_EQUAL)
+			return TRUE;
+		at += length + 1;
+	}
+	return !bound;
+}
+
+static LONG read_place(document_reader *from, const place_name *opened)
+{
+	const DWORD size = read_short(from), letters = size / sizeof(WCHAR);
+	WCHAR *const places = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, size + 2 * sizeof(WCHAR));
+	if (!places)
+		return NO_MEMORY;
+	read_bytes(from, places, size);
+	const BOOL right = right_place(places, letters, opened);
+	HeapFree(GetProcessHeap(), 0, places);
+	return right ? 0 : WRONG_PLACE;
+}
+
+static LONG read_head(document_reader *from, const place_name *opened, document_head *head)
+{
+	LONG error = 0;
+	read_bytes(from, head, sizeof *head);
+	if (from->failed || head->magic != DOCUMENT_MAGIC || (head->version != VERSION_1 && head->version != VERSION_2_1 && head->version != VERSION_2_2))
+		return NOT_READ;
+	for (int name = 0; name < 4; ++name) {
+		read_short(from);
+		skip_bytes(from, read_short(from));
+	}
+	if (head->version != VERSION_1) {
+		read_short(from);
+		error = read_place(from, opened);
+	}
+	if (head->version == VERSION_2_2) {
+		read_long(from);
+		read_long(from);
+		read_short(from);
+		skip_bytes(from, read_short(from));
+		read_long(from);
+		skip_bytes(from, read_long(from));
+	}
+	return from->failed ? NOT_READ : error;
+}
+
+/* The font of a document as it is installed: decrypted, unpacked, and named as the program wants. */
+static LONG read_font(document_reader *from, const document_head *head, const WCHAR *name, byte_buffer *font)
+{
+	byte_buffer stored = {0};
+	/* A size nobody could mean is asked for in parts, so that a short document does not take memory for it. */
+	for (DWORD left = head->font_size, part; left && !from->failed; left -= part) {
+		part = min(left, 1 << 20);
+		BYTE *const at = buffer_room(&stored, part);
+		if (!at)
+			break;
+		read_bytes(from, at, part);
+	}
+	LONG error = stored.failed ? NO_MEMORY : from->failed ? NOT_READ : 0;
+	for (DWORD at = 0; !error && head->flags & ENCRYPTED && at < stored.size; ++at)
+		stored.bytes[at] ^= DATA_KEY;
+	if (!error && head->flags & COMPRESSED) {
+		if (!microtype_unpack(stored.bytes, stored.size, font))
+			error = NOT_DECOMPRESSED;
+	} else if (!error) {
+		*font = stored;
+		memset(&stored, 0, sizeof stored);
+	}
+	buffer_free(&stored);
+	if (!error && name) {
+		font_table tables[MOST_FONT_TABLES];
+		byte_buffer names = {0}, renamed = {0};
+		const DWORD count = read_tables(font->bytes, font->size, tables);
+		font_table *const table = table_of(tables, count, FONT_TAG('n', 'a', 'm', 'e'));
+		if (!table->tag || !rewrite_names(table, name, FALSE, &names)) {
+			error = 0x103;
+		} else {
+			table->bytes = names.bytes;
+			table->size = names.size;
+			if (!write_tables(get32(font->bytes), tables, count, &renamed))
+				error = NO_MEMORY;
+		}
+		buffer_free(&names);
+		buffer_free(font);
+		*font = renamed;
+	}
+	return error;
+}
