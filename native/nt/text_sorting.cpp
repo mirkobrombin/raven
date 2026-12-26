@@ -189,3 +189,49 @@ constexpr bool has_linguistic_marks(uint8_t script)
 {
 	return (script >= 0x0d && script < 0x28) || script == 0x29 || script == 1;
 }
+
+class KeyMaker {
+public:
+	KeyMaker(uint32_t flags, SortingLanguage language) : flags(flags), language(language) {}
+
+	void add(std::u16string_view text)
+	{
+		for (size_t at = 0; at < text.size();)
+			at += add_next(text.substr(at));
+	}
+
+	// Adds what the text begins with and tells how many units that is.
+	size_t add_next(std::u16string_view text)
+	{
+		if (language.rules != 0xff)
+			if (const LanguageRule *rule = find_rule(text, language.rules)) {
+				add_rule(*rule);
+				return rule->count;
+			}
+		return add_unit(text);
+	}
+
+	const std::vector<uint8_t> &letters() const
+	{
+		return primary;
+	}
+
+	std::vector<uint8_t> finish()
+	{
+		std::vector<uint8_t> key = std::move(primary);
+		key.push_back(1);
+		if (!(flags & ignore_marks)) {
+			if (language.backwards)
+				std::reverse(marks.begin(), marks.end());
+			append(key, marks, plain_weight, true);
+		}
+		key.push_back(1);
+		append(key, cases, plain_weight, true);
+		key.push_back(1);
+		if (!kana.empty())
+			append_kana(key);
+		key.push_back(1);
+		key.insert(key.end(), aside.begin(), aside.end());
+		key.push_back(0);
+		return key;
+	}
