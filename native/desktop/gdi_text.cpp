@@ -2549,8 +2549,27 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 			call.ret(0x80070057U);
 			return;
 		}
-		call.store<uint32_t>(call[1], 0);
-		call.store<uint16_t>(call[2], 0);
+		auto digits = locale_digits(0x400);
+		if (call[0]) {
+			const uint32_t languages = call.load<uint32_t>(call[0]);
+			digits = {uint16_t(languages), uint16_t(languages >> 16), call.load<uint8_t>(call[0] + 4)};
+		}
+		if (digits.wanted > DigitSubstitute::traditional) {
+			call.ret(0x80070057U);
+			return;
+		}
+		uint32_t control = call.load<uint32_t>(call[1]) & ~uint32_t(0xffff | context_digits);
+		uint16_t state = call.load<uint16_t>(call[2]) & uint16_t(~ScriptAnalysis::substitutes_digits);
+		switch (digits.wanted) {
+		case DigitSubstitute::context: control |= digits.traditional_language | context_digits; break;
+		case DigitSubstitute::traditional: control |= digits.traditional_language; break;
+		case DigitSubstitute::national: control |= digits.national_language; break;
+		default: control |= digits.national_language; break;
+		}
+		if (digits.wanted != DigitSubstitute::none)
+			state |= ScriptAnalysis::substitutes_digits;
+		call.store<uint32_t>(call[1], control);
+		call.store<uint16_t>(call[2], state);
 		call.ret(0);
 	});
 	registry.add("ScriptGetProperties", 2, [=, this](ApiCall &call) {
@@ -2564,47 +2583,50 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 				call.ret(0x8007000eU);
 				return;
 			}
-			// The array of pointers, then the eight bytes of SCRIPT_PROPERTIES the pointer names.
-			const uint64_t properties = block + 16;
-			call.write(properties, std::vector<uint8_t>(8, 0));
-			if (call.pointer_width() == 8)
-				call.store<uint64_t>(block, properties);
-			else
-				call.store<uint32_t>(block, uint32_t(properties));
+			// The array of pointers, then the eight bytes of SCRIPT_PROPERTIES each names.
+			const uint64_t properties = block + text_scripts().size() * 8;
+			for (size_t i = 0; i < text_scripts().size(); ++i) {
+				const auto &script = text_scripts()[i];
+				const uint32_t flags = script.flags;
+				const auto moved = [flags](uint32_t first, uint32_t count, uint32_t to) { return (flags >> first & ((1U << count) - 1)) << to; };
+				call.store<uint32_t>(properties + i * 8, script.language | moved(0, 4, 16) | uint32_t(script.charset) << 20 | moved(4, 4, 28));
+				call.store<uint32_t>(properties + i * 8 + 4, moved(8, 5, 0));
+				if (call.pointer_width() == 8)
+					call.store<uint64_t>(block + i * 8, properties + i * 8);
+				else
+					call.store<uint32_t>(block + i * 4, uint32_t(properties + i * 8));
+			}
 			*script_table = block;
 		}
 		if (call[0])
 			call.store_pointer(call[0], *script_table);
 		if (call[1])
-			call.store<int32_t>(call[1], 1);
+			call.store<int32_t>(call[1], int32_t(text_scripts().size()));
 		call.ret(0);
 	});
-	// ScriptRecordDigitSubstitution(locale, SCRIPT_DIGITSUBSTITUTE): the locale's own language for national and traditional digits, and
-	// no substitution.
-	registry.add("ScriptRecordDigitSubstitution", 2, [](ApiCall &call) {
+	registry.add("ScriptRecordDigitSubstitution", 2, [locale_digits](ApiCall &call) {
 		if (!call[1]) {
 			call.ret(0x80070057U);
 			return;
 		}
-		const uint32_t locale = call.u32(0);
-		// A locale's primary language is the low ten bits of its number.
-		const auto known = find_locale(locale);
-		const uint16_t language = uint16_t((known && known->id != 0x7f ? known->id : 0x409) & 0x3ff);
-		const uint32_t languages = uint32_t(language) | uint32_t(language) << 16;
-		call.store<uint32_t>(call[1], languages);
-		call.store<uint32_t>(call[1] + 4, 1);
+		const auto digits = locale_digits(call.u32(0));
+		call.store<uint32_t>(call[1], uint32_t(digits.national_language) | uint32_t(digits.traditional_language) << 16);
+		call.store<uint32_t>(call[1] + 4, digits.wanted);
 		call.store<uint32_t>(call[1] + 8, 0);
 		call.ret(0);
 	});
-	// Word and character stops for plain text: every character is a cursor stop and a word starts after white space.
-	registry.add("ScriptBreak", 4, [=](ApiCall &call) {
+	// ScriptBreak(text, count, analysis, breaks).
+	registry.add("ScriptBreak", 4, [load_analysis](ApiCall &call) {
 		const int32_t length = call.i32(1);
-		if (!call[0] || !call[3] || length <= 0 || length > 65536) {
+		if (!call[0] || !call[2] || !call[3] || length < 0 || length > 65536) {
 			call.ret(0x80070057);
 			return;
 		}
-		const auto text = widen(call, call[0], length, false);
-		call.write(call[3], break_attributes(text));
+		if (!length) {
+			call.ret(0x80004005);
+			return;
+		}
+		call.write(call[3], text_breaks(widen(call, call[0], length, false), load_analysis(call, call[2]).script()));
 		call.ret(0);
 	});
 }
