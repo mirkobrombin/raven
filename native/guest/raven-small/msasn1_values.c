@@ -184,3 +184,68 @@ ASN1uint32_t ASN1 ASN1uint32_uoctets(ASN1uint32_t value)
 {
 	return value > 0xffffff ? 4 : value > 0xffff ? 3 : value > 0xff ? 2 : 1;
 }
+
+void ASN1 ASN1intx_setuint32(ASN1intx_t *made, ASN1uint32_t value)
+{
+	const ASN1octet_t bytes[] = {0, (ASN1octet_t)(value >> 24), (ASN1octet_t)(value >> 16), (ASN1octet_t)(value >> 8), (ASN1octet_t)value};
+	ASN1uint32_t skipped = 0;
+	while (skipped < 4 && !bytes[skipped] && !(bytes[skipped + 1] & 0x80))
+		++skipped;
+	made->length = 0;
+	if (!(made->value = take_memory(sizeof bytes - skipped)))
+		return;
+	made->length = sizeof bytes - skipped;
+	CopyMemory(made->value, bytes + skipped, made->length);
+}
+
+/* These two names are there and give nothing. */
+void ASN1 ASN1intx_add(ASN1intx_t *made, ASN1intx_t *first, ASN1intx_t *second)
+{
+	(void)made;
+	(void)first;
+	(void)second;
+}
+
+void ASN1 ASN1intx_sub(ASN1intx_t *made, ASN1intx_t *first, ASN1intx_t *second)
+{
+	(void)made;
+	(void)first;
+	(void)second;
+}
+
+/* The fields stay as they are; only what they point to goes. */
+#define RELEASE(name, type, member) \
+	void ASN1 name(type *value) \
+	{ \
+		if (value) \
+			drop_memory(value->member); \
+	}
+RELEASE(ASN1intx_free, ASN1intx_t, value)
+RELEASE(ASN1octetstring_free, ASN1octetstring_t, value)
+RELEASE(ASN1bitstring_free, ASN1bitstring_t, value)
+RELEASE(ASN1charstring_free, ASN1charstring_t, value)
+RELEASE(ASN1char16string_free, ASN1char16string_t, value)
+RELEASE(ASN1char32string_free, ASN1char32string_t, value)
+RELEASE(ASN1utf8string_free, ASN1wstring_t, value)
+RELEASE(ASN1open_free, ASN1open_t, encoded)
+
+void ASN1 ASN1objectidentifier_free(ASN1objectidentifier_t *value)
+{
+	if (value)
+		drop_memory(*value);
+}
+
+void ASN1 ASN1ztcharstring_free(ASN1ztcharstring_t value)
+{
+	drop_memory(value);
+}
+
+void ASN1 ASN1ztchar16string_free(ASN1ztchar16string_t value)
+{
+	drop_memory(value);
+}
+
+void ASN1 ASN1ztchar32string_free(ASN1ztchar32string_t value)
+{
+	drop_memory(value);
+}
