@@ -58,6 +58,13 @@ int main()
 			++failures;
 		}
 	}
+	for (const uint16_t script : {uint16_t(0), uint16_t(3)}) {
+		const auto glyphs = raven::shape_text(u"\u00ad", {.script = script}, true, [](char16_t) { return true; });
+		if (glyphs.size() != 1 || glyphs[0].hidden != (script != 0)) {
+			std::cout << "FAIL soft hyphen in script " << script << "\n";
+			++failures;
+		}
+	}
 	std::cout << std::size(cases) << " texts, " << failures << " failed\n";
 	return failures ? 1 : 0;
 }

@@ -13,7 +13,7 @@ namespace raven {
 namespace {
 
 constexpr char16_t joining_mark = 0x200d, parting_mark = 0x200c, stretch = 0x0640;
-constexpr uint16_t arabic_script = 0x1a, first_indic = 0x22, last_indic = 0x35;
+constexpr uint16_t undefined_script = 0, arabic_script = 0x1a, first_indic = 0x22, last_indic = 0x35;
 
 // The numbers of SCRIPT_JUSTIFY.
 enum Justification : uint8_t {
@@ -131,7 +131,8 @@ private:
 		const bool arabic = item.script == arabic_script;
 		if (mark(code) && !glyphs.empty() && !glyphs.back().hidden && place_mark(char16_t(code), first, length))
 			return i;
-		if (hidden(code)) {
+		// A program that names no script asks for the plain glyph of each character.
+		if (item.script != undefined_script && hidden(code)) {
 			glyph.shown = u" ";
 			glyph.hidden = true;
 			glyph.justification = code == joining_mark || code == parting_mark ? justify_none : justify_blank;
