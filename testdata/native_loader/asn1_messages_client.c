@@ -390,3 +390,101 @@ static void more(void)
 		answer = CALL(ASN1_CreateEncoder)(module, &child, room, 9, e); note("roomy child %d\n", answer);
 		if (child) { name("child", child, answer); CALL(ASN1_CloseEncoder)(child); }
 		CALL(ASN1_CloseEncoder)(e);
+	}
+	answer = CALL(ASN1_CreateEncoder)(module, &e, NULL, 0, NULL); note("again %d\n", answer);
+	for (part = 0; part < 44; ++part) {
+		answer = CALL(ASN1_Encode)(e, &part, 0, ASN1ENCODE_ALLOCATEBUFFER, NULL, 0);
+		note("%d ", part); name("part", e, answer);
+		if (answer >= 0) bytes("bytes", e->buf, e->len > 40 ? 40 : e->len);
+		if (e->buf) CALL(ASN1_FreeEncoded)(e, e->buf);
+	}
+	CALL(ASN1_FreeEncoded)(e, NULL);
+	part = 26;
+	answer = CALL(ASN1_Encode)(e, &part, 0, 0, NULL, 0); name("flagless", e, answer);
+	answer = CALL(ASN1_Encode)(e, &part, 0, ASN1ENCODE_APPEND, NULL, 0); name("appended", e, answer);
+	answer = CALL(ASN1_Encode)(e, &part, 0, 0, NULL, 0); name("flagless", e, answer);
+	CALL(ASN1_CloseEncoder)(e);
+	answer = CALL(ASN1_CreateDecoder)(module, &d, NULL, 0, NULL); state("decoder", d, answer, NULL);
+	BYTE two[] = {5, 0, 5, 0, 9};
+	void *out = NULL;
+	answer = CALL(ASN1_Decode)(d, &out, 0, ASN1DECODE_SETBUFFER, two, 5); state("first", d, answer, out);
+	answer = CALL(ASN1_Decode)(d, &out, 0, ASN1DECODE_APPENDED, two, 5); state("appended", d, answer, out);
+	answer = CALL(ASN1_Decode)(d, &out, 0, ASN1DECODE_APPENDED, two, 5); state("appended", d, answer, out);
+	answer = CALL(ASN1_Decode)(d, &out, 0, ASN1DECODE_REWINDBUFFER, two, 5); state("rewound", d, answer, out);
+	answer = CALL(ASN1_Decode)(d, &out, 0, 0, NULL, 0); state("plain", d, answer, out);
+	answer = CALL(ASN1_Decode)(d, &out, 0, 0, two, 2); state("plain buffer", d, answer, out);
+	answer = CALL(ASN1_Decode)(d, &out, 0, ASN1DECODE_SETBUFFER, two, 2); state("exact", d, answer, out);
+	answer = CALL(ASN1_Decode)(d, &out, 0, ASN1DECODE_SETBUFFER | ASN1DECODE_AUTOFREEBUFFER, two, 2); state("auto", d, answer, out);
+	answer = CALL(ASN1_CreateDecoder)(module, &inner, NULL, 0, d); note("inner %d\n", answer); state("inner", inner, answer, NULL);
+	if (inner) CALL(ASN1_CloseDecoder)(inner);
+	inner = NULL;
+	answer = CALL(ASN1_CreateDecoder)(module, &inner, two + 2, 3, d); note("inner %d %d\n", answer, inner && inner->buf == two + 2); state("inner", inner, answer, NULL);
+	if (inner) CALL(ASN1_CloseDecoder)(inner);
+	inner = NULL;
+	answer = CALL(ASN1_CreateDecoderEx)(module, &inner, two, 5, NULL, 0x1000); note("ex %d\n", answer); state("ex", inner, answer, NULL);
+	if (inner) CALL(ASN1_CloseDecoder)(inner);
+	answer = CALL(ASN1_CreateDecoder)(NULL, &inner, two, 5, NULL); note("no module %d\n", answer);
+	ASN1optionparam_t option = {.eOption = ASN1OPT_SET_DECODED_BUFFER};
+	static BYTE decoded[4096];
+	option.Buffer.pbBuf = decoded; option.Buffer.cbBufSize = sizeof decoded;
+	note("set decoded %d\n", CALL(ASN1_SetDecoderOption)(d, &option));
+	option.eOption = ASN1OPT_DEL_DECODED_BUFFER; note("delete decoded %d\n", CALL(ASN1_SetDecoderOption)(d, &option));
+	option.eOption = ASN1OPT_NOT_REUSE_BUFFER; note("decoder not reuse %d\n", CALL(ASN1_SetDecoderOption)(d, &option));
+	option.eOption = ASN1OPT_REWIND_BUFFER; note("decoder rewind %d\n", CALL(ASN1_SetDecoderOption)(d, &option));
+	note(" %d", 0);
+	note("\n");
+	BYTE *memory = CALL(ASN1DecAlloc)(d, 40); note("allocated\n"); bytes("allocated", memory, 40);
+	FillMemory(memory, 40, 7); memory = CALL(ASN1DecRealloc)(d, memory, 60); bytes("moved", memory, 60);
+	memory = CALL(ASN1DecRealloc)(d, memory, 0); note("to nothing %d err %d\n", memory != NULL, d->err); CALL(ASN1Free)(memory);
+	memory = CALL(ASN1DecRealloc)(d, NULL, 8); note("from nothing %d err %d\n", memory != NULL, d->err); CALL(ASN1Free)(memory);
+	d->err = 0; answer = CALL(ASN1DecSetError)(d, ASN1_ERR_BADTAG); note("set %d %d\n", answer, d->err);
+	answer = CALL(ASN1DecSetError)(d, ASN1_WRN_NOEOD); note("set %d %d\n", answer, d->err);
+	answer = CALL(ASN1DecSetError)(d, ASN1_SUCCESS); note("set %d %d\n", answer, d->err);
+	CALL(ASN1_FreeDecoded)(d, NULL, 0); note("freed none\n");
+	memory = CALL(ASN1DecAlloc)(d, 8); CALL(ASN1_FreeDecoded)(d, memory, ASN1DECFREE_NON_PDU_ID); note("freed other\n");
+	CALL(ASN1_FreeDecoded)(d, two, 7); note("freed wrong\n");
+	CALL(ASN1_CloseDecoder)(d);
+	CALL(ASN1_CloseModule)(module);
+	static const WCHAR *const words[] = {L"", L"a", L"A", L"z", L"\xe9", L"\x7fff", L"\x8000", L"\xffff", L"ab"};
+	for (int i = 0; i < 9; ++i) for (int j = 0; j < 9; ++j) {
+		note("%d", CALL(ASN1ztchar16string_cmp)((WCHAR *)words[i], (WCHAR *)words[j]));
+		note("%s", j == 8 ? "\n" : " ");
+	}
+	for (int i = 0; i < 9; ++i) for (int j = 0; j < 9; ++j) { ASN1char16string_t a = {lstrlenW(words[i]), (WCHAR *)words[i]}, b = {lstrlenW(words[j]), (WCHAR *)words[j]}; {
+		note("%d", CALL(ASN1char16string_cmp)(&a, &b));
+		note("%s", j == 8 ? "\n" : " ");
+	} }
+	static ASN1char32_t longs[][3] = {{0}, {'a'}, {'z'}, {0x7fffffff}, {0x80000000}, {0xffffffff}, {'a', 'b'}};
+	const compare_t longer = (compare_t)GetProcAddress(library, "ASN1ztchar32string_cmp");
+	for (int i = 0; i < 7; ++i) for (int j = 0; j < 7; ++j) {
+		note("%d", longer((void *)longs[i], (void *)longs[j]));
+		note("%s", j == 6 ? "\n" : " ");
+	}
+	for (int i = 0; i < 7; ++i) for (int j = 0; j < 7; ++j) { ASN1char32string_t a = {i == 0 ? 0 : i == 6 ? 2 : 1, longs[i]}, b = {j == 0 ? 0 : j == 6 ? 2 : 1, longs[j]}; {
+		note("%d", CALL(ASN1char32string_cmp)(&a, &b));
+		note("%s", j == 6 ? "\n" : " ");
+	} }
+	int (WINAPI *remove)(ASN1uint32_t *, BYTE *, ASN1uint32_t) = (void *)GetProcAddress(library, "ASN1BEREncRemoveZeroBits2");
+	for (UINT least = 0; least < 40; least += 5) { ASN1uint32_t n = 32; BYTE v[4] = {0xa0, 0x10}; const int a = remove(&n, v, least); note("least %u: %d %u\n", least, a, n); }
+	struct ASN1objectidentifier_s one[] = {{&one[1], 1}, {NULL, 2}}, two_of[] = {{&two_of[1], 1}, {&two_of[2], 2}, {NULL, 9}}, third[] = {{NULL, 5}};
+	ASN1objectidentifier_t lists[] = {one, two_of, third};
+	for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j) {
+		note("%d", CALL(ASN1objectidentifier_cmp)(&lists[i], &lists[j]));
+		note("%s", j == 2 ? "\n" : " ");
+	}
+}
+void raven_entry(void)
+{
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	library = LoadLibraryW(L"msasn1.dll");
+	if (!library) { note("no library\n"); measured_end(); return; }
+	for (int i = 0; i < sizeof blob; ++i) blob[i] = (BYTE)(i + 1);
+	static const UINT values[] = {1, 3, 6, 1, 4, 1, 311};
+	for (int i = 0; i < 7; ++i) { parts[i].value = values[i]; parts[i].next = i < 6 ? &parts[i + 1] : NULL; }
+	const ASN1GenericFun_t encoders[] = {(ASN1GenericFun_t)encode, (ASN1GenericFun_t)none}, decoders[] = {(ASN1GenericFun_t)decode, (ASN1GenericFun_t)none};
+	const ASN1FreeFun_t frees[] = {loosen, loosen};
+	const ASN1uint32_t sizes[] = {64, 16};
+	static const int rules[] = {ASN1_BER_RULE_DER, ASN1_BER_RULE_BER, ASN1_BER_RULE_CER};
