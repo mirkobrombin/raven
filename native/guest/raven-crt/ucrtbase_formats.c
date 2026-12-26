@@ -196,14 +196,14 @@ CONSOLE_FORMS(w, _s, wchar_t, print_wide_on_console)
 	LISTED(_snwscanf##suffix, (const wchar_t *input, size_t count, const wchar_t *format parameter, ...), last, \
 		__stdio_common_vswscanf(options, input, count, format, LOCALE_AFTER_##last, list))
 #define OTHER_SCANS(lead, suffix, last, parameter, options) \
-	LISTED(lead##scanf##suffix, (const char *format parameter, ...), last, __stdio_common_vfscanf(options, INPUT, format, NULL, list)) \
-	LISTED(lead##wscanf##suffix, (const wchar_t *format parameter, ...), last, __stdio_common_vfwscanf(options, INPUT, format, NULL, list)) \
-	LISTED(lead##fwscanf##suffix, (void *stream, const wchar_t *format parameter, ...), last, __stdio_common_vfwscanf(options, stream, format, NULL, list))
+	LISTED(lead##scanf##suffix, (const char *format parameter, ...), last, __stdio_common_vfscanf(options, INPUT, format, LOCALE_AFTER_##last, list)) \
+	LISTED(lead##wscanf##suffix, (const wchar_t *format parameter, ...), last, __stdio_common_vfwscanf(options, INPUT, format, LOCALE_AFTER_##last, list)) \
+	LISTED(lead##fwscanf##suffix, (void *stream, const wchar_t *format parameter, ...), last, __stdio_common_vfwscanf(options, stream, format, LOCALE_AFTER_##last, list))
 #define NARROW_STREAM_SCAN(name, last, parameter, options) \
-	LISTED(name, (void *stream, const char *format parameter, ...), last, __stdio_common_vfscanf(options, stream, format, NULL, list))
+	LISTED(name, (void *stream, const char *format parameter, ...), last, __stdio_common_vfscanf(options, stream, format, LOCALE_AFTER_##last, list))
 #define CONSOLE_SCANS(suffix, last, parameter, options) \
-	LISTED(_cscanf##suffix, (const char *format parameter, ...), last, __conio_common_vcscanf(options, format, NULL, list)) \
-	LISTED(_cwscanf##suffix, (const wchar_t *format parameter, ...), last, __conio_common_vcwscanf(options, format, NULL, list))
+	LISTED(_cscanf##suffix, (const char *format parameter, ...), last, __conio_common_vcscanf(options, format, LOCALE_AFTER_##last, list)) \
+	LISTED(_cwscanf##suffix, (const wchar_t *format parameter, ...), last, __conio_common_vcwscanf(options, format, LOCALE_AFTER_##last, list))
 #define NOTHING
 #define A_LOCALE , void *locale
 
@@ -224,3 +224,17 @@ CONSOLE_SCANS(, format, NOTHING, 0)
 CONSOLE_SCANS(_l, locale, A_LOCALE, 0)
 CONSOLE_SCANS(_s, format, NOTHING, SCANF_SECURE)
 CONSOLE_SCANS(_s_l, locale, A_LOCALE, SCANF_SECURE)
+
+/* ---- the bounded conversions, and numbers with a point, under a locale that is passed ---- */
+
+UNDER_LOCALE(int, _mbstowcs_s_l, (size_t *made, wchar_t *to, size_t size, const char *text, size_t count, void *locale), mbstowcs_s(made, to, size, text, count))
+UNDER_LOCALE(int, _wcstombs_s_l, (size_t *made, char *to, size_t size, const wchar_t *text, size_t count, void *locale), wcstombs_s(made, to, size, text, count))
+UNDER_LOCALE(int, _strlwr_s_l, (char *text, size_t size, void *locale), _strlwr_s(text, size))
+UNDER_LOCALE(int, _strupr_s_l, (char *text, size_t size, void *locale), _strupr_s(text, size))
+UNDER_LOCALE(int, _wcslwr_s_l, (wchar_t *text, size_t size, void *locale), _wcslwr_s(text, size))
+UNDER_LOCALE(int, _wcsupr_s_l, (wchar_t *text, size_t size, void *locale), _wcsupr_s(text, size))
+UNDER_LOCALE(int, _atodbl_l, (double *out, char *text, void *locale), raven_crt__atodbl(out, text))
+UNDER_LOCALE(int, _atoflt_l, (float *out, char *text, void *locale), raven_crt__atoflt(out, text))
+UNDER_LOCALE(int, _atoldbl_l, (void *out, char *text, void *locale), raven_crt__atoldbl(out, text))
+UNDER_LOCALE(float, _wcstof_l, (const wchar_t *text, wchar_t **end, void *locale), raven_wcstof(text, end))
+UNDER_LOCALE(double, _wcstold_l, (const wchar_t *text, wchar_t **end, void *locale), raven_crt_wcstold(text, end))
