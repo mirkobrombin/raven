@@ -351,3 +351,100 @@ static HANDLE handle_from(UINT kind, BYTE *bytes, UINT size)
 }
 
 /* ---- the formats made from others ---- */
+
+static UINT code_page_of(UINT format)
+{
+	UINT page = 0;
+	const LCID *const locale = GetClipboardData(CF_LOCALE);
+	if (format == CF_UNICODETEXT)
+		return 0;
+	if (locale)
+		GetLocaleInfoW(*locale, (format == CF_TEXT ? LOCALE_IDEFAULTANSICODEPAGE : LOCALE_IDEFAULTCODEPAGE) | LOCALE_RETURN_NUMBER, (WCHAR *)&page, sizeof(page) / sizeof(WCHAR));
+	return page ? page : format == CF_TEXT ? CP_ACP : CP_OEMCP;
+}
+
+/* Text of one code page as another ends at its first zero, and zeros fill the size it had. */
+static void *narrow_as(UINT from, const BYTE *text, UINT size, UINT format, UINT *made_size)
+{
+	const UINT page_from = code_page_of(from), page_to = code_page_of(format);
+	const int length = MultiByteToWideChar(page_from, 0, (const char *)text, -1, NULL, 0);
+	WCHAR *const wide = length ? take(length * sizeof(WCHAR)) : NULL;
+	BYTE *made = NULL;
+	if (!wide)
+		return NULL;
+	MultiByteToWideChar(page_from, 0, (const char *)text, -1, wide, length);
+	*made_size = WideCharToMultiByte(page_to, 0, wide, length, NULL, 0, NULL, NULL);
+	if (*made_size < size)
+		*made_size = size;
+	if ((made = take(*made_size)))
+		WideCharToMultiByte(page_to, 0, wide, length, (char *)made, *made_size, NULL, NULL);
+	drop(wide);
+	return made;
+}
+
+/* Text of one kind as another: every character of the memory, those behind the first zero too. */
+static void *text_as(UINT from, const BYTE *text, UINT size, UINT format, UINT *made_size)
+{
+	const UINT page_from = code_page_of(from), page_to = code_page_of(format);
+	WCHAR *wide = (WCHAR *)text;
+	int length = size / sizeof(WCHAR);
+	BYTE *made;
+	if (from != CF_UNICODETEXT && format != CF_UNICODETEXT)
+		return narrow_as(from, text, size, format, made_size);
+	if (from == CF_OEMTEXT) {
+		/* Its wide form is that of the text for windows made of it. */
+		UINT between = 0;
+		if (!(made = narrow_as(from, text, size, CF_TEXT, &between)))
+			return NULL;
+		wide = text_as(CF_TEXT, made, between, format, made_size);
+		drop(made);
+		return wide;
+	}
+	if (from != CF_UNICODETEXT) {
+		length = MultiByteToWideChar(page_from, 0, (const char *)text, size, NULL, 0);
+		if (!length || !(wide = take(length * sizeof(WCHAR))))
+			return NULL;
+		MultiByteToWideChar(page_from, 0, (const char *)text, size, wide, length);
+	}
+	if (format == CF_UNICODETEXT) {
+		*made_size = length * sizeof(WCHAR);
+		return wide;
+	}
+	*made_size = WideCharToMultiByte(page_to, 0, wide, length, NULL, 0, NULL, NULL);
+	made = *made_size ? take(*made_size) : NULL;
+	if (made)
+		WideCharToMultiByte(page_to, 0, wide, length, (char *)made, *made_size, NULL, NULL);
+	if (wide != (const WCHAR *)text)
+		drop(wide);
+	return made;
+}
+
+static void *enhanced_as_picture(HENHMETAFILE metafile, UINT *size)
+{
+	ENHMETAHEADER frame;
+	struct picture_header *header = NULL;
+	const HDC screen = GetDC(NULL);
+	const UINT length = GetWinMetaFileBits(metafile, 0, NULL, MM_ANISOTROPIC, screen);
+	if (length && GetEnhMetaFileHeader(metafile, sizeof(frame), &frame) && (header = take(sizeof(*header) + length))) {
+		header->mode = MM_ANISOTROPIC;
+		header->width = frame.rclFrame.right - frame.rclFrame.left;
+		header->height = frame.rclFrame.bottom - frame.rclFrame.top;
+		GetWinMetaFileBits(metafile, length, (BYTE *)(header + 1), MM_ANISOTROPIC, screen);
+		*size = sizeof(*header) + length;
+	}
+	ReleaseDC(NULL, screen);
+	return header;
+}
+
+static void *picture_as_enhanced(const BYTE *bytes, UINT size, UINT *made_size)
+{
+	const struct picture_header *const header = (const struct picture_header *)bytes;
+	const METAFILEPICT picture = {header->mode, header->width, header->height, NULL};
+	const HENHMETAFILE metafile = SetWinMetaFileBits(size - sizeof(*header), (const BYTE *)(header + 1), NULL, &picture);
+	void *made = NULL;
+	if (metafile) {
+		made = bytes_of(CF_ENHMETAFILE, metafile, made_size);
+		DeleteEnhMetaFile(metafile);
+	}
+	return made;
+}
