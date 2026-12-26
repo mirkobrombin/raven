@@ -36,13 +36,17 @@ EXPORTS
 	__strncnt
 	__uncaught_exception
 	_beginthreadex
+	_copysign
+	_create_locale
 	_dclass
 	_endthreadex
 	_errno
 	_except_handler4_common
+	_fpclass
 	_fseeki64
 	_fsopen
 	_initterm
+	_invalid_parameter_noinfo
 	_invoke_watson
 	_ldclass
 	_libm_sse2_log_precise
@@ -50,8 +54,10 @@ EXPORTS
 	_lock
 	_lock_file
 	_purecall
+	_ultoa_s
 	_unlock
 	_unlock_file
+	_vsnprintf
 	_wcsdup
 	_wfsopen
 	abort
@@ -88,9 +94,11 @@ EXPORTS
 	log
 	logf
 	malloc
+	mbstowcs
 	memchr
 	memcmp
 	memcpy
+	memcpy_s
 	memmove
 	memset
 	rand_s
@@ -100,16 +108,18 @@ EXPORTS
 	sprintf_s
 	sqrt
 	sqrtf
+	strcmp
 	strcspn
+	strerror
+	strlen
 	strtod
 	strtof
+	swprintf_s
 	tolower
+	towlower
+	towupper
 	ungetc
 	ungetwc
-	wcsnlen
-	_vsnprintf
-	strcmp
-	strlen
 	wcslen
-	memcpy_s
-	swprintf_s
+	wcsnlen
+	wcstod
