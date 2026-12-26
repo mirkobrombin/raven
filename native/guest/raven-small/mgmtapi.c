@@ -366,3 +366,58 @@ static void give_address(AsnOctetString *address, const BYTE bytes[4])
 	if (address->stream)
 		CopyMemory(address->stream, bytes, 4);
 }
+
+EXPORT BOOL WINAPI SnmpMgrGetTrapEx(AsnObjectIdentifier *enterprise, AsnOctetString *agent, AsnOctetString *source, INT *generic, INT *specific,
+	AsnOctetString *community, DWORD *time, SnmpVarBindList *list)
+{
+	trap *given;
+	EnterCriticalSection(&trap_lock);
+	if ((given = first_trap) && !(first_trap = given->next))
+		trap_end = &first_trap;
+	if (!first_trap && trap_arrived)
+		ResetEvent(trap_arrived);
+	LeaveCriticalSection(&trap_lock);
+	if (!given) {
+		SetLastError(MGMT_NO_TRAPS);
+		return FALSE;
+	}
+	/* What the caller asks for becomes the caller's; the rest is freed with the message. */
+	if (enterprise) {
+		*enterprise = given->message.enterprise;
+		ZeroMemory(&given->message.enterprise, sizeof given->message.enterprise);
+	}
+	if (community) {
+		*community = given->message.community;
+		ZeroMemory(&given->message.community, sizeof given->message.community);
+	}
+	if (list) {
+		*list = given->message.bindings;
+		ZeroMemory(&given->message.bindings, sizeof given->message.bindings);
+	}
+	give_address(agent, given->message.agent);
+	give_address(source, given->source);
+	if (generic)
+		*generic = given->message.generic;
+	if (specific)
+		*specific = given->message.specific;
+	if (time)
+		*time = given->message.time;
+	free_snmp_message(&given->message);
+	SnmpUtilMemFree(given);
+	return TRUE;
+}
+
+EXPORT BOOL WINAPI SnmpMgrGetTrap(AsnObjectIdentifier *enterprise, AsnOctetString *agent, INT *generic, INT *specific, DWORD *time, SnmpVarBindList *list)
+{
+	return SnmpMgrGetTrapEx(enterprise, agent, NULL, generic, specific, NULL, time, list);
+}
+
+BOOL WINAPI DllMain(HINSTANCE module, DWORD reason, void *reserved)
+{
+	(void)reserved;
+	if (reason == DLL_PROCESS_ATTACH) {
+		DisableThreadLibraryCalls(module);
+		InitializeCriticalSection(&trap_lock);
+	}
+	return TRUE;
+}
