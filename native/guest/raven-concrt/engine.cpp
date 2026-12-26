@@ -355,3 +355,98 @@ Concurrency::ScheduleGroup *Engine::CreateScheduleGroup()
 {
 	return new Group(this);
 }
+
+Concurrency::ScheduleGroup *Engine::CreateScheduleGroup(Concurrency::location &)
+{
+	return new Group(this);
+}
+
+void Engine::ScheduleTask(Concurrency::TaskProc function, void *data)
+{
+	submit(function, data, nullptr, 0);
+}
+
+void Engine::ScheduleTask(Concurrency::TaskProc function, void *data, Concurrency::location &)
+{
+	submit(function, data, nullptr, 0);
+}
+
+bool Engine::IsAvailableLocation(const Concurrency::location &) const
+{
+	return true;
+}
+
+void Engine::submit(void(__cdecl *function)(void *), void *data, Collection *collection, unsigned int group)
+{
+	Job *job = new Job{nullptr, nullptr, function, data, collection, group};
+	Guard guard(lock_);
+	job->previous = last_;
+	(last_ ? last_->next : first_) = job;
+	last_ = job;
+	start_or_wake();
+}
+
+void Engine::unlink(Job *job)
+{
+	(job->previous ? job->previous->next : first_) = job->next;
+	(job->next ? job->next->previous : last_) = job->previous;
+}
+
+Job *Engine::take(const Collection *collection)
+{
+	Guard guard(lock_);
+	for (Job *job = last_; job; job = job->previous)
+		if (job->collection == collection) {
+			unlink(job);
+			return job;
+		}
+	return nullptr;
+}
+
+// The lock is held. A thread that cannot be made is no error as long as another is there to do the work.
+void Engine::start_or_wake()
+{
+	if (!first_ || running_ >= allowed_)
+		return;
+	if (idle_) {
+		WakeConditionVariable(&more_);
+		return;
+	}
+	const SIZE_T stack = static_cast<SIZE_T>(policy_.GetPolicyValue(Concurrency::ContextStackSize)) * 1024;
+	++running_;
+	++threads_;
+	const HANDLE thread = CreateThread(nullptr, stack, run, this, stack ? STACK_SIZE_PARAM_IS_A_RESERVATION : 0, nullptr);
+	if (!thread) {
+		--running_;
+		if (!--threads_)
+			throw Concurrency::scheduler_worker_creation_error(HRESULT_FROM_WIN32(GetLastError()));
+		return;
+	}
+	const int priority = static_cast<int>(policy_.GetPolicyValue(Concurrency::ContextPriority));
+	if (priority != THREAD_PRIORITY_NORMAL && priority != static_cast<int>(Concurrency::INHERIT_THREAD_PRIORITY))
+		SetThreadPriority(thread, priority);
+	CloseHandle(thread);
+}
+
+void Engine::begin_wait()
+{
+	Guard guard(lock_);
+	--running_;
+	try {
+		start_or_wake();
+	} catch (...) {
+	}
+}
+
+void Engine::end_wait()
+{
+	Guard guard(lock_);
+	++running_;
+}
+
+void Engine::oversubscribe(int change)
+{
+	Guard guard(lock_);
+	allowed_ += change;
+	start_or_wake();
+}
