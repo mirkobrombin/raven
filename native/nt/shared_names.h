@@ -27,6 +27,7 @@ public:
 	// Drops one reference, and the name with its last one; false when the number stands for no name.
 	bool release(uint16_t number);
 	std::optional<std::u16string> name(uint16_t number);
+	std::optional<Entry> entry(uint16_t number);
 
 private:
 	std::string table;

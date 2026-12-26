@@ -465,6 +465,56 @@ void read_properties(ApiCall &call, ServiceInstance &instance, uint32_t count, u
 		instance.properties.emplace_back(key ? call.wide(key) : std::u16string(), value ? std::optional(call.wide(value)) : std::nullopt);
 	}
 }
+
+void register_instances(ApiRegistry &registry, GuestAllocator &allocator)
+{
+	registry.add("DnsServiceConstructInstance", 10, [&allocator](ApiCall &call) {
+		if (!call[0] || !call[1]) {
+			call.fail(error_invalid_parameter);
+			return;
+		}
+		ServiceInstance instance{call.wide(call[0]), call.wide(call[1])};
+		if (call[2])
+			instance.version4 = call.read(call[2], 4);
+		if (call[3])
+			instance.version6 = call.read(call[3], 16);
+		instance.port = uint16_t(call[4]);
+		instance.priority = uint16_t(call[5]);
+		instance.weight = uint16_t(call[6]);
+		read_properties(call, instance, call.u32(7), call[8], call[9]);
+		const uint64_t made = place_instance(call, allocator, instance);
+		made ? call.ret(made) : call.fail(error_out_of_memory);
+	});
+	registry.add("DnsServiceCopyInstance", 1, [&allocator](ApiCall &call) {
+		if (!call[0]) {
+			call.fail(error_invalid_parameter);
+			return;
+		}
+		const size_t width = call.pointer_width(), numbers = 4 * width, lists = (numbers + 12 + width - 1) / width * width;
+		const auto pointer = [&](size_t offset) { return call.load_pointer(call[0] + offset); };
+		ServiceInstance instance;
+		if (const auto name = pointer(0))
+			instance.name = call.wide(name);
+		if (const auto host = pointer(width))
+			instance.host = call.wide(host);
+		if (const auto address = pointer(2 * width))
+			instance.version4 = call.read(address, 4);
+		if (const auto address = pointer(3 * width))
+			instance.version6 = call.read(address, 16);
+		instance.port = call.load<uint16_t>(call[0] + numbers);
+		instance.priority = call.load<uint16_t>(call[0] + numbers + 2);
+		instance.weight = call.load<uint16_t>(call[0] + numbers + 4);
+		read_properties(call, instance, call.load<uint32_t>(call[0] + numbers + 8), pointer(lists), pointer(lists + width));
+		instance.interface_index = call.load<uint32_t>(call[0] + lists + 2 * width);
+		const uint64_t made = place_instance(call, allocator, instance);
+		made ? call.ret(made) : call.fail(error_out_of_memory);
+	});
+	registry.add("DnsServiceFreeInstance", 1, [&allocator](ApiCall &call) {
+		if (call[0])
+			allocator.release(call[0]);
+	});
+}
+
 void register_names(ApiRegistry &registry)
 {
 	for (const auto &[suffix, text] : {std::pair<const char *, Text>{"W", Text::wide}, {"A", Text::ansi}, {"UTF8", Text::utf8}}) {
@@ -481,7 +531,9 @@ void register_names(ApiRegistry &registry)
 
 void register_dns_api(ApiRegistry &registry, KernelContext &context)
 {
+	register_instances(registry, context.allocator);
 	register_queries(registry, context.allocator);
+	register_records(registry, context.allocator);
 	register_messages(registry, context.allocator);
 	register_names(registry);
 }

@@ -17,6 +17,16 @@ bool child_elevation_requested = false;
 
 }
 
+std::string program_manifest(const PEImage &image)
+{
+	for (const auto &resource : image.resources())
+		if (resource.type == ResourceKey{uint32_t(24)} && resource.size) {
+			const auto bytes = image.file_span(resource.data_address, resource.size);
+			return std::string(reinterpret_cast<const char *>(bytes.data()), bytes.size());
+		}
+	return {};
+}
+
 bool manifest_requests_elevation(const PEImage &image, std::string_view file_name)
 {
 	for (const auto &resource : image.resources()) {

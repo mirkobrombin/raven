@@ -192,15 +192,21 @@ bool SharedNames::release(uint16_t number)
 	return known;
 }
 
-std::optional<std::u16string> SharedNames::name(uint16_t number)
+std::optional<SharedNames::Entry> SharedNames::entry(uint16_t number)
 {
-	std::optional<std::u16string> text;
+	std::optional<Entry> known;
 	with_names([&](auto &names) {
 		if (const auto found = names.find(number); found != names.end())
-			text = found->second.text;
+			known = found->second;
 		return false;
 	});
-	return text;
+	return known;
+}
+
+std::optional<std::u16string> SharedNames::name(uint16_t number)
+{
+	const auto known = entry(number);
+	return known ? std::optional(known->text) : std::nullopt;
 }
 
 SharedNames &registered_names()
