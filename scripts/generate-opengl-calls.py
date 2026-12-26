@@ -47,3 +47,87 @@ ROOMS = {"glGetnMapdv", "glGetnMapfv", "glGetnMapiv", "glGetnPixelMapfv", "glGet
 
 QUERIES = re.compile(r"NONE|COMPSIZE\((pname|param|target|target,pname|buffer|name|pname,.*|program,location|program,pname|value|mode|attrib)\)")
 
+
+class Command:
+    def __init__(self, node):
+        proto = node.find("proto")
+        self.name = proto.find("name").text
+        self.result = "".join(proto.itertext()).strip()[:-len(self.name)].strip()
+        self.types, self.names, self.lengths = [], [], []
+        for param in node.findall("param"):
+            name = param.find("name").text
+            text = "".join(param.itertext()).strip()
+            self.types.append(" ".join(text[:-len(name)].split()))
+            self.names.append(name)
+            self.lengths.append(re.sub(r"\s", "", param.get("len") or "NONE"))
+        alias = node.find("alias")
+        self.alias = SAME.get(self.name) or (alias.get("name") if alias is not None else None)
+
+    def wide(self):
+        """The arguments that take two words in a 32-bit program."""
+        mask = 0
+        for index, kind in enumerate(self.types):
+            if kind in ("GLdouble", "GLclampd", "GLuint64", "GLint64", "GLuint64EXT", "GLint64EXT"):
+                mask |= 1 << index
+        return mask
+
+    def passed(self):
+        """What each pointer names, or None when a row can't say it."""
+        rows = []
+        if "*" in self.result or re.search(r"GLsync|_cl_|DEBUGPROC", self.result + " ".join(self.types)):
+            return None
+        for index, (kind, name, length) in enumerate(zip(self.types, self.names, self.lengths)):
+            if "*" not in kind:
+                continue
+            if kind.count("*") > 1:
+                return None
+            length = LENGTHS.get((self.name, name), length)
+            const = kind.startswith("const")
+            unit = re.sub(r"const|\*|\s", "", kind)
+            row = self.describe(index, unit, const, length)
+            if row is None:
+                return None
+            rows.append(row)
+        return rows
+
+    def describe(self, index, unit, const, length):
+        at = self.names.index
+        if "Pointer" in self.name and not self.name.startswith("glGet") and unit in ("void", "GLboolean"):
+            return f"{index}, Passed::address"
+        if self.name in ROOMS:
+            return f"{index}, Passed::bytes, {at('bufSize')}"
+        if unit in ("GLintptr", "GLsizeiptr"):
+            return f"{index}, Passed::words, {at(length)}" if length in self.names else None
+        fixed = re.fullmatch(r"\d+", length)
+        if fixed:
+            return f"{index}, Passed::values, -1, {length}"
+        counted = re.fullmatch(r"([A-Za-z]\w*)(?:([*/])(\d+))?", length)
+        if counted and counted[1] in self.names:
+            if unit == "void":
+                image = re.search(r"Image|ReadnPixels", self.name)
+                return f"{index}, Passed::{'image_bytes' if image else 'bytes'}, {at(counted[1])}"
+            times = int(counted[3] or 1) * (-1 if counted[2] == "/" else 1)
+            return f"{index}, Passed::values, {at(counted[1])}, {times}"
+        inside = re.fullmatch(r"COMPSIZE\((.*)\)", length)
+        if unit == "void":
+            sides = inside[1].split(",") if inside else []
+            if not const or sides[:2] != ["format", "type"] or not all(side in self.names for side in sides):
+                return None
+            places = [str(at(side)) if side in sides else "-1" for side in ("format", "type", "width", "height", "depth")]
+            clears = self.name.startswith("glClear")
+            return f"{index}, Passed::{'pixel' if clears else 'image'}, -1, 1, {{{', '.join(places)}}}"
+        if unit in ("GLchar", "GLcharARB"):
+            if not const:
+                return None
+            if inside and "length" in inside[1]:
+                return f"{index}, Passed::label, {at('length')}"
+            return f"{index}, Passed::text" if length in ("NONE", "COMPSIZE(name)") else None
+        if QUERIES.fullmatch(length):
+            return f"{index}, Passed::{'some' if const else 'query'}"
+        return None
+
+
+def drawn_by_hand(name):
+    """Draws read the program's vertices, and mappings are kept by the bridge: neither is ever a plain row."""
+    return re.match(r"gl(Multi)?(Draw(Arrays|Elements|RangeElements|Element)|Map|ModeDraw)|glUnmap|glArrayElement", name) is not None
+
