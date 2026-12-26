@@ -168,3 +168,99 @@ static void set_property(IDirectInputDevice8W *device, const char *what, const G
 	const HRESULT result = GUARD(IDirectInputDevice8_SetProperty(device, id, &range.diph));
 	note("set %s of %lx by %d to %ld %ld %08lx\n", what, object, how, first, second, result);
 }
+
+static void properties(IDirectInputDevice8W *device, BOOL mouse)
+{
+	static const struct named all[] = {
+		{"buffer", DIPROP_BUFFERSIZE}, {"axis mode", DIPROP_AXISMODE}, {"granularity", DIPROP_GRANULARITY}, {"range", DIPROP_RANGE},
+		{"dead zone", DIPROP_DEADZONE}, {"saturation", DIPROP_SATURATION}, {"force gain", DIPROP_FFGAIN}, {"force load", DIPROP_FFLOAD},
+		{"centering", DIPROP_AUTOCENTER}, {"calibration mode", DIPROP_CALIBRATIONMODE}, {"calibration", DIPROP_CALIBRATION},
+		{"instance name", DIPROP_INSTANCENAME}, {"product name", DIPROP_PRODUCTNAME}, {"joystick id", DIPROP_JOYSTICKID}, {"port", DIPROP_GETPORTDISPLAYNAME},
+		{"physical range", DIPROP_PHYSICALRANGE}, {"logical range", DIPROP_LOGICALRANGE}, {"key name", DIPROP_KEYNAME}, {"points", DIPROP_CPOINTS},
+		{"app data", DIPROP_APPDATA}, {"scan code", DIPROP_SCANCODE}, {"vid pid", DIPROP_VIDPID}, {"user name", DIPROP_USERNAME}, {"type name", DIPROP_TYPENAME},
+	};
+	const DWORD part = mouse ? DIDFT_RELAXIS : DIDFT_PSHBUTTON | DIDFT_MAKEINSTANCE(30);
+	for (UINT at = 0; at < ARRAYSIZE(all); ++at) {
+		const DWORD value = (ULONG_PTR)all[at].id;
+		const BOOL text = value == 13 || value == 14 || value == 16 || value == 20 || value == 25 || value == 26;
+		const DWORD size = value == 4 || value == 18 || value == 19 ? sizeof(DIPROPRANGE) : text ? sizeof(DIPROPSTRING) : value == 22 ? sizeof(DIPROPPOINTER) :
+			value == 11 ? sizeof(DIPROPCAL) : value == 21 ? sizeof(DIPROPCPOINTS) : sizeof(DIPROPDWORD);
+		property(device, all[at].name, all[at].id, size, 0, DIPH_DEVICE);
+		/* The names of keys are the layout's. */
+		if (value != 20)
+			property(device, all[at].name, all[at].id, size, part, DIPH_BYID);
+		property(device, all[at].name, all[at].id, size, 0, DIPH_BYOFFSET);
+	}
+	property(device, "granularity", DIPROP_GRANULARITY, sizeof(DIPROPDWORD), 8, DIPH_BYOFFSET);
+	property(device, "granularity", DIPROP_GRANULARITY, sizeof(DIPROPDWORD), 12, DIPH_BYOFFSET);
+	property(device, "granularity", DIPROP_GRANULARITY, sizeof(DIPROPDWORD), 4000, DIPH_BYOFFSET);
+	property(device, "granularity", DIPROP_GRANULARITY, sizeof(DIPROPDWORD), 0x10030, DIPH_BYUSAGE);
+	property(device, "granularity", DIPROP_GRANULARITY, sizeof(DIPROPDWORD), 0, 7);
+	property(device, "buffer", DIPROP_BUFFERSIZE, sizeof(DIPROPRANGE), 0, DIPH_DEVICE);
+	property(device, "buffer", DIPROP_BUFFERSIZE, sizeof(DIPROPDWORD), 5, DIPH_DEVICE);
+	property(device, "unnamed", (const GUID *)200, sizeof(DIPROPDWORD), 0, DIPH_DEVICE);
+	property(device, "unknown", &GUID_XAxis, sizeof(DIPROPDWORD), 0, DIPH_DEVICE);
+	HRESULT result = GUARD(IDirectInputDevice8_GetProperty(device, DIPROP_BUFFERSIZE, NULL));
+	note("property into nothing %08lx\n", result);
+	result = GUARD(IDirectInputDevice8_SetProperty(device, DIPROP_BUFFERSIZE, NULL));
+	note("property from nothing %08lx\n", result);
+	set_property(device, "buffer", DIPROP_BUFFERSIZE, sizeof(DIPROPDWORD), 0, DIPH_DEVICE, 40, 0);
+	property(device, "buffer", DIPROP_BUFFERSIZE, sizeof(DIPROPDWORD), 0, DIPH_DEVICE);
+	set_property(device, "buffer", DIPROP_BUFFERSIZE, sizeof(DIPROPDWORD), 0, DIPH_DEVICE, -1, 0);
+	property(device, "buffer", DIPROP_BUFFERSIZE, sizeof(DIPROPDWORD), 0, DIPH_DEVICE);
+	set_property(device, "buffer", DIPROP_BUFFERSIZE, sizeof(DIPROPDWORD), 0, DIPH_DEVICE, 100000, 0);
+	property(device, "buffer", DIPROP_BUFFERSIZE, sizeof(DIPROPDWORD), 0, DIPH_DEVICE);
+	set_property(device, "buffer", DIPROP_BUFFERSIZE, sizeof(DIPROPDWORD), 0, DIPH_DEVICE, 0, 0);
+	set_property(device, "axis mode", DIPROP_AXISMODE, sizeof(DIPROPDWORD), 0, DIPH_DEVICE, DIPROPAXISMODE_ABS, 0);
+	property(device, "axis mode", DIPROP_AXISMODE, sizeof(DIPROPDWORD), 0, DIPH_DEVICE);
+	set_property(device, "axis mode", DIPROP_AXISMODE, sizeof(DIPROPDWORD), 0, DIPH_DEVICE, 2, 0);
+	set_property(device, "axis mode", DIPROP_AXISMODE, sizeof(DIPROPDWORD), 0, DIPH_DEVICE, DIPROPAXISMODE_REL, 0);
+	set_property(device, "range", DIPROP_RANGE, sizeof(DIPROPRANGE), 0, DIPH_DEVICE, -100, 100);
+	set_property(device, "range", DIPROP_RANGE, sizeof(DIPROPRANGE), 0, DIPH_BYOFFSET, -100, 100);
+	set_property(device, "dead zone", DIPROP_DEADZONE, sizeof(DIPROPDWORD), 0, DIPH_DEVICE, 100, 0);
+	set_property(device, "saturation", DIPROP_SATURATION, sizeof(DIPROPDWORD), 0, DIPH_DEVICE, 100, 0);
+	set_property(device, "granularity", DIPROP_GRANULARITY, sizeof(DIPROPDWORD), 0, DIPH_BYOFFSET, 1, 0);
+	set_property(device, "instance name", DIPROP_INSTANCENAME, sizeof(DIPROPDWORD), 0, DIPH_DEVICE, 1, 0);
+	set_property(device, "centering", DIPROP_AUTOCENTER, sizeof(DIPROPDWORD), 0, DIPH_DEVICE, 1, 0);
+	set_property(device, "unnamed", (const GUID *)200, sizeof(DIPROPDWORD), 0, DIPH_DEVICE, 1, 0);
+}
+
+static void object_info(IDirectInputDevice8W *device, DWORD size, DWORD object, DWORD how, BOOL button)
+{
+	DIDEVICEOBJECTINSTANCEW found;
+	memset(&found, 0, sizeof found);
+	found.dwSize = size;
+	const HRESULT result = GUARD(IDirectInputDevice8_GetObjectInfo(device, &found, object, how));
+	note("object %lx by %d of size %d %08lx\n", object, how, size == sizeof found ? 1 : size == sizeof(DIDEVICEOBJECTINSTANCE_DX3W) ? 3 : 0, result);
+	if (SUCCEEDED(result))
+		tell_object(&found, button ? "" : NULL);
+}
+
+static const DIDATAFORMAT *mouse_format(void) { return &c_dfDIMouse; }
+
+static void formats(IDirectInputDevice8W *device, BOOL mouse)
+{
+	DIOBJECTDATAFORMAT parts[4] = {{mouse ? &GUID_XAxis : &GUID_Key, 0, (mouse ? DIDFT_AXIS : DIDFT_BUTTON) | DIDFT_ANYINSTANCE, 0}, {NULL, 4, DIDFT_BUTTON | DIDFT_ANYINSTANCE, 0},
+		{NULL, 5, DIDFT_BUTTON | DIDFT_ANYINSTANCE, 0}, {&GUID_POV, 8, DIDFT_POV | DIDFT_ANYINSTANCE | 0x80000000, 0}};
+	const DIDATAFORMAT good = {sizeof good, sizeof *parts, DIDF_RELAXIS, 16, 4, parts};
+	DIDATAFORMAT format = good;
+	HRESULT result;
+#define TRY(what) (result = GUARD(IDirectInputDevice8_SetDataFormat(device, &format)), note("format %s %08lx\n", what, result), format = good)
+	result = GUARD(IDirectInputDevice8_SetDataFormat(device, NULL));
+	note("format none %08lx\n", result);
+	format.dwSize = 8; TRY("short");
+	format.dwObjSize = 8; TRY("short parts");
+	format.dwDataSize = 15; TRY("odd size");
+	format.dwDataSize = 8; TRY("small size");
+	format.dwNumObjs = 0; TRY("empty");
+	format.dwFlags = DIDF_ABSAXIS | DIDF_RELAXIS; TRY("both");
+	format.dwFlags = 0; TRY("no mode");
+	format.dwFlags = 16; TRY("other mode");
+	parts[1].dwOfs = 3; TRY("overlap"); parts[1].dwOfs = 4;
+	parts[0].dwOfs = 2; TRY("odd place"); parts[0].dwOfs = 0;
+	parts[3].dwType = DIDFT_POV | DIDFT_ANYINSTANCE; TRY("hat asked"); parts[3].dwType |= 0x80000000;
+	parts[1].dwType = DIDFT_BUTTON | DIDFT_MAKEINSTANCE(250); TRY("button asked"); parts[1].dwType = DIDFT_BUTTON | DIDFT_ANYINSTANCE;
+	TRY("good");
+	TRY("again");
+#undef TRY
+}
