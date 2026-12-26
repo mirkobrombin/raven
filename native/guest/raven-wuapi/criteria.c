@@ -78,3 +78,75 @@ static BOOL is_id(const WCHAR *text)
 	SysFreeString(copy);
 	return SUCCEEDED(status);
 }
+
+static BOOL read_condition(reader *in)
+{
+	WCHAR text[64];
+	DWORD number;
+	int index;
+	for (index = 0; index < (int)ARRAYSIZE(conditions) && !take_word(in, conditions[index].name); ++index) {}
+	if (index == (int)ARRAYSIZE(conditions))
+		return FALSE;
+	switch (conditions[index].takes) {
+	case TAKES_FLAG: return take_sign(in, L"=") && take_number(in, &number) && number <= 1;
+	case TAKES_NUMBER: return take_sign(in, L"=") && take_number(in, &number);
+	case TAKES_CATEGORY: return take_word(in, L"contains") && take_text(in, text, ARRAYSIZE(text)) && is_id(text);
+	case TAKES_ID:
+		/* A group names one update. */
+		if (in->named)
+			return FALSE;
+		in->named = TRUE;
+		return (take_sign(in, L"!=") || take_sign(in, L"=")) && take_text(in, text, ARRAYSIZE(text)) && is_id(text);
+	case TAKES_TYPE:
+		return (take_sign(in, L"!=") || take_sign(in, L"=")) && take_text(in, text, ARRAYSIZE(text)) &&
+			(!lstrcmpiW(text, L"Software") || !lstrcmpiW(text, L"Driver"));
+	case TAKES_ACTION:
+		return take_sign(in, L"=") && (take_sign(in, L"*") || (take_text(in, text, ARRAYSIZE(text)) &&
+			(!lstrcmpiW(text, L"Installation") || !lstrcmpiW(text, L"Uninstallation"))));
+	}
+	return FALSE;
+}
+
+/* Conditions joined by "and" and "or"; inside a group that others are joined to there is no "or". */
+static BOOL read_groups(reader *in, int depth)
+{
+	BOOL either = FALSE, joined = FALSE;
+	for (;;) {
+		if (take_sign(in, L"(")) {
+			in->either = FALSE;
+			if (depth > 32 || !read_groups(in, depth + 1) || !take_sign(in, L")"))
+				return FALSE;
+			either |= in->either;
+		} else if (!read_condition(in)) {
+			return FALSE;
+		}
+		if (joined && either)
+			return FALSE;
+		if (take_word(in, L"and")) {
+			joined = TRUE;
+			if (either)
+				return FALSE;
+		} else if (take_word(in, L"or")) {
+			in->named = FALSE;
+			if (!read_groups(in, depth))
+				return FALSE;
+			in->either = TRUE;
+			return TRUE;
+		} else {
+			in->either = either;
+			return TRUE;
+		}
+	}
+}
+
+BOOL criteria_read(const WCHAR *text)
+{
+	reader in = {text};
+	skip_blanks(&in);
+	if (!*in.at)
+		return TRUE;
+	if (!read_groups(&in, 0))
+		return FALSE;
+	skip_blanks(&in);
+	return !*in.at;
+}
