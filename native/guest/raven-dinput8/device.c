@@ -565,33 +565,51 @@ static HRESULT WINAPI device_SetProperty(IDirectInputDevice8W *iface, REFGUID pr
 		LeaveCriticalSection(&di_lock);
 		return result;
 	}
-	switch ((ULONG_PTR)property) {
+	result = property_object(owner, header, property_size(number), &index);
+	if (FAILED(result)) {
+		LeaveCriticalSection(&di_lock);
+		return result;
+	}
+	const DWORD value = ((const DIPROPDWORD *)header)->dwData;
+	result = DIERR_UNSUPPORTED;
+	switch (number) {
 	case (ULONG_PTR)DIPROP_BUFFERSIZE:
-		if (SUCCEEDED(result = property_object(owner, header, sizeof(DIPROPDWORD), FALSE, &index))) {
-			if (index >= 0)
-				result = DIERR_UNSUPPORTED;
-			else if (owner->acquired)
-				result = DIERR_ACQUIRED;
-			else
-				owner->buffer_size = ((const DIPROPDWORD *)header)->dwData;
+		if (index >= 0)
+			break;
+		result = owner->acquired ? DIERR_ACQUIRED : DI_OK;
+		if (result == DI_OK) {
+			owner->buffer_size = value;
+			owner->held_count = 0;
 		}
 		break;
 	case (ULONG_PTR)DIPROP_AXISMODE:
-		if (SUCCEEDED(result = property_object(owner, header, sizeof(DIPROPDWORD), FALSE, &index))) {
-			const DWORD mode = ((const DIPROPDWORD *)header)->dwData;
-			if (index >= 0 || owner->kind == DEVICE_KEYBOARD)
-				result = DIERR_UNSUPPORTED;
-			else if (owner->acquired)
-				result = DIERR_ACQUIRED;
-			else if (mode != DIPROPAXISMODE_ABS && mode != DIPROPAXISMODE_REL)
-				result = DIERR_INVALIDPARAM;
-			else
-				owner->absolute = mode == DIPROPAXISMODE_ABS;
-		}
+		if (index >= 0)
+			break;
+		if (value != DIPROPAXISMODE_ABS && value != DIPROPAXISMODE_REL)
+			result = DIERR_INVALIDPARAM;
+		else if (owner->acquired)
+			result = DIERR_ACQUIRED;
+		else
+			owner->absolute = value == DIPROPAXISMODE_ABS, result = owner->kind == DEVICE_KEYBOARD ? DI_PROPNOEFFECT : DI_OK;
 		break;
-	default:
-		result = DIERR_UNSUPPORTED;
+	case (ULONG_PTR)DIPROP_DEADZONE:
+	case (ULONG_PTR)DIPROP_SATURATION:
+		/* A mouse moves by steps, so these change nothing. */
+		if (index < 0)
+			result = value > 10000 ? DIERR_INVALIDPARAM : DI_OK;
 		break;
+	case (ULONG_PTR)DIPROP_GRANULARITY:
+		if (index >= 0)
+			result = DIERR_READONLY;
+		break;
+#ifndef OLDER
+	case (ULONG_PTR)DIPROP_APPDATA:
+		if (index >= 0 && !owner->has_format)
+			result = DIERR_NOTINITIALIZED;
+		else if (index >= 0)
+			result = owner->acquired ? DIERR_ACQUIRED : (owner->objects[index].kept = ((const DIPROPPOINTER *)header)->uData, DI_OK);
+		break;
+#endif
 	}
 	LeaveCriticalSection(&di_lock);
 	return result;
@@ -614,8 +632,6 @@ static HRESULT WINAPI device_Acquire(IDirectInputDevice8W *iface)
 		RavenInputState state;
 		read_state(owner, &state);
 		owner->after = owner->notified = state.sequence;
-		owner->lost_after = owner->lost_through = 0;
-		owner->overflow = FALSE;
 		owner->totals[0] = owner->seen[0] = state.x;
 		owner->totals[1] = owner->seen[1] = state.y;
 		owner->totals[2] = owner->seen[2] = state.z;
@@ -632,6 +648,9 @@ static HRESULT WINAPI device_Unacquire(IDirectInputDevice8W *iface)
 	device *owner = impl_from_w(iface);
 	EnterCriticalSection(&di_lock);
 	const BOOL was = owner->acquired;
+	/* What came before stays to be read once the device is acquired again. */
+	if (was && owner->buffer_size)
+		collect(owner);
 	unacquire(owner);
 	LeaveCriticalSection(&di_lock);
 	return was ? DI_OK : DI_NOEFFECT;
@@ -646,7 +665,9 @@ static HRESULT WINAPI device_GetDeviceState(IDirectInputDevice8W *iface, DWORD s
 		return E_POINTER;
 	HRESULT result = DI_OK;
 	EnterCriticalSection(&di_lock);
-	if (!owner->acquired) {
+	if (!owner->begun) {
+		result = DIERR_NOTINITIALIZED;
+	} else if (!owner->acquired) {
 		result = DIERR_NOTACQUIRED;
 	} else if (lost(owner)) {
 		result = DIERR_INPUTLOST;
@@ -685,10 +706,8 @@ static HRESULT WINAPI device_GetDeviceState(IDirectInputDevice8W *iface, DWORD s
 	return result;
 }
 
-/* Gives at most *count of the changes in the buffer, oldest first, and takes them out of it unless the program only peeks. The buffer
- * holds the changes of the objects in the data format since the last one given, up to its size; the changes after a full buffer are
- * dropped, as of the moment the program reads. */
-static HRESULT read_buffer(device *owner, DWORD item_size, DIDEVICEOBJECTDATA *items, DWORD *count, BOOL peek)
+/* Puts a change at the end of the buffer. A full one, which has room for one change less than its size, loses the oldest. */
+static void hold(device *owner, const DIDEVICEOBJECTDATA *item)
 {
 	const DWORD capacity = *count;
 	RavenInputRecord records[64];
