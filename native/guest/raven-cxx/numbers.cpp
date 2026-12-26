@@ -95,3 +95,90 @@ double __cdecl hypot(double first, double second)
 {
 	return _hypot(first, second);
 }
+
+int __cdecl _dsign(double value)
+{
+	unsigned long long bits;
+	memcpy(&bits, &value, sizeof(bits));
+	return static_cast<int>(bits >> 48 & 0x8000);
+}
+
+int __cdecl _ldsign(long double value)
+{
+	return _dsign(static_cast<double>(value));
+}
+
+int __cdecl _fdsign(float value)
+{
+	return _dsign(value);
+}
+
+}
+#endif
+
+#if RAVEN_CXX_VERSION <= 100 && defined(_M_IX86)
+// The compiler calls these with the number in xmm0 and wants the answer there.
+extern "C" __declspec(naked) void _libm_sse2_sqrt_precise()
+{
+	__asm {
+		sqrtsd xmm0, xmm0
+		ret
+	}
+}
+
+extern "C" __declspec(naked) void _libm_sse2_log_precise()
+{
+	__asm {
+		sub esp, 8
+		movsd qword ptr [esp], xmm0
+		fldln2
+		fld qword ptr [esp]
+		fyl2x
+		fstp qword ptr [esp]
+		movsd xmm0, qword ptr [esp]
+		add esp, 8
+		ret
+	}
+}
+
+#if RAVEN_CXX_VERSION <= 90
+#define PASS_NUMBER(name) \
+	extern "C" double __cdecl raven_##name(double value) { return name(value); } \
+	extern "C" __declspec(naked) void _libm_sse2_##name##_precise() \
+	{ \
+		__asm { sub esp, 8 } \
+		__asm { movsd qword ptr [esp], xmm0 } \
+		__asm { call raven_##name } \
+		__asm { fstp qword ptr [esp] } \
+		__asm { movsd xmm0, qword ptr [esp] } \
+		__asm { add esp, 8 } \
+		__asm { ret } \
+	}
+
+PASS_NUMBER(cos)
+PASS_NUMBER(exp)
+PASS_NUMBER(sin)
+PASS_NUMBER(tan)
+
+extern "C" double __cdecl raven_pow(double value, double power)
+{
+	return pow(value, power);
+}
+
+extern "C" __declspec(naked) void _libm_sse2_pow_precise()
+{
+	__asm {
+		sub esp, 16
+		movsd qword ptr [esp], xmm0
+		movsd qword ptr [esp + 8], xmm1
+		call raven_pow
+		fstp qword ptr [esp]
+		movsd xmm0, qword ptr [esp]
+		add esp, 16
+		ret
+	}
+}
+#endif
+#endif
+
+#endif
