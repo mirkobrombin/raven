@@ -93,3 +93,69 @@ static BOOL find_place(const WCHAR *path, place *found)
 }
 
 /* ---- Making one ---- */
+
+/* A text in the system's code page, and whether that says all of it. */
+static BOOL narrow_text(const WCHAR *text, char *narrow, int room)
+{
+	BOOL lost = FALSE;
+	narrow[0] = 0;
+	WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, text, -1, narrow, room, NULL, &lost);
+	return !lost;
+}
+
+typedef struct {
+	BYTE *bytes;
+	DWORD used;
+} writer;
+
+static DWORD put(writer *out, const void *bytes, DWORD size, DWORD alignment)
+{
+	out->used = (out->used + alignment - 1) / alignment * alignment;
+	const DWORD at = out->used;
+	CopyMemory(out->bytes + at, bytes, size);
+	out->used += size;
+	return at;
+}
+
+static DWORD put_narrow(writer *out, const char *text) { return put(out, text, lstrlenA(text) + 1, 1); }
+static DWORD put_wide(writer *out, const WCHAR *text) { return put(out, text, (lstrlenW(text) + 1) * sizeof(WCHAR), sizeof(WCHAR)); }
+
+static void put_volume(writer *out, const WCHAR *path)
+{
+	const WCHAR drive[] = {path[0], ':', '\\', 0};
+	WCHAR label[MAX_PATH] = L"";
+	char narrow[MAX_PATH * 2];
+	volume_info volume = {.type = GetDriveTypeW(drive)};
+	GetVolumeInformationW(drive, label, ARRAYSIZE(label), &volume.serial, NULL, NULL, NULL, 0);
+	const BOOL whole = narrow_text(label, narrow, sizeof narrow);
+	const DWORD start = put(out, &volume, whole ? SHORT_VOLUME : sizeof volume, 1);
+	volume.label = put_narrow(out, narrow) - start;
+	if (!whole) {
+		/* The number that would be the narrow label's place tells that there is a wide one. */
+		volume.label = sizeof volume;
+		volume.wide_label = put_wide(out, label) - start;
+	}
+	volume.size = out->used - start;
+	CopyMemory(out->bytes + start, &volume, whole ? SHORT_VOLUME : sizeof volume);
+}
+
+static void put_network(writer *out, const place *at)
+{
+	char name[MAX_PATH * 2], device[8];
+	network_info network = {.flags = WITH_PROVIDER, .provider = LAN_MANAGER};
+	const BOOL whole = narrow_text(at->root, name, sizeof name);
+	const DWORD head = whole ? SHORT_NETWORK : sizeof network, start = put(out, &network, head, 1);
+	network.name = put_narrow(out, name) - start;
+	if (at->device[0]) {
+		narrow_text(at->device, device, sizeof device);
+		network.flags |= WITH_DEVICE;
+		network.device = put_narrow(out, device) - start;
+	}
+	if (!whole) {
+		network.wide_name = put_wide(out, at->root) - start;
+		if (at->device[0])
+			network.wide_device = put_wide(out, at->device) - start;
+	}
+	network.size = out->used - start;
+	CopyMemory(out->bytes + start, &network, head);
+}
