@@ -78,3 +78,95 @@ static const GUID *plain_subtype(const BITMAPINFOHEADER *header, const DWORD *ma
 	return header->biBitCount == 32 ? &MEDIASUBTYPE_RGB32 : header->biBitCount == 24 ? &MEDIASUBTYPE_RGB24 : header->biBitCount == 16 ? &MEDIASUBTYPE_RGB555 :
 		header->biBitCount == 8 ? &MEDIASUBTYPE_RGB8 : header->biBitCount == 4 ? &MEDIASUBTYPE_RGB4 : &MEDIASUBTYPE_RGB1;
 }
+
+/* What the codec gives by itself. */
+static HRESULT offer_own(pictures *self, AM_MEDIA_TYPE *out)
+{
+	const AM_MEDIA_TYPE *const input = &input_of(&self->base)->type;
+	const LONG size = ICDecompressGetFormatSize(self->codec, header_of(input));
+	BITMAPINFOHEADER *const own = size >= (LONG)sizeof *own ? LocalAlloc(LPTR, size + 1024) : NULL;
+	HRESULT status = VFW_S_NO_MORE_ITEMS;
+	if (own && (LONG)ICDecompressGetFormat(self->codec, header_of(input), own) >= 0) {
+		GUID named = MEDIASUBTYPE_YUY2;
+		const BOOL plain = own->biCompression == BI_RGB || own->biCompression == BI_BITFIELDS;
+		const ULONG behind = own->biCompression == BI_BITFIELDS ? 3 * sizeof(DWORD) : plain && own->biBitCount == 8 ? 256 * sizeof(RGBQUAD) : 0;
+		named.Data1 = own->biCompression;
+		if (!own->biSizeImage)
+			own->biSizeImage = size_of_lines(own->biWidth, own->biHeight, own->biBitCount);
+		if (SUCCEEDED(status = picture_type(input, own, plain ? plain_subtype(own, (const DWORD *)(own + 1)) : &named, own + 1, behind, out))) {
+			VIDEOINFOHEADER *const video = (VIDEOINFOHEADER *)out->pbFormat;
+			SetRectEmpty(&video->rcSource);
+			SetRectEmpty(&video->rcTarget);
+		}
+	}
+	LocalFree(own);
+	return status;
+}
+
+static DWORD rate_of(LONG size, REFERENCE_TIME time) { return time > 0 ? (DWORD)((LONGLONG)size * 8 * 10000000 / time) : 0; }
+
+static HRESULT pictures_offer(converter *self, ULONG index, AM_MEDIA_TYPE *out)
+{
+	static const struct {
+		const GUID *subtype;
+		DWORD compression;
+		WORD bits;
+	} kinds[] = {
+		{&MEDIASUBTYPE_CLJR, MAKEFOURCC('C', 'L', 'J', 'R'), 8}, {&MEDIASUBTYPE_UYVY, MAKEFOURCC('U', 'Y', 'V', 'Y'), 16}, {&MEDIASUBTYPE_YUY2, MAKEFOURCC('Y', 'U', 'Y', '2'), 16},
+		{&MEDIASUBTYPE_RGB32, BI_RGB, 32}, {&MEDIASUBTYPE_RGB24, BI_RGB, 24}, {&MEDIASUBTYPE_RGB565, BI_BITFIELDS, 16}, {&MEDIASUBTYPE_RGB555, BI_RGB, 16},
+		{&MEDIASUBTYPE_RGB8, BI_RGB, 8}
+	};
+	static const DWORD masks[] = {0xf800, 0x7e0, 0x1f};
+	pictures *const mine = (pictures *)self;
+	const AM_MEDIA_TYPE *const input = &input_of(self)->type;
+	const BITMAPINFOHEADER *const from = header_of(input);
+	struct {
+		BITMAPINFOHEADER header;
+		RGBQUAD colours[256];
+	} made = {0};
+	HRESULT status;
+	if (index > ARRAYSIZE(kinds))
+		return VFW_S_NO_MORE_ITEMS;
+	if (index == ARRAYSIZE(kinds))
+		status = offer_own(mine, out);
+	else {
+		ULONG behind = 0;
+		made.header = (BITMAPINFOHEADER){.biSize = sizeof made.header, .biWidth = from->biWidth, .biHeight = from->biHeight, .biPlanes = from->biPlanes, .biBitCount = kinds[index].bits,
+			.biCompression = kinds[index].compression, .biSizeImage = size_of_lines(from->biWidth, from->biHeight, kinds[index].bits)};
+		if (kinds[index].compression == BI_BITFIELDS)
+			memcpy(made.colours, masks, behind = sizeof masks);
+		else if (kinds[index].bits == 8 && kinds[index].compression == BI_RGB) {
+			behind = sizeof made.colours;
+			ICDecompressGetPalette(mine->codec, (void *)from, &made.header);
+		}
+		status = picture_type(input, &made.header, kinds[index].subtype, made.colours, behind, out);
+	}
+	if (status == S_OK) {
+		VIDEOINFOHEADER *const video = (VIDEOINFOHEADER *)out->pbFormat;
+		video->dwBitRate = rate_of(video->bmiHeader.biSizeImage, video->AvgTimePerFrame);
+		video->dwBitErrorRate = 0;
+	}
+	return status;
+}
+
+static LONG picture_room(const BITMAPINFOHEADER *header)
+{
+	return header->biSizeImage ? (LONG)header->biSizeImage : size_of_lines(header->biWidth, header->biHeight, header->biBitCount);
+}
+
+static LONG pictures_room(converter *self) { return picture_room(header_of(&output_of(self)->type)); }
+
+/* ---- the stream ---- */
+
+static HRESULT pictures_begin(converter *self)
+{
+	pictures *const mine = (pictures *)self;
+	if (!(mine->shown = LocalAlloc(LPTR, max(pictures_room(self), 1))))
+		return E_OUTOFMEMORY;
+	mine->lost = TRUE;
+	if (!ICDecompressBegin(mine->codec, header_of(&input_of(self)->type), header_of(&output_of(self)->type)))
+		return S_OK;
+	LocalFree(mine->shown);
+	mine->shown = NULL;
+	return E_FAIL;
+}
