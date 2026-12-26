@@ -93,3 +93,62 @@ uint64_t NativeWindows::thread_context_address() const
 {
 	return environment.teb() + (process.mode() == NativeMode::x86 ? 0x76c : 0x940);
 }
+
+uint32_t NativeWindows::thread_context() const
+{
+	uint32_t context = 0;
+	process.read_alone(thread_context_address(), &context, sizeof context);
+	return context;
+}
+
+void NativeWindows::set_thread_context(uint32_t context)
+{
+	process.write_memory(thread_context_address(), std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(&context), sizeof context));
+}
+
+uint32_t NativeWindows::current_context() const
+{
+	const auto own = thread_context();
+	return own ? own : process_context;
+}
+
+void NativeWindows::publish_process_context()
+{
+	if (screen_block)
+		__atomic_store_n(reinterpret_cast<uint32_t *>(screen_block + process_context_at), process_context, __ATOMIC_RELEASE);
+}
+
+void NativeWindows::start_process_context(std::optional<uint32_t> asked)
+{
+	if (asked) {
+		process_context = *asked;
+		process_context_chosen = true;
+	}
+	publish_process_context();
+}
+
+bool NativeWindows::choose_process_context(uint32_t context)
+{
+	if (process_context_chosen)
+		return false;
+	process_context = context;
+	process_context_chosen = true;
+	publish_process_context();
+	return true;
+}
+
+uint32_t NativeWindows::context_of_new_window() const { return current_context() & ~dpi_context::of_process; }
+
+NativeWindows::ContextScope::ContextScope(NativeWindows &windows, uint32_t context) : windows(windows)
+{
+	previous = windows.thread_context();
+	changed = ((previous ? previous : windows.process_context) & ~dpi_context::of_process) != context;
+	if (changed)
+		windows.set_thread_context(context);
+}
+
+NativeWindows::ContextScope::~ContextScope()
+{
+	if (changed)
+		windows.set_thread_context(previous);
+}
