@@ -233,3 +233,80 @@ static void walking(void)
 	CloseHandle(other);
 	CloseHandle(event);
 }
+
+static void mapped(void)
+{
+	NATIVE(LONG, NtAreMappedFilesTheSame, void *, void *)
+	WCHAR folder[MAX_PATH], path[2][MAX_PATH];
+	void *views[4] = {0};
+	GetTempPathW(MAX_PATH, folder);
+	HANDLE files[2], sections[3];
+	for (int at = 0; at < 2; ++at) {
+		DWORD done;
+		GetTempFileNameW(folder, L"rvn", 0, path[at]);
+		files[at] = CreateFileW(path[at], GENERIC_READ | GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_FLAG_DELETE_ON_CLOSE, NULL);
+		WriteFile(files[at], "text", 4, &done, NULL);
+		sections[at] = CreateFileMappingW(files[at], NULL, PAGE_READONLY, 0, 0, NULL);
+		views[at] = MapViewOfFile(sections[at], FILE_MAP_READ, 0, 0, 0);
+	}
+	views[2] = MapViewOfFile(sections[0], FILE_MAP_READ, 0, 0, 0);
+	sections[2] = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, 0x1000, NULL);
+	views[3] = MapViewOfFile(sections[2], FILE_MAP_READ, 0, 0, 0);
+	static const int pairs[][2] = {{0, 0}, {0, 2}, {0, 1}, {0, 3}, {3, 3}};
+	for (int at = 0; at < ARRAYSIZE(pairs); ++at)
+		{
+			note("mapped %d", pairs[at][0]);
+			note(" %d", pairs[at][1]);
+			note(" %x", (UINT)NtAreMappedFilesTheSame(views[pairs[at][0]], views[pairs[at][1]]));
+			note("\n");
+		}
+	void *const own = VirtualAlloc(NULL, 0x1000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE), *const kernel = GetModuleHandleW(L"kernel32.dll");
+	LONG status = NtAreMappedFilesTheSame(own, own);
+	note("memory %x", (UINT)status);
+	status = NtAreMappedFilesTheSame(kernel, ntdll);
+	note(" images %x", (UINT)status);
+	status = NtAreMappedFilesTheSame(kernel, kernel);
+	note(" %x", (UINT)status);
+	status = NtAreMappedFilesTheSame(NULL, kernel);
+	note(" nothing %x\n", (UINT)status);
+	for (int at = 0; at < 4; ++at)
+		UnmapViewOfFile(views[at]);
+	for (int at = 0; at < 3; ++at)
+		CloseHandle(sections[at]);
+	CloseHandle(files[0]);
+	CloseHandle(files[1]);
+}
+
+typedef struct {
+	void *old_base, *old_limit, *base, *limit, *reserved;
+} stack_place;
+
+static void stacks(void)
+{
+	NATIVE(LONG, RtlCreateUserStack, SIZE_T, SIZE_T, ULONG_PTR, SIZE_T, SIZE_T, stack_place *)
+	NATIVE(void, RtlFreeUserStack, void *)
+	static const SIZE_T sizes[][4] = {{0x11000, 0x110000, 1, 1}, {0x11000, 0x110000, 0x10000, 0x10000}, {0, 0, 1, 1}, {0x20000, 0x10000, 1, 1}, {0x1000, 0x100000, 0x10000, 0x10000}, {0, 0x200000, 0x1000, 0x10000}, {0x4000, 0x80000, 0x3000, 0x10000},
+		{0x4000, 0x80000, 0x1000, 0x30000}};
+	for (int at = 0; at < ARRAYSIZE(sizes); ++at) {
+		stack_place place = {0};
+		const LONG status = RtlCreateUserStack(sizes[at][0], sizes[at][1], 0, sizes[at][2], sizes[at][3], &place);
+		note("stack %x %x %x %x: %x", (UINT)sizes[at][0], (UINT)sizes[at][1], (UINT)sizes[at][2], (UINT)sizes[at][3], (UINT)status);
+		if (!status) {
+			MEMORY_BASIC_INFORMATION guard = {0}, top = {0};
+			VirtualQuery((char *)place.limit - 1, &guard, sizeof guard);
+			VirtualQuery(place.limit, &top, sizeof top);
+			note(" old %d %d reserved %x committed %x", place.old_base != NULL, place.old_limit != NULL, (UINT)((char *)place.base - (char *)place.reserved), (UINT)((char *)place.base - (char *)place.limit));
+			note(" guard %x %x top %x %x", (UINT)guard.State, (UINT)guard.Protect, (UINT)top.State, (UINT)top.Protect);
+			RtlFreeUserStack(place.reserved);
+			VirtualQuery(place.reserved, &top, sizeof top);
+			note(" freed %d", top.State == MEM_FREE);
+		}
+		note("\n");
+	}
+}
+
+static void __attribute__((noinline)) ask_callers(void **caller, void **above)
+{
+	NATIVE(void, RtlGetCallersAddress, void **, void **)
+	RtlGetCallersAddress(caller, above);
+}
