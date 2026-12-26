@@ -234,7 +234,7 @@ static HRESULT fit_allocator(pin *self, IMemAllocator *allocator)
 		wanted.cbAlign = 1;
 	if (FAILED(status = IMemAllocator_SetProperties(allocator, &wanted, &actual)))
 		return status;
-	return actual.cBuffers && actual.cbBuffer >= wanted.cbBuffer ? IMemInputPin_NotifyAllocator(self->receiver, allocator, FALSE) : E_FAIL;
+	return actual.cBuffers && actual.cbBuffer >= wanted.cbBuffer ? IMemInputPin_NotifyAllocator(self->receiver, allocator, self->class->keeps) : E_FAIL;
 }
 
 /* The pin that receives may bring the allocator; ours is the other choice. */
@@ -260,11 +260,17 @@ static HRESULT agree_on_buffers(pin *self)
 	return status;
 }
 
+static HRESULT refusal(pin *self, const AM_MEDIA_TYPE *type)
+{
+	const HRESULT status = self->class->refuses ? self->class->refuses(self, type) : VFW_E_TYPE_NOT_ACCEPTED;
+	return FAILED(status) ? status : VFW_E_TYPE_NOT_ACCEPTED;
+}
+
 static HRESULT connect_as(pin *self, IPin *peer, const AM_MEDIA_TYPE *type)
 {
 	HRESULT status;
 	if (!self->class->accepts(self, type))
-		return VFW_E_TYPE_NOT_ACCEPTED;
+		return refusal(self, type);
 	if (FAILED(status = join(self, peer, type)))
 		return status;
 	if (SUCCEEDED(status = IPin_ReceiveConnection(peer, &self->face, type))) {
@@ -348,7 +354,7 @@ static HRESULT WINAPI face_receive(IPin *self, IPin *peer, const AM_MEDIA_TYPE *
 	else if (mine->peer)
 		status = VFW_E_ALREADY_CONNECTED;
 	else if (!mine->class->accepts(mine, type))
-		status = VFW_E_TYPE_NOT_ACCEPTED;
+		status = refusal(mine, type);
 	else {
 		mine->flushing = mine->ended = FALSE;
 		status = join(mine, peer, type);
@@ -419,7 +425,8 @@ static HRESULT WINAPI face_direction(IPin *self, PIN_DIRECTION *out)
 
 static HRESULT WINAPI face_id(IPin *self, WCHAR **out)
 {
-	const WCHAR *const name = of_face(self)->name;
+	const pin *const mine = of_face(self);
+	const WCHAR *const name = mine->id ? mine->id : mine->name;
 	const SIZE_T size = (lstrlenW(name) + 1) * sizeof *name;
 	if (!out)
 		return E_POINTER;
@@ -564,7 +571,12 @@ static HRESULT WINAPI input_samples(IMemInputPin *self, IMediaSample **samples, 
 
 static HRESULT WINAPI input_can_block(IMemInputPin *self)
 {
-	(void)self;
+	const pin *const mine = of_input(self);
+	for (ULONG index = 0; mine->class->passes && index < mine->owner->count; ++index) {
+		const pin *const next = mine->owner->pins[index];
+		if (next->direction == PINDIR_OUTPUT && next->receiver && IMemInputPin_ReceiveCanBlock(next->receiver) == S_FALSE)
+			return S_FALSE;
+	}
 	return S_OK;
 }
 
