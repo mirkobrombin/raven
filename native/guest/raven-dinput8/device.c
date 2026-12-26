@@ -907,15 +907,17 @@ static HRESULT WINAPI device_SetCooperativeLevel(IDirectInputDevice8W *iface, HW
 {
 	device *owner = impl_from_w(iface);
 	const DWORD sharing = flags & (DISCL_EXCLUSIVE | DISCL_NONEXCLUSIVE), focus = flags & (DISCL_FOREGROUND | DISCL_BACKGROUND);
-	if ((flags & ~(DISCL_EXCLUSIVE | DISCL_NONEXCLUSIVE | DISCL_FOREGROUND | DISCL_BACKGROUND | DISCL_NOWINKEY)) ||
-		(sharing != DISCL_EXCLUSIVE && sharing != DISCL_NONEXCLUSIVE) || (focus != DISCL_FOREGROUND && focus != DISCL_BACKGROUND))
+	/* The key of the system's menu is a matter of the seventh version on, and so is a keyboard of a program's own. */
+	const DWORD known = DISCL_EXCLUSIVE | DISCL_NONEXCLUSIVE | DISCL_FOREGROUND | DISCL_BACKGROUND | (owner->version < 0x700 ? 0 : DISCL_NOWINKEY);
+	EXPECT_BEGUN(owner);
+	if ((flags & ~known) || (sharing != DISCL_EXCLUSIVE && sharing != DISCL_NONEXCLUSIVE) || (focus != DISCL_FOREGROUND && focus != DISCL_BACKGROUND))
 		return DIERR_INVALIDPARAM;
-	if ((focus == DISCL_FOREGROUND || sharing == DISCL_EXCLUSIVE) && (!window || !IsWindow(window)))
+	if (window ? !IsWindow(window) || (GetWindowLongW(window, GWL_STYLE) & WS_CHILD) : focus == DISCL_FOREGROUND || sharing == DISCL_EXCLUSIVE)
 		return E_HANDLE;
-	if (window && GetAncestor(window, GA_ROOT) != window)
-		return E_HANDLE;
+	if (owner->kind == DEVICE_KEYBOARD && sharing == DISCL_EXCLUSIVE && owner->version < 0x700)
+		return DIERR_INVALIDPARAM;
 	/* Windows keeps the system mouse and keyboard from a program that wants them alone without being in front. */
-	if (sharing == DISCL_EXCLUSIVE && focus == DISCL_BACKGROUND && owner->kind != DEVICE_GAMEPAD)
+	if (focus == DISCL_BACKGROUND && (sharing == DISCL_EXCLUSIVE ? owner->kind != DEVICE_GAMEPAD : owner->kind == DEVICE_KEYBOARD && (flags & DISCL_NOWINKEY)))
 		return DIERR_UNSUPPORTED;
 	HRESULT result = DI_OK;
 	EnterCriticalSection(&di_lock);
@@ -939,6 +941,9 @@ static HRESULT WINAPI device_GetObjectInfo(IDirectInputDevice8W *iface, DIDEVICE
 		return DIERR_INVALIDPARAM;
 	if (how == DIPH_DEVICE || how > DIPH_BYUSAGE)
 		return DIERR_INVALIDPARAM;
+	EXPECT_BEGUN(owner);
+	if (how == DIPH_BYUSAGE && owner->kind != DEVICE_GAMEPAD)
+		return DIERR_UNSUPPORTED;
 	HRESULT result = DI_OK;
 	EnterCriticalSection(&di_lock);
 	const int index = object_by(owner, which, how);
@@ -954,6 +959,34 @@ static HRESULT WINAPI device_GetObjectInfo(IDirectInputDevice8W *iface, DIDEVICE
 	return result;
 }
 
+static HRESULT device_begin(device *owner, const GUID *guid, enum device_kind kind, DWORD place, DWORD version)
+{
+	owner->kind = kind;
+	owner->place = place;
+	owner->asked = *guid;
+	owner->version = version;
+	if (kind != DEVICE_GAMEPAD) {
+		add_objects(owner);
+	} else if (!pad_open(owner)) {
+		if (owner->pad)
+			FREE(owner->pad);
+		owner->pad = NULL;
+		return DIERR_DEVICENOTREG;
+	}
+	owner->begun = TRUE;
+	return DI_OK;
+}
+
+/* The instance of a device, by the name it was asked by. */
+static BOOL own_instance(const device *owner, DIDEVICEINSTANCEW *instance)
+{
+	if (!owner->begun || !device_instance(owner->kind, owner->place, instance))
+		return FALSE;
+	if (owner->kind != DEVICE_GAMEPAD)
+		instance->guidInstance = owner->asked;
+	return TRUE;
+}
+
 static HRESULT WINAPI device_GetDeviceInfo(IDirectInputDevice8W *iface, DIDEVICEINSTANCEW *instance)
 {
 	if (!instance)
@@ -962,8 +995,8 @@ static HRESULT WINAPI device_GetDeviceInfo(IDirectInputDevice8W *iface, DIDEVICE
 	if (size != sizeof(DIDEVICEINSTANCEW) && size != sizeof(DIDEVICEINSTANCE_DX3W))
 		return DIERR_INVALIDPARAM;
 	DIDEVICEINSTANCEW full;
-	if (!device_instance(impl_from_w(iface)->kind, impl_from_w(iface)->place, &full))
-		return DIERR_INPUTLOST;
+	if (!own_instance(impl_from_w(iface), &full))
+		return impl_from_w(iface)->begun ? DIERR_INPUTLOST : DIERR_NOTINITIALIZED;
 	memcpy(instance, &full, size);
 	instance->dwSize = size;
 	return DI_OK;
@@ -979,19 +1012,22 @@ static HRESULT WINAPI device_RunControlPanel(IDirectInputDevice8W *iface, HWND o
 
 static HRESULT WINAPI device_Initialize(IDirectInputDevice8W *iface, HINSTANCE instance, DWORD version, REFGUID guid)
 {
+	device *owner = impl_from_w(iface);
 	enum device_kind kind;
 	DWORD place = 0;
 	if (!guid)
 		return E_POINTER;
-	if (!instance)
-		return DIERR_INVALIDPARAM;
-	if (version < DIRECTINPUT_VERSION)
-		return DIERR_OLDDIRECTINPUTVERSION;
-	if (version > DIRECTINPUT_VERSION)
-		return DIERR_BETADIRECTINPUTVERSION;
+	HRESULT result = check_version(instance, version);
+	if (FAILED(result))
+		return result;
 	if (!device_kind_of(guid, &kind, &place))
 		return DIERR_DEVICENOTREG;
-	return kind == impl_from_w(iface)->kind && (kind != DEVICE_GAMEPAD || place == impl_from_w(iface)->place) ? DI_OK : DIERR_ACQUIRED;
+	EnterCriticalSection(&di_lock);
+	/* One that is a device already stays the one it is. */
+	if (!owner->begun)
+		result = device_begin(owner, guid, kind, place, version);
+	LeaveCriticalSection(&di_lock);
+	return result;
 }
 
 /* No device has force feedback. */
@@ -1017,7 +1053,10 @@ static HRESULT WINAPI device_GetEffectInfo(IDirectInputDevice8W *iface, DIEFFECT
 
 static HRESULT WINAPI device_GetForceFeedbackState(IDirectInputDevice8W *iface, DWORD *state)
 {
-	return state ? DIERR_UNSUPPORTED : E_POINTER;
+	if (!state)
+		return E_POINTER;
+	*state = 0;
+	return DIERR_UNSUPPORTED;
 }
 
 static HRESULT WINAPI device_SendForceFeedbackCommand(IDirectInputDevice8W *iface, DWORD flags) { return DIERR_UNSUPPORTED; }
@@ -1036,8 +1075,9 @@ static HRESULT WINAPI device_Poll(IDirectInputDevice8W *iface)
 	device *owner = impl_from_w(iface);
 	HRESULT result;
 	EnterCriticalSection(&di_lock);
-	result = !owner->acquired ? DIERR_NOTACQUIRED : lost(owner) ? DIERR_INPUTLOST : DI_NOEFFECT;
-	if (result == DI_NOEFFECT && owner->kind == DEVICE_GAMEPAD)
+	result = !owner->begun ? DIERR_NOTINITIALIZED : !owner->acquired ? DIERR_NOTACQUIRED : lost(owner) ? DIERR_INPUTLOST :
+		owner->version < 0x700 ? DI_OK : DI_NOEFFECT;
+	if (SUCCEEDED(result) && owner->kind == DEVICE_GAMEPAD)
 		result = pad_update(owner) ? DI_OK : DIERR_INPUTLOST;
 	LeaveCriticalSection(&di_lock);
 	return result;
@@ -1046,7 +1086,15 @@ static HRESULT WINAPI device_Poll(IDirectInputDevice8W *iface)
 static HRESULT WINAPI device_SendDeviceData(IDirectInputDevice8W *iface, DWORD item_size, const DIDEVICEOBJECTDATA *items, DWORD *count,
 	DWORD flags)
 {
-	return di_missing("SendDeviceData");
+	device *owner = impl_from_w(iface);
+	EXPECT_BEGUN(owner);
+	if (!count)
+		return E_POINTER;
+#ifdef OLDER
+	if (!*count)
+		return DI_OK;
+#endif
+	return owner->acquired ? di_missing("SendDeviceData") : DIERR_NOTACQUIRED;
 }
 
 static HRESULT WINAPI device_EnumEffectsInFile(IDirectInputDevice8W *iface, LPCWSTR file, LPDIENUMEFFECTSINFILECALLBACK callback,
@@ -1189,8 +1237,8 @@ static HRESULT WINAPI devicea_GetDeviceInfo(IDirectInputDevice8A *iface, DIDEVIC
 		return DIERR_INVALIDPARAM;
 	DIDEVICEINSTANCEW wide;
 	DIDEVICEINSTANCEA full;
-	if (!device_instance(impl_from_a(iface)->kind, impl_from_a(iface)->place, &wide))
-		return DIERR_INPUTLOST;
+	if (!own_instance(impl_from_a(iface), &wide))
+		return impl_from_a(iface)->begun ? DIERR_INPUTLOST : DIERR_NOTINITIALIZED;
 	instance_to_ansi(&wide, &full);
 	memcpy(instance, &full, size);
 	instance->dwSize = size;
