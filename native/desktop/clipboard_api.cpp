@@ -78,3 +78,86 @@ void NativeWindows::tell_clipboard_change()
 		if (reachable(window))
 			post(window, message_clipboard_update, 0, 0);
 }
+
+// Closing adds the formats that Windows can make of those that are there, and offers all of them to the host's desktop.
+void NativeWindows::close_clipboard()
+{
+	std::vector<std::string> offered;
+	clipboard.with([&](ClipboardState &state) {
+		const auto add = [&](uint32_t format, uint32_t from, uint64_t serial) {
+			state.formats.push_back({format, from, 0, serial});
+			++state.sequence;
+		};
+		const auto root = [&](uint32_t format) {
+			const auto *entry = format ? state.find(format) : nullptr;
+			return entry && !entry->from;
+		};
+		const bool text = state.find(format_text) || state.find(format_oem_text) || state.find(format_unicode_text);
+		if (text && !state.find(format_locale)) {
+			// The language of the keyboard layout, which is the American one.
+			const uint32_t language = 0x409;
+			if (const auto serial = clipboard.keep(state, {reinterpret_cast<const uint8_t *>(&language), sizeof language}))
+				add(format_locale, 0, serial);
+		}
+		for (const auto &made : made_formats) {
+			if (state.find(made.format))
+				continue;
+			for (const auto from : made.from)
+				if (root(from)) {
+					add(made.format, from, 0);
+					break;
+				}
+		}
+		state.open = false;
+		state.open_window = 0;
+		if (state.told != state.sequence && state.formats.size())
+			offered = host_forms(state);
+		return true;
+	});
+	if (!offered.empty() && presentation.selection_publish)
+		presentation.selection_publish(offered);
+	tell_clipboard_change();
+}
+
+// A thread that ends closes the clipboard it left open.
+void NativeWindows::clipboard_thread_ended(uint32_t thread)
+{
+	if (opened_here(clipboard.look(), thread))
+		close_clipboard();
+}
+
+// The owner goes: it may still render what it promised, and what it does not is gone with it.
+void NativeWindows::release_clipboard(uint64_t window)
+{
+	const auto before = clipboard.look();
+	if (before.owner == window && before.owner) {
+		if (std::any_of(before.formats.begin(), before.formats.end(), [](const auto &entry) { return !entry.from && !entry.serial; }))
+			send(window, message_render_all, 0, 0);
+		clipboard.with([&](ClipboardState &state) {
+			if (state.owner != window)
+				return false;
+			const size_t count = state.formats.size();
+			state.drop_promises();
+			state.owner = 0;
+			state.owner_process = 0;
+			if (state.formats.size() != count)
+				++state.sequence;
+			return true;
+		});
+		tell_clipboard_change();
+	}
+}
+
+// What stays of a destroyed window: neither the viewer nor a listener, and what it had open is closed.
+void NativeWindows::forget_clipboard_window(uint64_t window)
+{
+	const auto state = clipboard.look();
+	if (state.open && state.open_window == window)
+		close_clipboard();
+	clipboard.with([&](ClipboardState &now) {
+		const bool viewing = now.viewer == window;
+		if (viewing)
+			now.viewer = 0;
+		return std::erase(now.listeners, window) != 0 || viewing;
+	});
+}
