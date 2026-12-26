@@ -103,66 +103,51 @@ static HDC WINAPI font_get_context(ID3DXFont *iface)
 
 static HRESULT WINAPI font_glyph_data(ID3DXFont *iface, UINT index, IDirect3DTexture9 **texture, RECT *box, POINT *place)
 {
-	font *const self = (font *)iface;
-	glyph *own;
-	const HRESULT result = find_glyph(self, index, &own);
-	if (FAILED(result))
-		return result;
-	refresh_sheets(self);
-	const BOOL drawn = !IsRectEmpty(&own->box);
-	if (texture) {
-		*texture = drawn ? self->sheets[own->sheet].texture : NULL;
-		if (*texture)
+	void *sheet;
+	const HRESULT result = lettering_glyph(&((font *)iface)->letters, index, &sheet, box, place);
+	if (SUCCEEDED(result) && texture) {
+		*texture = sheet;
+		if (sheet)
 			IDirect3DTexture9_AddRef(*texture);
 	}
-	if (box)
-		*box = own->box;
-	if (place)
-		*place = own->place;
-	return D3D_OK;
-}
-
-static HRESULT WINAPI font_preload_glyphs(ID3DXFont *iface, UINT first, UINT last)
-{
-	glyph *own;
-	for (UINT index = first; index <= last && index < 65536; ++index)
-		if (FAILED(find_glyph((font *)iface, index, &own)))
-			break;
-	refresh_sheets((font *)iface);
-	return D3D_OK;
-}
-
-static HRESULT WINAPI font_preload_text_w(ID3DXFont *iface, const WCHAR *text, INT count)
-{
-	font *const self = (font *)iface;
-	if (!text)
-		return D3DERR_INVALIDCALL;
-	if (count < 0)
-		count = lstrlenW(text);
-	WORD *const indices = ALLOC((count + 1) * sizeof *indices);
-	if (!indices)
-		return E_OUTOFMEMORY;
-	GetGlyphIndicesW(self->context, text, count, indices, 0);
-	for (INT index = 0; index < count; ++index) {
-		glyph *own;
-		if (FAILED(find_glyph(self, indices[index], &own)))
-			break;
-	}
-	FREE(indices);
-	refresh_sheets(self);
-	return D3D_OK;
+	return result;
 }
 
 static HRESULT WINAPI font_preload_characters(ID3DXFont *iface, UINT first, UINT last)
 {
-	for (UINT character = first; character <= last && character < 65536; ++character) {
-		const WCHAR one = (WCHAR)character;
-		font_preload_text_w(iface, &one, 1);
-	}
-	return D3D_OK;
+	return lettering_ready_characters(&((font *)iface)->letters, first, last);
 }
 
-static WCHAR *counted_wide(const char *text, INT count, INT *length)
+static HRESULT WINAPI font_preload_glyphs(ID3DXFont *iface, UINT first, UINT last)
+{
+	return lettering_ready_glyphs(&((font *)iface)->letters, first, last);
+}
+
+static HRESULT WINAPI font_preload_text_a(ID3DXFont *iface, const char *text, INT count)
+{
+	return lettering_ready_text(&((font *)iface)->letters, text, FALSE, count);
+}
+
+static HRESULT WINAPI font_preload_text_w(ID3DXFont *iface, const WCHAR *text, INT count)
+{
+	return lettering_ready_text(&((font *)iface)->letters, text, TRUE, count);
+}
+
+typedef struct {
+	ID3DXSprite *sprite;
+	D3DCOLOR color;
+} painter;
+
+/* The middle of the whole letter is what its sprite turns around, though the rectangle may have cut a part of it. */
+static void paint_letter(void *context, void *sheet, const RECT *from, const RECT *to, const RECT *whole)
+{
+	const painter *const self = context;
+	const D3DXVECTOR3 place = {(float)(whole->left + whole->right) / 2, (float)(whole->top + whole->bottom) / 2, 0};
+	const D3DXVECTOR3 center = {place.x - (float)to->left, place.y - (float)to->top, 0};
+	ID3DXSprite_Draw(self->sprite, (IDirect3DTexture9 *)sheet, from, &center, &place, self->color);
+}
+
+static INT draw_text(font *self, ID3DXSprite *sprite, const void *text, BOOL wide, INT count, RECT *rect, DWORD format, D3DCOLOR color)
 {
 	if (count < 0)
 		count = lstrlenA(text);
