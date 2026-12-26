@@ -250,3 +250,10 @@ void NativeWindows::register_dpi_awareness(ApiRegistry &registry)
 		if (!call[0])
 			call.fail(87);
 		else if (std::as_const(objects).window(call[0]) || foreign_window_size(call[0]))
+			call.ret(dpi_context::system_resolution);
+		else
+			call.fail(1400);
+	});
+}
+
+}
