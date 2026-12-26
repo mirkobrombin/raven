@@ -182,3 +182,85 @@ static HRESULT WINAPI manager_QueryServiceRegistration(manager *self, BSTR id, I
 		lstrcpyW(made->id, read);
 	return give_new(made, out);
 }
+
+/* The services whose description isn't in a file of the caller's are those the agent knows by their identifier. */
+static HRESULT service_add(BSTR id, BOOL automatic)
+{
+	WCHAR read[37];
+	const HRESULT status = read_service(id, read);
+	if (FAILED(status))
+		return status;
+	if (lstrcmpW(read, WINDOWS_UPDATE) && lstrcmpW(read, MICROSOFT_UPDATE))
+		return WU_E_DS_UNKNOWNSERVICE;
+	return service_set(read, L"RegisteredWithAU", automatic);
+}
+
+static HRESULT WINAPI manager_AddService(manager *self, BSTR id, BSTR file, IDispatch **out)
+{
+	HRESULT status;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	status = service_add(id, FALSE);
+	return FAILED(status) ? status : service_new(id, out);
+}
+
+/* The flags say whether to go on without a connection, at once, and whether automatic updates use the service too. */
+static HRESULT WINAPI manager_AddService2(manager *self, BSTR id, LONG flags, BSTR file, IDispatch **out)
+{
+	HRESULT status;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (flags & ~7)
+		return E_INVALIDARG;
+	status = service_add(id, (flags & 4) != 0);
+	return FAILED(status) ? status : manager_QueryServiceRegistration(self, id, out);
+}
+
+static HRESULT service_mark(BSTR id, BOOL automatic)
+{
+	WCHAR read[37];
+	const HRESULT status = read_service(id, read);
+	if (FAILED(status))
+		return status;
+	return service_known(read) ? service_set(read, L"RegisteredWithAU", automatic) : WU_E_DS_UNKNOWNSERVICE;
+}
+
+static HRESULT WINAPI manager_RegisterServiceWithAU(manager *self, BSTR id) { return service_mark(id, TRUE); }
+static HRESULT WINAPI manager_UnregisterServiceWithAU(manager *self, BSTR id) { return service_mark(id, FALSE); }
+
+static HRESULT WINAPI manager_RemoveService(manager *self, BSTR id)
+{
+	WCHAR read[37], path[ARRAYSIZE(SERVICES_KEY) + 40];
+	const HRESULT status = read_service(id, read);
+	if (FAILED(status))
+		return status;
+	if (!lstrcmpW(read, WINDOWS_UPDATE))
+		return E_ACCESSDENIED;
+	wsprintfW(path, SERVICES_KEY L"\\%s", read);
+	return RegDeleteTreeW(HKEY_LOCAL_MACHINE, path) ? WU_E_DS_UNKNOWNSERVICE : S_OK;
+}
+
+static HRESULT WINAPI manager_AddScanPackageService(manager *self, BSTR name, BSTR file, LONG flags, IDispatch **out)
+{
+	return out ? (*out = NULL, WU_E_NOT_SUPPORTED) : E_POINTER;
+}
+
+static HRESULT WINAPI manager_SetOption(manager *self, BSTR name, VARIANT value) { return S_OK; }
+
+static const void *const manager_methods[] = {BASE, (void *)manager_get_Services, (void *)manager_AddService, (void *)manager_RegisterServiceWithAU,
+	(void *)manager_RemoveService, (void *)manager_UnregisterServiceWithAU, (void *)manager_AddScanPackageService, (void *)manager_SetOption,
+	(void *)manager_get_ClientApplicationID, (void *)manager_put_ClientApplicationID, (void *)manager_QueryServiceRegistration, (void *)manager_AddService2};
+static const thing_kind manager_kind = {{&IID_IUpdateServiceManager, &IID_IUpdateServiceManager2}, manager_members, ARRAYSIZE(manager_members), manager_end,
+	.type = L"IUpdateServiceManager2"};
+
+HRESULT manager_new(BSTR client, IDispatch **out)
+{
+	manager *const made = thing_new(sizeof *made, manager_methods, &manager_kind);
+	if (made)
+		set_text(&made->client, client);
+	return give_new(made, out);
+}
+
+HRESULT manager_create(IDispatch **out) { return manager_new(NULL, out); }
