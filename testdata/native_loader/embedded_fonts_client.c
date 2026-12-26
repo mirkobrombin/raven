@@ -71,3 +71,96 @@ static void show_tables(const BYTE *bytes, DWORD size)
 		note(":%lu", font_read(entry + 12));
 	}
 }
+
+/* The head of the embedded form: its sizes, version and flags, what it copies out of the font, and its names. */
+static void show_document(const char *what)
+{
+	const DWORD *const words = (const DWORD *)made.bytes;
+	const DWORD data = made.size >= 82 ? words[1] : 0;
+	/* How small the compressed form gets depends on who looks for the copies. */
+	const BOOL compressed = made.size >= 82 && words[3] & 4;
+	note("%s: size %lu whole %d", what, compressed ? made.size - data : made.size, made.size >= 82 && words[0] == made.size);
+	if (made.size >= 82 && data < made.size) {
+		note(" data %lu version %lx flags %lx weight %lu", compressed ? data * 4 < font.size * 3 : data, words[2], words[3], words[7]);
+		note(" charset %u italic %u rights %x magic %x", made.bytes[26], made.bytes[27], *(const WORD *)(made.bytes + 32), *(const WORD *)(made.bytes + 34));
+		note(" ranges %lx %lx %lx %lx", words[9], words[10], words[11], words[12]);
+		note(" pages %lx", words[13]);
+		note(" %lx", words[14]);
+		note(" same sum %d", words[15] == font_read(font.bytes + font_read(font.bytes + 12 + 3 * 16 + 8) + 8));
+		note("\n names");
+		for (DWORD at = 80; at < made.size - data; ++at)
+			note(" %x", made.bytes[at]);
+		static BYTE plain[sizeof made.bytes];
+		for (DWORD at = 0; at < data; ++at)
+			plain[at] = made.bytes[made.size - data + at] ^ (words[3] & 0x10000000 ? 0x50 : 0);
+		note("\n font as it was %d", data == font.size && RtlEqualMemory(plain, font.bytes, data));
+		if (!(words[3] & 4))
+			show_tables(plain, data);
+	}
+	note("\n");
+#ifdef SHOW_LINES
+	if (made.size >= 82 && words[3] & 4)
+		for (DWORD at = 0; at < made.size; at += 32) {
+			note("raw");
+			for (DWORD each = at; each < min(at + 32, made.size); ++each)
+				note(" %02x", made.bytes[each]);
+			note("\n");
+		}
+#endif
+}
+
+static HFONT use(const WCHAR *family)
+{
+	const HFONT handle = CreateFontW(-100, 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET, 0, 0, NONANTIALIASED_QUALITY, 0, family);
+	SelectObject(canvas, handle);
+	return handle;
+}
+
+static void drop(HFONT handle)
+{
+	SelectObject(canvas, GetStockObject(SYSTEM_FONT));
+	DeleteObject(handle);
+}
+
+/* The tables of the font in use beside those of the font made here. */
+static void show_back(void)
+{
+	static BYTE table[MADE_ROOM];
+	note(" back:");
+	for (DWORD at = 0; at < font.tables; ++at) {
+		const BYTE *const entry = font.bytes + 12 + at * 16;
+		const DWORD size = GetFontData(canvas, *(const DWORD *)entry, 0, table, sizeof table), length = font_read(entry + 12);
+		note(" %c%c", entry[0], entry[1]);
+		note("%c%c", entry[2], entry[3]);
+		note(":%ld", (long)size);
+		if (size == length && !RtlEqualMemory(table, font.bytes + font_read(entry + 8), length))
+			note("*");
+	}
+}
+
+static void show_font(const char *what, const WCHAR *family)
+{
+	WCHAR face[64];
+	SIZE size = {0};
+	const HFONT handle = use(family);
+	GetTextFaceW(canvas, ARRAYSIZE(face), face);
+	GetTextExtentPoint32W(canvas, L"ABCDE", 5, &size);
+	note("%s", what);
+	note(": there %d", !lstrcmpiW(face, family));
+	if (!lstrcmpiW(face, family))
+		note(" width %ld", size.cx), show_back();
+	note("\n");
+	drop(handle);
+}
+
+static void try_embedding(const char *what, ULONG flags, ULONG charset, USHORT *text, USHORT count, root_name *root)
+{
+	ULONG private = 77, status = 77;
+	ZeroMemory(&made, sizeof made);
+	const LONG error = embed(canvas, flags, charset, &private, &status, put, &made, text, count, 0, root);
+	note("%s%s", font.hinted ? "hinted " : "", what);
+	note(" flags %lx: %lx", flags, error);
+	note(" private %lu status %lx calls %d\n", private, status, made.calls != 0);
+	if (!error)
+		show_document(what);
+}
