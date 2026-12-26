@@ -412,3 +412,97 @@ void streams()
 	std::cout.clear();
 	say("standard: %d %d %d", std::cout.good(), std::cin.tie() == &std::cout, std::cerr.tie() == &std::cout);
 }
+
+void facets()
+{
+	const std::locale plain = std::locale::classic();
+	say("plain: %s same %d", plain.name().c_str(), plain == std::locale("C"));
+	attempt("unknown", [] { std::locale("no such place"); });
+	for (const char *name : {"en-US", "German_Germany.1252", "it-IT"}) {
+		std::locale there;
+		attempt(name, [&] { there = std::locale(name); });
+		say("name: %s", there.name().c_str());
+		const auto &marks = std::use_facet<std::numpunct<char>>(there);
+		const std::string groups = marks.grouping();
+		say("marks: %d %d groups %d %s %s", static_cast<BYTE>(marks.decimal_point()), static_cast<BYTE>(marks.thousands_sep()), groups.empty() ? -1 : groups[0],
+			marks.truename().c_str(), marks.falsename().c_str());
+		std::ostringstream stream;
+		stream.imbue(there);
+		stream << 1234567 << ' ' << 1234567.5 << ' ' << std::fixed << std::setprecision(2) << 1234567.891 << ' ' << std::hex << 0xfffff;
+		say("numbers: %s", stream.str().c_str());
+		std::istringstream back("1.234.567 1,234,567");
+		back.imbue(there);
+		long first = 0, second = 0;
+		back >> first;
+		const int state = back.rdstate();
+		back.clear();
+		back.ignore(100, ' ');
+		back >> second;
+		say("numbers read: %ld %d %ld %d", first, state, second, back.rdstate());
+		const auto &money = std::use_facet<std::moneypunct<wchar_t, false>>(there);
+		say("money: %x %x %s %s digits %d", money.decimal_point(), money.thousands_sep(), narrow(money.curr_symbol()).c_str(), narrow(money.negative_sign()).c_str(),
+			money.frac_digits());
+		const auto form = money.neg_format();
+		say("money form: %d %d %d %d", form.field[0], form.field[1], form.field[2], form.field[3]);
+		std::wostringstream paid;
+		paid.imbue(there);
+		paid << std::showbase << std::put_money(L"-123456");
+		say("paid: %s", narrow(paid.str()).c_str());
+		tm day = {};
+		day.tm_year = 113;
+		day.tm_mon = 9;
+		day.tm_mday = 17;
+		day.tm_hour = 15;
+		day.tm_min = 4;
+		day.tm_sec = 5;
+		day.tm_wday = 4;
+		day.tm_yday = 289;
+		std::ostringstream when;
+		when.imbue(there);
+		when << std::put_time(&day, "%A %B %d %H:%M:%S %Y %j %p|%x|%X|%c");
+		say("day: %s", when.str().c_str());
+		std::istringstream times("Oktober 10/17/2013 15:04:05");
+		times.imbue(there);
+		tm read = {};
+		const auto &reader = std::use_facet<std::time_get<char>>(there);
+		std::ios_base::iostate error = std::ios_base::goodbit;
+		reader.get_monthname(std::istreambuf_iterator<char>(times), {}, times, error, &read);
+		say("month read: %d state %d order %d", read.tm_mon, error, reader.date_order());
+		const auto &order = std::use_facet<std::collate<char>>(there);
+		const char a[] = "apple", b[] = "Banana", c[] = "\xe4pfel";
+		say("order: %d %d %d hash %d", order.compare(a, a + 5, b, b + 6), order.compare(c, c + 5, a, a + 5), order.compare(b, b + 6, c, c + 5),
+			order.hash(a, a + 5) == order.hash(b, b + 6));
+		const auto &letters = std::use_facet<std::ctype<char>>(there);
+		say("letters: %x %x alpha %d digit %d", static_cast<BYTE>(letters.toupper('\xe4')), static_cast<BYTE>(letters.tolower('\xc4')),
+			letters.is(std::ctype_base::alpha, '\xe4'), letters.is(std::ctype_base::digit, '\xe4'));
+		const auto &wide = std::use_facet<std::ctype<wchar_t>>(there);
+		say("wide letters: %x %x alpha %d narrow %x widened %x", wide.toupper(0xe4), wide.tolower(0xc4), wide.is(std::ctype_base::alpha, 0xe4),
+			static_cast<BYTE>(wide.narrow(0x20ac, '?')), wide.widen('\x80'));
+		const auto &coding = std::use_facet<std::codecvt<wchar_t, char, raven_state>>(there);
+		raven_state state_of{};
+		const char bytes[] = "a\x80\xe4";
+		const char *next;
+		wchar_t units[4] = {}, *end;
+		const int result = coding.in(state_of, bytes, bytes + 3, next, units, units + 4, end);
+		say("decoded: %d %d %x %x %x max %d always %d", result, static_cast<int>(end - units), units[0], units[1], units[2], coding.max_length(),
+			coding.always_noconv());
+	}
+	const std::locale mixed(plain, std::locale("de-DE"), std::locale::numeric);
+	say("mixed: %s", mixed.name().c_str());
+	attempt("no facet", [&] {
+		struct Own : std::locale::facet {
+			static std::locale::id &number()
+			{
+				static std::locale::id id;
+				return id;
+			}
+		};
+		if (!std::use_facet<std::ctype<char>>(mixed).table())
+			throw std::runtime_error("no table");
+	});
+	const std::locale before = std::locale::global(std::locale("de-DE"));
+	say("global: %s now %s", before.name().c_str(), std::locale().name().c_str());
+	std::locale::global(before);
+}
+
+std::wstring folder;
