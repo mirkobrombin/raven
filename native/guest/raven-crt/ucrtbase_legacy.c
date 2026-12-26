@@ -5,57 +5,6 @@
 /* The older msvcrt.dll entry points that programs import next to the Universal CRT ones: bounded formatting with the
  * historic truncation rules, wide scanning, wide character classes and the C++ allocation operators. Included by ucrtbase.c. */
 
-CRT int iswalnum(wint_t c) { return iswdigit(c) || iswalpha(c); }
-CRT int iswcntrl(wint_t c) { return c < 32 || (c >= 0x7f && c < 0xa0); }
-CRT int iswupper(wint_t c) { return towlower(c) != c; }
-CRT int iswlower(wint_t c) { return towupper(c) != c; }
-CRT int iswxdigit(wint_t c) { return iswdigit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'); }
-CRT int iswpunct(wint_t c) { return c > 32 && c < 127 && !iswalnum(c); }
-
-CRT int _wcsnicmp(const wchar_t *a, const wchar_t *b, size_t count)
-{
-	while (count--) {
-		wint_t x = towlower(*a), y = towlower(*b);
-		if (x != y)
-			return x < y ? -1 : 1;
-		if (!x)
-			return 0;
-		++a;
-		++b;
-	}
-	return 0;
-}
-
-CRT wchar_t *_wcslwr(wchar_t *text)
-{
-	for (wchar_t *at = text; *at; ++at)
-		*at = towlower(*at);
-	return text;
-}
-
-CRT char *_strlwr(char *text)
-{
-	for (char *at = text; *at; ++at)
-		if (*at >= 'A' && *at <= 'Z')
-			*at = (char)(*at + 32);
-	return text;
-}
-
-CRT char *_strupr(char *text)
-{
-	for (char *at = text; *at; ++at)
-		if (*at >= 'a' && *at <= 'z')
-			*at = (char)(*at - 32);
-	return text;
-}
-
-CRT wchar_t *_wcsupr(wchar_t *text)
-{
-	for (wchar_t *at = text; *at; ++at)
-		*at = towupper(*at);
-	return text;
-}
-
 CRT wchar_t *_wcsdup(const wchar_t *text)
 {
 	if (!text)
@@ -326,17 +275,6 @@ CRT char *_itoa(int value, char *to, int radix)
 
 CRT char *_ultoa(unsigned long value, char *to, int radix) { return digits_of(value, 0, to, radix); }
 CRT unsigned long long _strtoui64(const char *text, char **end, int base) { return strtoull(text, end, base); }
-
-CRT int isleadbyte(int character) { return IsDBCSLeadByte((BYTE)character); }
-
-/* The characters of a multibyte string, a lead byte and its trail counting as one. */
-CRT size_t _mbstrlen(const char *text)
-{
-	size_t count = 0;
-	for (; *text; ++count)
-		text += IsDBCSLeadByte((BYTE)*text) && text[1] ? 2 : 1;
-	return count;
-}
 
 /* The character before `current`, found by walking from the start, since a trail byte can look like a lead byte. */
 CRT unsigned char *_mbsdec(const unsigned char *start, const unsigned char *current)
