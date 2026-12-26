@@ -422,3 +422,98 @@ static LONG check(const embedding *asked)
 		return NO_STATUS;
 	return asked->charset < CHARACTERS_UNICODE || asked->charset > CHARACTERS_GLYPHS ? NO_CHARSET : 0;
 }
+
+/* Writes the font, which is freed. A name table loses names in a font with some characters, so the head is made of the whole one. */
+static LONG write_document(const embedding *asked, byte_buffer *font)
+{
+	font_table tables[MOST_FONT_TABLES];
+	DWORD flags = asked->flags & (SOME_CHARACTERS | COMPRESSED | BOUND_TO_PLACE | ENCRYPTED);
+	const DWORD count = read_tables(font->bytes, font->size, tables);
+	const font_table metrics = *table_of(tables, count, FONT_TAG('O', 'S', '/', '2'));
+	const DWORD rights = metrics.size >= 10 ? get16(metrics.bytes + 8) : 0;
+	byte_buffer head = {0}, packed = {0};
+	LONG error = 0;
+	if (!table_of(tables, count, FONT_TAG('g', 'l', 'y', 'f'))->tag)
+		return NO_OUTLINES;
+	*asked->status = 0;
+	*asked->kind = kind_of_rights(rights);
+	if (*asked->kind == FOR_NOTHING)
+		return NOT_ALLOWED;
+	if (rights & RIGHT_WHOLE_ONLY) {
+		*asked->status = STATUS_WHOLE_ONLY;
+		flags &= ~SOME_CHARACTERS;
+	}
+	if (!asked->list || !asked->count)
+		flags &= ~SOME_CHARACTERS;
+	if (!(flags & COMPRESSED) || flags & BOUND_TO_PLACE)
+		flags |= ENCRYPTED;
+	write_head(asked, font, flags, &head);
+	if (flags & SOME_CHARACTERS && !(error = choose_characters(font, asked->list, asked->count, asked->charset, asked->language)) && !head.failed) {
+		const DWORD changed = read_tables(font->bytes, font->size, tables);
+		((document_head *)head.bytes)->adjustment = get32(table_of(tables, changed, FONT_TAG('h', 'e', 'a', 'd'))->bytes + 8);
+	}
+	if (!error && flags & COMPRESSED) {
+		if (microtype_pack(font->bytes, font->size, &packed)) {
+			buffer_free(font);
+			*font = packed;
+		} else {
+			/* A font with outlines nobody can read again as they are is written as it is. */
+			buffer_free(&packed);
+			flags &= ~COMPRESSED;
+			flags |= ENCRYPTED;
+		}
+	}
+	if (!error && (head.failed || font->failed))
+		error = NO_MEMORY;
+	if (!error) {
+		document_head *const begin = (document_head *)head.bytes;
+		begin->size = head.size + font->size;
+		begin->font_size = font->size;
+		begin->flags = flags;
+		for (DWORD at = 0; flags & ENCRYPTED && at < font->size; ++at)
+			font->bytes[at] ^= DATA_KEY;
+		if (asked->write(asked->stream, head.bytes, head.size) != head.size || asked->write(asked->stream, font->bytes, font->size) != font->size)
+			error = NOT_WRITTEN;
+	}
+	buffer_free(&head);
+	return error;
+}
+
+static LONG embed(const embedding *asked)
+{
+	byte_buffer font = {0};
+	LONG error = check(asked);
+	if (error)
+		return error;
+	const DWORD size = GetFontData(asked->canvas, 0, 0, NULL, 0);
+	if (size == GDI_ERROR || !size)
+		return NO_OUTLINES;
+	BYTE *const bytes = buffer_room(&font, size);
+	if (!bytes)
+		return NO_MEMORY;
+	error = GetFontData(asked->canvas, 0, 0, bytes, size) == size ? write_document(asked, &font) : 0xc;
+	buffer_free(&font);
+	return error;
+}
+
+EXPORT LONG WINAPI TTEmbedFont(HDC canvas, ULONG flags, ULONG charset, ULONG *kind, ULONG *status, stream_call write, void *stream, USHORT *list, USHORT count, USHORT language, place_name *place)
+{
+	const embedding asked = {canvas, flags, charset, kind, status, write, stream, list, count, language, place};
+	return embed(&asked);
+}
+
+/* The characters are numbers of Unicode here; the ones a table of 16 bits cannot name are left out. */
+EXPORT LONG WINAPI TTEmbedFontEx(HDC canvas, ULONG flags, ULONG charset, ULONG *kind, ULONG *status, stream_call write, void *stream, ULONG *list, USHORT count, USHORT language, place_name *place)
+{
+	USHORT *const narrow = HeapAlloc(GetProcessHeap(), 0, (count + 1) * sizeof *narrow);
+	USHORT kept = 0;
+	if (!narrow)
+		return NO_MEMORY;
+	for (DWORD at = 0; list && at < count; ++at)
+		if (list[at] <= 0xffff)
+			narrow[kept++] = (USHORT)list[at];
+	const embedding asked = {canvas, flags, charset, kind, status, write, stream, list ? narrow : NULL, kept, language, place};
+	const LONG error = embed(&asked);
+	HeapFree(GetProcessHeap(), 0, narrow);
+	return error;
+}
