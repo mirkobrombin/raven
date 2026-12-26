@@ -655,3 +655,65 @@ static void an_input(void *input, BOOL eighth, DWORD version)
 	a_device(input, eighth, TRUE, version);
 	a_device(input, eighth, FALSE, version);
 	note("input left %ld\n", drop(input));
+}
+
+static void classes(const char *library, class_object get)
+{
+	static const struct named all[] = {{"input", &CLSID_DirectInput}, {"device", &CLSID_DirectInputDevice}, {"input8", &CLSID_DirectInput8},
+		{"device8", &CLSID_DirectInputDevice8}, {"other", &no_id}};
+	for (UINT at = 0; at < ARRAYSIZE(all); ++at) {
+		IClassFactory *factory = (IClassFactory *)1;
+		HRESULT result = GUARD(get(all[at].id, &IID_IClassFactory, (void **)&factory));
+		note("%s class %s %08lx %d\n", library, all[at].name, result, factory ? 1 : 0);
+		if (FAILED(result))
+			continue;
+		for (UINT face = 0; face < ARRAYSIZE(faces); ++face) {
+			void *made = (void *)1;
+			result = GUARD(IClassFactory_CreateInstance(factory, NULL, faces[face].id, &made));
+			note("%s of %s as %s %08lx %s\n", library, all[at].name, faces[face].name, result, made ? "some" : "none");
+			if (FAILED(result))
+				continue;
+			if (at == 0 || at == 2) {
+				IDirectInput8W *const input = made;
+				if (face == 2 || face == 8) {
+					IDirectInputDevice8W *device = NULL;
+					result = GUARD(IDirectInput8_CreateDevice(input, &GUID_SysMouse, &device, NULL));
+					note("  unbegun device %08lx\n", result);
+					result = GUARD(IDirectInput8_EnumDevices(input, 0, tell_device, NULL, 0));
+					note("  unbegun devices %08lx\n", result);
+					result = GUARD(IDirectInput8_GetDeviceStatus(input, &GUID_SysMouse));
+					note("  unbegun status %08lx\n", result);
+					result = GUARD(IDirectInput8_RunControlPanel(input, NULL, 0x10));
+					note("  unbegun panel %08lx\n", result);
+					result = GUARD(IDirectInput8_Initialize(input, self, at ? 0x800 : 0x700));
+					note("  begun %08lx\n", result);
+					result = GUARD(IDirectInput8_CreateDevice(input, &GUID_SysMouse, &device, NULL));
+					note("  begun device %08lx\n", result);
+					if (device)
+						drop(device);
+				}
+			} else if (face == 10 || face == 16) {
+				IDirectInputDevice8W *const device = made;
+				DIDEVCAPS about = {sizeof about};
+				result = GUARD(IDirectInputDevice8_GetCapabilities(device, &about));
+				note("  unbegun abilities %08lx\n", result);
+				result = GUARD(IDirectInputDevice8_SetDataFormat(device, &c_dfDIMouse));
+				note("  unbegun format %08lx\n", result);
+				acquire(device, "unbegun");
+				unacquire(device, "unbegun");
+				result = GUARD(IDirectInputDevice8_Initialize(device, self, at == 3 ? 0x800 : 0x700, &GUID_SysMouse));
+				note("  begun %08lx\n", result);
+				result = GUARD(IDirectInputDevice8_GetCapabilities(device, &about));
+				note("  begun abilities %08lx %lx\n", result, about.dwDevType);
+			}
+			note("  left %ld\n", drop(made));
+		}
+		void *made = (void *)1;
+		result = GUARD(IClassFactory_CreateInstance(factory, (IUnknown *)factory, &IID_IUnknown, &made));
+		note("%s of %s within %08lx %d\n", library, all[at].name, result, made ? 1 : 0);
+		drop(factory);
+	}
+	IUnknown *found = (IUnknown *)1;
+	const HRESULT result = GUARD(get(&CLSID_DirectInput, &IID_IDirectInputA, (void **)&found));
+	note("%s class as input %08lx %d\n", library, result, found ? 1 : 0);
+}
