@@ -71,3 +71,94 @@ Bytes signature_name(X509 *certificate)
 	const char *const hash = signature.hash == NID_undef ? nullptr : OBJ_nid2sn(signature.hash);
 	return key && hash ? wide_text(std::string(key) + "/" + hash) : Bytes();
 }
+
+Bytes certificate_property(const Encoding &encoded, uint32_t number)
+{
+	const auto certificate = parse_certificate(encoded);
+	if (!certificate)
+		return {};
+	const auto *const key = X509_get_X509_PUBKEY(certificate.get());
+	const auto name_of = [](const X509_NAME *name) { return der_encoding(i2d_X509_NAME, const_cast<X509_NAME *>(name)); };
+	switch (number) {
+	case property_key_identifier: {
+		if (const auto *own = X509_get0_subject_key_id(certificate.get()))
+			return asn1_bytes(own);
+		return digest_of(EVP_sha1(), der_encoding(i2d_X509_PUBKEY, key));
+	}
+	case property_key_md5: return digest_of(EVP_md5(), asn1_bytes(X509_get0_pubkey_bitstr(certificate.get())));
+	case property_issuer_serial_md5: {
+		// The number lies with its last byte first, as in the structures.
+		auto bytes = name_of(X509_get_issuer_name(certificate.get()));
+		const auto serial = asn1_bytes(X509_get0_serialNumber(certificate.get()));
+		bytes.insert(bytes.end(), serial.rbegin(), serial.rend());
+		return digest_of(EVP_md5(), bytes);
+	}
+	case property_subject_md5: return digest_of(EVP_md5(), name_of(X509_get_subject_name(certificate.get())));
+	case property_signature_name: return signature_name(certificate.get());
+	case property_key_bits: {
+		const auto *const public_key = X509_get0_pubkey(certificate.get());
+		const uint32_t bits = public_key ? uint32_t(EVP_PKEY_get_bits(public_key)) : 0;
+		Bytes bytes(bits ? 4 : 0);
+		if (bits)
+			std::memcpy(bytes.data(), &bits, 4);
+		return bytes;
+	}
+	default: return {};
+	}
+}
+
+}
+
+DerElement first_element(std::span<const uint8_t> bytes)
+{
+	if (bytes.size() < 2)
+		return {};
+	size_t length = bytes[1], at = 2;
+	if (length & 0x80) {
+		size_t count = length & 0x7f;
+		if (!count || count > 4 || bytes.size() < at + count)
+			return {};
+		for (length = 0; count; --count)
+			length = length << 8 | bytes[at++];
+	}
+	return length > bytes.size() - at ? DerElement() : DerElement{bytes[0], at, length};
+}
+
+Bytes worked_out_property(ElementKind kind, const Encoding &encoded, uint32_t number)
+{
+	switch (number) {
+	case property_sha1: return digest_of(EVP_sha1(), encoded);
+	case property_md5: return digest_of(EVP_md5(), encoded);
+	case property_sha256: return digest_of(EVP_sha256(), encoded);
+	case property_signature_hash: return kind == ElementKind::trust_list ? Bytes() : signature_hash(kind, encoded);
+	default: return kind == ElementKind::certificate ? certificate_property(encoded, number) : Bytes();
+	}
+}
+
+void answer_property(ApiCall &call, NativeObjects &objects, ElementKind kind)
+{
+	if (!call[0] || !call[3]) {
+		call.fail(87);
+		return;
+	}
+	const uint32_t number = call.u32(1);
+	const auto encoded = certificate_encoding(call, call[0]);
+	if (number == property_access_state) {
+		// Whether a change of the element is kept: that of a system store is.
+		const auto store = objects.object_as<CertificateStore>(call.load_pointer(call[0] + 4 * call.pointer_width()));
+		answer_sized(call, call[2], call[3], Bytes{uint8_t(store && store->keep ? (store->read_only ? 2 : 3) : 0), 0, 0, 0});
+		return;
+	}
+	auto value = encoded.property(number);
+	if (value.empty() && !(value = worked_out_property(kind, encoded, number)).empty())
+		encoded.give(number, value);
+	if (!value.empty()) {
+		answer_sized(call, call[2], call[3], value);
+		return;
+	}
+	call.store<uint32_t>(call[3], 0);
+	call.fail(kind == ElementKind::trust_list && number == property_signature_hash ? error_bad_tag :
+		kind != ElementKind::certificate && number == property_key_identifier ? error_invalid_argument : error_not_found);
+}
+
+}
