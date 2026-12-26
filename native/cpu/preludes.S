@@ -3349,26 +3349,34 @@ raven_prelude_string_\name:
 .Lstring_\name\()_case:
 	lea esi, [rax - 0x41]
 	cmp esi, 0x19
-	jbe .Lstring_compare_c9
-.Lstring_compare_c2:
+	jbe .Lstring_\name\()_greater
+.Lstring_\name\()_less:
 	mov eax, 0x1
-	jmp .Lstring_compare_d5
-.Lstring_compare_c9:
+	jmp .Lstring_\name\()_done
+.Lstring_\name\()_greater:
 	mov eax, 0x3
-	jmp .Lstring_compare_d5
-.Lstring_compare_d0:
+	jmp .Lstring_\name\()_done
+.Lstring_\name\()_equal:
 	mov eax, 0x2
-.Lstring_compare_d5:
+.Lstring_\name\()_done:
+	pop rcx
+	pop rdi
 	pop rsi
 	pop rbx
 	ret
-.Lstring_compare_d8:
+.Lstring_\name\()_give_up:
+	pop rcx
+	pop rdi
 	pop rsi
 	pop rbx
-.Lstring_compare_slow:
+.Lstring_\name\()_slow:
 	.byte 0xe9
 	.long 0
-raven_prelude_string_compare_end:
+raven_prelude_string_\name\()_end:
+	.endm
+
+	string_compare_prelude compare, 0
+	string_compare_prelude compare_named, 1
 
 	.global raven_prelude_string_lstrlen_w, raven_prelude_string_lstrlen_w_end
 raven_prelude_string_lstrlen_w:
@@ -3476,54 +3484,48 @@ raven_prelude_string_lstrcmp_w:
 	test rdx, rdx
 	je .Lstring_lstrcmp_w_slow
 	xor r8d, r8d
-.Lstring_lstrcmp_w_11:
+	xor r11d, r11d
+.Lstring_lstrcmp_w_next:
 	movzx eax, word ptr [rcx + r8 * 2]
 	movzx r9d, word ptr [rdx + r8 * 2]
 	cmp eax, 0x80
 	jae .Lstring_lstrcmp_w_slow
-	cmp r9d, 0x80
-	jae .Lstring_lstrcmp_w_slow
-	cmp eax, 0x2d
-	je .Lstring_lstrcmp_w_slow
-	cmp eax, 0x27
-	je .Lstring_lstrcmp_w_slow
-	cmp r9d, 0x2d
-	je .Lstring_lstrcmp_w_slow
-	cmp r9d, 0x27
-	je .Lstring_lstrcmp_w_slow
+	cmp eax, r9d
+	je .Lstring_lstrcmp_w_same
+	/* Only letters, digits and the end differ in a way that one character tells. */
 	lea r10d, [rax - 0x61]
 	cmp r10d, 0x19
-	ja .Lstring_lstrcmp_w_38
+	ja .Lstring_lstrcmp_w_folded
 	sub eax, 0x20
-.Lstring_lstrcmp_w_38:
+.Lstring_lstrcmp_w_folded:
 	lea r10d, [r9 - 0x61]
 	cmp r10d, 0x19
-	ja .Lstring_lstrcmp_w_46
+	ja .Lstring_lstrcmp_w_other_folded
 	sub r9d, 0x20
-.Lstring_lstrcmp_w_46:
+.Lstring_lstrcmp_w_other_folded:
 	cmp eax, r9d
-	jb .Lstring_lstrcmp_w_7b
-	ja .Lstring_lstrcmp_w_81
-	test eax, eax
-	je .Lstring_lstrcmp_w_56
-	inc r8
-	jmp .Lstring_lstrcmp_w_11
-.Lstring_lstrcmp_w_56:
-	xor r8d, r8d
-.Lstring_lstrcmp_w_59:
-	movzx eax, word ptr [rcx + r8 * 2]
-	movzx r9d, word ptr [rdx + r8 * 2]
-	cmp eax, r9d
-	jne .Lstring_lstrcmp_w_71
-	test eax, eax
-	je .Lstring_lstrcmp_w_87
-	inc r8
-	jmp .Lstring_lstrcmp_w_59
-.Lstring_lstrcmp_w_71:
+	je .Lstring_lstrcmp_w_case
 	lea r10d, [rax - 0x41]
 	cmp r10d, 0x19
-	jbe .Lstring_lstrcmp_w_81
-.Lstring_lstrcmp_w_7b:
+	jbe .Lstring_lstrcmp_w_known
+	test eax, eax
+	je .Lstring_lstrcmp_w_known
+	lea r10d, [rax - 0x30]
+	cmp r10d, 0x9
+	ja .Lstring_lstrcmp_w_slow
+.Lstring_lstrcmp_w_known:
+	lea r10d, [r9 - 0x41]
+	cmp r10d, 0x19
+	jbe .Lstring_lstrcmp_w_both_known
+	test r9d, r9d
+	je .Lstring_lstrcmp_w_both_known
+	lea r10d, [r9 - 0x30]
+	cmp r10d, 0x9
+	ja .Lstring_lstrcmp_w_slow
+.Lstring_lstrcmp_w_both_known:
+	cmp eax, r9d
+	mov eax, 0x1
+	ja .Lstring_lstrcmp_w_done
 	mov eax, 0xffffffff
 	ret
 .Lstring_lstrcmp_w_81:
