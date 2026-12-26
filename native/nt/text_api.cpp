@@ -931,27 +931,7 @@ void register_text_api(ApiRegistry &registry, KernelContext &context)
 	const auto classify = [](uint32_t kind, const std::u16string &text) {
 		std::vector<uint8_t> bytes(text.size() * 2);
 		for (size_t at = 0; at < text.size(); ++at) {
-			const wint_t c = text[at];
-			uint16_t value = 0;
-			if (kind == 1) {
-				if (std::iswupper(c)) value |= 0x1 | 0x100;
-				if (std::iswlower(c)) value |= 0x2 | 0x100;
-				if (std::iswdigit(c)) value |= 0x4;
-				if (std::iswspace(c)) value |= 0x8;
-				if (std::iswpunct(c)) value |= 0x10;
-				if (std::iswcntrl(c)) value |= 0x20;
-				if (c == u' ' || c == u'\t') value |= 0x40;
-				if (std::iswxdigit(c)) value |= 0x80;
-				if (std::iswalpha(c) && !(value & 0x100)) value |= 0x100;
-				if (c >= 0x20 || std::iswcntrl(c)) value |= 0x200;
-			} else if (kind == 2) {
-				value = std::iswalpha(c) ? 1 : std::iswdigit(c) ? 3 : std::iswspace(c) ? 12 : 11;
-			} else {
-				if (std::iswalpha(c)) value |= 0x8000;
-				if (std::iswpunct(c)) value |= 0x10;
-				if (std::iswspace(c)) value |= 0x8;
-				if (c >= 0x300 && c < 0x370) value |= 0x1;
-			}
+			const uint16_t value = windows_class(kind, text[at]);
 			std::memcpy(bytes.data() + at * 2, &value, 2);
 		}
 		return bytes;
