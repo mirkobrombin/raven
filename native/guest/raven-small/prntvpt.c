@@ -564,3 +564,100 @@ static DEVMODEW *read_settings(const WCHAR *text)
 	CoTaskMemFree(bytes);
 	return NULL;
 }
+
+static void read_value(const ticket_reader *self, const WCHAR *text, asked_settings *asked)
+{
+	const WCHAR *const outer = plain_name(self, self->outer, FALSE), *const inner = plain_name(self, self->inner, FALSE);
+	if (is_named(outer, "JobCopiesAllDocuments")) {
+		asked->copies = number_of(text);
+	} else if (is_named(plain_name(self, self->outer, TRUE), "PageDevmodeSnapshot")) {
+		CoTaskMemFree(asked->settings);
+		asked->settings = read_settings(text);
+	} else if (is_named(outer, "PageMediaSize")) {
+		if (is_named(inner, "MediaSizeWidth"))
+			asked->width = number_of(text);
+		else if (is_named(inner, "MediaSizeHeight"))
+			asked->height = number_of(text);
+	} else if (is_named(outer, "PageResolution")) {
+		if (is_named(inner, "ResolutionX"))
+			asked->across = number_of(text);
+		else if (is_named(inner, "ResolutionY"))
+			asked->down = number_of(text);
+	}
+}
+
+static void read_prefixes(ticket_reader *self)
+{
+	const WCHAR *prefix, *local, *value;
+	for (HRESULT more = IXmlReader_MoveToFirstAttribute(self->xml); more == S_OK; more = IXmlReader_MoveToNextAttribute(self->xml)) {
+		if (FAILED(IXmlReader_GetPrefix(self->xml, &prefix, NULL)) || lstrcmpW(prefix, L"xmlns") || FAILED(IXmlReader_GetLocalName(self->xml, &local, NULL)) ||
+			FAILED(IXmlReader_GetValue(self->xml, &value, NULL)))
+			continue;
+		if (!lstrcmpW(value, WIDE(KEYWORDS)))
+			lstrcpynW(self->keywords, local, ARRAYSIZE(self->keywords));
+		else if (!lstrcmpW(value, WIDE(OWN_NAMES)))
+			lstrcpynW(self->own, local, ARRAYSIZE(self->own));
+	}
+	IXmlReader_MoveToElement(self->xml);
+}
+
+static void read_element(ticket_reader *self, asked_settings *asked)
+{
+	const WCHAR *kind, *found;
+	WCHAR name[LONGEST_NAME] = L"";
+	read_prefixes(self);
+	if (FAILED(IXmlReader_GetLocalName(self->xml, &kind, NULL)))
+		return;
+	const BOOL outer = !lstrcmpW(kind, L"Feature") || !lstrcmpW(kind, L"ParameterInit"), option = !lstrcmpW(kind, L"Option"), inner = !lstrcmpW(kind, L"ScoredProperty") || !lstrcmpW(kind, L"Property");
+	if (IXmlReader_MoveToAttributeByName(self->xml, L"name", NULL) == S_OK && SUCCEEDED(IXmlReader_GetValue(self->xml, &found, NULL)))
+		lstrcpynW(name, found, ARRAYSIZE(name));
+	IXmlReader_MoveToElement(self->xml);
+	if (outer) {
+		lstrcpynW(self->outer, name, ARRAYSIZE(self->outer));
+		*self->inner = 0;
+	} else if (option) {
+		lstrcpynW(self->option, name, ARRAYSIZE(self->option));
+		read_option(self, asked);
+	} else if (inner) {
+		lstrcpynW(self->inner, name, ARRAYSIZE(self->inner));
+	}
+}
+
+static BSTR message_of(HRESULT error)
+{
+	WCHAR text[96];
+	wsprintfW(text, L"0x%08lx: the document is not well-formed XML.", error);
+	return SysAllocString(text);
+}
+
+/* Reads a ticket from where the stream is. A document that is no XML has a message, and one of something else none, as on Windows. */
+static HRESULT read_ticket(IStream *stream, HRESULT refused, asked_settings *asked, BSTR *message)
+{
+	ticket_reader self = {0};
+	XmlNodeType kind;
+	const WCHAR *text;
+	BOOL begun = FALSE, ticket = FALSE;
+	if (!stream)
+		return E_INVALIDARG;
+	HRESULT error = CreateXmlReader(&IID_IXmlReader, (void **)&self.xml, NULL);
+	if (FAILED(error))
+		return error;
+	IXmlReader_SetInput(self.xml, (IUnknown *)stream);
+	while ((error = IXmlReader_Read(self.xml, &kind)) == S_OK) {
+		if (kind == XmlNodeType_Element) {
+			if (!begun && SUCCEEDED(IXmlReader_GetLocalName(self.xml, &text, NULL)))
+				ticket = !lstrcmpW(text, L"PrintTicket");
+			begun = TRUE;
+			if (ticket)
+				read_element(&self, asked);
+		} else if (kind == XmlNodeType_Text && ticket && SUCCEEDED(IXmlReader_GetValue(self.xml, &text, NULL))) {
+			read_value(&self, text, asked);
+		}
+	}
+	IXmlReader_Release(self.xml);
+	if (SUCCEEDED(error) && begun)
+		return ticket ? S_OK : E_OUTOFMEMORY;
+	if (message)
+		*message = message_of(FAILED(error) ? error : refused);
+	return refused;
+}
