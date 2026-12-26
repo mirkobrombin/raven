@@ -43,7 +43,12 @@ enum Opcode : uint16_t {
 	imm_atomic_alloc = 178, imm_atomic_consume = 179, imm_atomic_iadd = 180, imm_atomic_and = 181, imm_atomic_or = 182,
 	imm_atomic_xor = 183, imm_atomic_exch = 184, imm_atomic_cmp_exch = 185, imm_atomic_imax = 186, imm_atomic_imin = 187,
 	imm_atomic_umax = 188, imm_atomic_umin = 189, sync = 190, eval_sample_index = 204, eval_centroid = 205,
-	dcl_gs_instance_count = 206
+	dcl_gs_instance_count = 206, dadd = 191, dmax = 192, dmin = 193, dmul = 194, deq = 195, dge = 196, dlt = 197, dne = 198, dmov = 199,
+	dmovc = 200, dtof = 201, ftod = 202, ddiv = 210, dfma = 211, drcp = 212, msad = 213, dtoi = 214, dtou = 215, itod = 216, utod = 217,
+	gather4_feedback = 219, gather4_c_feedback = 220, gather4_po_feedback = 221, gather4_po_c_feedback = 222, ld_feedback = 223,
+	ld_ms_feedback = 224, ld_uav_typed_feedback = 225, ld_raw_feedback = 226, ld_structured_feedback = 227, sample_l_feedback = 228,
+	sample_c_lz_feedback = 229, sample_cl_feedback = 230, sample_b_cl_feedback = 231, sample_d_cl_feedback = 232, sample_c_cl_feedback = 233,
+	check_access_fully_mapped = 234
 };
 
 // A register used as an index of another operand: one component of a temp (or indexable temp) register.
@@ -113,6 +118,9 @@ struct Instruction {
 
 // The program tokens: version, length and every instruction.
 std::vector<uint32_t> encode(uint32_t version, const std::vector<Instruction> &instructions);
+
+// The numbers the STAT chunk of a container keeps about a program, as Windows' compiler counts them.
+std::vector<uint32_t> statistics(const std::vector<uint32_t> &tokens);
 
 // The program as assembly text, one instruction a line.
 std::string disassemble(const std::vector<uint32_t> &tokens);

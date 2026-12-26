@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <map>
+#include <set>
 
 namespace raven::shader::sm4 {
 
@@ -418,4 +419,32 @@ std::string disassemble(const std::vector<uint32_t> &tokens)
 	return text;
 }
 
+namespace {
+
+// The operands of an instruction, as far as counting needs them: their types, and the register of those with one.
+struct CountedOperand {
+	uint32_t type = 0;
+	uint32_t number = 0;
+};
+
+size_t skip_operand(const std::vector<uint32_t> &tokens, size_t at, size_t end, CountedOperand *out)
+{
+	const uint32_t token = tokens[at++];
+	const uint32_t type = token >> 12 & 0xff, dimension = token >> 20 & 3, count = token & 3;
+	if (token >> 31)
+		++at;
+	if (out)
+		*out = {type, at < end && dimension ? tokens[at] : 0};
+	if (type == immediate32)
+		return at + (count == 2 ? 4 : 1);
+	if (type == 5)
+		return at + (count == 2 ? 8 : 2);
+	for (uint32_t index = 0; index < dimension && at < end; ++index) {
+		// Immediate 32 and 64 bits, relative, and the two sums.
+		const uint32_t kind = token >> (22 + 3 * index) & 7;
+		at += kind == 0 || kind == 3 ? 1 : kind == 1 || kind == 4 ? 2 : 0;
+		if (kind >= 2 && at < end)
+			at = skip_operand(tokens, at, end, nullptr);
+	}
+	return at;
 }
