@@ -46,6 +46,7 @@ EXTRA["kernel32"] = sorted({*EXTRA["kernel32"], *FROM_APP, *APP_MEMORY, *KERNELB
 # The COM entry points of the libraries whose classes the shell component serves.
 for library in ("shell32", "comdlg32", "ole32"):
     EXTRA[library] = ["DllGetClassObject"]
+EXTRA["shell32"] += ["DllCanUnloadNow", "DllGetVersion"]
 # XInput 1.3 and 1.4 publish the state with the guide button by the number 100 alone.
 EXTRA["xinput1_3"] = EXTRA["xinput1_4"] = ["XInputGetStateEx"]
 EXTRA_WORDS["xinput1_3"] = EXTRA_WORDS["xinput1_4"] = {"XInputGetStateEx": 2}
