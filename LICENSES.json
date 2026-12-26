@@ -1281,6 +1281,7 @@
       "name": "Windows Runtime interface declarations",
       "paths": [
         "native/guest/raven-composition/microsoft_identities.h",
+        "native/guest/raven-concrt/agents.cpp",
         "native/guest/raven-crt/ucrtbase_compressed.c",
         "native/guest/raven-crt/ucrtbase_formats.c",
         "native/guest/raven-crt/ucrtbase_older.c",
