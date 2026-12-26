@@ -193,3 +193,73 @@ BOOL WINAPI CertCreateCTLEntryFromCertificateContextProperties(PCCERT_CONTEXT ce
 	SetLastError(ERROR_SUCCESS);
 	return TRUE;
 }
+
+/* The number at the end of a property's name; zero for any other attribute. */
+static DWORD property_named(const char *name)
+{
+	static const char prefix[] = PROPERTY_NAMES;
+	DWORD number = 0;
+	for (DWORD at = 0; at < sizeof prefix - 1; ++at)
+		if (name[at] != prefix[at])
+			return 0;
+	for (name += sizeof prefix - 1; *name >= '0' && *name <= '9' && number < 0x10000; ++name)
+		number = number * 10 + (*name - '0');
+	return *name ? 0 : number;
+}
+
+BOOL WINAPI CertSetCertificateContextPropertiesFromCTLEntry(PCCERT_CONTEXT certificate, CTL_ENTRY *entry, DWORD flags)
+{
+	BYTE hash[20];
+	DWORD size = sizeof hash;
+	if (!certificate || !entry || !CertGetCertificateContextProperty(certificate, CERT_SHA1_HASH_PROP_ID, hash, &size))
+		return refuse((DWORD)E_INVALIDARG);
+	if (entry->SubjectIdentifier.cbData != size || !RtlEqualMemory(entry->SubjectIdentifier.pbData, hash, size))
+		return refuse((DWORD)E_INVALIDARG);
+	for (DWORD at = 0; at < entry->cAttribute; ++at) {
+		const CRYPT_ATTRIBUTE *const attribute = &entry->rgAttribute[at];
+		const DWORD property = property_named(attribute->pszObjId);
+		struct buffer value = {0};
+		struct element octets;
+		if (!property)
+			continue;
+		if (attribute->cValue != 1)
+			return refuse((DWORD)E_INVALIDARG);
+		struct span from = {attribute->rgValue[0].pbData, attribute->rgValue[0].cbData};
+		if (!der_expect(&from, DER_OCTETS, &octets) || !der_octets(&octets, &value))
+			return refuse((DWORD)CRYPT_E_ASN1_BADTAG);
+		const CRYPT_DATA_BLOB blob = {value.size, value.data};
+		const BOOL done = CertSetCertificateContextProperty(certificate, property, flags, &blob);
+		buffer_free(&value);
+		if (!done)
+			return FALSE;
+	}
+	return TRUE;
+}
+
+/* ---- whether a list allows a use ---- */
+
+static BOOL is_past(const FILETIME *time)
+{
+	FILETIME now;
+	GetSystemTimeAsFileTime(&now);
+	return (time->dwLowDateTime || time->dwHighDateTime) && CompareFileTime(time, &now) < 0;
+}
+
+/* What is wrong with a list for a subject: nobody known signed it, it is out of date, or the subject is not in it. */
+static DWORD check_list(PCCTL_CONTEXT list, DWORD encoding, DWORD type, void *subject, DWORD flags, const CTL_VERIFY_USAGE_PARA *how, PCCERT_CONTEXT *signer, DWORD *signer_index,
+	DWORD *entry_index)
+{
+	const DWORD trusted = flags & CERT_VERIFY_TRUSTED_SIGNERS_FLAG ? CMSG_TRUSTED_SIGNER_FLAG : 0;
+	if (!CryptMsgGetAndVerifySigner(list->hCryptMsg, how ? how->cSignerStore : 0, how ? how->rghSignerStore : NULL, trusted, signer, signer_index))
+		return (DWORD)CRYPT_E_NO_TRUSTED_SIGNER;
+	const CTL_ENTRY *const entry = CertFindSubjectInCTL(encoding, type, subject, (PCTL_CONTEXT)list, 0);
+	const DWORD error = !(flags & CERT_VERIFY_NO_TIME_CHECK_FLAG) && is_past(&list->pCtlInfo->NextUpdate) ? (DWORD)CRYPT_E_VERIFY_USAGE_OFFLINE :
+		!entry ? (DWORD)CRYPT_E_NOT_IN_CTL : ERROR_SUCCESS;
+	if (error) {
+		CertFreeCertificateContext(*signer);
+		*signer = NULL;
+	} else {
+		*entry_index = (DWORD)(entry - list->pCtlInfo->rgCTLEntry);
+	}
+	return error;
+}
