@@ -413,3 +413,72 @@ void queues()
 	large.try_pop(one);
 	say("queue: large %d", one.bytes[299]);
 }
+
+void vectors()
+{
+	{
+		concurrent_vector<Counted> vector;
+		say("vector: %u %u", static_cast<unsigned>(vector.size()), static_cast<unsigned>(vector.capacity()));
+		vector.push_back(1);
+		say("vector: %u %u", static_cast<unsigned>(vector.size()), static_cast<unsigned>(vector.capacity()));
+		vector.grow_by(10);
+		say("vector: %u %u", static_cast<unsigned>(vector.size()), static_cast<unsigned>(vector.capacity()));
+		vector.reserve(100);
+		say("vector: %u %u", static_cast<unsigned>(vector.size()), static_cast<unsigned>(vector.capacity()));
+		vector.grow_to_at_least(40);
+		say("vector: %u %d %d", static_cast<unsigned>(vector.size()), vector[0].value, vector[39].value);
+		vector.resize(20);
+		say("vector: %u %u alive %d", static_cast<unsigned>(vector.size()), static_cast<unsigned>(vector.capacity()), Counted::alive.load());
+		vector.shrink_to_fit();
+		say("vector: %u %u %d alive %d", static_cast<unsigned>(vector.size()), static_cast<unsigned>(vector.capacity()), vector[0].value,
+			Counted::alive.load());
+		attempt("vector: too far", [&] { vector.at(20); });
+		attempt("vector: much too far", [&] { vector.at(2000); });
+		attempt("vector: too much room", [&] { vector.reserve(vector.max_size() + 1); });
+		concurrent_vector<Counted> copy(vector);
+		vector.clear();
+		say("vector: %u %u copy %u %u alive %d", static_cast<unsigned>(vector.size()), static_cast<unsigned>(vector.capacity()),
+			static_cast<unsigned>(copy.size()), static_cast<unsigned>(copy.capacity()), Counted::alive.load());
+		vector.shrink_to_fit();
+		say("vector: %u", static_cast<unsigned>(vector.capacity()));
+		vector = copy;
+		vector.swap(copy);
+		say("vector: %u %u %d", static_cast<unsigned>(vector.size()), static_cast<unsigned>(vector.capacity()), vector[0].value);
+		concurrent_vector<Counted> sized(33, Counted(4));
+		say("vector: %u %u %d", static_cast<unsigned>(sized.size()), static_cast<unsigned>(sized.capacity()), sized[32].value);
+		sized = vector;
+		say("vector: %u %u %d", static_cast<unsigned>(sized.size()), static_cast<unsigned>(sized.capacity()), sized[0].value);
+	}
+	say("vector: alive %d", Counted::alive.load());
+	concurrent_vector<int> numbers;
+	parallel_for(0, 10000, [&](int each) { numbers.push_back(each); });
+	parallel_for(0, 100, [&](int) { numbers.grow_by(37, 1); });
+	say("vector: across tasks %u %lld", static_cast<unsigned>(numbers.size()), std::accumulate(numbers.begin(), numbers.end(), 0LL));
+}
+
+void maps()
+{
+	concurrent_unordered_map<int, int> map;
+	parallel_for(0, 5000, [&](int each) { map.insert({each, each * 2}); });
+	long long sum = 0;
+	for (const auto &pair : map)
+		sum += pair.second;
+	say("map: %u %lld %u", static_cast<unsigned>(map.size()), sum, static_cast<unsigned>(map.unsafe_bucket_count()));
+}
+
+class Counter : public agent {
+public:
+	explicit Counter(ISource<int> &source) : source_(source) {}
+	int sum = 0;
+
+protected:
+	void run() override
+	{
+		for (int number = receive(source_); number >= 0; number = receive(source_))
+			sum += number;
+		done();
+	}
+
+private:
+	ISource<int> &source_;
+};
