@@ -506,57 +506,42 @@ static HRESULT WINAPI device_GetProperty(IDirectInputDevice8W *iface, REFGUID pr
 			*value = object->code == 2 ? WHEEL_DELTA : 1, result = DI_OK;
 		break;
 	case (ULONG_PTR)DIPROP_RANGE:
-		if (SUCCEEDED(result = property_object(owner, header, sizeof(DIPROPRANGE), TRUE, &index))) {
-			if (!(owner->objects[index].type & DIDFT_AXIS)) {
-				result = DIERR_UNSUPPORTED;
-			} else {
-				((DIPROPRANGE *)header)->lMin = DIPROPRANGE_NOMIN;
-				((DIPROPRANGE *)header)->lMax = DIPROPRANGE_NOMAX;
-			}
-		}
-		break;
-	case (ULONG_PTR)DIPROP_KEYNAME:
-		if (SUCCEEDED(result = property_object(owner, header, sizeof(DIPROPSTRING), TRUE, &index))) {
-			if (owner->kind != DEVICE_KEYBOARD)
-				result = DIERR_UNSUPPORTED;
-			else
-				object_name(owner, &owner->objects[index], ((DIPROPSTRING *)header)->wsz, MAX_PATH);
-		}
-		break;
-	case (ULONG_PTR)DIPROP_SCANCODE:
-		if (SUCCEEDED(result = property_object(owner, header, sizeof(DIPROPDWORD), TRUE, &index))) {
-			if (owner->kind != DEVICE_KEYBOARD)
-				result = DIERR_UNSUPPORTED;
-			else
-				((DIPROPDWORD *)header)->dwData = owner->objects[index].code;
+		if (axis) {
+			((DIPROPRANGE *)header)->lMin = DIPROPRANGE_NOMIN;
+			((DIPROPRANGE *)header)->lMax = DIPROPRANGE_NOMAX;
+			result = DI_OK;
 		}
 		break;
 	case (ULONG_PTR)DIPROP_INSTANCENAME:
 	case (ULONG_PTR)DIPROP_PRODUCTNAME:
-		if (SUCCEEDED(result = property_object(owner, header, sizeof(DIPROPSTRING), FALSE, &index))) {
-			if (index >= 0)
-				result = DIERR_UNSUPPORTED;
-			else
-				property_text(header, owner->kind == DEVICE_GAMEPAD ? (const WCHAR *)owner->pad->last.name : owner->kind == DEVICE_MOUSE ? L"Mouse" : L"Keyboard");
-		}
+		if (!object && owner->kind == DEVICE_GAMEPAD)
+			property_text(header, (const WCHAR *)owner->pad->last.name), result = DI_OK;
 		break;
-	case (ULONG_PTR)DIPROP_GUIDANDPATH:
-		if (SUCCEEDED(result = property_object(owner, header, sizeof(DIPROPGUIDANDPATH), FALSE, &index))) {
-			/* The setup classes of mice and keyboards, and the name raw input gives the pointer. */
-			static const GUID mouse_class = {0x4d36e96f, 0xe325, 0x11ce, {0xbf, 0xc1, 0x08, 0x00, 0x2b, 0xe1, 0x03, 0x18}};
-			static const GUID keyboard_class = {0x4d36e96b, 0xe325, 0x11ce, {0xbf, 0xc1, 0x08, 0x00, 0x2b, 0xe1, 0x03, 0x18}};
-			DIPROPGUIDANDPATH *path = (DIPROPGUIDANDPATH *)header;
-			if (index >= 0 || owner->kind == DEVICE_GAMEPAD) {
-				result = DIERR_UNSUPPORTED;
-			} else {
-				path->guidClass = owner->kind == DEVICE_MOUSE ? mouse_class : keyboard_class;
-				lstrcpynW(path->wszPath, owner->kind == DEVICE_MOUSE ? L"\\\\?\\RAVEN#POINTER#0" : L"\\\\?\\RAVEN#KEYBOARD#0", MAX_PATH);
-			}
-		}
+#ifndef OLDER
+	case (ULONG_PTR)DIPROP_KEYNAME:
+		if (!object)
+			result = DIERR_INVALIDPARAM;
+		else if (owner->kind == DEVICE_KEYBOARD)
+			object_name(owner, object, ((DIPROPSTRING *)header)->wsz, MAX_PATH), result = DI_OK;
 		break;
-	default:
-		result = DIERR_UNSUPPORTED;
+	case (ULONG_PTR)DIPROP_SCANCODE:
+		if (!object)
+			result = DIERR_INVALIDPARAM;
+		else if (owner->kind == DEVICE_KEYBOARD)
+			*value = object->code, result = DI_OK;
 		break;
+	case (ULONG_PTR)DIPROP_USERNAME:
+		/* No action map gave the device to a player. */
+		if (!object)
+			property_text(header, L""), result = S_FALSE;
+		break;
+	case (ULONG_PTR)DIPROP_APPDATA:
+		if (object && !owner->has_format)
+			result = DIERR_NOTINITIALIZED;
+		else if (object)
+			((DIPROPPOINTER *)header)->uData = object->kept, result = DI_OK;
+		break;
+#endif
 	}
 	LeaveCriticalSection(&di_lock);
 	return result;
@@ -565,18 +550,18 @@ static HRESULT WINAPI device_GetProperty(IDirectInputDevice8W *iface, REFGUID pr
 static HRESULT WINAPI device_SetProperty(IDirectInputDevice8W *iface, REFGUID property, const DIPROPHEADER *header)
 {
 	device *owner = impl_from_w(iface);
-	if (!property)
-		return E_POINTER;
-	if (HIWORD((ULONG_PTR)property))
+	EXPECT_BEGUN(owner);
+	if (!property || !header)
+		return DIERR_INVALIDPARAM;
+	const ULONG_PTR number = (ULONG_PTR)property;
+	if (HIWORD(number))
 		return DIERR_UNSUPPORTED;
 	int index;
 	HRESULT result;
 	EnterCriticalSection(&di_lock);
 	/* The rest of what controllers tell of themselves cannot be set. */
-	if ((ULONG_PTR)property == (ULONG_PTR)DIPROP_RANGE || (ULONG_PTR)property == (ULONG_PTR)DIPROP_DEADZONE ||
-		(ULONG_PTR)property == (ULONG_PTR)DIPROP_SATURATION) {
-		if (!pad_property(owner, (ULONG_PTR)property, NULL, header, &result))
-			result = DIERR_UNSUPPORTED;
+	if ((number == (ULONG_PTR)DIPROP_RANGE || number == (ULONG_PTR)DIPROP_DEADZONE || number == (ULONG_PTR)DIPROP_SATURATION) &&
+		pad_property(owner, number, NULL, header, &result)) {
 		LeaveCriticalSection(&di_lock);
 		return result;
 	}
