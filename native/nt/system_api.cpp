@@ -618,27 +618,7 @@ void register_system_api(ApiRegistry &registry, KernelContext &context)
 	// The processor state the system saves for threads: the x87 and SSE registers, and on a processor that has
 	// them the YMM registers of AVX. A program asks this before it uses AVX: the .NET runtime runs the code compiled ahead for AVX2,
 	// as paint.net's is, only when the answer has AVX, and compiles every method again otherwise.
-	});
-	// The parts of one context copied into another: the record, with the flags of the parts named, and the extended area when both
-	// have one and it is asked for.
-	registry.add("CopyContext", 3, [](ApiCall &call) {
-		if (!call[0] || !call[2] || call.pointer_width() != 8) {
-			call.fail(87);
-			return;
-		}
-		const uint32_t wanted = call.u32(1);
-		const uint32_t kept = call.load<uint32_t>(call[0] + x64_context::flags);
-		auto record = call.read(call[2], x64_context::size);
-		const uint32_t flags = kept | (wanted & ~0x40U);
-		std::memcpy(record.data() + x64_context::flags, &flags, 4);
-		call.write(call[0], record);
-		if ((wanted & x64_context::xstate_flags) == x64_context::xstate_flags) {
-			const uint64_t from = context_extended_area(call.process, call[2]), to = context_extended_area(call.process, call[0]);
-			if (from && to)
-				call.write(to, call.read(from, x64_context::extended_header + x64_context::avx_size));
-		}
-		call.ret(1);
-	});
+	registry.add("GetEnabledXStateFeatures", 0, [](ApiCall &call) { call.ret(call.process.processor().feature_present(39) ? 7 : 3); });
 	// The number of file handles a process may have is no longer limited: the request is answered as asked.
 	registry.add("SetHandleCount", 1, [](ApiCall &call) { call.ret(call.u32(0)); });
 	registry.add("GetSystemInfo", 1, [system_information](ApiCall &call) { system_information(call, false); });
