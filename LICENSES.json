@@ -1705,6 +1705,7 @@
         "native/guest/raven-quartz/frame.h",
         "native/guest/raven-quartz/joint.c",
         "native/guest/raven-quartz/pictures.c",
+        "native/guest/raven-quartz/sounds.c",
         "native/guest/raven-shell/application_identity.c",
         "native/guest/raven-shell/association.c",
         "native/guest/raven-shell/association.h",
