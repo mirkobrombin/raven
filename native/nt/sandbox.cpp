@@ -10,6 +10,7 @@
 #include <cerrno>
 #include <cstdlib>
 #include <cstdio>
+#include <fcntl.h>
 #include <fstream>
 #include <iterator>
 #include <mutex>
@@ -489,13 +490,26 @@ void Sandbox::refuse(const std::filesystem::path &host, std::string_view operati
 	// The log keeps the latest refusals: past a megabyte it starts again.
 	if (std::filesystem::file_size(log_file, error) > (1u << 20) && !error)
 		std::filesystem::remove(log_file, error);
-	std::ofstream output(log_file, std::ios::app);
+	// The broker writes here from outside the confinement, and the program can write the prefix: a link it put at this name must not lead
+	// the line to another file.
+	const int descriptor = ::open(log_file.c_str(), O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0666);
+	if (descriptor < 0)
+		return;
+	struct stat status{};
+	if (::fstat(descriptor, &status) || !S_ISREG(status.st_mode) || status.st_nlink != 1) {
+		::close(descriptor);
+		return;
+	}
 	char stamp[32];
 	const auto now = std::time(nullptr);
 	std::tm parts{};
 	::localtime_r(&now, &parts);
 	std::strftime(stamp, sizeof stamp, "%Y-%m-%d %H:%M:%S", &parts);
-	output << stamp << '\t' << (program.empty() ? "-" : to_utf8(program)) << '\t' << operation << '\t' << host.string() << '\n';
+	std::string line = std::string(stamp) + '\t' + (program.empty() ? "-" : to_utf8(program)) + '\t' + std::string(operation) + '\t' + host.string();
+	std::replace_if(line.begin(), line.end(), [](unsigned char letter) { return letter == '\n' || letter == '\r'; }, '?');
+	line += '\n';
+	[[maybe_unused]] const auto written = ::write(descriptor, line.data(), line.size());
+	::close(descriptor);
 }
 
 bool Sandbox::compose_mail(std::string_view address, const std::vector<std::string> &files) const

@@ -107,6 +107,24 @@ int main()
 	for (; std::getline(log, line); ++lines)
 		last = line;
 	check(lines == 4 && last.ends_with("\topen\t" + (root / "home/user/.ssh/id").string()), "the refusals are not logged");
+	// A program can put a link in the place of the log: the line of a refusal must not reach the file the link names.
+	const auto log_file = root / "prefix/sandbox.log", kept = root / "prefix/kept.log", outside_file = root / "home/user/profile";
+	std::filesystem::rename(log_file, kept);
+	std::ofstream(outside_file) << "own";
+	const auto untouched = [&] { return std::filesystem::file_size(outside_file) == 3; };
+	std::filesystem::create_symlink(outside_file, log_file);
+	sandbox.refuse("/x", "open");
+	check(untouched(), "a refusal is written through a symbolic link");
+	std::filesystem::remove(log_file);
+	std::filesystem::create_hard_link(outside_file, log_file);
+	sandbox.refuse("/x", "open");
+	check(untouched(), "a refusal is written through a hard link");
+	std::filesystem::remove(log_file);
+	std::filesystem::remove(outside_file);
+	sandbox.refuse("/x\ny", "open");
+	std::ifstream single(log_file);
+	check(std::getline(single, line) && line.ends_with("/x?y") && !std::getline(single, line), "a refused name writes lines of its own");
+	std::filesystem::rename(kept, log_file);
 
 	// Without the network a program reaches only the computer itself, and a refused address is logged.
 	sockaddr_in outside{}, loopback{};
