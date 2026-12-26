@@ -215,11 +215,6 @@ LRESULT WINAPI DefFrameProcW(HWND frame, HWND client, UINT message, WPARAM wpara
 	return DefWindowProcW(frame, message, wparam, lparam);
 }
 
-LRESULT WINAPI DefFrameProcA(HWND frame, HWND client, UINT message, WPARAM wparam, LPARAM lparam)
-{
-	return DefFrameProcW(frame, client, message, wparam, lparam);
-}
-
 LRESULT WINAPI DefMDIChildProcW(HWND child, UINT message, WPARAM wparam, LPARAM lparam)
 {
 	HWND client = GetParent(child);
@@ -248,11 +243,6 @@ LRESULT WINAPI DefMDIChildProcW(HWND child, UINT message, WPARAM wparam, LPARAM 
 		break;
 	}
 	return DefWindowProcW(child, message, wparam, lparam);
-}
-
-LRESULT WINAPI DefMDIChildProcA(HWND child, UINT message, WPARAM wparam, LPARAM lparam)
-{
-	return DefMDIChildProcW(child, message, wparam, lparam);
 }
 
 HWND WINAPI CreateMDIWindowW(LPCWSTR class_name, LPCWSTR title, DWORD style, int x, int y, int width, int height, HWND client,

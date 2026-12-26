@@ -6,6 +6,7 @@
 #include "user32_private.h"
 #include "dde_private.h"
 #include "input_private.h"
+#include "ansi_windows.h"
 
 HINSTANCE User32Instance;
 
@@ -36,6 +37,7 @@ BOOL WINAPI RavenInitControls(VOID)
 	definition.lpszClassName = L"#32770";
 	if (!RegisterClassExW(&definition))
 		return FALSE;
+	ansi_own_procedure(DefDlgProcW);
 	static const struct {
 		const WCHAR *name;
 		WNDPROC procedure;
@@ -62,6 +64,9 @@ BOOL WINAPI RavenInitControls(VOID)
 		definition.hCursor = LoadCursorW(NULL, own_classes[index].procedure == RavenEditProcW ? (LPCWSTR)IDC_IBEAM : (LPCWSTR)IDC_ARROW);
 		if (!(definition.lpszClassName = own_classes[index].name) || !RegisterClassExW(&definition))
 			return FALSE;
+		/* The two list classes share a procedure. */
+		if (own_classes[index].procedure != own_classes[index ? index - 1 : 1].procedure)
+			ansi_own_procedure(own_classes[index].procedure);
 	}
 	/* The scroll bar control, which this component implements itself. */
 	ZeroMemory(&definition, sizeof definition);
