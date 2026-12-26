@@ -249,3 +249,34 @@ HRESULT WINAPI D3DX(CreateAsyncShaderPreprocessProcessor)(const char *name, cons
 		((task *)*out)->what = PREPROCESSES;
 	return result;
 }
+
+#if DIRECT3D == 10
+static HRESULT effect_task(enum what what, const char *name, EFFECT_ARGUMENTS, ID3D10EffectPool *pool, ID3D10Blob **errors, data_processor **out)
+{
+	if (!device)
+		return E_FAIL;
+	if (errors)
+		*errors = NULL;
+	const HRESULT result = D3DX10CreateAsyncCompilerProcessor(name, defines, include, NULL, profile, flags, effect_flags, NULL, errors, out);
+	if (FAILED(result))
+		return result;
+	task *const self = (task *)*out;
+	self->what = what;
+	self->device = device;
+	CALL(device, AddRef);
+	self->pool = pool;
+	if (pool)
+		CALL(pool, AddRef);
+	return S_OK;
+}
+
+HRESULT WINAPI D3DX10CreateAsyncEffectCreateProcessor(const char *name, EFFECT_ARGUMENTS, ID3D10EffectPool *pool, ID3D10Blob **errors, data_processor **out)
+{
+	return effect_task(GIVES_EFFECT, name, defines, include, profile, flags, effect_flags, device, pool, errors, out);
+}
+
+HRESULT WINAPI D3DX10CreateAsyncEffectPoolCreateProcessor(const char *name, EFFECT_ARGUMENTS, ID3D10Blob **errors, data_processor **out)
+{
+	return effect_task(GIVES_POOL, name, defines, include, profile, flags, effect_flags, device, NULL, errors, out);
+}
+#endif
