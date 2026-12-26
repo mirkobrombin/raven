@@ -270,3 +270,99 @@ void *__cdecl _Tss_get(int slot)
 {
 	return TlsGetValue(static_cast<DWORD>(slot));
 }
+
+// A destructor may fill a slot again, so the slots are gone through more than once, and no more than a few times.
+void raven_threads_detached(void)
+{
+	bool again = true;
+	for (int round = 0; again && round < destructor_rounds; ++round) {
+		again = false;
+		for (int slot = 0; slot < most_slots; ++slot) {
+			void *const value = slot_destructors[slot] ? TlsGetValue(static_cast<DWORD>(slot)) : nullptr;
+			if (!value)
+				continue;
+			TlsSetValue(static_cast<DWORD>(slot), nullptr);
+			slot_destructors[slot](value);
+			again = true;
+		}
+	}
+}
+
+// Zero while nobody ran the function, one while a thread runs it, two when it is done. A function that throws has not run.
+static SRWLOCK once_guard = SRWLOCK_INIT;
+static CONDITION_VARIABLE once_changed = CONDITION_VARIABLE_INIT;
+
+static void set_once(int *once, int state)
+{
+	AcquireSRWLockExclusive(&once_guard);
+	*once = state;
+	ReleaseSRWLockExclusive(&once_guard);
+	WakeAllConditionVariable(&once_changed);
+}
+
+void __cdecl _Call_onceEx(int *once, void(__cdecl *function)(void *), void *argument)
+{
+	AcquireSRWLockExclusive(&once_guard);
+	while (*once == 1)
+		SleepConditionVariableSRW(&once_changed, &once_guard, INFINITE, 0);
+	const bool first = !*once;
+	if (first)
+		*once = 1;
+	ReleaseSRWLockExclusive(&once_guard);
+	if (!first)
+		return;
+	try {
+		function(argument);
+	} catch (...) {
+		set_once(once, 0);
+		throw;
+	}
+	set_once(once, 2);
+}
+
+static void __cdecl call_plain(void *function)
+{
+	reinterpret_cast<void(__cdecl *)(void)>(function)();
+}
+
+void __cdecl _Call_once(int *once, void(__cdecl *function)(void))
+{
+	_Call_onceEx(once, call_plain, reinterpret_cast<void *>(function));
+}
+
+void __cdecl _Once(int *once, void(__cdecl *function)(void))
+{
+	_Call_once(once, function);
+}
+
+struct Callable {
+	virtual void call() = 0;
+};
+
+void __cdecl _Do_call(Callable *callable)
+{
+	callable->call();
+}
+
+struct ThreadId {
+	void *handle;
+	unsigned id;
+};
+
+[[noreturn]] void __cdecl _Thrd_abort(const char *text)
+{
+	fputs(text, stderr);
+	fputc('\n', stderr);
+	abort();
+}
+
+int __cdecl _Thrd_lt(ThreadId left, ThreadId right)
+{
+	return left.id < right.id;
+}
+
+int __cdecl _Thrd_start(ThreadId *thread, unsigned(__stdcall *function)(void *), void *argument)
+{
+	thread->handle = reinterpret_cast<HANDLE>(_beginthreadex(nullptr, 0, function, argument, 0, &thread->id));
+	return thread->handle ? success : failed;
+}
