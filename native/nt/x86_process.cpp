@@ -1073,6 +1073,13 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 	desktop.register_buffered_paint(shared_api);
 	desktop.register_memory_dc(shared_api);
 	NativeX86Compat compat(process, environment, windows);
+	compat.set_place_names([&modules](uint32_t address) {
+		std::ostringstream place;
+		for (const auto &[name, module] : modules.all())
+			if (address >= module->loaded.base() && address < module->loaded.base() + module->image.image_size)
+				place << name << '+' << std::hex << address - module->loaded.base();
+		return place.str();
+	});
 	compat.set_traps(&traps);
 	// Shared handlers whose arguments are 32-bit words and whose structures carry no pointers.
 	std::set<std::string_view> shared_names{"MoveWindow", "LoadCursorA", "LoadIconA", "GetAsyncKeyState", "SetCursor", "GetCursorPos", "SetCursorPos",

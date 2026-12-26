@@ -481,6 +481,8 @@ bool NativeX86Compat::dispatch(std::string_view name)
 			const auto record = read_word(process.read_memory(args[0], 4), 0);
 			const auto bytes = process.read_memory(record, 32);
 			std::cerr << "raven: unhandled exception 0x" << std::hex << read_word(bytes, 0) << " at 0x" << read_word(bytes, 12) << std::dec;
+			if (const auto place = place_name ? place_name(read_word(bytes, 12)) : ""; !place.empty())
+				std::cerr << " (" << place << ')';
 			// A C++ exception names the type thrown, as the compiler decorated it.
 			if (read_word(bytes, 0) == 0xe06d7363 && read_word(bytes, 16) >= 3) {
 				const auto info = read_word(process.read_memory(record + 28, 4), 0);
