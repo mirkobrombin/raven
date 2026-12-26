@@ -223,6 +223,91 @@ public:
     _Mutex(const _Mutex&)            = delete;
     _Mutex& operator=(const _Mutex&) = delete;
 
+private:
+    static void __CLRCALL_PURE_OR_CDECL _Mutex_ctor(_Mutex*);
+    static void __CLRCALL_PURE_OR_CDECL _Mutex_dtor(_Mutex*);
+    static void __CLRCALL_PURE_OR_CDECL _Mutex_Lock(_Mutex*);
+    static void __CLRCALL_PURE_OR_CDECL _Mutex_Unlock(_Mutex*);
+
+    void* _Mtx;
+};
+
+extern "C++" template <class _Elem, class _Traits>
+class basic_streambuf {""", 1),
+    ("inc/streambuf", r"basic_streambuf\(_Uninitialized\) noexcept \{\}", "basic_streambuf(_Uninitialized) noexcept : _Mylock(_Noinit) {}", 1),
+    ("inc/streambuf", r"_Lock\(\) \{\} //[^\n]*", "_Lock() {\n        _Mylock._Lock();\n    }", 1),
+    ("inc/streambuf", r"_Unlock\(\) \{\} //[^\n]*", "_Unlock() {\n        _Mylock._Unlock();\n    }", 1),
+    ("inc/streambuf", r"private:\n    _Elem\* _Gfirst\{\};", "private:\n    _Mutex _Mylock;\n    _Elem* _Gfirst{};", 1),
+    # The state was only looked at to tell a length.
+    ("inc/xlocale", r"(\bint __CLR_OR_THIS_CALL (?:do_)?length\(\s*)(_Statype|raven_state)&", r"\g<1>const \g<2>&", 12),
+    ("inc/codecvt", r"(\bint __CLR_OR_THIS_CALL do_length\(\s*)_Statype&", r"\g<1>const _Statype&", 3),
+    ("inc/*", r"(friend int _Codecvt_do_length<>\(const \w+&, )(_Statype|raven_state)&", r"\g<1>const \g<2>&", 5),
+    ("inc/xlocale", r"(const _CvtTy& _Cvt, )_Statype& _State(, const _Byte\* _First1, const _Byte\* _Last1, size_t _Count\) \{\n)",
+     r"\g<1>const _Statype& _Given\g<2>    _Statype _State = _Given;\n", 1),
+    ("inc/xlocale", r"(const auto _Old_first1 = _First1;\n)(\n        for \(; _Count > 0u && _First1 != _Last1; --_Count\) \{\n            wchar_t _Ch;\n"
+     r"[^\n]*)&_State, ", r"\g<1>        raven_state _Mystate = _State;\n\g<2>&_Mystate, ", 2),
+    # The length told was that of the converted text.
+    ("inc/xlocale", r"(?s)const auto _Old_first1 = _First1;(\n        raven_state _Mystate.{0,700}?_First1 \+= _Bytes;\n        \}\n\n        return "
+     r"static_cast<int>\(\(_STD min\)\()_First1 - _Old_first1, ptrdiff_t\{INT_MAX\}\)\);",
+     r"const size_t _Most = _Count;\g<1>_Most - _Count, size_t{INT_MAX}));", 2),
+    ("src/locale0.cpp", r"#include <xfacet>", "#include <xlocale>", 1),
+    ("inc/xlocale", r"return _Cvt\._Mbcurmax == 1u?;", "return 1;", 2),
+    # Names of days and months in wide characters were made of the narrow ones.
+    ("inc/xlocinfo", r"(?s)    _Timevec __CLR_OR_THIS_CALL _W_Gettnames\(\) const \{.*?(?=    _Locinfo\(const _Locinfo&\) )", "", 1),
+    ("inc/xlocinfo", r"(?m)^    _Yarn<wchar_t> _W_(Days|Months);[^\n]*\n", "", 2),
+    ("inc/xloctime", r"(?s)        if constexpr \(is_same_v<_Elem2, wchar_t>\) \{.*?\} else \{\n(.*?)        \}\n", r"\g<1>", 1),
+    ("inc/xloctime", r"_Lobj\._W_Gettnames\(\)", "_Lobj._Gettnames()", 2),
+    # What is known of a locale: the number of its language and its code page.
+    ("inc/__msvc_xlocinfo_types.hpp", r"(?s)struct _Collvec \{.*?struct _Cvtvec \{(.*?\n)\};\n", r"""struct _Collvec {
+    unsigned long _Hand;
+    unsigned int _Page;
+};
+
+struct _Ctypevec {
+    unsigned long _Hand;
+    unsigned int _Page;
+    const short* _Table;
+    int _Delfl;
+};
+
+struct _Cvtvec {
+    unsigned long _Hand;
+    unsigned int _Page;
+};
+
+struct raven_format_page {\g<1>};
+
+__declspec(dllimport) unsigned long* __cdecl ___lc_handle_func(void);
+const wchar_t* __cdecl raven_locale_name(unsigned long);
+int __cdecl raven_character_size(unsigned int);
+""", 1),
+    ("inc/format", r"\b_Cvtvec\b", "raven_format_page", 2),
+    ("src/format.cpp", r"\b_Cvtvec\b", "raven_format_page", 1),
+    ("inc/format", r"(?s)wchar_t _Wide;\n        raven_state _St\{\};\n(        const auto _Len[^\n]*\n        const int _Result = )_Mbrtowc\(&_Wide, _First, _Len, &_St, &_Cvt\);",
+     r"""const unsigned char _Lead = static_cast<unsigned char>(*_First);
+\g<1>_Cvt._Mbcurmax == 1 || !(_Cvt._Isleadbyte[_Lead >> 3] & (1 << (_Lead & 7))) ? 1 : _Len > 1 ? 2 : -1;""", 1),
+    ("inc/*", r"_CSTD free\(_(Coll|Ctype)\._LocaleName\);", "", 5),
+    ("src/*", r"(?s) +(coll|ctype)\._LocaleName += ___lc_locale_name_func\(\)\[LC_COLLATE\];.*?\n    \}\n",
+     r"    \g<1>._Hand = ___lc_handle_func()[LC_COLLATE];\n", 2),
+    ("src/xwctomb.cpp", r"(?s)    _Cvt\._Mbcurmax  = .*?(?=    return _Cvt;)", "    _Cvt._Hand      = ___lc_handle_func()[LC_CTYPE];\n\n", 1),
+    ("src/*", r"___lc_locale_name_func\(\)\[(\w+)\]", r"raven_locale_name(___lc_handle_func()[\g<1>])", 7),
+    ("src/*", r"(ploc|_Ctype)->_LocaleName", r"raven_locale_name(\g<1>->_Hand)", 10),
+    ("src/*", r"ploc->_Isclocale", "ploc->_Hand == 0", 2),
+    ("src/*", r"ploc->_Mbcurmax", "raven_character_size(ploc->_Page)", 2),
+    ("src/xmbtowc.cpp", r"ploc->_Isleadbyte\[ch >> 3\] & \(1u << \(ch & 7u\)\)", "IsDBCSLeadByteEx(ploc->_Page, ch)", 1),
+    # Members that programs may have in tables of their own.
+    ("inc/xloctime", r"(?=    ios_base::iostate __CLRCALL_OR_CDECL _Getint\()", """    int __CLRCALL_OR_CDECL _Getint(_InIt& _First, _InIt& _Last, int _Lo, int _Hi, int& _Val) const {
+        return _Getint(_First, _Last, _Lo, _Hi, _Val, _STD use_facet<_Ctype>(locale::classic()));
+    }
+
+""", 1),
+    ("inc/xlocnum", r"(?=    int __CLRCALL_OR_CDECL _Getifld\()", """    int __CLRCALL_OR_CDECL _Hexdig(_Elem _Ch, _Elem _Zero, _Elem _Lower, _Elem _Upper) const {
+        return _Zero <= _Ch && _Ch <= _Zero + 9     ? _Ch - _Zero
+             : _Lower <= _Ch && _Ch <= _Lower + 5 ? _Ch - _Lower + 10
+             : _Upper <= _Ch && _Ch <= _Upper + 5 ? _Ch - _Upper + 10
+                                                  : -1;
+    }
+
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
