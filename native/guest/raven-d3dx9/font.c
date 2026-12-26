@@ -2,66 +2,68 @@
  * Copyright (c) 2026 Mirko Brombin
  * See LICENSES/MIT.txt.
  */
-/* Fonts: the system draws each glyph once into a sheet of them, and text is sprites of its parts. */
-#include "d3dx.h"
-
-enum { BUCKETS = 256, LONGEST_LINE = 1 << 16 };
-
-typedef struct glyph {
-	struct glyph *next;
-	UINT index, sheet;
-	RECT box;
-	POINT place;
-} glyph;
-
-typedef struct {
-	IDirect3DTexture9 *texture;
-	UINT x, y, tallest;
-	BOOL changed;
-} sheet;
+/* Fonts of Direct3D 9: a text is a sprite for each of its letters. */
+#include "lettering.h"
 
 typedef struct {
 	ID3DXFont ID3DXFont_iface;
 	LONG references;
 	IDirect3DDevice9 *device;
-	D3DXFONT_DESCW desc;
-	TEXTMETRICW metrics;
-	HDC context;
-	HFONT font;
-	D3DFORMAT format;
+	lettering letters;
 	D3DPOOL pool;
 	DWORD usage;
-	UINT sheet_size;
-	sheet *sheets;
-	UINT sheet_count;
-	glyph *glyphs[BUCKETS];
 	ID3DXSprite *sprite;
 } font;
 
-static void forget_glyphs(font *self)
+static HRESULT fill_box(void *owner, void *sheet, UINT level, const RECT *box, const DWORD *pixels)
 {
-	for (UINT bucket = 0; bucket < BUCKETS; ++bucket)
-		while (self->glyphs[bucket]) {
-			glyph *const own = self->glyphs[bucket];
-			self->glyphs[bucket] = own->next;
-			FREE(own);
-		}
-	for (UINT index = 0; index < self->sheet_count; ++index)
-		IDirect3DTexture9_Release(self->sheets[index].texture);
-	FREE(self->sheets);
-	self->sheets = NULL;
-	self->sheet_count = 0;
+	D3DLOCKED_RECT locked;
+	(void)owner;
+	const HRESULT result = IDirect3DTexture9_LockRect((IDirect3DTexture9 *)sheet, level, &locked, box, 0);
+	if (FAILED(result))
+		return result;
+	const LONG width = box->right - box->left;
+	for (LONG row = 0; row < box->bottom - box->top; ++row)
+		memcpy((BYTE *)locked.pBits + row * locked.Pitch, pixels + row * width, width * sizeof *pixels);
+	return IDirect3DTexture9_UnlockRect((IDirect3DTexture9 *)sheet, level);
 }
+
+static HRESULT add_sheet(void *owner, UINT size, UINT levels, void **out)
+{
+	const font *const self = owner;
+	IDirect3DTexture9 *made;
+	DWORD *const empty = ALLOC((size_t)size * size * sizeof *empty);
+	if (!empty)
+		return E_OUTOFMEMORY;
+	for (UINT index = 0; index < size * size; ++index)
+		empty[index] = 0xffffff;
+	HRESULT result = IDirect3DDevice9_CreateTexture(self->device, size, size, levels, self->usage, D3DFMT_A8R8G8B8, self->pool, &made, NULL);
+	if (SUCCEEDED(result)) {
+		for (UINT level = 0; level < levels && SUCCEEDED(result); ++level) {
+			const RECT all = {0, 0, (LONG)(size >> level), (LONG)(size >> level)};
+			result = fill_box(owner, made, level, &all, empty);
+		}
+		if (SUCCEEDED(result))
+			*out = made;
+		else
+			IDirect3DTexture9_Release(made);
+	}
+	FREE(empty);
+	return result;
+}
+
+static void release_sheet(void *sheet)
+{
+	IDirect3DTexture9_Release((IDirect3DTexture9 *)sheet);
+}
+
+static const sheet_methods sheets = {add_sheet, fill_box, release_sheet};
 
 static void font_free(font *self)
 {
-	forget_glyphs(self);
+	lettering_close(&self->letters);
 	if (self->sprite)
 		ID3DXSprite_Release(self->sprite);
-	if (self->context)
-		DeleteDC(self->context);
-	if (self->font)
-		DeleteObject(self->font);
 	IDirect3DDevice9_Release(self->device);
 	FREE(self);
 }
@@ -70,11 +72,9 @@ DEVICE_OF(font, font, ID3DXFont)
 
 static HRESULT WINAPI font_get_desc_a(ID3DXFont *iface, D3DXFONT_DESCA *out)
 {
-	const font *const self = (font *)iface;
 	if (!out)
 		return D3DERR_INVALIDCALL;
-	memcpy(out, &self->desc, FIELD_OFFSET(D3DXFONT_DESCA, FaceName));
-	WideCharToMultiByte(CP_ACP, 0, self->desc.FaceName, -1, out->FaceName, LF_FACESIZE, NULL, NULL);
+	lettering_describe(&((font *)iface)->letters, out);
 	return D3D_OK;
 }
 
@@ -82,7 +82,7 @@ static HRESULT WINAPI font_get_desc_w(ID3DXFont *iface, D3DXFONT_DESCW *out)
 {
 	if (!out)
 		return D3DERR_INVALIDCALL;
-	*out = ((font *)iface)->desc;
+	*out = ((font *)iface)->letters.desc;
 	return D3D_OK;
 }
 
