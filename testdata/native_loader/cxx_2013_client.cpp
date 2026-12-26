@@ -830,6 +830,49 @@ void limits_of(const char *letter)
 		say(" %s %I64x", name, bits);
 	}
 }
+
+template <class... Arguments>
+void size_of(const char *name, const char *constructor, Arguments... arguments)
+{
+	alignas(16) unsigned char room[1024];
+	memset(room, 0xcc, sizeof(room));
+	const auto make = reinterpret_cast<void *(__thiscall *)(void *, Arguments...)>(found<void()>(constructor));
+	if (!make) {
+		say("size of %s: none", name);
+		return;
+	}
+	make(room, arguments...);
+	size_t size = sizeof(room);
+	while (size && room[size - 1] == 0xcc)
+		--size;
+	say("size of %s: %u", name, static_cast<unsigned>((size + sizeof(void *) - 1) / sizeof(void *)));
+}
+
+void place_of(const char *table, const char *function)
+{
+	const auto entries = reinterpret_cast<void *const *>(found<void()>(table));
+	const auto wanted = reinterpret_cast<void *>(found<void()>(function));
+	int index = 0;
+	while (entries && index < 20 && entries[index] != wanted)
+		++index;
+	say("%.40s: %d", function, wanted ? index : -1);
+}
+
+void category(const char *name)
+{
+	char full[80];
+	wsprintfA(full, NAME("?%s_category@std@@YAAEBVerror_category@1@XZ", "?%s_category@std@@YAABVerror_category@1@XZ"), name);
+	const std::error_category &category = found<const std::error_category &()>(full)();
+	say("category %s", category.name());
+	// The library's strings were longer by a word.
+	alignas(std::string) char room[sizeof(std::string) + 16];
+	for (const int code : {-1, 0, 1, 2, 5, 13, 22, 42, 100, 101, 110, 140, 145, 10004, 10061, 20000}) {
+		const auto text = new (room) std::string(category.message(code));
+		const auto condition = category.default_error_condition(code);
+		say(" %d %s: %d %d", code, text->c_str(), condition.value(), &condition.category() == &category);
+		text->~basic_string();
+	}
+}
 }
 
 extern "C" void cxx_2013_entry()
