@@ -997,7 +997,7 @@ static D3D_PRIMITIVE STDMETHODCALLTYPE reflection_gs_input(ID3D11ShaderReflectio
 
 static BOOL STDMETHODCALLTYPE reflection_sample_frequency(ID3D11ShaderReflection *iface)
 {
-	return ((reflection *)iface)->sample_frequency != 0;
+	return ((reflection *)iface)->sample_frequency;
 }
 
 static UINT STDMETHODCALLTYPE reflection_interface_slots(ID3D11ShaderReflection *iface)
@@ -1097,7 +1097,7 @@ static reflected_type *read_type(reflection *object, const chunk *part, UINT off
 	members = word_at(part, offset + 8) >> 16;
 	type->desc.Offset = member_offset;
 	type->offset = offset;
-	type->told = object->shape == SHAPE_10 ? offsetof(D3D11_SHADER_TYPE_DESC, Name) : sizeof type->desc;
+	type->told = object->shape == SHAPE_10 ? offsetof(D3D11_SHADER_TYPE_DESC, Offset) + sizeof(UINT) : sizeof type->desc;
 	if (sm5 && depth <= 32) {
 		const UINT under = word_at(part, offset + 16), base = word_at(part, offset + 20), list = word_at(part, offset + 28);
 		UINT count = word_at(part, offset + 24);
@@ -1282,6 +1282,8 @@ static BOOL read_program(reflection *object)
 	/* The bits are those of D3D_SHADER_REQUIRES_*. */
 	if (find_chunk(object, "SFI0", &needs))
 		object->needs = word_at(&needs, 0) | (UINT64)word_at(&needs, 4) << 32;
+	if (object->needs & D3D_SHADER_REQUIRES_64_UAVS)
+		object->level = D3D_FEATURE_LEVEL_11_1;
 	count = word_at(&part, 4);
 	if (count > part.size / 4)
 		count = part.size / 4;
