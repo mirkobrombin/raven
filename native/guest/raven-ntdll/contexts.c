@@ -273,3 +273,33 @@ NATIVE(BOOL) GetXStateFeaturesMask(PCONTEXT context, DWORD64 *mask)
 		*mask |= RtlGetExtendedFeaturesMask(parts_of(context, native_layout));
 	return TRUE;
 }
+
+NATIVE(BOOL) SetXStateFeaturesMask(PCONTEXT context, DWORD64 mask)
+{
+	ULONG *const flags = native_flags(context);
+	if (flags && (mask & LEGACY_BITS))
+		*flags |= NATIVE_FLOATING;
+	if (flags && (*flags & EXTENDED))
+		RtlSetExtendedFeaturesMask(parts_of(context, native_layout), mask);
+	else if (mask & ~(DWORD64)LEGACY_BITS)
+		return refuse(ERROR_INVALID_PARAMETER);
+	return TRUE;
+}
+
+NATIVE(PVOID) LocateXStateFeature(PCONTEXT context, DWORD feature, DWORD *length)
+{
+	const ULONG *const flags = native_flags(context);
+	if (!flags)
+		return NULL;
+	if (feature > 1)
+		return *flags & EXTENDED ? RtlLocateExtendedFeature(parts_of(context, native_layout), feature, length) : NULL;
+	if (length)
+		*length = feature ? VECTORS : SAVED_HEAD;
+	return (BYTE *)context + SAVED + (feature ? SAVED_HEAD : 0);
+}
+
+NATIVE(BOOL) CopyContext(PCONTEXT to, DWORD flags, PCONTEXT from)
+{
+	const NTSTATUS status = RtlCopyContext(to, flags, from);
+	return status ? refuse(RtlNtStatusToDosError(status)) : TRUE;
+}
