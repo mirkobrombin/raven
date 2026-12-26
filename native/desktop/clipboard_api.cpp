@@ -161,3 +161,65 @@ void NativeWindows::forget_clipboard_window(uint64_t window)
 		return std::erase(now.listeners, window) != 0 || viewing;
 	});
 }
+
+// A selection that another client of the host's desktop made replaces the clipboard, once for all the processes that see it.
+void NativeWindows::import_host_selection()
+{
+	if (!presentation.selection_offer || !presentation.selection_fetch)
+		return;
+	const auto offer = presentation.selection_offer();
+	if (!offer || offer->counter == host_selection || clipboard.look().open)
+		return;
+	host_selection = offer->counter;
+	if (offer->forms.contains(raven_form()))
+		return;
+	const auto taken = from_host_forms(presentation.selection_fetch(wanted_forms(offer->forms)), clipboard_paths);
+	if (taken.formats.empty())
+		return;
+	bool changed = false;
+	clipboard.with([&](ClipboardState &state) {
+		if (state.open || state.host_sum == taken.sum)
+			return false;
+		state.formats.clear();
+		for (const auto &[format, bytes] : taken.formats)
+			if (const auto serial = clipboard.keep(state, bytes))
+				state.formats.push_back({format, 0, 0, serial});
+		state.host_sum = taken.sum;
+		state.owner = 0;
+		state.owner_process = 0;
+		++state.sequence;
+		changed = true;
+		return true;
+	});
+	if (changed)
+		close_clipboard();
+}
+
+// Another client of the host's desktop wants the clipboard in one of the forms it was offered in: an owner that promised it renders it
+// now, as for a program that asks.
+void NativeWindows::answer_host_selection(uint64_t request, const std::string &form)
+{
+	std::string answer;
+	for (const auto format : formats_of_host_form(form)) {
+		auto state = clipboard.look();
+		const auto *entry = state.find(format);
+		if (!entry || entry->from)
+			continue;
+		if (!entry->serial && state.owner && reachable(state.owner)) {
+			clipboard.with([](ClipboardState &now) { return now.rendering = this_process(), true; });
+			try {
+				send(state.owner, 0x305, format, 0);
+			} catch (const uint32_t &) {
+				// An owner that is gone renders nothing.
+			}
+			clipboard.with([](ClipboardState &now) { return now.rendering = 0, true; });
+			state = clipboard.look();
+			entry = state.find(format);
+		}
+		const auto bytes = entry && entry->serial ? clipboard.bytes(entry->serial) : std::nullopt;
+		if (bytes && !(answer = to_host_form(form, format, *bytes, clipboard_paths)).empty())
+			break;
+	}
+	if (presentation.selection_answer)
+		presentation.selection_answer(request, answer);
+}
