@@ -8,9 +8,14 @@
 
 /* ---- descriptors ---- */
 #define MAX_DESCRIPTORS 1024
+/* What wide characters are in a file: bytes of the locale, themselves, or a form of Unicode. */
+enum { FORM_LOCALE, FORM_RAW, FORM_UTF8, FORM_UTF16 };
 typedef struct {
 	HANDLE handle;
-	int open, text, append;
+	int open, text, append, form;
+	/* The first half of a pair that waits for the other, one that was written and one that is still to be read. */
+	character_state written_half;
+	wchar_t half_to_read;
 } Descriptor;
 
 static Descriptor descriptors[MAX_DESCRIPTORS];
@@ -32,6 +37,8 @@ static Descriptor *descriptor_of(int fd)
 /* The mode of a file: its text is translated, and what is written goes to its end. */
 #define MODE_TEXT 1
 #define MODE_APPEND 2
+/* A form of Unicode, times this. */
+#define MODE_FORM 16
 
 static int allocate_descriptor(HANDLE handle, int mode)
 {
@@ -40,6 +47,9 @@ static int allocate_descriptor(HANDLE handle, int mode)
 			descriptors[fd].handle = handle;
 			descriptors[fd].open = 1;
 			descriptors[fd].text = mode & MODE_TEXT;
+			descriptors[fd].form = mode / MODE_FORM ? mode / MODE_FORM : mode & MODE_TEXT ? FORM_LOCALE : FORM_RAW;
+			descriptors[fd].written_half = (character_state){0};
+			descriptors[fd].half_to_read = 0;
 			descriptors[fd].append = mode & MODE_APPEND;
 			return fd;
 		}
@@ -49,6 +59,38 @@ static int allocate_descriptor(HANDLE handle, int mode)
 
 /* What others may do with a file while it is open (_SH_DENYRW and its neighbours). */
 enum { SHARE_ALL = 0x40, SHARE_SECURE = 0x80 };
+
+/* The forms of Unicode a file can be asked to have: that its start tells or else the locale's bytes, and UTF-16 or UTF-8 unless it tells. */
+enum { ASKED_WIDE = 0x10000, ASKED_UTF16 = 0x20000, ASKED_UTF8 = 0x40000, ASKED_ANY = 0x70000 };
+
+/* The form a file has by the mark at its start, which one that is empty gets. The position comes to stand behind the mark. */
+static int file_form(const wchar_t *path, HANDLE file, int flags)
+{
+	static const unsigned char utf8_mark[] = {0xef, 0xbb, 0xbf}, utf16_mark[] = {0xff, 0xfe};
+	const int fallback = flags & ASKED_UTF8 ? FORM_UTF8 : flags & ASKED_UTF16 ? FORM_UTF16 : FORM_LOCALE, wanted = fallback == FORM_LOCALE ? FORM_UTF16 : fallback;
+	unsigned char start[3] = {0};
+	LARGE_INTEGER size;
+	DWORD done = 0;
+	if (GetFileType(file) != FILE_TYPE_DISK || !GetFileSizeEx(file, &size))
+		return wanted;
+	if (!size.QuadPart) {
+		if ((flags & 3) == 0)
+			return fallback;
+		WriteFile(file, wanted == FORM_UTF8 ? utf8_mark : utf16_mark, wanted == FORM_UTF8 ? 3 : 2, &done, NULL);
+		return wanted;
+	}
+	const BOOL readable = (flags & 3) != 1;
+	const HANDLE from = readable ? file : CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+	if (from == INVALID_HANDLE_VALUE)
+		return fallback;
+	ReadFile(from, start, 3, &done, NULL);
+	const int form = done >= 3 && !memcmp(start, utf8_mark, 3) ? FORM_UTF8 : done >= 2 && !memcmp(start, utf16_mark, 2) ? FORM_UTF16 : FORM_LOCALE;
+	if (readable)
+		SetFilePointer(file, form == FORM_UTF8 ? 3 : form == FORM_UTF16 ? 2 : 0, NULL, FILE_BEGIN);
+	else
+		CloseHandle(from);
+	return form == FORM_LOCALE ? fallback : form;
+}
 
 static HANDLE open_file(const wchar_t *path, int flags, int share, int *mode)
 {
@@ -78,6 +120,8 @@ static HANDLE open_file(const wchar_t *path, int flags, int share, int *mode)
 	}
 	/* The default translation mode is text unless the flags or the default mode say binary. */
 	*mode = (flags & 0x8000) ? 0 : (flags & 0x4000) ? MODE_TEXT : (fmode & 0x8000) ? 0 : MODE_TEXT;
+	if (flags & ASKED_ANY)
+		*mode = MODE_TEXT | file_form(path, handle, flags) * MODE_FORM;
 	if (flags & 8)
 		*mode |= MODE_APPEND;
 	return handle;
@@ -115,6 +159,19 @@ static int open_shared(const char *path, int flags, int share)
 	return fd;
 }
 
+/* A wide character as a file has it, without the carriage return that a line feed in bytes gets with the others. */
+static int encode_unit(Descriptor *entry, wchar_t c, char *bytes)
+{
+	const int form = entry ? entry->form : FORM_LOCALE;
+	if (form == FORM_RAW || form == FORM_UTF16) {
+		const wchar_t units[2] = {'\r', c};
+		const BOOL line = c == '\n' && form == FORM_UTF16 && entry->text;
+		memcpy(bytes, units + !line, line ? 4 : 2);
+		return line ? 4 : 2;
+	}
+	return form == FORM_UTF8 ? encode_utf8(bytes, c, &entry->written_half) : narrow_character(bytes, c, entry ? &entry->written_half : &(character_state){0});
+}
+
 CRT int _open(const char *path, int flags, ...) { return open_shared(path, flags, SHARE_ALL); }
 
 CRT int _close(int fd)
@@ -140,7 +197,14 @@ CRT int _read(int fd, void *buffer, unsigned count)
 	}
 	if (!ReadFile(entry->handle, buffer, count, &got, NULL))
 		return GetLastError() == ERROR_BROKEN_PIPE ? 0 : -1;
-	if (entry->text) {
+	if (entry->text && entry->form == FORM_UTF16) {
+		wchar_t *const units = buffer;
+		DWORD kept = 0;
+		for (DWORD at = 0; at < got / 2; ++at)
+			if (units[at] != '\r' || at + 1 == got / 2 || units[at + 1] != '\n')
+				units[kept++] = units[at];
+		got = kept * 2;
+	} else if (entry->text) {
 		/* Text mode drops the carriage return of a CRLF pair and stops at a Ctrl-Z. */
 		unsigned char *bytes = buffer;
 		DWORD kept = 0;
@@ -177,6 +241,21 @@ CRT int _write(int fd, const void *buffer, unsigned count)
 	}
 	if (entry->append)
 		SetFilePointer(entry->handle, 0, NULL, FILE_END);
+	if (entry->form == FORM_UTF8 || entry->form == FORM_UTF16) {
+		/* A file in a form of Unicode takes wide characters. */
+		const wchar_t *const units = buffer;
+		for (unsigned at = 0; at < count / 2; ++at) {
+			char bytes[WIDE_FORM * 2];
+			int size = encode_unit(entry, units[at], bytes);
+			if (entry->form == FORM_UTF8 && entry->text && units[at] == '\n') {
+				bytes[size++] = '\n';
+				bytes[size - 2] = '\r';
+			}
+			if (size > 0 && !WriteFile(entry->handle, bytes, (DWORD)size, &done, NULL))
+				return -1;
+		}
+		return (int)count;
+	}
 	if (entry->text && fd > 2) {
 		const char *bytes = buffer;
 		unsigned total = 0;
