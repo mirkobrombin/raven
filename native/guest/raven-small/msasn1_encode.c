@@ -182,3 +182,82 @@ int ASN1 ASN1BEREncOctetString(ASN1encoding_t encoding, ASN1uint32_t tag, ASN1ui
 {
 	return put_text(encoding, tag, length, value);
 }
+
+int ASN1 ASN1BEREncBitString(ASN1encoding_t encoding, ASN1uint32_t tag, ASN1uint32_t bits, ASN1octet_t *value)
+{
+	const ASN1uint32_t count = bits / 8 + !!(bits % 8), unused = count * 8 - bits;
+	ASN1octet_t *const room = put_value(encoding, tag, count + 1);
+	if (!room)
+		return FALSE;
+	room[0] = (ASN1octet_t)unused;
+	if (count) {
+		CopyMemory(room + 1, value, count);
+		room[count] &= 0xff << unused;
+	}
+	return TRUE;
+}
+
+int ASN1 ASN1BEREncCharString(ASN1encoding_t encoding, ASN1uint32_t tag, ASN1uint32_t length, ASN1char_t *value)
+{
+	return put_text(encoding, tag, length, value);
+}
+
+int ASN1 ASN1BEREncChar16String(ASN1encoding_t encoding, ASN1uint32_t tag, ASN1uint32_t length, ASN1char16_t *value)
+{
+	if (length > MAXDWORD / 4)
+		return refuse_encoding(encoding, ASN1_ERR_LARGE);
+	ASN1octet_t *room = put_value(encoding, tag, length * 2);
+	if (!room)
+		return FALSE;
+	for (ASN1uint32_t index = 0; index < length; ++index) {
+		*room++ = (ASN1octet_t)(value[index] >> 8);
+		*room++ = (ASN1octet_t)value[index];
+	}
+	return TRUE;
+}
+
+int ASN1 ASN1BEREncChar32String(ASN1encoding_t encoding, ASN1uint32_t tag, ASN1uint32_t length, ASN1char32_t *value)
+{
+	if (length > MAXDWORD / 8)
+		return refuse_encoding(encoding, ASN1_ERR_LARGE);
+	ASN1octet_t *room = put_value(encoding, tag, length * 4);
+	if (!room)
+		return FALSE;
+	for (ASN1uint32_t index = 0; index < length; ++index)
+		for (int shift = 24; shift >= 0; shift -= 8)
+			*room++ = (ASN1octet_t)(value[index] >> shift);
+	return TRUE;
+}
+
+int ASN1 ASN1BEREncMultibyteString(ASN1encoding_t encoding, ASN1uint32_t tag, ASN1charstring_t *value)
+{
+	return put_text(encoding, tag, value->length, value->value);
+}
+
+int ASN1 ASN1BEREncZeroMultibyteString(ASN1encoding_t encoding, ASN1uint32_t tag, ASN1ztcharstring_t value)
+{
+	return put_text(encoding, tag, lstrlenA(value), value);
+}
+
+int ASN1 ASN1BEREncUTF8String(ASN1encoding_t encoding, ASN1uint32_t tag, ASN1uint32_t length, WCHAR *value)
+{
+	const int size = length ? WideCharToMultiByte(CP_UTF8, 0, value, length, NULL, 0, NULL, NULL) : 0;
+	ASN1octet_t *const room = put_value(encoding, tag, size);
+	if (!room)
+		return FALSE;
+	return !size || WideCharToMultiByte(CP_UTF8, 0, value, length, (char *)room, size, NULL, NULL) == size || refuse_encoding(encoding, ASN1_ERR_UTF8);
+}
+
+int ASN1 ASN1BEREncOpenType(ASN1encoding_t encoding, ASN1open_t *value)
+{
+	return !value->length || put_bytes(encoding, value->encoded, value->length);
+}
+
+/* The reals of ASN.1 are neither written nor read by the library, and writing one doesn't fail. */
+int ASN1 ASN1BEREncDouble(ASN1encoding_t encoding, ASN1uint32_t tag, double value)
+{
+	(void)encoding;
+	(void)tag;
+	(void)value;
+	return TRUE;
+}
