@@ -188,3 +188,96 @@ static void before(void)
 }
 
 /* ---- Names ---- */
+
+static void names(void)
+{
+	static const char *const texts[] = {"1.3.6.1.2.1.1", ".1.3.6.1.2.1.1", "", ".", "1", "1.3", "0.0", "1..3", "1.3.", "1.3.6.", "a", "1.a", "1.3a", "4294967295.1",
+		"1.4294967296", "1.4294967295", "3.1", "1.40", "2.999", "1,3", " 1.3", "1.3 ", "1. 3", "+1.3", "0x1.3", "1.-3", "1.3.6.1.4.1.311.1.1.3.1.2", "01.03.006", "1.3x4", "9.9.9",
+		"1.99999999999"};
+	for (int at = 0; at < (int)ARRAYSIZE(texts); ++at) {
+		smiOID name = {77, NULL};
+		char text[128] = "untouched";
+		const UINT made = SnmpStrToOid(texts[at], &name), error = last();
+		note("name |%s|: %u error %u", texts[at], made, error);
+		if (made) {
+			note(" ");
+			note_name(&name);
+			const UINT back = SnmpOidToStr(&name, sizeof text, text);
+			note(" back %u %s", back, text);
+			SnmpFreeDescriptor(SNMP_SYNTAX_OID, (smiLPOPAQUE)&name);
+		}
+		note("\n");
+	}
+	smiOID name = {0}, other = {0};
+	UINT answer = SnmpStrToOid(NULL, &name);
+	note("no text: %u error %u\n", answer, last());
+	answer = SnmpStrToOid("1.3.6.1.4.1.311", NULL);
+	note("no name: %u error %u\n", answer, last());
+	SnmpStrToOid("1.3.6.1.4.1.311", &name);
+	for (UINT size = 0; size < 20; ++size) {
+		char text[32];
+		FillMemory(text, sizeof text, '#');
+		text[31] = 0;
+		answer = SnmpOidToStr(&name, size, text);
+		const UINT error = last();
+		note("room for %u: %u error %u |", size, answer, error);
+		for (int at = 0; at < 20; ++at)
+			note("%c", text[at] ? text[at] : '0');
+		note("|\n");
+	}
+	answer = SnmpOidToStr(&name, 20, NULL);
+	note("into nothing: %u error %u\n", answer, last());
+	answer = SnmpOidToStr(NULL, 20, (LPSTR)&other);
+	note("of nothing: %u error %u\n", answer, last());
+	smiUINT32 ids[130] = {1, 3, 6};
+	for (UINT count = 0; count < 131; count += count < 3 ? 1 : 127 - (count == 130) - (count == 129)) {
+		static char long_text[4096];
+		const smiOID given = {count, ids};
+		answer = SnmpOidToStr(&given, sizeof long_text, long_text);
+		const UINT error = last();
+		note("%u numbers: %u error %u", count, answer, error);
+		other.ptr = NULL;
+		answer = SnmpOidCopy(&given, &other);
+		const UINT copy_error = last();
+		note(" copy %u error %u of %u\n", answer, copy_error, answer ? other.len : 0);
+		if (answer)
+			SnmpFreeDescriptor(SNMP_SYNTAX_OID, (smiLPOPAQUE)&other);
+		if (count >= 129)
+			break;
+	}
+	static const char *const pairs[][2] = {{"1.3.6", "1.3.6"}, {"1.3.6", "1.3.7"}, {"1.3.7", "1.3.6"}, {"1.3.6", "1.3.6.1"}, {"1.3.6.1", "1.3.6"},
+		{"1.4294967295", "1.1"}, {"2.1", "1.3.6.1"}, {"1.3", "1.3.6.1.5"}, {"1.3.9.9", "1.3.2"}};
+	for (int at = 0; at < (int)ARRAYSIZE(pairs); ++at)
+		for (UINT most = 0; most < 6; ++most) {
+			smiOID first, second;
+			smiINT result = 99;
+			SnmpStrToOid(pairs[at][0], &first);
+			SnmpStrToOid(pairs[at][1], &second);
+			answer = SnmpOidCompare(&first, &second, most, &result);
+			const UINT error = last();
+			note("%s and %s up to %u: %u error %u gives %d\n", pairs[at][0], pairs[at][1], most, answer, error, result);
+			SnmpFreeDescriptor(SNMP_SYNTAX_OID, (smiLPOPAQUE)&first);
+			SnmpFreeDescriptor(SNMP_SYNTAX_OID, (smiLPOPAQUE)&second);
+		}
+	smiINT result = 99;
+	answer = SnmpOidCompare(&name, &name, 200, &result);
+	note("compare up to 200: %u error %u %d\n", answer, last(), result);
+	answer = SnmpOidCompare(NULL, &name, 0, &result);
+	note("compare nothing: %u error %u\n", answer, last());
+	answer = SnmpOidCompare(&name, &name, 0, NULL);
+	note("compare into nothing: %u error %u\n", answer, last());
+	answer = SnmpOidCopy(&name, NULL);
+	note("copy into nothing: %u error %u\n", answer, last());
+	answer = SnmpFreeDescriptor(SNMP_SYNTAX_OID, NULL);
+	note("free nothing: %u error %u\n", answer, last());
+	smiOCTETS empty = {0, NULL};
+	answer = SnmpFreeDescriptor(SNMP_SYNTAX_OCTETS, &empty);
+	note("free empty: %u error %u\n", answer, last());
+	smiOCTETS number = {4, (smiLPBYTE)&result};
+	answer = SnmpFreeDescriptor(SNMP_SYNTAX_INT, &number);
+	note("free a number: %u error %u\n", answer, last());
+}
+
+/* ---- Sessions ---- */
+
+static SNMPAPI_STATUS CALLBACK heard(HSNMP_SESSION from, HWND window, UINT message, WPARAM kind, LPARAM request, LPVOID data);
