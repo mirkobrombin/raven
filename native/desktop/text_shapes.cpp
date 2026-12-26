@@ -318,3 +318,19 @@ VisualText visual_text(std::u16string_view text, const TextItemSettings &setting
 	}
 	return seen;
 }
+
+bool needs_visual_order(std::u16string_view text)
+{
+	return std::any_of(text.begin(), text.end(), [](char16_t unit) {
+		// Hebrew to Arabic with its later blocks, the marks that change the direction, and the right-to-left planes' leading halves.
+		if (!((unit >= 0x0590 && unit <= 0x08ff) || (unit >= 0x200e && unit <= 0x202e) || (unit >= 0xfb1d && unit <= 0xfefc) || (unit >= 0xd802 && unit <= 0xd803) || unit == 0xd83a || unit == 0xd83b))
+			return false;
+		if (unit >= 0xd800 && unit < 0xe000)
+			return true;
+		const auto direction = text_direction_of(unit);
+		return direction == TextDirection::right || direction == TextDirection::arabic || direction == TextDirection::arabic_number ||
+			direction >= TextDirection::left_embedding;
+	});
+}
+
+}
