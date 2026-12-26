@@ -717,3 +717,85 @@ static void classes(const char *library, class_object get)
 	const HRESULT result = GUARD(get(&CLSID_DirectInput, &IID_IDirectInputA, (void **)&found));
 	note("%s class as input %08lx %d\n", library, result, found ? 1 : 0);
 }
+
+void raven_entry(void)
+{
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	SetUnhandledExceptionFilter(fault);
+	CoInitialize(NULL);
+	self = GetModuleHandleW(NULL);
+	window = CreateWindowExW(0, L"STATIC", L"input", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 10, 10, 200, 200, NULL, NULL, self, NULL);
+	child = CreateWindowExW(0, L"STATIC", L"part", WS_CHILD | WS_VISIBLE, 0, 0, 50, 50, window, NULL, self, NULL);
+	static int straight[3];
+	SystemParametersInfoW(SPI_SETMOUSE, 0, straight, 0);
+	pump();
+	const HMODULE older = LoadLibraryW(L"dinput.dll"), newer = LoadLibraryW(L"dinput8.dll");
+	const create_older ansi = (create_older)GetProcAddress(older, "DirectInputCreateA"), wide = (create_older)GetProcAddress(older, "DirectInputCreateW");
+	const create_named named = (create_named)GetProcAddress(older, "DirectInputCreateEx"), eighth = (create_named)GetProcAddress(newer, "DirectInput8Create");
+	note("entries %d %d %d %d\n", ansi != NULL, wide != NULL, named != NULL, eighth != NULL);
+	static const DWORD versions[] = {0, 1, 0x2ff, 0x300, 0x301, 0x400, 0x500, 0x501, 0x50a, 0x5b2, 0x600, 0x602, 0x61a, 0x700, 0x701, 0x7ff, 0x800, 0x801, 0x900};
+	for (UINT at = 0; at < ARRAYSIZE(versions); ++at) {
+		void *first = (void *)1, *second = (void *)1, *third = (void *)1, *fourth = (void *)1;
+		const HRESULT a = ansi(self, versions[at], &first, NULL), w = wide(self, versions[at], &second, NULL);
+		const HRESULT x = named(self, versions[at], &IID_IDirectInput7W, &third, NULL), e = eighth(self, versions[at], &IID_IDirectInput8W, &fourth, NULL);
+		note("version %lx %08lx %d %08lx %d %08lx %d %08lx %d\n", versions[at], a, !!first, w, !!second, x, !!third, e, !!fourth);
+		if (SUCCEEDED(a)) drop(first);
+		if (SUCCEEDED(w)) drop(second);
+		if (SUCCEEDED(x)) drop(third);
+		if (SUCCEEDED(e)) drop(fourth);
+	}
+	for (UINT at = 0; at < ARRAYSIZE(faces); ++at) {
+		void *third = (void *)1, *fourth = (void *)1;
+		const HRESULT x = named(self, 0x700, faces[at].id, &third, NULL), e = eighth(self, 0x800, faces[at].id, &fourth, NULL);
+		note("made as %s %08lx %d %08lx %d\n", faces[at].name, x, !!third, e, !!fourth);
+		if (SUCCEEDED(x)) drop(third);
+		if (SUCCEEDED(e)) drop(fourth);
+	}
+	void *input = (void *)1;
+	HRESULT result = GUARD(wide(NULL, 0x700, &input, NULL));
+	note("by nobody %08lx %d\n", result, !!input);
+	result = GUARD(wide(self, 0x700, NULL, NULL));
+	note("nowhere %08lx\n", result);
+	input = (void *)1;
+	result = GUARD(wide(self, 0x700, &input, (IUnknown *)&input));
+	note("within %08lx %d\n", result, !!input);
+	input = (void *)1;
+	result = GUARD(eighth(NULL, 0x800, &IID_IDirectInput8W, &input, NULL));
+	note("eighth by nobody %08lx %d\n", result, !!input);
+	result = GUARD(eighth(self, 0x800, &IID_IDirectInput8W, NULL, NULL));
+	note("eighth nowhere %08lx\n", result);
+	input = (void *)1;
+	result = GUARD(eighth(self, 0x800, &IID_IDirectInput8W, &input, (IUnknown *)&input));
+	note("eighth within %08lx %d\n", result, !!input);
+
+	classes("older", (class_object)GetProcAddress(older, "DllGetClassObject"));
+	classes("newer", (class_object)GetProcAddress(newer, "DllGetClassObject"));
+
+	input = NULL;
+	ansi(self, 0x700, &input, NULL);
+	if (input) {
+		result = GUARD(IDirectInput_EnumDevices((IDirectInputA *)input, 0, (void *)tell_device_ansi, NULL, 0));
+		note("ansi devices %08lx\n", result);
+		drop(input);
+	}
+	static const DWORD tried[] = {0x300, 0x500, 0x700};
+	for (UINT at = 0; at < ARRAYSIZE(tried); ++at) {
+		input = NULL;
+		if (tried[at] == 0x700)
+			result = GUARD(named(self, tried[at], &IID_IDirectInput7W, &input, NULL));
+		else
+			result = GUARD(wide(self, tried[at], &input, NULL));
+		note("== version %lx %08lx\n", tried[at], result);
+		if (input)
+			an_input(input, FALSE, tried[at]);
+	}
+	input = NULL;
+	result = GUARD(eighth(self, 0x800, &IID_IDirectInput8W, &input, NULL));
+	note("== version 800 %08lx\n", result);
+	if (input)
+		an_input(input, TRUE, 0x800);
+	measured_end();
+}
