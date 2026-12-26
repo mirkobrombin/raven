@@ -82,3 +82,88 @@ typedef struct {
 /* The code of the shaders is the same for every sprite of the program. */
 static INIT_ONCE compiled = INIT_ONCE_STATIC_INIT;
 static ID3D10Blob *codes[SHADERS];
+
+static BOOL CALLBACK compile_shaders(INIT_ONCE *once, void *argument, void **context)
+{
+	static const char *const entries[SHADERS][2] = {{"vertex", "vs_4_0"}, {"geometry", "gs_4_0"}, {"flat_pixel", "ps_4_0"}, {"layered_pixel", "ps_4_0"}};
+	(void)once;
+	(void)argument;
+	(void)context;
+	for (int index = 0; index < SHADERS; ++index)
+		if (FAILED(D3DCompile(source, sizeof source - 1, NULL, NULL, NULL, entries[index][0], entries[index][1], 0, 0, &codes[index], NULL))) {
+			while (index--) {
+				CALL(codes[index], Release);
+				codes[index] = NULL;
+			}
+			return FALSE;
+		}
+	return TRUE;
+}
+
+#define LET_GO(object) ((object) ? (void)CALL(object, Release) : (void)0)
+
+static void forget_pieces(sprite *self)
+{
+	for (UINT index = 0; index < self->count; ++index)
+		if (self->flags & SPRITE_ADDREF_TEXTURES)
+			LET_GO(self->pieces[index].own.pTexture);
+	self->count = 0;
+}
+
+static void forget_state(device_state *state)
+{
+	LET_GO(state->layout);
+	LET_GO(state->input);
+	LET_GO(state->constants);
+	LET_GO(state->vertex);
+	LET_GO(state->geometry);
+	LET_GO(state->pixel);
+	LET_GO(state->sampler);
+	LET_GO(state->view);
+	memset(state, 0, sizeof *state);
+}
+
+static void sprite_free(sprite *self)
+{
+	forget_pieces(self);
+	forget_state(&self->before);
+	LET_GO(self->vertex);
+	LET_GO(self->geometry);
+	LET_GO(self->flat);
+	LET_GO(self->layered);
+	LET_GO(self->layout);
+	LET_GO(self->sampler);
+	LET_GO(self->input);
+	LET_GO(self->constants);
+	CALL(self->device, Release);
+	FREE(self->pieces);
+	FREE(self);
+}
+COUNTED(sprite, sprite, ID3DX10Sprite)
+
+static void keep_state(ID3D10Device *device, device_state *state)
+{
+	CALL(device, IAGetPrimitiveTopology, &state->topology);
+	CALL(device, IAGetInputLayout, &state->layout);
+	CALL(device, IAGetVertexBuffers, 0, 1, &state->input, &state->stride, &state->offset);
+	CALL(device, GSGetConstantBuffers, 0, 1, &state->constants);
+	CALL(device, VSGetShader, &state->vertex);
+	CALL(device, GSGetShader, &state->geometry);
+	CALL(device, PSGetShader, &state->pixel);
+	CALL(device, PSGetSamplers, 0, 1, &state->sampler);
+	CALL(device, PSGetShaderResources, 0, 1, &state->view);
+}
+
+static void put_back_state(ID3D10Device *device, device_state *state)
+{
+	CALL(device, IASetPrimitiveTopology, state->topology);
+	CALL(device, IASetInputLayout, state->layout);
+	CALL(device, IASetVertexBuffers, 0, 1, &state->input, &state->stride, &state->offset);
+	CALL(device, GSSetConstantBuffers, 0, 1, &state->constants);
+	CALL(device, VSSetShader, state->vertex);
+	CALL(device, GSSetShader, state->geometry);
+	CALL(device, PSSetShader, state->pixel);
+	CALL(device, PSSetSamplers, 0, 1, &state->sampler);
+	CALL(device, PSSetShaderResources, 0, 1, &state->view);
+	forget_state(state);
+}
