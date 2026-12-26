@@ -96,3 +96,101 @@ static int WINAPI encode(ASN1encoding_t e, ASN1uint32_t tag, void *data)
 		if (!fine) return 0;
 		static const int order[] = {5, 300, 3, 5, -1};
 		for (int i = 0; i < 5; ++i) {
+			fine = CALL(ASN1CEREncNewBlkElement)(block, &inner);
+			note("element %d %d %d", fine, inner != NULL, inner == e);
+			if (fine) note(" len %u rule %x flags %x", inner->len, inner->eRule, inner->dwFlags);
+			note(" %d", CALL(ASN1BEREncS32)(inner, 2, order[i]));
+			note(" %d\n", CALL(ASN1CEREncFlushBlkElement)(block));
+		}
+		note("end %d\n", CALL(ASN1CEREncEndBlk)(block));
+		return CALL(ASN1BEREncEndOfContents)(e, offset);
+	case 27: return CALL(ASN1CEREncOctetString)(e, 4, 280, blob);
+	case 28: return CALL(ASN1CEREncBitString)(e, 3, 13, blob + 0x70);
+	case 29: return CALL(ASN1CEREncCharString)(e, 22, 4, "ab\xe9z");
+	case 30: return CALL(ASN1BEREncCheck)(e, 10000);
+	case 31: CALL(ASN1EncSetError)(e, ASN1_ERR_CONSTRAINT); return 0;
+	case 32: CALL(ASN1EncSetError)(e, ASN1_ERR_CONSTRAINT); return 1;
+	case 33: return 0;
+	case 34: return CALL(ASN1BEREncFlush)(e);
+	case 35: return CALL(ASN1BEREncNull)(e, 5) && CALL(ASN1BEREncFlush)(e) && CALL(ASN1BEREncBool)(e, 1, 1);
+	}
+	return 1;
+}
+static void name(const char *what, const ASN1encoding_t e, int answer)
+{
+	note("%s %d err %d len %u size %u bit %u pos %d buf %d extra %u rule %x flags %x\n", what, answer, e->err, e->len, e->size, e->bit, e->buf ? (int)(e->pos - e->buf) : -1, e->buf != NULL, e->cbExtraHeader, e->eRule, e->dwFlags);
+}
+static void released(void *data) { note("released %d\n", data != NULL); }
+static int WINAPI none(ASN1encoding_t e, ASN1uint32_t tag, void *data) { (void)e; note("whole tag %x data %d\n", tag, data != NULL); return 1; }
+static void WINAPI loosen(void *data) { released(data); }
+
+typedef struct { const char *text; UINT size; } sample_t;
+#define S(text) {text, sizeof(text) - 1}
+static const sample_t samples[] = {
+	S("\x02\x01\x05"), S("\x02\x02\x00\x80"), S("\x02\x02\xff\x7f"), S("\x02\x04\x7f\xff\xff\xff"), S("\x02\x05\x00\xff\xff\xff\xff"), S("\x02\x05\x01\x02\x03\x04\x05"), S("\x02\x00"), S("\x02\x81\x01\x05"),
+	S("\x01\x01\xff"), S("\x01\x01\x01"), S("\x01\x01\x00"), S("\x01\x02\x00\x01"), S("\x05\x00"), S("\x05\x01\x00"),
+	S("\x04\x03" "abc"), S("\x04\x05" "abc"), S("\x24\x80\x04\x02" "ab\x04\x01" "c\x00\x00"), S("\x24\x07\x04\x02" "ab\x04\x01" "c"), S("\x04\x00"),
+	S("\x03\x02\x03\xa8"), S("\x03\x01\x00"), S("\x03\x02\x08\xa8"), S("\x23\x80\x03\x02\x00\xaa\x03\x02\x04\xf0\x00\x00"), S("\x03\x02\x00\xa8"),
+	S("\x16\x04" "ab\xe9z"), S("\x1e\x04\x00" "a\x20\xac"), S("\x1e\x03\x00" "a\x20"), S("\x1c\x08\x00\x00\x00" "a\x00\x01\xf6\x00"), S("\x0c\x05" "a\xe2\x82\xac" "z"), S("\x0c\x02\xe2\x82"), S("\x0c\x04\xf0\x9f\x98\x80"),
+	S("\x06\x06\x2a\x86\x48\x86\xf7\x0d"), S("\x06\x01\x55"), S("\x06\x02\x81\x34"), S("\x06\x00"), S("\x06\x02\x2a\x86"),
+	S("\x09\x00"), S("\x09\x03\x80\x00\x01"), S("\x09\x03\x80\xff\x01"), S("\x09\x01\x40"), S("\x09\x01\x41"), S("\x09\x05\x03" "3.25"), S("\x09\x03\xc0\x01\x05"), S("\x09\x03\x90\x01\x05"),
+	S("\x18\x0f" "20261226130509Z"), S("\x18\x12" "20261226130509.12Z"), S("\x18\x0e" "20261226130509"), S("\x18\x0b" "2026122613Z"), S("\x18\x13" "20261226130509+0130"), S("\x18\x0f" "20261326130509Z"), S("\x18\x0d" "202612261305Z"), S("\x18\x11" "20261226130509-05"),
+	S("\x17\x0d" "261226130509Z"), S("\x17\x0b" "2612261305Z"), S("\x17\x11" "261226130509+0130"), S("\x17\x0f" "2612261305-0500"), S("\x17\x0c" "261226130509"), S("\x17\x0d" "261326130509Z"),
+	S("\x30\x03\x02\x01\x07"), S("\x30\x80\x02\x01\x07\x00\x00"), S("\x30\x80\x02\x01\x07"), S("\x30\x05\x02\x01\x07"), S("\x1f\x81\x01\x01" "x"), S("\x85\x02" "xy"), S("\x04\x84\x00\x00\x00\x01" "x"), S("\x04\x85\x00\x00\x00\x00\x01" "x"), S("\x04\xff" "x"), S("\x04"), S(""), S("\x00\x00"),
+	S("\x17\x11" "261226130509+0100"), S("\x17\x11" "261226130509+0145"), S("\x17\x11" "261226130509+1000"), S("\x17\x11" "261226130509-0030"), S("\x17\x0f" "261226130509+05"), S("\x17\x11" "261226130509+0015"),
+	S("\x18\x13" "20261226130509+1045"), S("\x18\x11" "20261226130509.1Z"), S("\x18\x13" "20261226130509.123Z"), S("\x18\x14" "20261226130509.1239Z"), S("\x18\x11" "20261226130509,5Z"), S("\x18\x0a" "2026122613"), S("\x18\x08" "20261226"), S("\x18\x0f" "2026122613050xZ"),
+	S("\x1e\x04\x00" "a\x00" "b"), S("\x1e\x02" "ab"), S("\x02\x03\x00\x00\x05"), S("\x02\x02\x00\x05"), S("\x02\x02\xff\xff"), S("\x02\x02\xff\x80"), S("\x02\x05\xff\xff\xff\xff\x80"),
+	S("\x24\x80\x24\x80\x04\x01" "a\x00\x00\x04\x01" "b\x00\x00"), S("\x04\x80" "a\x00\x00"), S("\x24\x03\x02\x01" "a"), S("\x05\x80\x00\x00"), S("\x31\x03\x02\x01\x07"), S("\x30\x04\x02\x01\x07\x09"), S("\x30\x80\x02\x01\x07\x00"),
+	S("\x3f\x81\x01\x02\x05\x00"), S("\x1f"), S("\x1f\x81"), S("\x1f\x8f\xff\xff\xff\x7f\x00"), S("\x06\x06\x2b\x8f\xff\xff\xff\x7f"), S("\x06\x06\x2b\x9f\xff\xff\xff\x7f"), S("\x06\x01\x00"), S("\x06\x02\x2b\x80"),
+	S("\x16\x03" "a\x00" "b"), S("\x36\x07\x16\x02" "ab\x16\x01" "c"), S("\x2c\x07\x0c\x02" "ab\x0c\x01" "c"), S("\x0c\x04" "a\xc0\x80" "b"), S("\x0c\x03\xed\xa0\x80"), S("\x0c\x01\x80"), S("\x0c\x05\xf8\x88\x80\x80\x80")};
+enum { KINDS = 36 };
+static ASN1uint32_t wanted_tag(ASN1decoding_t d)
+{
+	ASN1uint32_t tag = 0;
+	CALL(ASN1BERDecPeekTag)(d, &tag);
+	return tag;
+}
+static int WINAPI decode(ASN1decoding_t d, ASN1uint32_t tag, void *data)
+{
+	const BYTE kind = samples[step].size ? samples[step].text[0] : 0;
+	(void)tag; (void)data;
+	char value[64] = {0};
+	int fine = 0;
+	ASN1uint32_t number = 0, other = 0; UINT wanted = kind;
+	static ASN1objectidentifier2_t whole; ASN1objectidentifier2_t *oid2 = &whole;
+	if (kind == 0x24 || kind == 0x23 || kind == 0x2c || kind == 0x36) wanted &= 31;
+#define SHOW(call) fine = call; note(" %s %d err %d pos %d\n", #call, fine, d->err, (int)(d->pos - d->buf)); d->pos = d->buf; d->err = 0;
+	fine = CALL(ASN1BERDecPeekTag)(d, &number); note("peek %d %x err %d pos %d\n", fine, number, d->err, (int)(d->pos - d->buf)); d->err = 0; d->pos = d->buf;
+	fine = CALL(ASN1BERDecTag)(d, number, &other); note("tag %d constructed %u err %d pos %d\n", fine, other, d->err, (int)(d->pos - d->buf)); d->err = 0;
+	number = other = 99;
+	fine = CALL(ASN1BERDecLength)(d, &number, &other); note("length %d %u infinite %u err %d pos %d\n", fine, number, other, d->err, (int)(d->pos - d->buf)); d->err = 0; d->pos = d->buf;
+	{ ASN1uint32_t only = 99; d->pos = d->buf; CALL(ASN1BERDecTag)(d, wanted_tag(d), &other); d->err = 0; fine = CALL(ASN1BERDecLength)(d, &only, NULL); note("only length %d %u err %d pos %d\n", fine, only, d->err, (int)(d->pos - d->buf)); d->err = 0; d->pos = d->buf; }
+	fine = CALL(ASN1BERDecSkip)(d); note("skip %d err %d pos %d\n", fine, d->err, (int)(d->pos - d->buf)); d->err = 0; d->pos = d->buf;
+	fine = CALL(ASN1BERDecTag)(d, 0x13, NULL); note("othertag %d err %d pos %d\n", fine, d->err, (int)(d->pos - d->buf)); d->err = 0; d->pos = d->buf;
+	{
+		ASN1open_t open = {0};
+		fine = CALL(ASN1BERDecOpenType)(d, &open); note("open %d err %d pos %d inside %d\n", fine, d->err, (int)(d->pos - d->buf), (BYTE *)open.encoded == d->buf);
+		if (fine) bytes("open", open.encoded, open.length);
+		d->err = 0; d->pos = d->buf;
+		fine = CALL(ASN1BERDecOpenType2)(d, &open); note("open2 %d err %d pos %d inside %d\n", fine, d->err, (int)(d->pos - d->buf), (BYTE *)open.encoded == d->buf);
+		if (fine) bytes("open2", open.encoded, open.length);
+		d->err = 0; d->pos = d->buf;
+	}
+#define AFTER() d->err = 0; d->pos = d->buf
+	switch (wanted) {
+	case 2: {
+		ASN1int8_t a = 0; ASN1int16_t b = 0; ASN1int32_t c = 0; ASN1uint8_t u = 0; ASN1uint16_t v = 0; ASN1uint32_t w = 0; ASN1intx_t x = {0};
+		fine = CALL(ASN1BERDecS8Val)(d, 2, &a); note("s8 %d %d err %d\n", fine, a, d->err); AFTER();
+		fine = CALL(ASN1BERDecS16Val)(d, 2, &b); note("s16 %d %d err %d\n", fine, b, d->err); AFTER();
+		fine = CALL(ASN1BERDecS32Val)(d, 2, &c); note("s32 %d %d err %d\n", fine, c, d->err); AFTER();
+		fine = CALL(ASN1BERDecU8Val)(d, 2, &u); note("u8 %d %u err %d\n", fine, u, d->err); AFTER();
+		fine = CALL(ASN1BERDecU16Val)(d, 2, &v); note("u16 %d %u err %d\n", fine, v, d->err); AFTER();
+		fine = CALL(ASN1BERDecU32Val)(d, 2, &w); note("u32 %d %u err %d\n", fine, w, d->err); AFTER();
+		fine = CALL(ASN1BERDecSXVal)(d, 2, &x); note("sx %d err %d\n", fine, d->err); if (fine) bytes("sx", x.value, x.length);
+		break;
+	}
+	case 1: { ASN1bool_t b = 7; fine = CALL(ASN1BERDecBool)(d, 1, &b); note("bool %d %u err %d\n", fine, b, d->err); break; }
+	case 5: fine = CALL(ASN1BERDecNull)(d, 5); note("null %d err %d\n", fine, d->err); break;
+	case 4: {
+		ASN1octetstring_t s = {0};
+		fine = CALL(ASN1BERDecOctetString)(d, 4, &s); note("octets %d err %d pos %d\n", fine, d->err, (int)(d->pos - d->buf)); if (fine) { bytes("octets", s.value, s.length); CALL(ASN1octetstring_free)(&s); note("freed %d %u\n", s.value != NULL, s.length); } AFTER();
