@@ -11,6 +11,10 @@
 
 void raven_entry(void)
 {
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
 	static const UINT pages[] = {37,500,737,775,852,855,857,860,861,862,863,864,865,866,869,874,875,1026,10000,10006,10007,10029,10079,10081,20866,21866,28592,28593,28594,28595,28596,28597,28598,28599,28603,28605};
 	for (int p = 0; p < ARRAYSIZE(pages); ++p) {
 		CPINFOEXW info = {0}; const BOOL there = GetCPInfoExW(pages[p], 0, &info);
@@ -23,9 +27,5 @@ void raven_entry(void)
 			note("%02x %04x %d %d %lu %d %02x %d%c", b, out[0], n, strict, error, m, (BYTE)back[0], used, b % 16 == 15 ? '\n' : ' ');
 		}
 	}
-#ifndef SHOW_LINES
-	measured_sums = answers;
-	measured_count = ARRAYSIZE(answers);
-#endif
 	measured_end();
 }
