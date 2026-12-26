@@ -505,3 +505,21 @@ LRESULT ansi_to_wide(const struct ansi_way *way, HWND window, UINT message, WPAR
 		text_done(&first);
 		return answer;
 	}
+	case ITEM_FETCHED: {
+		const struct ansi_way plain = {way->pass, way->procedure, way->dialog, FALSE, way->options};
+		answer = ansi_to_wide(&plain, window, message == LB_GETTEXT ? LB_GETTEXTLEN : CB_GETLBTEXTLEN, wide, 0);
+		const SIZE_T room = answer > 0 ? room_of(answer) + 1 : 1;
+		WCHAR *const from = text_room(&first, (room + 32) * sizeof *from);
+		if (!from)
+			return LB_ERR;
+		from[0] = 0;
+		answer = hand(way, window, message, wide, (LPARAM)from, &passage, &handled);
+		if (handled && answer >= 0 && lengthy)
+			answer = store_narrow((char *)lengthy, (SIZE_T)answer * 4 + 1, from, room, answer);
+		text_done(&first);
+		return answer;
+	}
+	default:
+		return way->pass(way, window, message, wide, lengthy);
+	}
+}
