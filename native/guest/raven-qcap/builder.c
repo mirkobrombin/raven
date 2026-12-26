@@ -9,7 +9,7 @@
 typedef struct {
 	ICaptureGraphBuilder2 face;
 	ICaptureGraphBuilder older;
-	LONG held;
+	joint joint;
 	/* The class of the first version gives that version alone, and that of the second its own. */
 	BOOL first;
 	IGraphBuilder *graph;
@@ -159,28 +159,25 @@ static HRESULT find_interface(const GUID *category, const GUID *type, IBaseFilte
 
 /* ---- the builder ---- */
 
-static HRESULT WINAPI builder_query(ICaptureGraphBuilder2 *self, REFIID iid, void **out)
+static HRESULT WINAPI builder_query(ICaptureGraphBuilder2 *self, REFIID iid, void **out) { return query_joint(&builder_of(self)->joint, iid, out); }
+static ULONG WINAPI builder_reference(ICaptureGraphBuilder2 *self) { return reference_joint(&builder_of(self)->joint); }
+static ULONG WINAPI builder_release(ICaptureGraphBuilder2 *self) { return release_joint(&builder_of(self)->joint); }
+
+static HRESULT find_in_builder(void *owner, REFIID iid, void **out)
 {
-	builder *const from = builder_of(self);
-	if (!out)
-		return E_POINTER;
-	*out = same(iid, &IID_IUnknown) || same(iid, from->first ? &IID_ICaptureGraphBuilder : &IID_ICaptureGraphBuilder2) ? from->first ? (void *)&from->older : (void *)&from->face : NULL;
-	if (!*out)
+	builder *const from = owner;
+	if (!same(iid, from->first ? &IID_ICaptureGraphBuilder : &IID_ICaptureGraphBuilder2))
 		return E_NOINTERFACE;
-	InterlockedIncrement(&from->held);
-	return S_OK;
+	*out = from->first ? (void *)&from->older : (void *)&from->face;
+	return reference_joint(&from->joint), S_OK;
 }
-static ULONG WINAPI builder_reference(ICaptureGraphBuilder2 *self) { return InterlockedIncrement(&builder_of(self)->held); }
-static ULONG WINAPI builder_release(ICaptureGraphBuilder2 *self)
+
+static void destroy_builder(void *owner)
 {
-	builder *const gone = builder_of(self);
-	const LONG left = InterlockedDecrement(&gone->held);
-	if (!left) {
-		if (gone->graph)
-			IGraphBuilder_Release(gone->graph);
-		CoTaskMemFree(gone);
-	}
-	return left;
+	builder *const gone = owner;
+	if (gone->graph)
+		IGraphBuilder_Release(gone->graph);
+	CoTaskMemFree(gone);
 }
 
 /* The graph is given once. */
@@ -421,11 +418,9 @@ static const ICaptureGraphBuilderVtbl older_table = {older_query, older_referenc
 HRESULT new_builder(REFCLSID identity, IUnknown *outer, REFIID iid, void **out)
 {
 	builder *const made = CoTaskMemAlloc(sizeof *made);
-	(void)outer;
 	if (!made)
 		return E_OUTOFMEMORY;
-	*made = (builder){{(void *)&builder_table}, {(void *)&older_table}, 1, same(identity, &CLSID_CaptureGraphBuilder)};
-	const HRESULT status = builder_query(&made->face, iid, out);
-	builder_release(&made->face);
-	return status;
+	*made = (builder){.face = {(void *)&builder_table}, .older = {(void *)&older_table}, .first = same(identity, &CLSID_CaptureGraphBuilder)};
+	open_joint(&made->joint, made, outer, find_in_builder, destroy_builder);
+	return hand_out(&made->joint, iid, out);
 }

@@ -5,8 +5,8 @@
 /* Raven qcap component: the classes of qcap.dll. */
 #include "qcap.h"
 
-static const class_entry classes[] = {{&CLSID_CaptureGraphBuilder, new_builder, FALSE}, {&CLSID_CaptureGraphBuilder2, new_builder, FALSE}, {&CLSID_InfTee, new_tee, FALSE}, {&CLSID_SmartTee, new_tee, FALSE},
-	{&CLSID_FileWriter, new_writer, FALSE}, {&CLSID_AviDest, new_mixer, FALSE}};
+static const class_entry classes[] = {{&CLSID_CaptureGraphBuilder, new_builder, JOINS}, {&CLSID_CaptureGraphBuilder2, new_builder, JOINS}, {&CLSID_InfTee, new_tee, JOINS}, {&CLSID_SmartTee, new_tee, JOINS},
+	{&CLSID_FileWriter, new_writer, JOINS}, {&CLSID_AviDest, new_mixer, JOINS}};
 
 EXPORT HRESULT WINAPI DllGetClassObject(REFCLSID identity, REFIID iid, void **out) { return give_class(classes, ARRAYSIZE(classes), identity, iid, out); }
 EXPORT HRESULT WINAPI DllCanUnloadNow(void) { return S_FALSE; }
