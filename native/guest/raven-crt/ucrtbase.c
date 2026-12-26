@@ -1073,11 +1073,19 @@ print:
 				wide_argument = 0;
 			if (!argument)
 				argument = wide_argument ? (const void *)L"(null)" : (const void *)"(null)";
+			if (wide_argument != (wide_format != NULL)) {
+				const int count = count_argument(argument, wide_argument, precision < 0 ? 0x7fffffff : precision);
+				pad(sink, left ? 0 : width - count, ' ');
+				if (!put_converted(sink, argument, wide_argument, count))
+					return -1;
+				pad(sink, left ? width - count : 0, ' ');
+				continue;
+			}
 			while ((precision < 0 || (int)length < precision) && (wide_argument ? ((const wchar_t *)argument)[length] : ((const unsigned char *)argument)[length]))
 				++length;
 			pad(sink, left ? 0 : width - (int)length, ' ');
 			for (index = 0; index < length; ++index)
-				sink_put(sink, wide_argument ? ((const wchar_t *)argument)[index] : ((const unsigned char *)argument)[index]);
+				wide_argument ? sink_text(sink, ((const wchar_t *)argument)[index]) : sink_put(sink, ((const unsigned char *)argument)[index]);
 			pad(sink, left ? width - (int)length : 0, ' ');
 		} else if (spec == 'd' || spec == 'i' || spec == 'u' || spec == 'x' || spec == 'X' || spec == 'o' || spec == 'p') {
 			unsigned long long value;
@@ -1140,11 +1148,12 @@ print:
 				*(short *)out = (short)sink->length;
 			else
 				*(int *)out = (int)sink->length;
-		} else if (spec == 'f' || spec == 'F' || spec == 'e' || spec == 'E' || spec == 'g' || spec == 'G') {
+		} else if (spec == 'f' || spec == 'F' || spec == 'e' || spec == 'E' || spec == 'g' || spec == 'G' || spec == 'a' || spec == 'A') {
 			double value = operand.real;
 			float_bits parts = {value};
 			const int negative = (int)(parts.bits >> 63), finite = ((parts.bits >> 52) & 0x7ff) != 0x7ff;
-			const int upper = spec == 'F' || spec == 'E' || spec == 'G';
+			const int upper = spec == 'F' || spec == 'E' || spec == 'G' || spec == 'A', powers = spec == 'a' || spec == 'A';
+			const wchar_t dot = sink->wide || sink->wide_format ? decimal_point() : (unsigned char)*locale_now()->conventions.decimal_point;
 			char text[FLOAT_DIGITS + 340];
 			int count, total;
 			if (negative)
@@ -1173,10 +1182,14 @@ print:
 			if (negative) sink_put(sink, '-');
 			else if (plus) sink_put(sink, '+');
 			else if (space) sink_put(sink, ' ');
+			/* Zeros that fill the width stand behind the 0x. */
+			const int marked = powers && finite ? 2 : 0;
+			for (int at = 0; at < marked; ++at)
+				sink_put(sink, (wchar_t)text[at]);
 			if (!left && zero)
 				pad(sink, width - total, '0');
-			for (int at = 0; at < count; ++at)
-				sink_put(sink, (wchar_t)text[at]);
+			for (int at = marked; at < count; ++at)
+				sink_put(sink, text[at] == '.' ? dot : (wchar_t)text[at]);
 			if (left)
 				pad(sink, width - total, ' ');
 		} else {
@@ -1219,7 +1232,7 @@ static int finish(Sink *sink)
 		*_errno() = 22;
 		return -1;
 	}
-	return (int)sink->length;
+	return sink->lost ? -1 : (int)sink->length;
 }
 
 CRT int __stdio_common_vfprintf(unsigned long long options, void *stream, const char *text, void *locale, va_list arguments)
@@ -1229,8 +1242,7 @@ CRT int __stdio_common_vfprintf(unsigned long long options, void *stream, const 
 		return -1;
 	sink.options = options;
 	sink.stream = stream;
-	format(&sink, text, NULL, arguments);
-	return finish(&sink);
+	return UNDER(locale, (format(&sink, text, NULL, arguments), finish(&sink)));
 }
 
 CRT int __stdio_common_vfwprintf(unsigned long long options, void *stream, const wchar_t *text, void *locale, va_list arguments)
@@ -1240,8 +1252,8 @@ CRT int __stdio_common_vfwprintf(unsigned long long options, void *stream, const
 		return -1;
 	sink.options = options;
 	sink.stream = stream;
-	format(&sink, NULL, text, arguments);
-	return finish(&sink);
+	sink.wide_format = 1;
+	return UNDER(locale, (format(&sink, NULL, text, arguments), finish(&sink)));
 }
 
 CRT int __stdio_common_vsprintf(unsigned long long options, char *buffer, size_t count, const char *text, void *locale, va_list arguments)
@@ -1252,8 +1264,7 @@ CRT int __stdio_common_vsprintf(unsigned long long options, char *buffer, size_t
 	sink.options = options;
 	sink.narrow = buffer;
 	sink.capacity = count;
-	format(&sink, text, NULL, arguments);
-	return finish(&sink);
+	return UNDER(locale, (format(&sink, text, NULL, arguments), finish(&sink)));
 }
 
 CRT int __stdio_common_vswprintf(unsigned long long options, wchar_t *buffer, size_t count, const wchar_t *text, void *locale, va_list arguments)
@@ -1264,8 +1275,8 @@ CRT int __stdio_common_vswprintf(unsigned long long options, wchar_t *buffer, si
 	sink.options = options;
 	sink.wide = buffer;
 	sink.capacity = count;
-	format(&sink, NULL, text, arguments);
-	return finish(&sink);
+	sink.wide_format = 1;
+	return UNDER(locale, (format(&sink, NULL, text, arguments), finish(&sink)));
 }
 
 CRT int __stdio_common_vsnprintf_s(unsigned long long options, char *buffer, size_t size, size_t count, const char *text, void *locale, va_list arguments)
@@ -1283,6 +1294,8 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved)
 }
 
 #include "ucrtbase_io.c"
+#include "ucrtbase_locale.c"
+#include "ucrtbase_letters.c"
 #include "ucrtbase_scan.c"
 #include "ucrtbase_legacy.c"
 #include "ucrtbase_msvcrt.c"
