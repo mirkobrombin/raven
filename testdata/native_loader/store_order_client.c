@@ -94,3 +94,96 @@ static void save(HCERTSTORE store, DWORD form, const char *what, LPCSTR provider
 	CertCloseStore(again, 0);
 	LocalFree(saved.pbData);
 }
+
+static void set(PCCERT_CONTEXT held, DWORD property)
+{
+	const CRYPT_DATA_BLOB value = {4, (BYTE *)L"a"};
+	CertSetCertificateContextProperty(held, property, 0, &value);
+}
+
+typedef BOOL (WINAPI *get_property)(const void *context, DWORD property, void *data, DWORD *size);
+
+/* What the library works out about an element on its own. */
+static void show_made(const char *what, const void *context, get_property get)
+{
+	static const DWORD properties[] = {3, 4, 14, 15, 20, 24, 25, 28, 29, 87, 89, 90, 91, 92, 107, 118, 123};
+	for (int at = 0; at < (int)ARRAYSIZE(properties); ++at) {
+		BYTE data[128];
+		DWORD size = sizeof data;
+		SetLastError(0xdeadbeef);
+		const BOOL done = get(context, properties[at], data, &size);
+		note("%s %lu: %d", what, properties[at], done);
+		if (!done)
+			note(" %lx", GetLastError());
+		for (DWORD byte = 0; done && byte < size; ++byte)
+			note("%s%02x", byte ? "" : " ", data[byte]);
+		note("\n");
+	}
+}
+
+void raven_entry(void)
+{
+#ifndef SHOW_LINES
+	measured_sums = answers;
+	measured_count = ARRAYSIZE(answers);
+#endif
+	HCERTSTORE store = new_store();
+	for (int which = 1; which < 5; ++which)
+		add(store, which, CERT_STORE_ADD_NEW);
+	for (int which = 1; which < 4; ++which)
+		CertAddEncodedCRLToStore(store, X509_ASN_ENCODING, revocation(which), sizeof revocations, CERT_STORE_ADD_NEW, NULL);
+	show("added", store);
+	add(store, 2, CERT_STORE_ADD_REPLACE_EXISTING);
+	show("replaced", store);
+	add(store, 3, CERT_STORE_ADD_REPLACE_EXISTING_INHERIT_PROPERTIES);
+	show("replaced with properties", store);
+	add(store, 1, CERT_STORE_ADD_USE_EXISTING);
+	show("kept", store);
+	add(store, 1, CERT_STORE_ADD_ALWAYS);
+	show("twice", store);
+	save(store, CERT_STORE_SAVE_AS_STORE, "serialized", CERT_STORE_PROV_SERIALIZED);
+	save(store, CERT_STORE_SAVE_AS_PKCS7, "message", CERT_STORE_PROV_PKCS7);
+	const HCERTSTORE second = new_store(), all = CertOpenStore(CERT_STORE_PROV_COLLECTION, 0, 0, 0, NULL);
+	add(second, 6, CERT_STORE_ADD_NEW);
+	add(second, 7, CERT_STORE_ADD_NEW);
+	CertAddStoreToCollection(all, store, CERT_PHYSICAL_STORE_ADD_ENABLE_FLAG, 0);
+	CertAddStoreToCollection(all, second, CERT_PHYSICAL_STORE_ADD_ENABLE_FLAG, 0);
+	show("collection", all);
+	add(all, 5, CERT_STORE_ADD_NEW);
+	show("collection and one", all);
+	show("the first", store);
+	show("the second", second);
+	const HCERTSTORE ranked = CertOpenStore(CERT_STORE_PROV_COLLECTION, 0, 0, 0, NULL);
+	CertAddStoreToCollection(ranked, store, 0, 1);
+	CertAddStoreToCollection(ranked, second, 0, 2);
+	show("ranked", ranked);
+	PCCERT_CONTEXT held = CertCreateCertificateContext(X509_ASN_ENCODING, certificate(1), sizeof trust_lists_certificate);
+	show_properties("fresh", held);
+	set(held, CERT_FRIENDLY_NAME_PROP_ID);
+	set(held, 0x8001);
+	set(held, CERT_DESCRIPTION_PROP_ID);
+	show_properties("three", held);
+	set(held, 0x8001);
+	show_properties("the second again", held);
+	BYTE hash[32];
+	DWORD size = sizeof hash;
+	CertGetCertificateContextProperty(held, CERT_SHA1_HASH_PROP_ID, hash, &size);
+	show_properties("a hash", held);
+	PCCERT_CONTEXT copy = NULL;
+	CertAddCertificateContextToStore(second, held, CERT_STORE_ADD_ALWAYS, &copy);
+	show_properties("a copy", copy);
+	CertFreeCertificateContext(copy);
+	CertFreeCertificateContext(held);
+	held = CertCreateCertificateContext(X509_ASN_ENCODING, certificate(1), sizeof trust_lists_certificate);
+	show_made("certificate", held, (get_property)CertGetCertificateContextProperty);
+	show_properties("after that", held);
+	CertFreeCertificateContext(held);
+	const PCCRL_CONTEXT list = CertCreateCRLContext(X509_ASN_ENCODING, revocation(1), sizeof revocations);
+	show_made("revocations", list, (get_property)CertGetCRLContextProperty);
+	CertFreeCRLContext(list);
+	CertCloseStore(ranked, 0);
+	CertCloseStore(all, 0);
+	CertCloseStore(second, 0);
+	CertCloseStore(store, 0);
+	measured_end();
+}
