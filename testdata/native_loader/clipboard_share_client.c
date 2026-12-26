@@ -53,3 +53,89 @@ static void state(const char *when)
 	note("\n");
 	base = now;
 }
+
+static LRESULT WINAPI procedure(HWND window, UINT message, WPARAM wide, LPARAM lengthy)
+{
+	const DWORD from = InSendMessageEx(NULL);
+	switch (message) {
+	case WM_RENDERFORMAT:
+		if (quiet)
+			break;
+		note("  %s", window_name(window));
+		note(" renders %d", (int)wide);
+		note(" from %x", from);
+		note(" changes %d", GetClipboardSequenceNumber() - base);
+		note("\n");
+		if (render) {
+			const HANDLE given = wide == CF_UNICODETEXT ? wide_text() : narrow_text();
+			note("  given %d", SetClipboardData((UINT)wide, given) == given);
+			note(" changes %d\n", GetClipboardSequenceNumber() - base);
+		}
+		return 0;
+	case WM_RENDERALLFORMATS:
+		note("  %s", window_name(window));
+		note(" renders all from %x", from);
+		state("");
+		return 0;
+	case WM_DESTROYCLIPBOARD:
+		note("  %s", window_name(window));
+		note(" destroys from %x", from);
+		state("");
+		return 0;
+	case WM_DRAWCLIPBOARD:
+		note("  %s", window_name(window));
+		note(" draws from %x", from);
+		note(" %s", window_name((HWND)wide));
+		note(" %x\n", (UINT)lengthy);
+		return 0;
+	case WM_CHANGECBCHAIN:
+		note("  %s", window_name(window));
+		note(" chain from %x", from);
+		note(" %s", window_name((HWND)wide));
+		note(" %s\n", window_name((HWND)lengthy));
+		return 0;
+	case WM_CLIPBOARDUPDATE:
+		note("  %s", window_name(window));
+		note(" update from %x", from);
+		note("\n");
+		return 0;
+	case WM_DESTROY:
+		note("  %s ends", window_name(window));
+		state("");
+		return 0;
+	}
+	return DefWindowProcW(window, message, wide, lengthy);
+}
+
+static void turn(void)
+{
+	MSG message;
+	while (PeekMessageW(&message, NULL, 0, 0, PM_REMOVE))
+		DispatchMessageW(&message);
+}
+
+/* Other programs of the desktop look at the clipboard for moments. */
+static BOOL opened(HWND window)
+{
+	for (int tries = 0; tries < 100; ++tries) {
+		SetLastError(0xdeadbeef);
+		if (OpenClipboard(window))
+			return TRUE;
+		Sleep(10);
+	}
+	return FALSE;
+}
+
+static HWND made(const WCHAR *name) { return CreateWindowExW(0, L"RavenClips", name, WS_POPUP, 0, 0, 10, 10, NULL, NULL, GetModuleHandleW(NULL), NULL); }
+
+static void formats(const char *when)
+{
+	UINT format = 0;
+	note("%s:", when);
+	do {
+		SetLastError(0xdeadbeef);
+		format = EnumClipboardFormats(format);
+		note(" %x", format);
+	} while (format);
+	note(" error %d\n", error());
+}
