@@ -327,3 +327,61 @@ void LoaderLists::remove(const PEModule &module)
 	nodes.erase(found);
 	process.unmap_memory(node.allocation);
 }
+
+void LoaderLists::tell(const PEModule &module, uint32_t reason, const Invoke &invoke)
+{
+	const uint64_t node = nodes.at(&module).address, notice = node + layout.entry_size + layout.node_size;
+	std::vector<uint8_t> bytes(layout.notice_size);
+	put(bytes, layout.pointer, node + layout.full);
+	put(bytes, 2 * layout.pointer, node + layout.name);
+	put(bytes, 3 * layout.pointer, module.loaded.base());
+	put(bytes, 4 * layout.pointer, module.image.image_size, 4);
+	process.write_memory(notice, bytes);
+	// A listener may leave, or bring another, as it is told.
+	for (const auto &listener : std::vector<Listener>(listeners)) {
+		if (std::none_of(listeners.begin(), listeners.end(), [&](const auto &item) { return item.cookie == listener.cookie; }))
+			continue;
+		const uint64_t arguments[] = {reason, notice, listener.context};
+		if (const auto result = invoke(listener.function, arguments); result.stop != NativeStop::returned)
+			throw result;
+	}
+}
+
+void LoaderLists::tell_loaded(const PEModule &module, const Invoke &invoke)
+{
+	const auto found = nodes.find(&module);
+	if (found == nodes.end() || found->second.told || found->second.only_mapped)
+		return;
+	found->second.told = true;
+	tell(module, loaded_notice, invoke);
+	if (const auto still = nodes.find(&module); still != nodes.end())
+		change_flags(still->second.address, notifications_sent, 0);
+}
+
+void LoaderLists::tell_unloaded(const PEModule &module, const Invoke &invoke)
+{
+	const auto found = nodes.find(&module);
+	if (found == nodes.end() || !found->second.told)
+		return;
+	leaving(module);
+	found->second.told = false;
+	tell(module, unloaded_notice, invoke);
+}
+
+void LoaderLists::register_api(ApiRegistry &registry)
+{
+	// LdrRegisterDllNotification(flags, function, context, cookie).
+	registry.add("LdrRegisterDllNotification", 4, [this](ApiCall &call) {
+		if (call.u32(0) || !call[1] || !call[3])
+			return call.ret(status_invalid_parameter);
+		next_cookie += 0x10;
+		call.store_pointer(call[3], next_cookie);
+		listeners.push_back({next_cookie, call[1], call[2]});
+		call.ret(0);
+	});
+	registry.add("LdrUnregisterDllNotification", 1, [this](ApiCall &call) {
+		call.ret(std::erase_if(listeners, [&](const auto &item) { return item.cookie == call[0]; }) ? 0 : status_dll_not_found);
+	});
+}
+
+}
