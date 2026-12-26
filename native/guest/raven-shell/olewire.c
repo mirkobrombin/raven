@@ -10,9 +10,6 @@
 
 #include "oleobject.h"
 
-/* What a value is written as: a mark that says how, then either the handle or, for its data, whether there is any and the bytes. */
-#define INPROC_MARK (sizeof(void *) == 8 ? WDT_INPROC64_CALL : WDT_INPROC_CALL)
-
 static ULONG aligned(ULONG at, ULONG to)
 {
 	return (at + to - 1) & ~(to - 1);
@@ -40,16 +37,18 @@ static BOOL within_process(const ULONG *flags)
 	return LOWORD(*flags) == MSHCTX_INPROC;
 }
 
-/* --- Handles of the desktop, which every process may use. --- */
+/* --- Handles of the desktop, which every process may use, and no other machine. --- */
 
 #define DESKTOP_HANDLE(type) \
 	ULONG __RPC_USER type##_UserSize(ULONG *flags, ULONG start, type *handle) \
 	{ \
+		if (LOWORD(*flags) == MSHCTX_DIFFERENTMACHINE) \
+			RaiseException(RPC_S_INVALID_TAG, 0, 0, NULL); \
 		return aligned(start, 4) + 8; \
 	} \
 	BYTE *__RPC_USER type##_UserMarshal(ULONG *flags, BYTE *buffer, type *handle) \
 	{ \
-		return put_number(put_number(aligned_in(buffer, 4), WDT_REMOTE_CALL), (ULONG)(ULONG_PTR)*handle); \
+		return put_number(put_number(aligned_in(buffer, 4), WDT_INPROC_CALL), (ULONG)(ULONG_PTR)*handle); \
 	} \
 	BYTE *__RPC_USER type##_UserUnmarshal(ULONG *flags, BYTE *buffer, type *handle) \
 	{ \
@@ -73,14 +72,83 @@ DESKTOP_HANDLE(HDC)
 
 /* --- Handles to data. --- */
 
-static ULONG data_size(const ULONG *flags, ULONG start, CLIPFORMAT format, HANDLE handle)
+typedef enum { DATA_GLOBAL, DATA_BITMAP, DATA_PALETTE, DATA_METAFILE, DATA_PICTURE, DATA_ENHANCED } data_kind;
+
+/* What a pointer inside the data is written as when there is something after it. */
+#define POINTER_MARK 0x72657355
+
+static BYTE *room_for(ULONG size)
 {
-	if (within_process(flags))
-		return aligned(aligned(start, 4) + 4, sizeof(void *)) + sizeof(void *);
-	return aligned(start, 4) + 12 + (handle ? raven_handle_size(format, handle) : 0);
+	BYTE *room = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, size);
+	if (!room)
+		RaiseException(E_OUTOFMEMORY, 0, 0, NULL);
+	return room;
 }
 
-static BYTE *data_write(const ULONG *flags, BYTE *buffer, CLIPFORMAT format, HANDLE handle)
+/* The data as another process reads it, which follows the mark and the value of the handle. */
+static BYTE *data_of(data_kind kind, HANDLE handle, ULONG *size)
+{
+	BYTE *whole, *at;
+	switch (kind) {
+	case DATA_BITMAP: {
+		BITMAP shape = {0};
+		GetObjectW(handle, sizeof shape, &shape);
+		const ULONG bits = (ULONG)shape.bmWidthBytes * (ULONG)shape.bmHeight;
+		at = whole = room_for(*size = 24 + bits);
+		at = put_number(put_number(put_number(at, bits), (ULONG)shape.bmType), (ULONG)shape.bmWidth);
+		at = put_number(put_number(at, (ULONG)shape.bmHeight), (ULONG)shape.bmWidthBytes);
+		at = put_number(at, MAKELONG(shape.bmPlanes, shape.bmBitsPixel));
+		GetBitmapBits(handle, (LONG)bits, at);
+		return whole;
+	}
+	case DATA_PALETTE: {
+		const UINT count = GetPaletteEntries(handle, 0, 0, NULL);
+		at = whole = room_for(*size = 8 + count * sizeof(PALETTEENTRY));
+		at = put_number(put_number(at, count), MAKELONG(0x300, count));
+		GetPaletteEntries(handle, 0, count, (PALETTEENTRY *)at);
+		return whole;
+	}
+	case DATA_METAFILE:
+	case DATA_ENHANCED: {
+		const ULONG bits = kind == DATA_METAFILE ? GetMetaFileBitsEx(handle, 0, NULL) : GetEnhMetaFileBits(handle, 0, NULL);
+		at = whole = room_for(*size = 8 + bits);
+		at = put_number(put_number(at, bits), bits);
+		if (kind == DATA_METAFILE)
+			GetMetaFileBitsEx(handle, bits, at);
+		else
+			GetEnhMetaFileBits(handle, bits, at);
+		return whole;
+	}
+	case DATA_PICTURE: {
+		const METAFILEPICT *locked = GlobalLock(handle);
+		const METAFILEPICT picture = locked ? *locked : (METAFILEPICT){0};
+		ULONG bits = 0;
+		BYTE *file = picture.hMF ? data_of(DATA_METAFILE, picture.hMF, &bits) : NULL;
+		if (locked)
+			GlobalUnlock(handle);
+		at = whole = room_for(*size = 16 + (file ? 8 + bits : 0));
+		at = put_number(put_number(put_number(at, (ULONG)picture.mm), (ULONG)picture.xExt), (ULONG)picture.yExt);
+		at = put_number(at, file ? POINTER_MARK : 0);
+		if (file) {
+			at = put_number(put_number(at, WDT_REMOTE_CALL), (ULONG)(ULONG_PTR)picture.hMF);
+			CopyMemory(at, file, bits);
+		}
+		HeapFree(GetProcessHeap(), 0, file);
+		return whole;
+	}
+	default: {
+		const ULONG bytes = (ULONG)GlobalSize(handle);
+		const void *memory = GlobalLock(handle);
+		at = whole = room_for(*size = 12 + bytes);
+		at = put_number(put_number(put_number(at, bytes), (ULONG)(ULONG_PTR)handle), bytes);
+		if (memory) {
+			CopyMemory(at, memory, bytes);
+			GlobalUnlock(handle);
+		}
+		return whole;
+	}
+	}
+}
 {
 	BYTE *at = aligned_in(buffer, 4);
 	ULONG size = 0;
