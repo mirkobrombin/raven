@@ -507,3 +507,100 @@ static const crt_locale *set_locale(int category, const char *name)
 	memcpy(raven_crt___lc_handle, locale->numbers, sizeof locale->numbers);
 	return locale;
 }
+
+CRT char *setlocale(int category, const char *name)
+{
+	const crt_locale *const locale = set_locale(category, name);
+	return (char *)(!locale ? NULL : category ? locale->names[category]->shown : locale->shown);
+}
+
+CRT wchar_t *_wsetlocale(int category, const wchar_t *name)
+{
+	char *const narrow = name ? narrowed(name, CP_ACP) : NULL;
+	const crt_locale *const locale = name && !narrow ? NULL : set_locale(category, narrow);
+	free(narrow);
+	return (wchar_t *)(!locale ? NULL : category ? locale->names[category]->wide_shown : locale->wide_shown);
+}
+
+/* A thread has the program's locale (2) until it asks for one of its own (1); asked for either, it hears which it had. */
+CRT int _configthreadlocale(int mode)
+{
+	ErrorState *const state = thread_errors();
+	const int before = state->own_locale ? 1 : 2;
+	if (mode == 1 && !state->own_locale)
+		state->own_locale = program_locale;
+	else if (mode == 2)
+		state->own_locale = NULL;
+	else if (mode != 0 && mode != 1 && mode != -1) {
+		_invalid_parameter_noinfo();
+		set_errno(22);
+		return -1;
+	}
+	return before;
+}
+
+/* A locale for the functions that take one: the locale, and the classes of multibyte characters, which here are the program's. */
+typedef struct { const crt_locale *locale; const void *bytes; } passed_locale;
+
+static void *pass_locale(const crt_locale *locale)
+{
+	passed_locale *const passed = locale ? calloc(1, sizeof *passed) : NULL;
+	if (passed)
+		passed->locale = locale;
+	return passed;
+}
+
+CRT void *_create_locale(int category, const char *name)
+{
+	return name && category >= CATEGORY_ALL && category < CATEGORIES ? pass_locale(changed_locale(&c_locale, category, name)) : NULL;
+}
+
+CRT void *_wcreate_locale(int category, const wchar_t *name)
+{
+	char *const narrow = name ? narrowed(name, CP_ACP) : NULL;
+	void *const locale = _create_locale(category, narrow);
+	free(narrow);
+	return locale;
+}
+
+CRT void _free_locale(void *locale) { free(locale); }
+CRT void *_get_current_locale(void) { return pass_locale(locale_now()); }
+
+/* ---- what is said of it ---- */
+
+CRT void *localeconv(void) { return (void *)&locale_now()->conventions; }
+CRT int ___mb_cur_max_func(void) { return locale_now()->most_bytes; }
+CRT int ___mb_cur_max_l_func(_locale_t locale) { return UNDER(locale, ___mb_cur_max_func()); }
+CRT unsigned ___lc_codepage_func(void) { return locale_now()->code_page; }
+CRT unsigned ___lc_collate_cp_func(void) { return locale_now()->pages[CATEGORY_COLLATE]; }
+CRT wchar_t **___lc_locale_name_func(void) { return (wchar_t **)locale_now()->inner; }
+OWN(LCID *, ___lc_handle_func)(void) { return (LCID *)locale_now()->numbers; }
+CRT const unsigned short *__pctype_func(void) { return locale_now()->classes; }
+OWN(const unsigned short *, __pwctype_func)(void) { return raven_wide_classes + 1; }
+/* Locales do not change once made, so nothing has to be locked for the C++ library to read them. */
+CRT void _lock_locales(void) {}
+CRT void _unlock_locales(void) {}
+
+/* The names as the C++ library asks for them: ":Sun:Sunday:Mon:Monday..." in memory the caller frees. */
+#define JOINED_NAMES(name, character) \
+	static character *name(const character *const *brief, const character *const *whole, int count) \
+	{ \
+		size_t size = 1; \
+		for (int index = 0; index < count * 2; ++index) { \
+			for (const character *at = index % 2 ? whole[index / 2] : brief[index / 2]; *at; ++at) \
+				++size; \
+			++size; \
+		} \
+		character *const text = malloc(size * sizeof *text), *to = text; \
+		if (!text) \
+			return NULL; \
+		for (int index = 0; index < count * 2; ++index) { \
+			*to++ = ':'; \
+			for (const character *at = index % 2 ? whole[index / 2] : brief[index / 2]; *at; ++at) \
+				*to++ = *at; \
+		} \
+		*to = 0; \
+		return text; \
+	}
+JOINED_NAMES(joined_names, char)
+JOINED_NAMES(joined_wide_names, wchar_t)
