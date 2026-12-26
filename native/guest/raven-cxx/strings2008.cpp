@@ -258,3 +258,100 @@ public:
 	void insert(position at, size_t count, E letter) { insert(from_start(at), count, letter); }
 	void insert(position at, const_iterator first, const_iterator last) { insert(from_start(at), first.place, _Pdif(last, first)); }
 	void insert(position at, const E *first, const E *last) { insert(from_start(at), first, size_t(last - first)); }
+
+	basic_string &erase(size_t at = 0, size_t count = npos)
+	{
+		count = rest(at, count);
+		if (count) {
+			T::move(_Myptr() + at, _Myptr() + at + count, _Mysize - at - count);
+			_Eos(_Mysize - count);
+		}
+		return *this;
+	}
+	iterator erase(position at)
+	{
+		const size_t place = from_start(at);
+		erase(place, 1);
+		return iterator(_Myptr() + place, this);
+	}
+	iterator erase(position first, position last)
+	{
+		const size_t place = from_start(first);
+		erase(place, _Pdif(last, first));
+		return iterator(_Myptr() + place, this);
+	}
+	void clear() { erase(begin(), end()); }
+
+	basic_string &replace(size_t at, size_t count, const basic_string &from) { return replace(at, count, from, 0, npos); }
+	basic_string &replace(size_t at, size_t count, const basic_string &from, size_t start, size_t length)
+	{
+		length = from.rest(start, length);
+		return replace(at, count, from._Myptr() + start, length);
+	}
+	// The new text may be a piece of this very string.
+	basic_string &replace(size_t at, size_t count, const E *text, size_t length)
+	{
+		count = rest(at, count);
+		if (_Inside(text)) {
+			const basic_string own(text, length);
+			return replace(at, count, own._Myptr(), length);
+		}
+		E *const place = opened(at, count, length);
+		if (length)
+			T::copy(place, text, length);
+		return *this;
+	}
+	basic_string &replace(size_t at, size_t count, const E *text) { return replace(at, count, text, T::length(text)); }
+	basic_string &replace(size_t at, size_t count, size_t length, E letter)
+	{
+		count = rest(at, count);
+		T::assign(opened(at, count, length), length, letter);
+		return *this;
+	}
+	basic_string &replace(position first, position last, const basic_string &from)
+	{
+		return replace(from_start(first), _Pdif(last, first), from);
+	}
+	basic_string &replace(position first, position last, const E *text, size_t length)
+	{
+		return replace(from_start(first), _Pdif(last, first), text, length);
+	}
+	basic_string &replace(position first, position last, const E *text) { return replace(from_start(first), _Pdif(last, first), text); }
+	basic_string &replace(position first, position last, size_t length, E letter)
+	{
+		return replace(from_start(first), _Pdif(last, first), length, letter);
+	}
+	basic_string &replace(position first, position last, const_iterator from, const_iterator to)
+	{
+		return replace(from_start(first), _Pdif(last, first), from.place, _Pdif(to, from));
+	}
+	basic_string &replace(position first, position last, const E *from, const E *to)
+	{
+		return replace(from_start(first), _Pdif(last, first), from, size_t(to - from));
+	}
+
+	iterator begin() { return iterator(_Myptr(), this); }
+	const_iterator begin() const { return const_iterator(_Myptr(), this); }
+	iterator end() { return iterator(_Myptr() + _Mysize, this); }
+	const_iterator end() const { return const_iterator(_Myptr() + _Mysize, this); }
+	back_iterator rbegin() { return back_iterator(end()); }
+	const_back_iterator rbegin() const { return const_back_iterator(end()); }
+	back_iterator rend() { return back_iterator(begin()); }
+	const_back_iterator rend() const { return const_back_iterator(begin()); }
+
+	E &at(size_t place)
+	{
+		if (place >= _Mysize)
+			_String_base::_Xran();
+		return _Myptr()[place];
+	}
+	const E &at(size_t place) const { return const_cast<basic_string *>(this)->at(place); }
+	E &operator[](size_t place)
+	{
+		if (place > _Mysize)
+			_invalid_parameter_noinfo_noreturn();
+		return _Myptr()[place];
+	}
+	const E &operator[](size_t place) const { return const_cast<basic_string &>(*this)[place]; }
+	E &operator[](_Size_type_nosscl place) { return _Myptr()[place.value]; }
+	const E &operator[](_Size_type_nosscl place) const { return _Myptr()[place.value]; }
