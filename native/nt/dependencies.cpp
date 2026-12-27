@@ -7,7 +7,9 @@
 #include <algorithm>
 #include <cstdlib>
 #include <filesystem>
+#include <set>
 #include <stdexcept>
+#include <string_view>
 
 namespace raven {
 
@@ -108,7 +110,10 @@ void load_initial_dependencies(ModuleSet &modules,
 			auto symbols=pending[index]->imports;
 			if (pending[index]->image.directories[14].address && pending[index]->image.directories[14].size)
 				symbols.push_back(PEImport{"mscoree.dll","_CorExeMain",0,false,0});
-			for (const auto &symbol:symbols)
+			// The libraries this module goes without: only the first of the functions it imports from one has to find that out.
+			std::set<std::string_view> without;
+			for (const auto &symbol:symbols) {
+				if (without.contains(symbol.module)) continue;
 				for (;;) {
 					try { modules.require(symbol);break; }
 					catch (const std::runtime_error &error) {
@@ -171,6 +176,8 @@ void load_initial_dependencies(ModuleSet &modules,
 						staged.push_back(&module);pending.push_back(&module);
 					}
 				}
+				if (modules.lacks(symbol.module)) without.insert(symbol.module);
+			}
 		}
 	} catch (...) {
 		for (auto item=staged.rbegin();item!=staged.rend();++item) modules.remove(**item);

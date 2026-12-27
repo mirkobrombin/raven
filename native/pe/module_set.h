@@ -104,6 +104,8 @@ public:
 	void set_answered_libraries(std::function<bool(const std::string &)> which) { answered = std::move(which); }
 	// Throws what resolve throws, except for a function whose import will be bound as absent.
 	void require(const PEImport &symbol) const;
+	// Whether no module answers to this name, as an import spells it.
+	bool lacks(const std::string &module) const;
 	std::vector<AbsentImport> take_absent_imports() { return std::exchange(absent, {}); }
 	// Lets imports that name an API set contract resolve through the module that implements it.
 	void add_alias(std::string name, std::string target);

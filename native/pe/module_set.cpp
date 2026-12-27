@@ -322,6 +322,15 @@ uint64_t ModuleSet::resolve(std::string module, std::string name, uint32_t ordin
 		forwarded_ordinal, forwarded_by_ordinal, chain, path);
 }
 
+bool ModuleSet::lacks(const std::string &module) const
+{
+	const auto name = module_name(module);
+	if (modules.contains(name))
+		return false;
+	const auto alias = aliases.find(name);
+	return alias == aliases.end() || !modules.contains(alias->second);
+}
+
 void ModuleSet::require(const PEImport &symbol) const
 {
 	try {
