@@ -3089,6 +3089,48 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 			}
 		}
 	}
+	for (const auto &[module_key, module] : modules.all()) {
+		if (!module->runtime_api)
+			continue;
+		const std::string_view module_name = module_key.starts_with("system32-") ? std::string_view(module_key).substr(9) : std::string_view(module_key);
+		for (const auto &symbol : module->exports) {
+			if (!symbol.address || symbol.names.empty() || !symbol.forwarder.empty())
+				continue;
+			auto image = module->loaded.data();
+			const uint32_t stub = served_stub_rva(image, module_name, symbol.names.at(0), symbol.address);
+			if (!served_api(module_name, symbol.names.at(0))) {
+				// A call the thread's host thread answers: its stub takes the thread's block as the served ones do.
+				if (!call_stubs() || !parallel || !stub_at(image, stub) || image[stub] != 0x4c || changes_context(symbol.names.at(0)))
+					continue;
+				served_pointers.take_thread_block(image.data() + stub);
+				called_stubs.push_back(module->loaded.base() + stub);
+				if (cycles_named)
+					stub_names.emplace(module->loaded.base() + stub, symbol.names.at(0));
+				if (beside_api(module_name, symbol.names.at(0)))
+					beside_names.emplace(module->loaded.base() + stub, symbol.names.at(0));
+				continue;
+			}
+			if (parallel) {
+				served_pointers.take_thread_block(image.data() + stub);
+			} else {
+				int32_t displacement = 0;
+				std::memcpy(&displacement, image.data() + stub + 3, 4);
+				served_pointers.places.push_back(image.data() + stub + 7 + displacement);
+			}
+			served_names.emplace(module->loaded.base() + stub, symbol.names.at(0));
+			// With a host thread for each guest thread these calls are answered as the others are: their handlers may need the guest
+			// stopped, which only the thread's own host thread can do.
+			if (call_stubs() && parallel) {
+				called_stubs.push_back(module->loaded.base() + stub);
+				if (beside_api(module_name, symbol.names.at(0)))
+					beside_names.emplace(module->loaded.base() + stub, symbol.names.at(0));
+				std::array<uint8_t, 7> previous{};
+				std::copy_n(image.data() + stub + served_tail, previous.size(), previous.begin());
+				served_pointers.tails.emplace_back(image.data() + stub + served_tail, previous);
+				std::copy(served_stub::asked_tail().begin(), served_stub::asked_tail().end(), image.data() + stub + served_tail);
+			}
+		}
+	}
 	// A warm host stops here, before the guest process exists: each start forked from it goes on with images of its own.
 	warm_point([&] {
 		for (const auto &[name, module] : modules.all())
@@ -3808,49 +3850,6 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 	close(served_file);
 	for (auto *place : served_pointers.places)
 		std::memcpy(place, &served_guest, 8);
-	for (const auto &[module_key, module] : modules.all()) {
-		if (!module->runtime_api)
-			continue;
-		const std::string_view module_name = module_key.starts_with("system32-") ? std::string_view(module_key).substr(9) : std::string_view(module_key);
-		for (const auto &symbol : module->exports) {
-			if (!symbol.address || symbol.names.empty() || !symbol.forwarder.empty())
-				continue;
-			auto image = module->loaded.data();
-			const uint32_t stub = served_stub_rva(image, module_name, symbol.names.at(0), symbol.address);
-			if (!served_api(module_name, symbol.names.at(0))) {
-				// A call the thread's host thread answers: its stub takes the thread's block as the served ones do.
-				if (!call_stubs() || !process.parallel() || !stub_at(image, stub) || image[stub] != 0x4c || changes_context(symbol.names.at(0)))
-					continue;
-				served_pointers.take_thread_block(image.data() + stub);
-				called_stubs.push_back(module->loaded.base() + stub);
-				if (cycles_named)
-					stub_names.emplace(module->loaded.base() + stub, symbol.names.at(0));
-				if (beside_api(module_name, symbol.names.at(0)))
-					beside_names.emplace(module->loaded.base() + stub, symbol.names.at(0));
-				continue;
-			}
-			if (process.parallel()) {
-				served_pointers.take_thread_block(image.data() + stub);
-			} else {
-				int32_t displacement = 0;
-				std::memcpy(&displacement, image.data() + stub + 3, 4);
-				std::memcpy(image.data() + stub + 7 + displacement, &served_guest, 8);
-				served_pointers.places.push_back(image.data() + stub + 7 + displacement);
-			}
-			served_names.emplace(module->loaded.base() + stub, symbol.names.at(0));
-			// With a host thread for each guest thread these calls are answered as the others are: their handlers may need the guest
-			// stopped, which only the thread's own host thread can do.
-			if (call_stubs() && process.parallel()) {
-				called_stubs.push_back(module->loaded.base() + stub);
-				if (beside_api(module_name, symbol.names.at(0)))
-					beside_names.emplace(module->loaded.base() + stub, symbol.names.at(0));
-				std::array<uint8_t, 7> previous{};
-				std::copy_n(image.data() + stub + served_tail, previous.size(), previous.begin());
-				served_pointers.tails.emplace_back(image.data() + stub + served_tail, previous);
-				std::copy(served_stub::asked_tail().begin(), served_stub::asked_tail().end(), image.data() + stub + served_tail);
-			}
-		}
-	}
 	// A service's entry leads to a stub its thread's host thread answers, as the other calls' stubs. The services that act on the
 	// thread's registers keep the system call, as their calls keep the breakpoint.
 	uint64_t timed_service_return = 0;
