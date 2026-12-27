@@ -196,6 +196,23 @@ std::vector<uint8_t> ApiCall::read(uint64_t address, size_t size) const
 	}
 }
 
+void ApiCall::read_into(uint64_t address, void *into, size_t size) const
+{
+	if (!size)
+		return;
+	if (const auto *loan = lent_at(address, size)) {
+		std::memcpy(into, loan, size);
+		return;
+	}
+	if (alone) {
+		if (!process.read_alone(address, into, size))
+			throw ApiNeedsTurn{};
+		return;
+	}
+	const auto bytes = read(address, size);
+	std::memcpy(into, bytes.data(), size);
+}
+
 void ApiCall::write(uint64_t address, std::span<const uint8_t> bytes) const
 {
 	if (bytes.empty())

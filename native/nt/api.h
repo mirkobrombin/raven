@@ -47,12 +47,12 @@ public:
 	void set_last_error(uint32_t error);
 
 	std::vector<uint8_t> read(uint64_t address, size_t size) const;
+	void read_into(uint64_t address, void *into, size_t size) const;
 	void write(uint64_t address, std::span<const uint8_t> bytes) const;
 	template<typename T> T load(uint64_t address) const
 	{
-		const auto bytes = read(address, sizeof(T));
 		T value{};
-		std::memcpy(&value, bytes.data(), sizeof(T));
+		read_into(address, &value, sizeof(T));
 		return value;
 	}
 	template<typename T> void store(uint64_t address, T value) const
