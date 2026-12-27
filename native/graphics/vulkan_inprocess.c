@@ -12,6 +12,7 @@
 #include <string.h>
 
 #include "cpu/linux_side.h"
+#include "graphics/driver_memory.h"
 #include "graphics/vulkan_inprocess.h"
 #include "graphics/vulkan_inprocess_library.h"
 
@@ -134,6 +135,7 @@ __attribute__((visibility("default"))) uint64_t raven_vulkan_inprocess(void *rec
 		return 0;
 	const struct raven_linux_side *const side = (const struct raven_linux_side *)(uintptr_t)r->side;
 	unix_call = (WINAPI uint64_t (*)(uint64_t (*)(void *), void *))(uintptr_t)side->unix_call;
+	keep_driver_memory();
 	void *const loader = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
 	if (!loader)
 		return 0;

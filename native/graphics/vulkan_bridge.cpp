@@ -5,6 +5,7 @@
 #include <vulkan/vulkan_xcb.h>
 #endif
 #include "cpu/call_cycles.h"
+#include "graphics/driver_memory.h"
 
 #include <algorithm>
 #include <array>
@@ -506,6 +507,7 @@ bool VulkanBridge::dispatch_tables(std::string_view name)
 		info.ppEnabledExtensionNames = host_pointers.empty() ? nullptr : host_pointers.data();
 		writable(arguments[2], 8);
 		VkInstance instance = VK_NULL_HANDLE;
+		keep_driver_memory();
 		const auto status = vkCreateInstance(&info, nullptr, &instance);
 		result = static_cast<uint32_t>(status);
 		if (status == VK_SUCCESS) {
