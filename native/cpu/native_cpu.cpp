@@ -819,7 +819,9 @@ struct NativeProcess::State {
 		size_t size = 0;
 		// Stands for the guest's private memory (a stack): what is discarded in it reads as zero again.
 		bool private_pages = false;
-		~SharedView() { if (host != MAP_FAILED) munmap(host, size); }
+		// The mapping belongs to someone else, such as the image a module was loaded from, which outlives the view.
+		bool borrowed = false;
+		~SharedView() { if (host != MAP_FAILED && !borrowed) munmap(host, size); }
 	};
 	struct SharedFile {
 		int descriptor = -1;
@@ -827,6 +829,7 @@ struct NativeProcess::State {
 	};
 	static std::unique_ptr<SharedView> private_view(size_t size, SharedFile &file);
 	std::map<uint64_t, std::unique_ptr<SharedView>> shared_views;
+	void share_image(LoadedImage &image);
 	// Guards what records the guest's memory (the mappings and allocations, the shared views and the served blocks among them, and the
 	// API breakpoints in it): a host thread changes it beside the turn for the calls of its own thread (VirtualAlloc and VirtualFree)
 	// while the turn reads and changes it. Held over a whole operation, including the guest's system calls it makes; recursive, as one
@@ -977,6 +980,28 @@ std::unique_ptr<NativeProcess::State::SharedView> NativeProcess::State::private_
 	return view;
 }
 
+// The guest maps an image from the file the host maps as well, so what a program keeps in its image, its constant strings above all, is
+// read without a call into the kernel. The pages of a lent image are copies of each side's own and stay out.
+void NativeProcess::State::share_image(LoadedImage &image)
+{
+	const auto bytes = image.data();
+	const auto share = [&](uint64_t from, uint64_t to) {
+		if (from >= to)
+			return;
+		auto view = std::make_unique<SharedView>();
+		view->host = bytes.data() + from;
+		view->size = size_t(to - from);
+		view->borrowed = true;
+		shared_views.insert_or_assign(image.base() + from, std::move(view));
+	};
+	uint64_t at = 0;
+	for (const auto &range : image.lent()) {
+		share(at, range.file_offset);
+		at = range.file_offset + range.size;
+	}
+	share(at, bytes.size());
+}
+
 void NativeProcess::State::require_stopped() const
 {
 	if (!child || child->pid() == -1) {
@@ -1083,6 +1108,7 @@ NativeProcess::NativeProcess(std::span<LoadedImage *const> images, const std::st
 			state->mappings.insert_or_assign(mapping.address, mapping);
 			++state->mapping_changes;
 		}
+		state->share_image(*images[index]);
 	}
 	state->initial_stack_size = stack_size;
 	const uint64_t low_flag = mode == NativeMode::x86 ? MAP_32BIT : 0;
@@ -2381,6 +2407,7 @@ void NativeProcess::map_image(LoadedImage &image)
 			state->mappings.insert_or_assign(mapping.address, mapping);
 			++state->mapping_changes;
 		state->image_allocations.emplace_back(base, size);
+		state->share_image(image);
 	} catch (...) {
 		try {
 			if (mapped)
@@ -2407,6 +2434,7 @@ void NativeProcess::unmap_image(uint64_t address)
 		throw std::runtime_error("native image release requires a dynamically mapped image base");
 	const uint64_t end = address + owned->second;
 	memory_syscall(SYS_munmap, address, owned->second);
+	state->shared_views.erase(state->shared_views.lower_bound(address), state->shared_views.lower_bound(end));
 	state->mappings.erase(state->mappings.lower_bound(address), state->mappings.lower_bound(end));
 	++state->mapping_changes;
 	state->api_traps.erase(state->api_traps.lower_bound(address), state->api_traps.lower_bound(end));

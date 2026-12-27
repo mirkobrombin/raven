@@ -354,6 +354,8 @@ static void image_mapping_contracts(const std::string &bootstrap)
 			put(dynamic.data(), 0x3003, 0x12345678);
 			check(value(process.read_memory(dynamic.base() + 0x3003, 4)) == 0x12345678,
 				"dynamic image does not share parent storage");
+			process.write_memory(dynamic.base() + 0x3003, std::vector<uint8_t>{0x21, 0x43, 0x65, 0x07});
+			check(value(dynamic.data().subspan(0x3003, 4)) == 0x07654321, "a write into a dynamic image did not reach the parent's storage");
 			const auto after = process.context();
 			check(std::memcmp(&after.registers, &before.registers, sizeof(user_regs_struct)) == 0 &&
 				std::equal(before.xstate.begin(), before.xstate.begin() + 416, after.xstate.begin()),
