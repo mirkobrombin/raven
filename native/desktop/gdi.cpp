@@ -269,6 +269,56 @@ void Painter::stamp(int64_t x, int64_t y, const DesktopPen &pen)
 				plot(px + dx, py + dy, pen.color, dc.rop2);
 }
 
+// The same pixels as line's for a solid pen one pixel wide on a 32-bit surface, written straight away where one rectangle holds all that
+// may be painted of the line; false when more than one does.
+bool Painter::thin_line(int64_t x0, int64_t y0, int64_t x1, int64_t y1, uint32_t color, bool include_end)
+{
+	const int64_t dx = std::llabs(x1 - x0), dy = std::llabs(y1 - y0), sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1;
+	int64_t x = x0 + dc.origin_x, y = y0 + dc.origin_y, error = dx - dy, count = std::max(dx, dy) + include_end;
+	const int64_t end_x = x1 + dc.origin_x, end_y = y1 + dc.origin_y;
+	const int64_t left = std::max<int64_t>(std::min(x, end_x), 0), top = std::max<int64_t>(std::min(y, end_y), 0);
+	const int64_t right = std::min<int64_t>(std::max(x, end_x) + 1, bitmap.width), bottom = std::min<int64_t>(std::max(y, end_y) + 1, bitmap.height);
+	if (left >= right || top >= bottom)
+		return true;
+	const auto areas = dc.paintable(left, top, right, bottom);
+	if (areas.size() > 1)
+		return false;
+	if (areas.empty())
+		return true;
+	const auto area = areas.front();
+	const auto pixel = surface_pixel(color);
+	const ptrdiff_t down = sy * ptrdiff_t(row_bytes(bitmap)) * (bitmap.top_down ? 1 : -1);
+	// Only a point inside the area names a pixel, so the place is kept as a number and becomes a pointer there.
+	uint8_t *const base = row_pointer(area.top) + size_t(area.left) * 4;
+	ptrdiff_t place = (y - area.top) * sy * down + (x - area.left) * 4;
+	int64_t first_x = 0, first_y = 0, last_x = 0, last_y = 0;
+	bool any = false;
+	for (; count > 0; --count) {
+		if (x >= area.left && x < area.right && y >= area.top && y < area.bottom) {
+			std::memcpy(base + place, &pixel, 4);
+			if (!any)
+				first_x = x, first_y = y;
+			any = true;
+			last_x = x, last_y = y;
+		} else if (any)
+			break;
+		const int64_t twice = 2 * error;
+		if (twice > -dy || (twice == -dy && sx < 0)) {
+			error -= dy;
+			x += sx;
+			place += sx * 4;
+		}
+		if (twice < dx || (twice == dx && sy < 0)) {
+			error += dx;
+			y += sy;
+			place += down;
+		}
+	}
+	if (any)
+		mark(std::min(first_x, last_x), std::min(first_y, last_y), std::max(first_x, last_x) + 1, std::max(first_y, last_y) + 1);
+	return true;
+}
+
 void Painter::line(int64_t x0, int64_t y0, int64_t x1, int64_t y1, const DesktopPen &pen, bool include_end, Stroke &stroke)
 {
 	if (pen.hollow)
@@ -279,6 +329,10 @@ void Painter::line(int64_t x0, int64_t y0, int64_t x1, int64_t y1, const Desktop
 	const int64_t sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1;
 	int64_t error = dx - dy, x = x0, y = y0;
 	const bool dashed = pen.style >= 1 && pen.style <= 4 && pen.width <= 1 && !pen.geometric;
+	if (!dashed && pen.width <= 1 && bitmap.depth == 32 && dc.rop2 == 13 && thin_line(x0, y0, x1, y1, pen.color, include_end)) {
+		stroke.distance += std::max(dx, dy) + include_end;
+		return;
+	}
 	const auto &dash = dash_patterns[dashed ? pen.style : 0];
 	int64_t total = 0;
 	if (dashed)

@@ -78,6 +78,7 @@ uint32_t printer_caps(const PrinterDevice &device, int32_t index);
 size_t bitmap_row_bytes(const DesktopBitmap &bitmap);
 uint32_t bitmap_color(const DesktopBitmap &bitmap, const uint8_t *row, int64_t x);
 bool blit(DesktopObjects &objects, DesktopDC &destination, int32_t dx, int32_t dy, int32_t dw, int32_t dh, DesktopDC *source_dc,
+	bool thin_line(int64_t x0, int64_t y0, int64_t x1, int64_t y1, uint32_t color, bool include_end);
 	int32_t sx, int32_t sy, int32_t sw, int32_t sh, uint32_t rop);
 
 // Resolves the brush and pen a DC has selected, including the stock DC brush and DC pen colors.
