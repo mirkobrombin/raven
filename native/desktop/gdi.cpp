@@ -627,10 +627,14 @@ bool blit(DesktopObjects &objects, DesktopDC &destination, int32_t dx, int32_t d
 			const int64_t across = src_left - device_left, down = src_top - device_top;
 			for (const auto &area : areas) {
 				const size_t bytes = size_t(area.right - area.left) * 4;
-				for (int64_t row = 0, rows = int64_t(area.bottom) - area.top; row < rows; ++row) {
-					const int64_t y = down < 0 ? area.bottom - 1 - row : area.top + row;
-					std::memmove(painter.pixel_pointer(area.left, y), source.raw(area.left + across, y + down), bytes);
-				}
+				const int64_t first = down < 0 ? area.bottom - 1 : area.top, step = down < 0 ? -1 : 1, rows = int64_t(area.bottom) - area.top;
+				uint8_t *to = painter.pixel_pointer(area.left, first);
+				const uint8_t *from = source.raw(area.left + across, first + down);
+				// The rows of a bitmap lie evenly, so the second tells how far each is from the one before.
+				const ptrdiff_t to_next = rows > 1 ? painter.pixel_pointer(area.left, first + step) - to : 0;
+				const ptrdiff_t from_next = rows > 1 ? source.raw(area.left + across, first + step + down) - from : 0;
+				for (int64_t row = 0; row < rows; ++row)
+					std::memmove(to + row * to_next, from + row * from_next, bytes);
 				painter.mark(area.left, area.top, area.right, area.bottom);
 			}
 			return painter.changed();
