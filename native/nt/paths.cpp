@@ -90,8 +90,8 @@ FolderChecks folder_checks;
 // read before each lookup tells what each listing gained and lost, and a lookup in a folder that is watched looks at nothing on disk.
 // Without a watch (none left, or no inotify) a folder is checked by its time stamp at each lookup, and one changed in the last two
 // seconds is read again each time, as its time stamp may not have moved for a change made within the same tick. The later names of one path
-// do not `look` at the queue again: the first did.
-std::optional<std::string> case_match(const std::filesystem::path &directory, const std::string &name, bool look = true)
+// do not `look` at the queue again: the first did. `folder` tells that the entry is known to be a folder itself, and no link to one.
+std::optional<std::string> case_match(const std::filesystem::path &directory, const std::string &name, bool look = true, bool *folder = nullptr)
 {
 	const auto key = [](std::u16string text) {
 		for (auto &character : text)
@@ -101,12 +101,13 @@ std::optional<std::string> case_match(const std::filesystem::path &directory, co
 	struct Listing {
 		timespec changed{};
 		int watch = -1;
-		std::unordered_set<std::string> exact;
+		// With each name, whether it is known to be a folder.
+		std::unordered_map<std::string, bool> exact;
 		// Names that differ only by case stand side by side, so one deleted leaves the others.
 		std::unordered_multimap<std::u16string, std::string> names;
-		void add(std::u16string folded, const char *name)
+		void add(std::u16string folded, const char *name, bool folder)
 		{
-			if (exact.emplace(name).second)
+			if (exact.insert_or_assign(name, folder).second)
 				names.emplace(std::move(folded), name);
 		}
 		void remove(const std::u16string &folded, const char *name)
@@ -173,7 +174,7 @@ std::optional<std::string> case_match(const std::filesystem::path &directory, co
 						const auto folded = key(from_utf8(event->name));
 						for (const auto &folder : found->second)
 							if (const auto listing = folders.find(folder); listing != folders.end())
-								added ? listing->second.add(folded, event->name) : listing->second.remove(folded, event->name);
+								added ? listing->second.add(folded, event->name, event->mask & IN_ISDIR) : listing->second.remove(folded, event->name);
 						continue;
 					}
 					const auto spellings = found->second;
@@ -221,18 +222,23 @@ std::optional<std::string> case_match(const std::filesystem::path &directory, co
 				return std::filesystem::exists(directory / name, ignored) ? std::optional<std::string>(name) : std::nullopt;
 			}
 			while (const auto *entry = ::readdir(handle))
-				listing.add(key(from_utf8(entry->d_name)), entry->d_name);
+				listing.add(key(from_utf8(entry->d_name)), entry->d_name, entry->d_type == DT_DIR);
 			::closedir(handle);
 			if (listing.watch >= 0)
 				listings->watched[listing.watch].push_back(directory.native());
 			cached = listings->folders.insert_or_assign(directory.native(), std::move(listing)).first;
 		}
 	}
-	if (cached->second.exact.contains(name))
+	if (const auto same = cached->second.exact.find(name); same != cached->second.exact.end()) {
+		if (folder)
+			*folder = same->second;
 		return name;
+	}
 	const auto found = cached->second.names.find(key(from_utf8(name)));
 	if (found == cached->second.names.end())
 		return std::nullopt;
+	if (folder)
+		*folder = cached->second.exact.at(found->second);
 	return found->second;
 }
 }
