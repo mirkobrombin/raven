@@ -673,8 +673,10 @@ int main(int argc, char **argv)
 						if (!before.empty() && ::prctl(PR_SET_CHILD_SUBREAPER, 1) == 0) {
 							const pid_t installer = ::fork();
 							// The programs the installer starts, the setup it unpacks among them, install with it.
-							if (installer == 0)
+							if (installer == 0) {
 								::setenv("RAVEN_INSTALLATION", "1", 1);
+								raven::warm_alone();
+							}
 							if (installer > 0) {
 								int status = 0, code = 1;
 								for (;;) {

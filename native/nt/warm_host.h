@@ -35,6 +35,9 @@ void warm_when_ready(std::function<void()> work);
 void warm_defer(std::function<void()> work);
 // Work done once in a prepared host, for all the starts forked from it; an ordinary start leaves it out.
 void warm_once(std::function<void()> work);
+// Has a start that was to leave a host behind run for itself alone, as an installer does: what waits for all it started would wait for the
+// host as well.
+void warm_alone();
 // A start that makes its guest process without stopping at the warm point (a 32-bit one) leaves no host behind, and does the deferred work
 // itself before the process exists.
 void warm_settle();

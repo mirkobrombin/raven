@@ -597,6 +597,16 @@ void warm_defer(std::function<void()> work)
 		work();
 }
 
+void warm_alone()
+{
+	if (!preparing)
+		return;
+	preparing = false;
+	::close(listener_channel);
+	listener_channel = -1;
+	run_deferred();
+}
+
 void warm_once(std::function<void()> work)
 {
 	if (preparing)

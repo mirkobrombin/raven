@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 
 def main():
@@ -25,10 +26,14 @@ def main():
         env = os.environ | {"RAVEN_PREFIX": str(prefix), "TMPDIR": str(work), "TMP": str(work), "TEMP": str(work)}
         env.pop("RAVEN_PREFIX_SETUP", None)
         for attempt in range(2):
+            began = time.monotonic()
             result = subprocess.run([str(runtime / "raven"), "--run-process", "--execution=native", str(client)],
                                     env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=25)
             if result.returncode:
                 raise RuntimeError(f"prefix setup client failed: {result.stdout}")
+            # A host kept for the next start lives ten seconds, and an installer does not wait for one.
+            if (waited := time.monotonic() - began) > 9:
+                raise RuntimeError(f"the launch took {waited:.1f} s")
             count = (prefix / "drive_c" / "registration-count.bin").read_bytes()
             if count != b"x" * (5 * (attempt + 1)):
                 raise RuntimeError(f"registration ran {len(count)} times after {attempt + 1} independent launches; expected {5 * (attempt + 1)}")
