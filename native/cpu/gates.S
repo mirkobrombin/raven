@@ -253,17 +253,16 @@ raven_gate_page_end:
  * breakpoint the call falls back to, 13 bytes in. This leaves the time, ESP and the arguments, as many as the cleanup counts and eight at
  * the most, at words 1 to 4 of the block, publishes the export's address and waits like the 64-bit stub, then returns to the export's
  * RET with the answer in EDX:EAX; or, for a call without a block or one the runtime declines, to its breakpoint, with the stack, ECX and
- * EDX as the caller left them. The runtime fills in the block's address, which ends at the label. A call that finds the bell set, the
- * runtime asleep, stops at once instead of waiting for nobody. */
-	.global raven_served_calls32, raven_served_calls32_block, raven_served_calls32_wait, raven_served_calls32_end
+ * EDX as the caller left them. The block's address stands past the thread's TEB, as for the 64-bit stub, reached through the TEB's own
+ * address: FS ends with its first page. A call that finds the bell set, the runtime asleep, stops at once instead of waiting for nobody. */
+	.global raven_served_calls32, raven_served_calls32_wait, raven_served_calls32_end
 	.code32
 raven_served_calls32:
 	push edx
 	push ecx
 	mov ecx, eax
-	.byte 0xb8	/* mov eax, the block's address */
-	.long 0
-raven_served_calls32_block:
+	mov eax, dword ptr fs:[0x18]
+	mov eax, dword ptr [eax + 0x1ff0]
 	test eax, eax
 	jz short 7f
 	push ebx

@@ -874,6 +874,8 @@ struct NativeProcess::State {
 	std::map<uint64_t *, uint64_t> served_owners;
 	// Where the code the served exports of 32-bit providers share stands.
 	std::vector<uint64_t> served_shared32;
+	// The block every thread of a 32-bit guest that runs one thread at a time leaves its calls in; zero for any other guest.
+	uint64_t served_guest32 = 0;
 	std::vector<uint64_t> served_yield_traps;
 	size_t served_stub_size = 0;
 	// The breakpoint a stub reaches when it has waited too long for its answer.
@@ -2655,6 +2657,8 @@ NativeThreadState NativeProcess::new_thread(uint64_t stack_top, uint64_t teb)
 	thread.stack_top = stack_top;
 	if (parallel() && state->served_handler)
 		make_served_block(teb, thread.served_guest, thread.served_block);
+	else if (state->served_guest32)
+		place_served_block(teb, state->served_guest32);
 	// A guest whose tasks are in the agent's hands has its threads started by the agent, untraced; any host thread can drive them.
 	if (parallel())
 		thread.task = state->agent_holds ? agent_thread(stack_top) : state->child->clone_task(stack_top);
@@ -2978,11 +2982,17 @@ int NativeProcess::wait_task(pid_t task, std::chrono::steady_clock::time_point d
 			auto *const enabled = draws && polls >= 200 ? const_cast<uint64_t *>(&block[DrawingQueue::enabled]) : nullptr;
 			if (enabled)
 				__atomic_store_n(enabled, uint64_t(0), __ATOMIC_SEQ_CST);
-			if (enabled && left())
+			// The stub of a 32-bit guest that finds the bell up stops at once, which wakes this thread (see raven_served_calls32).
+			auto *const up = block && polls >= 200 ? const_cast<uint64_t *>(&block[served_stub::bell]) : nullptr;
+			if (up)
+				__atomic_store_n(up, uint64_t(1), __ATOMIC_SEQ_CST);
+			if (up && left())
 				result = -1, errno = EINTR;
 			else
 				result = agent::wait(task, &status, polls < 200 ? WNOHANG | __WALL : __WALL);
 			const int error = errno;
+			if (up)
+				__atomic_store_n(up, uint64_t(0), __ATOMIC_RELEASE);
 			if (enabled)
 				__atomic_store_n(enabled, uint64_t(1), __ATOMIC_RELEASE);
 			errno = error;
@@ -4051,6 +4061,12 @@ void NativeProcess::set_guest_sampler(std::chrono::milliseconds period, std::fun
 	state->sampler = std::move(sampler);
 }
 
+void NativeProcess::place_served_block(uint64_t teb, uint64_t guest)
+{
+	// Raven's extended TEB holds this thread's command block beyond the Windows fields.
+	write_memory(teb + 0x1ff0, std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(&guest), 8));
+}
+
 void NativeProcess::make_served_block(uint64_t teb, uint64_t &guest, uint64_t *&host)
 {
 	std::lock_guard memory(state->memory_lock);
@@ -4062,8 +4078,7 @@ void NativeProcess::make_served_block(uint64_t teb, uint64_t &guest, uint64_t *&
 		if (ftruncate(descriptor, off_t(size)) != 0)
 			throw std::runtime_error("cannot size thread call block");
 		guest = map_descriptor(descriptor, size);
-		// Raven's extended TEB holds this thread's command block beyond the Windows fields.
-		write_memory(teb + 0x1ff0, std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(&guest), 8));
+		place_served_block(teb, guest);
 		host = static_cast<uint64_t *>(state->shared_views.at(guest)->host);
 		state->served_owners.emplace(host, teb);
 		host[request_routine] = state->request_gate;
@@ -4127,7 +4142,8 @@ void NativeProcess::set_served_calls(uint64_t *block, std::vector<uint64_t> stub
 	state->served_stub_size = stub_size;
 	state->served_handler = std::move(handler);
 	if (parallel() && state->served_handler && !state->side().served_block)
-		make_served_block(context().registers.gs_base, state->side().served_guest, state->side().served_block);
+		make_served_block(state->mode == NativeMode::x86 ? state->side().fs_base : context().registers.gs_base, state->side().served_guest,
+			state->side().served_block);
 	state->poll_served = [this] {
 		if (!serve_pending())
 			return false;
@@ -4143,14 +4159,18 @@ void NativeProcess::set_served_calls(uint64_t *block, std::vector<uint64_t> stub
 	};
 }
 
-void NativeProcess::set_served_calls32(uint64_t *block, std::vector<uint64_t> stubs, std::vector<uint64_t> shared,
+void NativeProcess::set_served_calls32(std::vector<uint64_t> stubs, std::vector<uint64_t> shared,
 	std::function<void(uint64_t)> handler)
 {
 	if (state->mode != NativeMode::x86)
 		throw std::runtime_error("32-bit served calls need a 32-bit process");
 	std::sort(shared.begin(), shared.end());
 	state->served_shared32 = std::move(shared);
-	state->child->bell = block + served_stub::bell;
+	uint64_t *block = nullptr;
+	if (!parallel()) {
+		make_served_block(state->side().fs_base, state->served_guest32, block);
+		state->child->bell = block + served_stub::bell;
+	}
 	set_served_calls(block, std::move(stubs), served_stub::size32, served_stub::size32, {}, std::move(handler));
 }
 

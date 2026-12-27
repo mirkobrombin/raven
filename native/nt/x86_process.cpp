@@ -43,7 +43,6 @@
 #include "cpu/served_stub.h"
 #include "processor_exception.h"
 
-#include <sys/mman.h>
 #include <unistd.h>
 #include <algorithm>
 #include <cctype>
@@ -431,7 +430,6 @@ void serve_calls32(NativeProcess &process, ModuleSet &modules, const ApiTraps &t
 	};
 	std::unordered_map<uint64_t, Served> served;
 	std::vector<uint64_t> stubs, shared;
-	std::vector<uint8_t *> fields;
 	for (const auto &[key, module] : modules.all()) {
 		if (!module->runtime_api)
 			continue;
@@ -450,26 +448,14 @@ void serve_calls32(NativeProcess &process, ModuleSet &modules, const ApiTraps &t
 		if (!code)
 			continue;
 		shared.push_back(module->loaded.base() + code);
-		fields.push_back(module->loaded.data().data() + code + served_stub::calls32_block() - 4);
 	}
 	if (served.empty())
 		return;
-	const int file = memfd_create("raven-served-calls", MFD_CLOEXEC);
-	if (file < 0 || ftruncate(file, 4096) != 0)
-		throw std::runtime_error("cannot create the served call block");
-	void *const mapped = mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, file, 0);
-	if (mapped == MAP_FAILED)
-		throw std::runtime_error("cannot map the served call block");
-	const std::shared_ptr<uint64_t> block(static_cast<uint64_t *>(mapped), [](uint64_t *view) { munmap(view, 4096); });
-	const auto guest = uint32_t(process.map_shared(file, 4096));
-	close(file);
-	process.set_served_calls32(block.get(), std::move(stubs), std::move(shared), [&process, answer, block, served = std::move(served)](uint64_t stub) mutable {
+	process.set_served_calls32(std::move(stubs), std::move(shared), [&process, answer, served = std::move(served)](uint64_t stub) mutable {
 		const auto found = served.find(stub);
 		if (found == served.end() || !answer(found->second.name, &found->second.dispatcher))
 			process.decline_served();
 	});
-	for (auto *const field : fields)
-		std::memcpy(field, &guest, 4);
 }
 
 uint64_t provider_base(const ModuleSet &modules, uint32_t size)
