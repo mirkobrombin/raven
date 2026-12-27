@@ -12,6 +12,7 @@
 #include <string.h>
 
 #include "cpu/linux_side.h"
+#include "graphics/blit_filter.h"
 #include "graphics/driver_memory.h"
 #include "graphics/vulkan_inprocess.h"
 #include "graphics/vulkan_inprocess_library.h"

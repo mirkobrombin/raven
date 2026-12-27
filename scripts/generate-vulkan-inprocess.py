@@ -102,6 +102,13 @@ def main():
         locked = params and params[0][0] == "VkQueue queue"
         if locked:
             out.append("\tqueue_lock(r->queue);")
+        # A blit asks for the filter it needs (graphics/blit_filter.h).
+        if name == "vkCmdBlitImage":
+            out.append("\tr->filter = raven_blit_filter(r->filter, r->regionCount, r->pRegions);")
+        if name in ("vkCmdBlitImage2", "vkCmdBlitImage2KHR"):
+            out.append("\tVkBlitImageInfo2 blit = *r->pBlitImageInfo;")
+            out.append("\tblit.filter = raven_blit_filter2(&blit);")
+            out.append("\tr->pBlitImageInfo = &blit;")
         out.append(f"\t{'r->result = ' if returns else ''}{call};")
         if locked:
             out.append("\tqueue_unlock(r->queue);")
