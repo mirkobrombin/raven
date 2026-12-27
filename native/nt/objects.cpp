@@ -386,7 +386,7 @@ void NativeObjects::offer_to_guest(uint64_t handle)
 	events->looked_at.fetch_add(1, std::memory_order_relaxed);
 	std::shared_ptr<KernelObject> object;
 	std::optional<uint64_t> ticket;
-	bool wait = false;
+	bool wait = false, query = false;
 	{
 		std::lock_guard lock(mutex);
 		const auto found = handles.find(handle);
@@ -402,6 +402,7 @@ void NativeObjects::offer_to_guest(uint64_t handle)
 			return events->refused(GuestEvents::Refusal::access);
 		// SYNCHRONIZE, which a wait needs.
 		wait = found->second.access & 0x100000;
+		query = found->second.event && (found->second.access & 1);
 		if (!object->guest_may_work())
 			return events->refused(GuestEvents::Refusal::held);
 		// The ticket is taken under the table's lock: closing the handle before the guest holds the descriptor changes it.
@@ -411,7 +412,7 @@ void NativeObjects::offer_to_guest(uint64_t handle)
 	const int descriptor = object->guest_descriptor();
 	if (descriptor < 0)
 		return events->refused(GuestEvents::Refusal::descriptor);
-	events->offer(handle, object.get(), descriptor, *ticket, wait, [&object] { return object->guest_may_work(); });
+	events->offer(handle, object.get(), descriptor, *ticket, wait, [&object] { return object->guest_may_work(); }, query);
 	::close(descriptor);
 }
 
@@ -477,7 +478,8 @@ NativeObjectResult NativeObjects::query_event(uint64_t handle)
 std::optional<uint64_t> NativeObjects::query_event_alone(uint64_t handle) const
 {
 	const auto object = event_alone(handle, 1);
-	if (!object)
+	// An event the guest may work from now on is offered to it on the turn.
+	if (!object || object->offer_due())
 		return std::nullopt;
 	return event_information(*object);
 }

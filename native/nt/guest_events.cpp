@@ -48,7 +48,7 @@ std::optional<uint64_t> GuestEvents::ticket(uint64_t handle) const
 }
 
 bool GuestEvents::offer(uint64_t handle, const void *event, int descriptor, uint64_t ticket, bool wait,
-	const std::function<bool()> &allowed)
+	const std::function<bool()> &allowed, bool query)
 {
 	if (!handle)
 		return false;
@@ -63,7 +63,7 @@ bool GuestEvents::offer(uint64_t handle, const void *event, int descriptor, uint
 		std::atomic_ref holder(word(header + index * slot_size + slot_handle));
 		if (tickets[index] == ticket && !holder.load(std::memory_order_relaxed) && allowed()) {
 			std::atomic_ref(*reinterpret_cast<int32_t *>(slot(index) + slot_descriptor)).store(guest, std::memory_order_relaxed);
-			holder.store(handle | (wait ? waitable : 0), std::memory_order_release);
+			holder.store(handle | (wait ? waitable : 0) | (query ? queryable : 0), std::memory_order_release);
 			owners[index] = event;
 			used.push_back(index);
 			offered.fetch_add(1, std::memory_order_relaxed);
@@ -80,7 +80,7 @@ void GuestEvents::withdraw(uint64_t handle)
 	const size_t index = slot_of(handle);
 	std::lock_guard held(lock);
 	++tickets[index];
-	if ((std::atomic_ref(word(header + index * slot_size + slot_handle)).load(std::memory_order_relaxed) & ~(paused | waitable)) == handle)
+	if ((std::atomic_ref(word(header + index * slot_size + slot_handle)).load(std::memory_order_relaxed) & ~(paused | waitable | queryable)) == handle)
 		empty(index);
 }
 
