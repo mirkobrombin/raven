@@ -4059,6 +4059,104 @@ raven_prelude_drawn_\name:
 raven_prelude_drawn_\name\()_end:
 	.endm
 
+/* The characters at R9, their count on the stack. Nothing is pushed: a string that cannot be read faults as in any other function. */
+	.macro drawn_characters count
+	mov eax, dword ptr [rsp + \count]
+	mov qword ptr [r10 + 32], rax
+1:	movzx edx, word ptr [r9 + rax * 2 - 2]
+	mov word ptr [r10 + rax * 2 + 38], dx
+	dec eax
+	jnz 1b
+	.endm
+
+	drawn_begin move
+	test r9, r9
+	jne .Ldrawn_move_slow
+	drawn_near move, rdx
+	drawn_near move, r8
+	drawn_record move, 1
+	drawn_end move
+
+	drawn_begin line
+	drawn_near line, rdx
+	drawn_near line, r8
+	drawn_record line, 2
+	drawn_end line
+
+	drawn_begin copy
+	mov r10, qword ptr [rsp + 48]
+	drawn_context copy
+	cmp dword ptr [rsp + 72], 0xcc0020
+	jne .Ldrawn_copy_slow
+	lea eax, [r9 - 1]
+	cmp eax, 0x7fff
+	ja .Ldrawn_copy_slow
+	mov eax, dword ptr [rsp + 40]
+	dec eax
+	cmp eax, 0x7fff
+	ja .Ldrawn_copy_slow
+	drawn_record copy, 3
+	mov qword ptr [r10 + 32], r9
+	.irp word, 40, 48, 56, 64
+	mov rax, qword ptr [rsp + \word]
+	mov qword ptr [r10 + \word], rax
+	.endr
+	drawn_end copy
+
+	drawn_begin paint
+	mov eax, dword ptr [rsp + 48]
+	cmp eax, 0xf00021
+	je 3f
+	cmp eax, 0x42
+	je 3f
+	cmp eax, 0xff0062
+	je 3f
+	cmp eax, 0x550009
+	je 3f
+	cmp eax, 0x5a0049
+	jne .Ldrawn_paint_slow
+3:	lea eax, [r9 - 1]
+	cmp eax, 0x7fff
+	ja .Ldrawn_paint_slow
+	mov eax, dword ptr [rsp + 40]
+	dec eax
+	cmp eax, 0x7fff
+	ja .Ldrawn_paint_slow
+	drawn_record paint, 4
+	mov qword ptr [r10 + 32], r9
+	mov rax, qword ptr [rsp + 40]
+	mov qword ptr [r10 + 40], rax
+	mov rax, qword ptr [rsp + 48]
+	mov qword ptr [r10 + 48], rax
+	drawn_end paint
+
+	drawn_begin text
+	test r9, r9
+	je .Ldrawn_text_slow
+	mov eax, dword ptr [rsp + 40]
+	dec eax
+	cmp eax, 107
+	ja .Ldrawn_text_slow
+	drawn_record text, 5
+	drawn_characters 40
+	drawn_end text
+
+	drawn_begin text_extended
+	test r9d, r9d
+	jne .Ldrawn_text_extended_slow
+	cmp qword ptr [rsp + 48], 0
+	je .Ldrawn_text_extended_slow
+	cmp qword ptr [rsp + 64], 0
+	jne .Ldrawn_text_extended_slow
+	mov eax, dword ptr [rsp + 56]
+	dec eax
+	cmp eax, 107
+	ja .Ldrawn_text_extended_slow
+	drawn_record text_extended, 5
+	mov r9, qword ptr [rsp + 48]
+	drawn_characters 56
+	drawn_end text_extended
+
 /* An export of ntdll that is a system service, in the 24 bytes of Windows 10's: programs that hook ntdll check them, copy them
  * elsewhere and run the copy (Chromium's sandbox/win/src/service_resolver_64.cc shows which they check). The runtime writes the number
  * where `service` ends and the address of its flag where `flag` ends. With the flag clear the export makes the system call. With it set
