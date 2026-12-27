@@ -710,8 +710,8 @@ static const std::vector<uint8_t> &tick_prelude()
 }
 
 // The screen's device context for GetDC(NULL), which programs take to read the display resolution and give back at once: the runtime
-// publishes one context, its capabilities as a table indexed by GetDeviceCaps' index and a state word (0 free, 1 taken by a GetDC the
-// guest answered, 2 changed by a call the runtime served); GetDC takes it free with lock cmpxchg, ReleaseDC frees it unless changed, and
+// publishes one context, its capabilities as a table indexed by GetDeviceCaps' index and a state word (the context, and above it 0 free, 1 taken by a
+// GetDC the guest answered, 2 changed by a call the runtime served); GetDC takes it free with lock cmpxchg, ReleaseDC frees it unless changed, and
 // GetDeviceCaps reads the table. A changed context goes back to the runtime, which releases it and publishes another.
 static constexpr size_t screen_caps = 0x400, screen_dc = 0x600, screen_dc_state = 0x608;
 

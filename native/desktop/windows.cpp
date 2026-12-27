@@ -3001,7 +3001,7 @@ void NativeWindows::publish_screen_dc(uint64_t desktop)
 	// A published context that is gone (deleted rather than released) is withdrawn, and so is one a caller holds: it stays that
 	// caller's, an ordinary context its ReleaseDC brings to the runtime, and the next GetDC(NULL) in the guest takes a new one.
 	if (const uint64_t current=__atomic_load_n(&published,__ATOMIC_ACQUIRE); current &&
-		(!objects.dc(current) || __atomic_load_n(reinterpret_cast<uint32_t *>(screen_block+screen_dc_state),__ATOMIC_ACQUIRE)))
+		(!objects.dc(current) || __atomic_load_n(screen_state(),__ATOMIC_ACQUIRE)>>32))
 		withdraw_screen_dc(current);
 	if (__atomic_load_n(&published,__ATOMIC_ACQUIRE))
 		return;
@@ -3017,8 +3017,14 @@ void NativeWindows::publish_screen_dc(uint64_t desktop)
 		const uint32_t value=device_caps(objects,*objects.dc(handle),index);
 		std::memcpy(screen_block+screen_caps+size_t(index)*4,&value,4);
 	}
-	__atomic_store_n(reinterpret_cast<uint32_t *>(screen_block+screen_dc_state),uint32_t(0),__ATOMIC_RELEASE);
 	__atomic_store_n(&published,handle,__ATOMIC_RELEASE);
+	__atomic_store_n(screen_state(),handle,__ATOMIC_RELEASE);
+}
+
+bool NativeWindows::move_screen_dc(uint64_t handle, uint64_t from, uint64_t to) const
+{
+	uint64_t expected=from<<32 | handle;
+	return __atomic_compare_exchange_n(screen_state(),&expected,to<<32 | handle,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE);
 }
 
 bool NativeWindows::withdraw_screen_dc(uint64_t handle)
@@ -3028,9 +3034,9 @@ bool NativeWindows::withdraw_screen_dc(uint64_t handle)
 	auto &published=*reinterpret_cast<uint64_t *>(screen_block+screen_dc);
 	if (__atomic_load_n(&published,__ATOMIC_ACQUIRE)!=handle)
 		return false;
-	// The context goes first, so a GetDC that takes the freed state finds none and goes to the runtime.
+	// A GetDC that took it a moment ago keeps it, as a context of its own.
+	__atomic_store_n(screen_state(),uint64_t(0),__ATOMIC_RELEASE);
 	__atomic_store_n(&published,uint64_t(0),__ATOMIC_RELEASE);
-	__atomic_store_n(reinterpret_cast<uint32_t *>(screen_block+screen_dc_state),uint32_t(0),__ATOMIC_RELEASE);
 	return true;
 }
 
@@ -3685,8 +3691,8 @@ void NativeWindows::screen_dc_use(std::string_view name, uint64_t first)
 	if (!published || name=="GetDeviceCaps" || name=="ReleaseDC")
 		return;
 	// Only the first argument: the calls that change a context take it there, and the other registers may hold anything.
-	if (first==published)
-		__atomic_store_n(reinterpret_cast<uint32_t *>(screen_block+screen_dc_state),uint32_t(2),__ATOMIC_RELEASE);
+	if (first==published && !move_screen_dc(published,1,2))
+		move_screen_dc(published,0,2);
 }
 
 bool NativeWindows::dispatch(std::string_view name)
@@ -3981,10 +3987,8 @@ bool NativeWindows::dispatch_call(std::string_view name)
 		else if (name=="GetDC" || name=="GetWindowDC") {
 			// Parallel guests trap here: the host owns the cache until the guest preludes can publish atomically.
 			if (process.parallel() && screen_block && !args[0] && name=="GetDC") {
-				auto &state=*reinterpret_cast<uint32_t *>(screen_block+screen_dc_state);
-				const auto cached=*reinterpret_cast<uint64_t *>(screen_block+screen_dc);
-				if (cached && !state && objects.dc(cached)) {
-					state=1;
+				const auto cached=published_screen_dc();
+				if (cached && objects.dc(cached) && move_screen_dc(cached,0,1)) {
 					process.return_api(cached);
 					return true;
 				}
@@ -4059,14 +4063,9 @@ bool NativeWindows::dispatch_call(std::string_view name)
 			}
 			if (window) {
 				if (!device || !device->leased || device->window!=owner) throw uint32_t(1400);
-				if (process.parallel() && screen_block && !args[0] &&
-					*reinterpret_cast<uint64_t *>(screen_block+screen_dc)==args[1]) {
-					auto &state=*reinterpret_cast<uint32_t *>(screen_block+screen_dc_state);
-					if (state==1) {
-						state=0;
-						process.return_api(1);
-						return true;
-					}
+				if (process.parallel() && screen_block && !args[0] && published_screen_dc()==args[1] && move_screen_dc(args[1],1,0)) {
+					process.return_api(1);
+					return true;
 				}
 				result=objects.erase(args[1]);
 				// The published context comes back here once a call changed it; a fresh one takes its place.

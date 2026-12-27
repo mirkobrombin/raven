@@ -28,8 +28,8 @@ raven_prelude_tick:
 	.long 0
 raven_prelude_tick_end:
 
-/* mov r10,[pointer]; test r10,r10; jz slow; test rcx,rcx; jnz slow; xor eax,eax; mov r11d,1; lock cmpxchg [r10+state],r11d; jne slow;
- * mov rax,[r10+context]; test rax,rax; jz undo; ret; undo: mov dword [r10+state],0; slow: jmp breakpoint */
+/* The state word holds the published context below its state, so taking it says which context was taken: another may be published
+ * meanwhile. It is taken free (state 0) and becomes 1. */
 	.global raven_prelude_screen_get_dc, raven_prelude_screen_get_dc_end
 raven_prelude_screen_get_dc:
 	mov r10, qword ptr [rip + 0]
@@ -37,23 +37,24 @@ raven_prelude_screen_get_dc:
 	je .Lscreen_get_dc_slow
 	test rcx, rcx
 	jne .Lscreen_get_dc_slow
-	xor eax, eax
-	mov r11d, 0x1
-	lock cmpxchg dword ptr [r10 + 0x608], r11d
-	jne .Lscreen_get_dc_slow
-	mov rax, qword ptr [r10 + 0x600]
+	mov rax, qword ptr [r10 + 0x608]
 	test rax, rax
-	je .Lscreen_get_dc_31
+	je .Lscreen_get_dc_slow
+	mov r11, rax
+	shr r11, 32
+	jne .Lscreen_get_dc_slow
+	movabs r11, 0x100000000
+	or r11, rax
+	lock cmpxchg qword ptr [r10 + 0x608], r11
+	jne .Lscreen_get_dc_slow
 	ret
-.Lscreen_get_dc_31:
-	mov dword ptr [r10 + 0x608], 0x0
 .Lscreen_get_dc_slow:
 	.byte 0xe9
 	.long 0
 raven_prelude_screen_get_dc_end:
 
-/* mov r10,[pointer]; test r10,r10; jz slow; test rcx,rcx; jnz slow; test rdx,rdx; jz slow; cmp rdx,[r10+context]; jne slow; mov eax,1;
- * xor r11d,r11d; lock cmpxchg [r10+state],r11d; jne slow; ret; slow: jmp breakpoint */
+/* mov r10,[pointer]; test r10,r10; jz slow; test rcx,rcx; jnz slow; test rdx,rdx; jz slow; cmp rdx,[r10+context]; jne slow;
+ * the state word from the context taken (1 above it) to the context free; jne slow; mov eax,1; ret; slow: jmp breakpoint */
 	.global raven_prelude_screen_release_dc, raven_prelude_screen_release_dc_end
 raven_prelude_screen_release_dc:
 	mov r10, qword ptr [rip + 0]
@@ -65,10 +66,11 @@ raven_prelude_screen_release_dc:
 	je .Lscreen_release_dc_slow
 	cmp rdx, qword ptr [r10 + 0x600]
 	jne .Lscreen_release_dc_slow
-	mov eax, 0x1
-	xor r11d, r11d
-	lock cmpxchg dword ptr [r10 + 0x608], r11d
+	movabs rax, 0x100000000
+	or rax, rdx
+	lock cmpxchg qword ptr [r10 + 0x608], rdx
 	jne .Lscreen_release_dc_slow
+	mov eax, 0x1
 	ret
 .Lscreen_release_dc_slow:
 	.byte 0xe9

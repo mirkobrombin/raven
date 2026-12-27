@@ -111,7 +111,7 @@ public:
 	// during the call (see release_surface) and writing the window directory other processes find windows in (see foreign_surface.h).
 	void finish_call();
 	// The served block where the screen context the guest's GetDC(NULL) takes is published (see the screen preludes), and the
-	// offsets in it of the capability table, the context and its state.
+	// offsets in it of the capability table, the context, and the word with the context below its state: 0 free, 1 taken, 2 changed.
 	static constexpr size_t screen_caps = 0x400, screen_dc = 0x600, screen_dc_state = 0x608;
 	void set_screen_block(uint64_t *block)
 	{
@@ -393,6 +393,9 @@ private:
 	std::vector<WatchedItem<DesktopWindow>> watched;
 	// Publishes a free screen context over the desktop window when none is published.
 	void publish_screen_dc(uint64_t desktop);
+	uint64_t *screen_state() const { return reinterpret_cast<uint64_t *>(screen_block+screen_dc_state); }
+	// Moves the published context from one state to another; false when it is in another state, or no longer the published one.
+	bool move_screen_dc(uint64_t handle, uint64_t from, uint64_t to) const;
 	// Withdraws the published context when the runtime releases it; false for any other context.
 	bool withdraw_screen_dc(uint64_t handle);
 	// Host input collected while threads waited, delivered by the next input_ready.
