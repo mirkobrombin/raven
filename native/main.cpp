@@ -897,7 +897,7 @@ int main(int argc, char **argv)
 					if (entry->image.is_64 && !modules.all().contains("raven-rtl.dll")) {
 						const auto component = std::filesystem::read_symlink("/proc/self/exe").parent_path() / "raven-rtl.dll";
 						if (std::filesystem::exists(component))
-							modules.add("raven-rtl.dll", read_file(component.c_str()));
+							modules.add("raven-rtl.dll", read_module(component));
 					}
 					// The libraries the program and the DLLs shipped beside it import, at once or lazily, by lowercase file name. They are read
 					// only as far as a question about them needs, as each is a file to open.
@@ -996,13 +996,13 @@ int main(int argc, char **argv)
 									if (!file)
 										file = find_file(graphics, library);
 									if (file)
-										modules.add(library, read_file(file->c_str()));
+										modules.add(library, read_module(*file));
 								}
 					// The common controls component stands in for comctl32.dll when the program does not ship its own.
 					if (!modules.all().contains("comctl32.dll")) {
 						const auto component = component_directory / "comctl32.dll";
 						if (imports_any({"comctl32.dll", "user32.dll"}) && std::filesystem::exists(component))
-							modules.add("comctl32.dll", read_file(component.c_str()));
+							modules.add("comctl32.dll", read_module(component));
 					}
 					// Components that stand in for parts of system libraries are loaded beside the program that imports those libraries.
 					const auto load_component = [&](const char *file, std::initializer_list<const char *> libraries) {
@@ -1010,7 +1010,7 @@ int main(int argc, char **argv)
 							return;
 						const auto component = component_directory / file;
 						if (imports_any(libraries) && std::filesystem::exists(component))
-							modules.add(file, read_file(component.c_str()));
+							modules.add(file, read_module(component));
 					};
 					// The user32 component supplies the built-in control classes and dialog manager to programs that use user32, and plays
 					// metafiles for those that use GDI.
@@ -1027,7 +1027,7 @@ int main(int argc, char **argv)
 					if (const auto setup = component_directory / "raven-setupapi.dll"; !modules.all().contains("raven-setupapi.dll") &&
 						std::filesystem::exists(setup) && (raven::installer_like(entry->image, std::filesystem::path(argv[first_file]).filename().string()) ||
 						imports_any({"setupapi.dll", "advpack.dll"})))
-						modules.add("raven-setupapi.dll", read_file(setup.c_str()));
+						modules.add("raven-setupapi.dll", read_module(setup));
 					// Structured storage, the compound files installer packages are made of, and the memory streams of COM, which programs that
 					// import automation use too. It goes with the shell component, which imports ole32 itself: ole32 is then in the process from
 					// the start, and the libraries a program loads later, such as the Windows App SDK's XAML, find its streams there.
@@ -1035,24 +1035,24 @@ int main(int argc, char **argv)
 					// Automation (variants, safe arrays, BSTRs, type libraries) is the component's for every program: libraries loaded later, such
 					// as the XML component, use it as much as the program does.
 					if (const auto automation = component_directory / "oleaut32.dll"; !modules.all().contains("oleaut32.dll") && std::filesystem::exists(automation))
-						modules.add("oleaut32.dll", read_file(automation.c_str()));
+						modules.add("oleaut32.dll", read_module(automation));
 					// The multimedia component answers for winmm.dll's callbacks and sound in every program, as libraries that play sound load
 					// winmm.dll later as often as programs import it.
 					if (const auto multimedia = component_directory / "raven-winmm.dll"; !modules.all().contains("raven-winmm.dll") &&
 						std::filesystem::exists(multimedia))
-						modules.add("raven-winmm.dll", read_file(multimedia.c_str()));
+						modules.add("raven-winmm.dll", read_module(multimedia));
 					// The compression manager answers for msacm32.dll in every program, as libraries load it later as often as programs import it.
 					if (const auto acm = component_directory / "raven-msacm32.dll"; !modules.all().contains("raven-msacm32.dll") &&
 						std::filesystem::exists(acm))
-						modules.add("raven-msacm32.dll", read_file(acm.c_str()));
+						modules.add("raven-msacm32.dll", read_module(acm));
 					// So do the cryptographic messages of crypt32.dll.
 					if (const auto messages = component_directory / "raven-crypt32.dll"; !modules.all().contains("raven-crypt32.dll") &&
 						std::filesystem::exists(messages))
-						modules.add("raven-crypt32.dll", read_file(messages.c_str()));
+						modules.add("raven-crypt32.dll", read_module(messages));
 					// So does the part of the native API that stands on the Win32 one, which programs look up by name while they run.
 					if (const auto native_api = component_directory / "raven-ntdll.dll"; !modules.all().contains("raven-ntdll.dll") &&
 						std::filesystem::exists(native_api))
-						modules.add("raven-ntdll.dll", read_file(native_api.c_str()));
+						modules.add("raven-ntdll.dll", read_module(native_api));
 					if (entry->image.is_64)
 						load_component("ucrtbase.dll", {"ucrtbase.dll", "api-ms-win-crt-*"});
 					raven::DesktopPresentation presentation;
