@@ -61,6 +61,24 @@ static int texts(void)
 	return 0;
 }
 
+static int drawing(void)
+{
+	const HDC dc = CreateCompatibleDC(NULL);
+	SIZE size = {0, 0}, longer = {0, 0};
+	TEXTMETRICW metrics;
+	const HFONT font = GetStockObject(DEFAULT_GUI_FONT), first = SelectObject(dc, font);
+	if (!dc || !font || !first || SelectObject(dc, font) != font) return 20;
+	if (!GetTextExtentPoint32W(dc, L"ab", 2, &size) || !GetTextExtentPoint32W(dc, L"abab", 4, &longer)) return 21;
+	if (size.cx <= 0 || longer.cx <= size.cx || longer.cy != size.cy) return 22;
+	if (!GetTextMetricsW(dc, &metrics) || metrics.tmHeight != size.cy) return 23;
+	if (GetDeviceCaps(dc, LOGPIXELSX) <= 0 || GetSystemMetrics(SM_CXSCREEN) <= 0 || IsWindow((HWND)1)) return 24;
+	SetTextColor(dc, RGB(1, 2, 3));
+	if (SetTextColor(dc, 0) != RGB(1, 2, 3)) return 25;
+	SelectObject(dc, first);
+	DeleteDC(dc);
+	return 0;
+}
+
 void raven_entry(void)
 {
 	HANDLE threads[4];
@@ -69,6 +87,7 @@ void raven_entry(void)
 	InitializeCriticalSection(&guard);
 	slot = TlsAlloc();
 	if (!failed) failed = texts();
+	if (!failed) failed = drawing();
 	held = CreateEventW(NULL, FALSE, FALSE, NULL);
 	leave = CreateEventW(NULL, FALSE, FALSE, NULL);
 	const HANDLE holder = CreateThread(NULL, 0, hold, NULL, 0, &id);

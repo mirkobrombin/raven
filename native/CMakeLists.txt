@@ -6726,6 +6726,12 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         -o ${CMAKE_CURRENT_BINARY_DIR}/x86-thread-client.exe ${LOADER_SOURCES}/x86_thread_client.c -lkernel32
                     DEPENDS ${LOADER_SOURCES}/x86_thread_client.c VERBATIM)
                 add_custom_target(x86_thread_fixture ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/x86-thread-client.exe)
+                add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/x86-served-client.exe
+                    COMMAND ${RAVEN_MINGW32} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                        -Wl,--entry,_raven_entry,--no-insert-timestamp
+                        -o ${CMAKE_CURRENT_BINARY_DIR}/x86-served-client.exe ${LOADER_SOURCES}/x86_served_client.c -lgdi32 -luser32 -lkernel32
+                    DEPENDS ${LOADER_SOURCES}/x86_served_client.c VERBATIM)
+                add_custom_target(x86_served_fixture ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/x86-served-client.exe)
                 add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/kernel-threads32.exe
                     COMMAND ${RAVEN_MINGW32} -O2 -nostdlib -fno-stack-protector -fno-builtin
                         -Wl,--entry,_raven_entry,--no-insert-timestamp
@@ -6832,6 +6838,14 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 add_test(NAME native_x86_threads COMMAND raven --run-process --execution=native
                     ${CMAKE_CURRENT_BINARY_DIR}/x86-thread-client.exe)
                 set_tests_properties(native_x86_threads PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                # The calls a 32-bit program makes without stopping, and the same calls as each one stops it.
+                add_test(NAME native_x86_served_calls COMMAND raven --run-process --execution=native
+                    ${CMAKE_CURRENT_BINARY_DIR}/x86-served-client.exe)
+                add_test(NAME native_x86_stopped_calls COMMAND raven --run-process --execution=native
+                    ${CMAKE_CURRENT_BINARY_DIR}/x86-served-client.exe)
+                set_tests_properties(native_x86_served_calls native_x86_stopped_calls PROPERTIES TIMEOUT 90
+                    PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                set_property(TEST native_x86_stopped_calls PROPERTY ENVIRONMENT RAVEN_TRACE_X86=1)
                 add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/x86-font-family-client.exe
                     COMMAND ${RAVEN_MINGW32} -O2 -nostdlib -fno-stack-protector -fno-builtin
                         -Wl,--entry,_raven_entry,--no-insert-timestamp
