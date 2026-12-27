@@ -89,8 +89,9 @@ FolderChecks folder_checks;
 // read the whole folder. A folder kept is watched with inotify, whose events the kernel queues as each change is made, so the queue
 // read before each lookup tells what each listing gained and lost, and a lookup in a folder that is watched looks at nothing on disk.
 // Without a watch (none left, or no inotify) a folder is checked by its time stamp at each lookup, and one changed in the last two
-// seconds is read again each time, as its time stamp may not have moved for a change made within the same tick.
-std::optional<std::string> case_match(const std::filesystem::path &directory, const std::string &name)
+// seconds is read again each time, as its time stamp may not have moved for a change made within the same tick. The later names of one path
+// do not `look` at the queue again: the first did.
+std::optional<std::string> case_match(const std::filesystem::path &directory, const std::string &name, bool look = true)
 {
 	const auto key = [](std::u16string text) {
 		for (auto &character : text)
@@ -189,7 +190,8 @@ std::optional<std::string> case_match(const std::filesystem::path &directory, co
 		listings->lock.unlock();
 	}) == 0;
 	std::lock_guard guard(listings->lock);
-	listings->drain(key);
+	if (look)
+		listings->drain(key);
 	auto cached = listings->folders.find(directory.native());
 	if (cached == listings->folders.end() || cached->second.watch < 0) {
 		folder_checks.count.fetch_add(1, std::memory_order_relaxed);
@@ -319,7 +321,12 @@ NativePaths::~NativePaths()
 
 int NativePaths::status(const std::filesystem::path &host, struct stat &result, bool follow) const
 {
-	const int flags = follow ? 0 : AT_SYMLINK_NOFOLLOW;
+	const auto [folder, rest] = place(host);
+	return ::fstatat(folder, rest, &result, follow ? 0 : AT_SYMLINK_NOFOLLOW);
+}
+
+std::pair<int, const char *> NativePaths::place(const std::filesystem::path &host) const
+{
 	// PREFIX/drive_X/rest: the letter X and the rest, which is read from the drive's folder.
 	const auto &text = host.native(), &root = prefix.root().native();
 	const size_t letter_at = root.size() + 7;
@@ -339,10 +346,10 @@ int NativePaths::status(const std::filesystem::path &host, struct stat &result, 
 		}
 		if (descriptor >= 0) {
 			const char *rest = text.c_str() + letter_at + 2;
-			return ::fstatat(descriptor, *rest ? rest : ".", &result, flags);
+			return {descriptor, *rest ? rest : "."};
 		}
 	}
-	return ::fstatat(AT_FDCWD, text.c_str(), &result, flags);
+	return {AT_FDCWD, text.c_str()};
 }
 
 std::optional<std::filesystem::path> NativePaths::drive_root(char16_t letter) const
@@ -515,13 +522,14 @@ std::optional<NativePaths::Resolved> NativePaths::resolve_direct(const std::u16s
 		result.exists = std::filesystem::is_directory(*host, error);
 		result.writable = false;
 	}
+	bool first = true;
 	while (!rest.empty()) {
 		const auto end = rest.find(u'\\');
 		const auto part = rest.substr(0, end);
 		if (!part.empty()) {
 			const auto name = to_utf8(part);
 			const bool last = end == rest.npos || end + 1 == rest.size();
-			if (const auto match = result.exists ? case_match(result.host, name) : std::nullopt)
+			if (const auto match = result.exists ? case_match(result.host, name, std::exchange(first, false)) : std::nullopt)
 				result.host /= *match;
 			else {
 				result.host /= name;
@@ -1041,6 +1049,9 @@ bool NativePaths::set_current(std::u16string_view path)
 
 bool NativePaths::resolves_alone(std::u16string_view path) const
 {
+	// Most paths name their drive, which is all that counts here.
+	if (path.size() > 2 && path[1] == u':' && path[2] == u'\\')
+		return !wow64 && ((path[0] | 0x20) >= u'a' && (path[0] | 0x20) < u'z');
 	const auto named = full(path);
 	return !wow64 && !named.empty() && (named[0] | 0x20) != u'z';
 }

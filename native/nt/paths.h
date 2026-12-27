@@ -29,6 +29,8 @@ public:
 	// lstat (or stat, when it follows a link) of a host path: one on a drive of the prefix is read from the drive's folder, held open, so
 	// the kernel walks only the path below it instead of every folder of the prefix's own path at each call.
 	int status(const std::filesystem::path &host, struct stat &result, bool follow) const;
+	// The folder a host path is looked at from that way, or AT_FDCWD, and its place there, which points into `host`.
+	std::pair<int, const char *> place(const std::filesystem::path &host) const;
 	// Read beside the turn as well, while the turn may change it (see resolves_alone).
 	std::u16string current() const { const std::lock_guard guard(directory_lock); return directory; }
 	const NativePrefix &native_prefix() const { return prefix; }
