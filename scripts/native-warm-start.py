@@ -6,6 +6,7 @@ start may take, which must count from the request; and the start forked ahead be
 among the processes of its name, and asking it for its image is quick."""
 
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -13,7 +14,6 @@ import tempfile
 import time
 
 raven, program = sys.argv[1], sys.argv[2]
-command = [raven, "--run-process", "--execution=native", "--stdio=inherit", program]
 
 
 def start(name, check_host):
@@ -53,7 +53,9 @@ def start(name, check_host):
 		sys.exit(f"{name}: output {output!r}, status {status}")
 
 
-with tempfile.TemporaryDirectory() as prefix:
+# The program gets a folder of its own: a host ends when the folder of its program changes, and other tests write beside the original.
+with tempfile.TemporaryDirectory() as prefix, tempfile.TemporaryDirectory() as folder:
+	command = [raven, "--run-process", "--execution=native", "--stdio=inherit", shutil.copy2(program, folder)]
 	os.environ["RAVEN_PREFIX"] = prefix
 	os.environ["RAVEN_WARM_SECONDS"] = "30"
 	os.environ.pop("RAVEN_WARM", None)
