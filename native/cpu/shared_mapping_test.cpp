@@ -99,6 +99,17 @@ static void mappings(const std::string &bootstrap, raven::NativeMode mode)
 		}
 		check(process.read_memory(beside, 4) == std::vector<uint8_t>(kept.begin(), kept.end()), "another view's end changed this one");
 		process.unmap_memory(beside);
+		// Pages the host maps for itself, in views that start on the allocation granularity and do not touch.
+		const auto pages = process.store_pages(8192);
+		auto *const own = static_cast<uint32_t *>(mmap(nullptr, 8192, PROT_READ | PROT_WRITE, MAP_SHARED, pages.descriptor, off_t(pages.offset)));
+		check(own != MAP_FAILED, "cannot map stored pages");
+		const auto first = process.map_stored(pages.offset, 8192), second = process.map_stored(pages.offset + 4096, 4096);
+		check(first % 65536 == 0 && second % 65536 == 0 && first != second && (mode != raven::NativeMode::x86 || second < UINT32_MAX), "a stored view's place differs");
+		own[1024] = 0x01020304;
+		check(process.read_memory(second, 4) == process.read_memory(first + 4096, 4) && process.read_memory(second, 1)[0] == 4, "stored pages differ between views");
+		process.unmap_memory(first);
+		process.unmap_memory(second);
+		munmap(own, 8192);
 		process.unmap_memory(code);
 	}
 	check(descriptors() == before, "native descriptor channel leaked a host file");

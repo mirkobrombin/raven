@@ -182,6 +182,14 @@ public:
 	void discard_memory(uint64_t address, size_t size);
 	// Backs a reservation nothing has touched with memory the host maps as well, as thread stacks are: copies there need no kernel.
 	void share_memory(uint64_t address, size_t size);
+	// Pages no other part of the process has, zero at first, in a file the host and the guest both hold: the host maps them from the
+	// descriptor, which stays the process's, and map_stored maps them in the guest. Whoever took them punches a hole there at the end.
+	struct StoredPages {
+		int descriptor;
+		uint64_t offset;
+	};
+	StoredPages store_pages(size_t size);
+	uint64_t map_stored(uint64_t offset, size_t size);
 	// New memory of the guest's that the host maps as well.
 	uint64_t map_shared_memory(size_t size, int protection);
 	// Dynamic image mappings share LoadedImage storage; the loader owns initialization and lifetime.

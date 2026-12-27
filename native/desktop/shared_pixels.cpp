@@ -41,10 +41,19 @@ SharedPixels::SharedPixels(int section, uint64_t offset, size_t size) : length(s
 	view_offset = offset;
 }
 
+std::shared_ptr<SharedPixels> SharedPixels::stored(int file, uint64_t offset, size_t size)
+{
+	auto pixels = std::make_shared<SharedPixels>(file, offset, size);
+	pixels->owned_part = true;
+	return pixels;
+}
+
 SharedPixels::~SharedPixels()
 {
 	if (mapping)
 		munmap(mapping, length);
+	if (owned_part)
+		fallocate(file, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, off_t(view_offset), off_t(length));
 	if (file >= 0)
 		close(file);
 }

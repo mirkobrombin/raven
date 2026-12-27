@@ -856,6 +856,7 @@ struct NativeProcess::State {
 	// Where the next view of a 64-bit guest goes (see map_view).
 	static constexpr uint64_t first_view = 0x21000000000;
 	uint64_t next_view = first_view;
+	off_t store_part(size_t size);
 	std::unique_ptr<SharedView> store_view(size_t size);
 	std::map<uint64_t, std::unique_ptr<SharedView>> shared_views;
 	void share_image(LoadedImage &image);
@@ -1009,20 +1010,24 @@ std::unique_ptr<NativeProcess::State::SharedView> NativeProcess::State::private_
 	return view;
 }
 
-std::unique_ptr<NativeProcess::State::SharedView> NativeProcess::State::store_view(size_t size)
+off_t NativeProcess::State::store_part(size_t size)
 {
 	const off_t length = off_t((size + 4095) & ~size_t(4095));
 	if (length > longest_store - store_end)
 		throw std::runtime_error("native private memory is used up");
+	return std::exchange(store_end, store_end + length);
+}
+
+std::unique_ptr<NativeProcess::State::SharedView> NativeProcess::State::store_view(size_t size)
+{
 	auto view = std::make_unique<SharedView>();
-	view->size = size_t(length);
+	view->size = (size + 4095) & ~size_t(4095);
 	view->private_pages = true;
-	view->offset = store_end;
+	view->offset = store_part(size);
 	view->host = mmap(nullptr, view->size, PROT_READ | PROT_WRITE, MAP_SHARED, store.descriptor, view->offset);
 	if (view->host == MAP_FAILED)
 		throw std::runtime_error("cannot map native private memory in host");
 	view->store = store.descriptor;
-	store_end += length;
 	return view;
 }
 
@@ -2093,6 +2098,23 @@ uint64_t NativeProcess::map_pages(size_t size, int protection, uint64_t address,
 	++state->mapping_changes;
 	state->allocations.emplace_back(mapped, size);
 	return mapped;
+}
+
+NativeProcess::StoredPages NativeProcess::store_pages(size_t size)
+{
+	std::lock_guard memory(state->memory_lock);
+	state->require_memory();
+	open_store();
+	return {state->store.descriptor, uint64_t(state->store_part(size))};
+}
+
+uint64_t NativeProcess::map_stored(uint64_t offset, size_t size)
+{
+	std::lock_guard memory(state->memory_lock);
+	state->trap_page.clear();
+	state->require_memory();
+	memory_range(0, size, PROT_READ | PROT_WRITE, state->limit());
+	return map_view(state->guest_store, size, offset, 0);
 }
 
 uint64_t NativeProcess::map_shared(int descriptor, size_t size, uint64_t offset, uint64_t address)

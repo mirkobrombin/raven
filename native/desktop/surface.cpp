@@ -167,6 +167,13 @@ uint64_t NativeDesktop::create_section(std::span<const uint64_t> args)
 	return bitmap;
 }
 
+static std::shared_ptr<SharedPixels> stored_pixels(NativeProcess &process,size_t bytes)
+{
+	const size_t size=(bytes+4095)&~size_t(4095);
+	const auto pages=process.store_pages(size);
+	return SharedPixels::stored(pages.descriptor,pages.offset,size);
+}
+
 uint64_t NativeDesktop::allocate_dib(uint32_t width,uint32_t height,uint32_t bits,bool top_down,std::vector<uint32_t> palette,uint64_t section,uint64_t section_offset)
 {
 	const size_t stride=((size_t(width)*bits+31)/32)*4;
@@ -183,9 +190,9 @@ uint64_t NativeDesktop::allocate_dib(uint32_t width,uint32_t height,uint32_t bit
 			try { shared=std::make_shared<SharedPixels>(found->first,section_offset,(bytes+4095)&~size_t(4095)); }
 			catch (const std::invalid_argument &) { environment.set_last_error(87); return 0; }
 		} else {
-			shared=std::make_shared<SharedPixels>((bytes+4095)&~size_t(4095));
+			shared=stored_pixels(process,bytes);
 		}
-		address=process.map_shared(shared->descriptor(),shared->size(),shared->offset());
+		address=section ? process.map_shared(shared->descriptor(),shared->size(),shared->offset()) : process.map_stored(shared->offset(),shared->size());
 		DesktopBitmap record{width,height,bits,{},address,top_down,false,true,shared};
 		record.stride=uint32_t(stride);
 		record.palette=std::move(palette);
@@ -215,8 +222,8 @@ uint64_t NativeDesktop::allocate_bitmap(uint32_t width,uint32_t height,uint32_t 
 	try {
 		std::shared_ptr<SharedPixels> shared;
 		if (section) {
-			shared=std::make_shared<SharedPixels>((bytes+4095)&~size_t(4095));
-			address=process.map_shared(shared->descriptor(),shared->size());
+			shared=stored_pixels(process,bytes);
+			address=process.map_stored(shared->offset(),shared->size());
 		}
 		bitmap=objects.add(DesktopBitmap{width,height,depth,section ? std::vector<uint8_t>{} : std::vector<uint8_t>(bytes),address,top_down,false,section,shared});
 	} catch (const std::bad_alloc &) {
