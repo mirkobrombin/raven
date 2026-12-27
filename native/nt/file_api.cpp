@@ -22,7 +22,9 @@
 #include "text.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
+#include <csignal>
 #include <cstring>
 #include <deque>
 #include <dirent.h>
@@ -38,6 +40,8 @@
 #include <termios.h>
 #include <poll.h>
 #include <sys/time.h>
+#include <system_error>
+#include <thread>
 #include <unistd.h>
 
 namespace raven {
@@ -264,6 +268,41 @@ FindObject::Entry entry_of(const std::filesystem::path &path, std::u16string nam
 	entry.write = filetime(metadata.st_mtim);
 	entry.size = S_ISDIR(metadata.st_mode) ? 0 : uint64_t(metadata.st_size);
 	return entry;
+}
+
+// The entries of a listing in their order. A long one is looked at by a few threads: each file takes the kernel longer than all the rest.
+std::vector<FindObject::Entry> entries_of(std::vector<NativePaths::Entry> &names, const std::vector<std::pair<std::u16string, size_t>> &order,
+	int folder, const std::filesystem::path &inside)
+{
+	constexpr size_t few = 256, most_threads = 4;
+	std::vector<FindObject::Entry> entries(order.size());
+	std::atomic<size_t> next{0};
+	const auto work = [&] {
+		constexpr size_t piece = 32;
+		for (size_t from; (from = next.fetch_add(piece, std::memory_order_relaxed)) < order.size();)
+			for (size_t at = from; at < std::min(from + piece, order.size()); ++at) {
+				auto &[name, host] = names[order[at].second];
+				entries[at] = entry_of(host, std::move(name), folder, inside);
+			}
+	};
+	const size_t threads = order.size() < few ? 1 : std::min<size_t>(std::thread::hardware_concurrency(), most_threads);
+	std::vector<std::jthread> helpers;
+	if (threads > 1) {
+		// The host's signals are for the threads that wait for them.
+		sigset_t all, before;
+		::sigfillset(&all);
+		::pthread_sigmask(SIG_SETMASK, &all, &before);
+		try {
+			while (helpers.size() + 1 < threads)
+				helpers.emplace_back(work);
+		} catch (const std::system_error &) {
+			// Fewer threads do the same work.
+		}
+		::pthread_sigmask(SIG_SETMASK, &before, nullptr);
+	}
+	work();
+	helpers.clear();
+	return entries;
 }
 
 void put32(std::span<uint8_t> bytes, size_t at, uint32_t value)
@@ -3361,9 +3400,7 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 			order.emplace_back(std::move(folded), order.size());
 		}
 		std::sort(order.begin(), order.end());
-		found->entries.reserve(names.size());
-		for (const auto &[folded, index] : order)
-			found->entries.push_back(entry_of(names[index].host, std::move(names[index].name), listing ? ::dirfd(listing.get()) : -1, resolved->host));
+		found->entries = entries_of(names, order, listing ? ::dirfd(listing.get()) : -1, resolved->host);
 		if (found->entries.empty()) {
 			call.set_last_error(wild ? 2 : (paths.resolve(path) && paths.resolve(path)->parent_exists ? 2 : 3));
 			return;
