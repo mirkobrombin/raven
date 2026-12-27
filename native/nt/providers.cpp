@@ -2423,6 +2423,92 @@ static void start_guest_events(NativeProcess &process, ModuleSet &modules, std::
 	}
 }
 
+// Has the guest's threads leave the drawing their host threads can do meanwhile (see DrawingQueue), and draws it.
+static void start_drawing(NativeProcess &process, NativeEnvironment &environment, ModuleSet &modules, std::vector<uint8_t *> &places,
+	uint64_t served_guest, NativeWindows &windows, NativeDesktop &desktop, DesktopObjects &objects, ApiRegistry &registry)
+{
+	if (!registry.has("TextOutW"))
+		return;
+	const auto draw_text = [&process, &environment, text = registry.handler("TextOutW")](const uint64_t *record, bool alone) {
+		ApiCall call(process, environment, {});
+		const auto *const characters = reinterpret_cast<const uint8_t *>(record + DrawingQueue::characters);
+		const uint64_t count = std::min<uint64_t>(uint32_t(record[4]), DrawingQueue::most_characters);
+		const uint64_t address = call.lend({characters, characters + count * 2});
+		auto output = call.with({record[1], record[2], record[3], address, count});
+		output.alone = alone;
+		text(output);
+	};
+	const bool started = process.set_drawing([&windows, &desktop, &objects, draw_text](const std::function<const uint64_t *()> &next, bool alone) {
+		std::optional<DesktopScope> whole;
+		std::optional<WindowCallScope> window_scope;
+		unsigned held = 0;
+		const auto let_go = [&] {
+			if (!whole)
+				return;
+			windows.finish_call();
+			window_scope.reset();
+			whole.reset();
+		};
+		while (const uint64_t *const record = next()) {
+			// As the calls themselves: a transfer between memory contexts leaves the other threads drawing.
+			if (!whole && (record[0] == DrawingQueue::copy || record[0] == DrawingQueue::paint)) {
+				const DesktopSharedScope shared;
+				DesktopCall shape;
+				shape.contexts = record[0] == DrawingQueue::copy ? 2 : 1;
+				const uint64_t words[]{record[1], 0, 0, 0, 0, record[6]};
+				if (const auto handles = drawing_objects(shape, words, std::as_const(objects), windows.published_screen_dc())) {
+					const DesktopStripes stripes(handles->list());
+					desktop.draw_left(record);
+					continue;
+				}
+			}
+			if (!whole) {
+				whole.emplace();
+				CallCycles::instance().took_whole();
+				windows.apply_dc_log();
+				window_scope.emplace(windows);
+				held = 0;
+			}
+			windows.screen_dc_use({}, record[1]);
+			if (record[0] == DrawingQueue::text) {
+				try {
+					draw_text(record, alone);
+				} catch (...) {
+					if (!alone)
+						throw;
+					let_go();
+					return false;
+				}
+			} else {
+				desktop.draw_left(record);
+			}
+			// A thread that draws without end lets the others in now and then.
+			if (++held == 64)
+				let_go();
+		}
+		let_go();
+		return true;
+	});
+	if (!started)
+		return;
+	for (const auto &[key, module] : modules.all()) {
+		const std::string_view name = key.starts_with("system32-") ? std::string_view(key).substr(9) : std::string_view(key);
+		if (!module->runtime_api || name != "gdi32.dll")
+			continue;
+		for (const auto &symbol : module->exports) {
+			if (!symbol.address || symbol.names.empty() || !symbol.forwarder.empty() || !drawn_api(name, symbol.names.at(0)) ||
+				!placed_block_prelude(module->loaded.data(), name, symbol.names.at(0), symbol.address))
+				continue;
+			auto image = module->loaded.data();
+			int32_t displacement = 0;
+			std::memcpy(&displacement, image.data() + symbol.address + 3, 4);
+			auto *const place = image.data() + symbol.address + 7 + displacement;
+			std::memcpy(place, &served_guest, 8);
+			places.push_back(place);
+		}
+	}
+}
+
 // Whether a call goes to the Vulkan bridge or to one of the presenter's doors, which take the desktop lock themselves where they reach a
 // window: the presenter's thread asks for it while it holds the presenter's own, so a door that came with it held would wait forever.
 static bool reaches_graphics(std::string_view name)
@@ -4432,6 +4518,8 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 	register_ansi_adapters(desktop_api);
 	register_ansi_files(api_registry);
 	register_legacy_file_api(api_registry);
+	if (call_stubs() && !std::getenv("RAVEN_DIRECT_DRAWING"))
+		start_drawing(process, environment, modules, served_pointers.places, served_guest, windows, desktop, desktop_objects, desktop_api);
 	for (auto &[stub, call] : beside_calls)
 		call.entry = (call.desktop ? desktop_api : api_registry).entry(call.name);
 	std::vector<const PEModule *> attached;

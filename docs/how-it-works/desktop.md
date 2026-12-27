@@ -24,6 +24,8 @@ Windows programs expect a window to have a frame they can measure and, often, dr
 
 GDI, the drawing interface most Windows programs still use for their windows and controls, is implemented in the runtime: device contexts, pens, brushes, fonts and text, regions and clipping, bitmaps and DIB sections, and the raster operations of `BitBlt`. Pixels live in memory the program and the runtime both map, so a program that draws into a DIB section and blits it to a window never has its pixels copied between processes.
 
+Lines, short texts and plain transfers on a window or a memory bitmap do not make a 64-bit program wait. The program leaves them in a small ring it shares with its host thread and goes on, and the host thread draws them in order, before the program's next call that reaches the runtime. Windows batches the same calls. `RAVEN_DIRECT_DRAWING` turns this off.
+
 When a window is updated, only what changed is sent to the desktop, and the buffers a window shows are reused as it changes size.
 
 ### Visual styles

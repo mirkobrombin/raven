@@ -54,6 +54,7 @@ These choose between two ways Raven can do the same thing. The defaults are the 
 | `RAVEN_NTSYNC` | `0` keeps waitable objects in Raven's own table instead of the kernel's `/dev/ntsync`. |
 | `RAVEN_POLLED_WAITS` | Waits inside the runtime by polling, instead of blocking the waiting thread's own host thread. |
 | `RAVEN_GUEST_EVENTS` | `0` leaves every event set and reset to the runtime, instead of letting the program's threads do it themselves. |
+| `RAVEN_DIRECT_DRAWING` | Makes a program wait for each line, text and transfer it draws, instead of drawing them on the host thread while the program goes on. |
 | `RAVEN_GUEST_HEAP` | Uses a heap inside 32-bit programs instead of the runtime's. Off by default. |
 | `RAVEN_NO_GUEST_PATHS` | Answers in the runtime the calls the program otherwise answers inside itself, for comparing the two. |
 | `RAVEN_VULKAN_INPROCESS` | `1` loads the Vulkan driver inside a 64-bit program, so its graphics calls do not cross to the runtime. Experimental. |
