@@ -39,9 +39,20 @@ private:
 	std::filesystem::path file;
 };
 
+// The exports of a module by name: every name, in byte order as the file must list them, and the place of its export.
+class ExportIndex {
+public:
+	using Entry = std::pair<std::string_view, uint32_t>;
+	std::vector<Entry> entries;
+	std::vector<Entry>::const_iterator end() const { return entries.end(); }
+	std::vector<Entry>::const_iterator find(std::string_view name) const;
+	bool contains(std::string_view name) const { return find(name) != end(); }
+	uint32_t at(std::string_view name) const;
+};
+
 struct PEModule {
 	PEModule(std::string name, ModuleBytes bytes, uint64_t base, bool relocated = true);
-	// The index of export names views text the module holds, which a copy would not carry along.
+	// The index of export names views the bytes the module holds, which a copy would not carry along.
 	PEModule(const PEModule &) = delete;
 	PEModule &operator=(const PEModule &) = delete;
 	std::string name;
@@ -50,10 +61,8 @@ struct PEModule {
 	LoadedImage loaded;
 	std::vector<PEImport> imports;
 	std::vector<PEExport> exports;
-	// The names of the exports one after another, and the first export that carries each name, viewed in that text: imports are resolved by
-	// name, thousands of them for a large library, and the index is made without a copy of each name.
-	std::string export_text;
-	std::unordered_map<std::string_view, size_t> export_names;
+	// Imports are resolved by name, thousands of them for a large library: the names are viewed in the bytes of the file.
+	ExportIndex export_names;
 	// How many exports the index covers: a lookup that misses it scans only when exports came after. Exports stand at their ordinal less
 	// the first one's, as the address table holds them, and need no index of their own.
 	size_t indexed_exports = 0;

@@ -61,36 +61,33 @@ std::optional<ModuleBytes> ModuleBytes::map(const std::filesystem::path &path)
 	return result;
 }
 
+std::vector<ExportIndex::Entry>::const_iterator ExportIndex::find(std::string_view name) const
+{
+	const auto found = std::lower_bound(entries.begin(), entries.end(), name, [](const Entry &entry, std::string_view wanted) { return entry.first < wanted; });
+	return found != entries.end() && found->first == name ? found : entries.end();
+}
+
+uint32_t ExportIndex::at(std::string_view name) const
+{
+	const auto found = find(name);
+	if (found == entries.end())
+		throw std::out_of_range("a module does not export " + std::string(name));
+	return found->second;
+}
+
 PEModule::PEModule(std::string name, ModuleBytes bytes, uint64_t base, bool relocated)
 	: name(std::move(name)), bytes(std::move(bytes)), image(std::span<const uint8_t>(this->bytes)), loaded(image, base, relocated),
-	imports(image.il_only() ? std::vector<PEImport>{} : image.imports()), exports(image.exports())
+	imports(image.il_only() ? std::vector<PEImport>{} : image.imports())
 {
-	size_t text_size = 0;
-	for (const auto &symbol : exports)
-		for (const auto &export_name : symbol.names)
-			text_size += export_name.size();
-	// The text is whole before the index views it: it must not move once viewed.
-	export_text.reserve(text_size);
-	for (const auto &symbol : exports)
-		for (const auto &export_name : symbol.names)
-			export_text += export_name;
-	export_names.reserve(exports.size());
-	const std::string_view text(export_text);
-	size_t at = 0;
-	for (size_t index = 0; index < exports.size(); ++index)
-		for (const auto &export_name : exports[index].names) {
-			export_names.emplace(text.substr(at, export_name.size()), index);
-			at += export_name.size();
-		}
+	exports = image.exports(&export_names.entries);
 	indexed_exports = exports.size();
 	// The C runtime is one file for both of its libraries: what msvcrt.dll answers unlike the Universal CRT is exported with this in front.
 	constexpr std::string_view own = "raven_msvcrt_";
 	if (this->name == "msvcrt.dll")
-		for (size_t index = 0; index < exports.size(); ++index)
-			for (const auto &export_name : exports[index].names)
-				if (export_name.starts_with(own))
-					if (const auto common = export_names.find(std::string_view(export_name).substr(own.size())); common != export_names.end())
-						common->second = index;
+		for (const auto &[export_name, index] : export_names.entries)
+			if (export_name.starts_with(own))
+				if (const auto common = export_names.find(export_name.substr(own.size())); common != export_names.end())
+					export_names.entries[size_t(common - export_names.entries.begin())].second = index;
 }
 
 // A file that is not a valid image is named in the error, so the one at fault can be found among a program's libraries.
