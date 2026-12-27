@@ -12,7 +12,7 @@ extern "C" const uint8_t raven_served_stub[], raven_served_stub_end[], raven_ser
 	raven_gate_request_return[], raven_gate_request_exchange64[], raven_gate_request_exchange32[], raven_gate_request_syscall[], raven_gate_request_syscall_done[],
 	raven_answer_wrapper[], raven_answer_wrapper_end[], raven_answer_wrapper_pointer[], raven_answer_wrapper_answer[],
 	raven_answer_wrapper_stub[], raven_answer_wrapper_gives_up[], raven_served_calls32[], raven_served_calls32_wait[],
-	raven_served_calls32_end[];
+	raven_served_calls32_end[], raven_served_stub_rounds[], raven_served_calls32_rounds[];
 
 namespace raven::served_stub {
 
@@ -40,6 +40,8 @@ inline size_t gate_offset(const uint8_t *label) { return size_t(label - raven_ga
 // breakpoint an answer that must stop takes, and the breakpoint the call falls back to.
 inline size_t store() { return offset(raven_served_stub_store); }
 inline size_t spin() { return offset(raven_served_stub_spin); }
+// Behind the rounds a stub waits before its breakpoint (see gates.S).
+inline size_t rounds() { return offset(raven_served_stub_rounds); }
 inline size_t wait() { return offset(raven_served_stub_wait); }
 inline size_t tail() { return offset(raven_served_stub_tail); }
 inline size_t yield() { return offset(raven_served_stub_yield); }
@@ -59,6 +61,7 @@ inline size_t answer_gives_up() { return answer_offset(raven_answer_wrapper_give
 // share, with the breakpoint of a long wait.
 constexpr size_t size32 = 16, trap32 = 13, arguments32 = 8;
 inline std::span<const uint8_t> calls32() { return {raven_served_calls32, size_t(raven_served_calls32_end - raven_served_calls32)}; }
+inline size_t calls32_rounds() { return size_t(raven_served_calls32_rounds - raven_served_calls32); }
 inline size_t calls32_wait() { return size_t(raven_served_calls32_wait - raven_served_calls32); }
 
 }

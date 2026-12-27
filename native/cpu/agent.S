@@ -38,8 +38,8 @@
 	.set SIG_SETMASK, 2
 	.set PR_SET_SYSCALL_USER_DISPATCH, 59
 	.set PR_SYS_DISPATCH_ON, 1
-	/* In cycles of the time stamp counter, about what the longest spin takes: 2000 pauses are 80000 to 280000 of them. */
-	.set LONG_WAIT, 200000
+	/* In cycles of the time stamp counter, about what the longest spin takes: 750 short pauses are some 40000 of them, and a sleep and the wake as many again. */
+	.set LONG_WAIT, 80000
 	.set AGENT_THREAD, 1000
 	.set AGENT_WARDEN, 1001
 	.set SYS_POLL, 7
@@ -52,6 +52,8 @@
 	.set THREAD_CLONE, 0x00058f00	/* CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_PARENT | CLONE_THREAD | CLONE_SYSVSEM */
 
 	.global raven_agent, raven_agent_end, raven_agent_handler, raven_agent_restorer
+	/* Behind the rounds of a wait, the last four bytes of the instruction before: the runtime writes how many this processor needs. */
+	.global raven_agent_handler_rounds, raven_agent_service_rounds
 	.balign 64
 raven_agent:
 raven_agent_handler:
@@ -78,7 +80,8 @@ raven_agent_handler:
 	xor r10d, r10d
 	mov eax, SYS_FUTEX
 	syscall
-1:	mov ecx, 2000
+1:	mov ecx, 750
+raven_agent_handler_rounds:
 	mov eax, 20
 	cmp dword ptr [rbx + 417 * 8], 0
 	cmovne ecx, eax
@@ -176,7 +179,8 @@ raven_agent_service:
 	mov rbx, rdi
 	rdtsc
 	mov r13d, eax
-1:	mov ecx, 2000
+1:	mov ecx, 750
+raven_agent_service_rounds:
 	mov eax, 20
 	cmp dword ptr [rbx + 72], 0
 	cmovne ecx, eax

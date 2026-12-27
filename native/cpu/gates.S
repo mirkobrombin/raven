@@ -20,6 +20,8 @@
  * call stops with the argument registers as they were. */
 	.global raven_served_stub, raven_served_stub_end, raven_served_stub_store, raven_served_stub_spin, raven_served_stub_wait
 	.global raven_served_stub_tail, raven_served_stub_yield, raven_served_stub_trap
+	/* Behind the rounds of a stub's wait, the last four bytes of the instruction before: the runtime writes how many this processor needs. */
+	.global raven_served_stub_rounds, raven_served_calls32_rounds
 raven_served_stub:
 .Lstub:
 	mov r10, qword ptr [rip + 0]
@@ -52,6 +54,7 @@ raven_served_stub_spin:
 	jz short 0f
 	call rax
 0:	mov r11d, 1000
+raven_served_stub_rounds:
 1:	pause
 2:	cmp qword ptr [r10], 0
 	je short 3f
@@ -282,6 +285,7 @@ raven_served_calls32:
 	cmp dword ptr [ebx + 160], 0
 	jne short raven_served_calls32_wait
 3:	mov ecx, 1000
+raven_served_calls32_rounds:
 4:	cmp dword ptr [ebx], 0
 	je short 5f
 	pause
