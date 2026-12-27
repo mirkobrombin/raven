@@ -62,6 +62,37 @@ static void lines(Surface &surface, const raven::DesktopRect &area)
 	}
 }
 
+static void tints(Surface &surface)
+{
+	std::vector<uint8_t> coverage(size_t(wide) * high);
+	for (size_t at = 0; at < coverage.size(); ++at)
+		coverage[at] = at % 11 < 5 ? 0 : uint8_t(at * 37 % 256);
+	for (const uint32_t color : {0x000000U, 0xffffffU, 0x1080f0U}) {
+		surface.clear();
+		auto &bits = surface.objects.bitmap(surface.bitmap)->bits;
+		for (size_t at = 0; at < bits.size(); ++at)
+			bits[at] = uint8_t(at * 13 + at / 256);
+		auto expected = bits;
+		const raven::DesktopRect area{3, 2, wide - 4, high - 1};
+		const uint32_t ink[3] = {color >> 16 & 255, color >> 8 & 255, color & 255};
+		for (int32_t y = area.top; y < area.bottom; ++y)
+			for (int32_t x = area.left; x < area.right; ++x) {
+				uint32_t alpha = coverage[size_t(y) * wide + size_t(x)];
+				if (!alpha)
+					continue;
+				if (alpha >= 250)
+					alpha = 255;
+				auto *pixel = &expected[(size_t(y) * wide + size_t(x)) * 4];
+				for (size_t channel = 0; channel < 3; ++channel)
+					pixel[channel] = uint8_t((ink[channel] * alpha + pixel[channel] * (255 - alpha) + 127) / 255);
+				pixel[3] = 0;
+			}
+		raven::Painter painter(surface.objects, *surface.objects.dc(surface.context));
+		painter.tint(area, color, [&](int64_t y) { return coverage.data() + size_t(y) * wide + size_t(area.left); });
+		check(bits == expected, "a color laid over the surface has other pixels");
+	}
+}
+
 int main()
 {
 	try {
@@ -72,6 +103,7 @@ int main()
 		surface.objects.dc(surface.context)->application_clip = clip;
 		lines(surface, {9, 7, 40, 30});
 		surface.objects.dc(surface.context)->application_clip.reset();
+		tints(surface);
 	} catch (const std::exception &error) {
 		std::cerr << error.what() << '\n';
 		return 1;
