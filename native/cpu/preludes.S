@@ -4623,4 +4623,45 @@ raven_prelude_wait_single_left:
 	.long 0
 raven_prelude_wait_single_end:
 
+/* A wait for several objects counts itself among the users of each one's slot, and keeps their addresses from 0x440 of the thread's
+ * block (R11), where their ECX handles were, with their count at 0x640: the runtime finds them there when it stops the thread. The slot in
+ * R8 between `opened` and `noted`, or at the label that lets one go, is counted on top of them. The kernel's descriptors go to 0x340. */
+	.macro open_slots name
+	xor edx, edx
+3:	mov r9, qword ptr [r11 + rdx * 8 + 0x440]
+	mov eax, r9d
+	shr eax, 2
+	and eax, 0xfff
+	shl eax, 4
+	lea r8, [r10 + rax + 0x40]
+	lock inc dword ptr [r8 + 12]
+raven_prelude_\name\()_opened:
+	mov qword ptr [r11 + rdx * 8 + 0x440], r8
+	inc dword ptr [r11 + 0x640]
+raven_prelude_\name\()_noted:
+	mov rax, qword ptr [r8]
+	btr rax, 61
+	btr rax, 62
+	jnc raven_prelude_\name\()_left
+	cmp rax, r9
+	jne raven_prelude_\name\()_left
+	mov eax, dword ptr [r8 + 8]
+	mov dword ptr [r11 + rdx * 4 + 0x340], eax
+	inc edx
+	cmp edx, ecx
+	jb 3b
+	.endm
+
+/* Leaves the slots again, the last first. RAX stays as it is. */
+	.macro leave_slots letting, done
+4:	mov ecx, dword ptr [r11 + 0x640]
+	sub ecx, 1
+	jb \done
+	mov r8, qword ptr [r11 + rcx * 8 + 0x440]
+	mov dword ptr [r11 + 0x640], ecx
+\letting:
+	lock dec dword ptr [r8 + 12]
+	jmp 4b
+	.endm
+
 	.section .note.GNU-stack, "", @progbits
