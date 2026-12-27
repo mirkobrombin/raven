@@ -686,14 +686,14 @@ impl<'a> Image<'a> {
     }
 
     /// The resources of the image, each of whose data the file holds.
-    pub fn resources(&self, record_size: u64, mut each: impl FnMut(&Resource<'a>) -> bool) -> Result<(), Error> {
+    pub fn resources(&self, only: Option<u32>, record_size: u64, mut each: impl FnMut(&Resource<'a>) -> bool) -> Result<(), Error> {
         let directory = self.directories[2];
         if directory.address == 0 && directory.size == 0 {
             return Ok(());
         }
         let bytes = self.file_span(directory.address, u64::from(directory.size))?;
         let mut found = Vec::new();
-        read_resources(directory, bytes, self.image_size, record_size, |resource| {
+        read_resources(directory, bytes, self.image_size, only, record_size, |resource| {
             found.push((resource.data_address, resource.size));
             each(resource)
         }, |_, _| ())?;
@@ -709,11 +709,13 @@ pub const STOPPED: Error = c"PE reading was stopped";
 
 /// The resource tree of a directory whose bytes are given: directory offsets are relative to its root, payload addresses
 /// image-relative. `record_size` is what each resource costs its caller before its names, for the limit on what a file may make it
-/// hold; `read` receives every range of the directory the walk read, as offset and size.
+/// hold; `read` receives every range of the directory the walk read, as offset and size. With `only`, the walk goes below that type
+/// alone and leaves the rest of the tree unread.
 pub fn read_resources<'a>(
     directory: Directory,
     bytes: &'a [u8],
     image_size: u32,
+    only: Option<u32>,
     record_size: u64,
     mut each: impl FnMut(&Resource<'a>) -> bool,
     mut read: impl FnMut(u64, u64),
@@ -729,13 +731,14 @@ pub fn read_resources<'a>(
     {
         return Err(c"invalid PE resource directory extent");
     }
-    let mut walk = Walk { bytes, image_size, record_size, root: directory.address, visited: BTreeSet::new(), entries: 0, result_bytes: 0 };
+    let mut walk = Walk { bytes, image_size, only, record_size, root: directory.address, visited: BTreeSet::new(), entries: 0, result_bytes: 0 };
     walk.directory(0, 0, Key::Id(0), Key::Id(0), &mut each, &mut read)
 }
 
 struct Walk<'a> {
     bytes: &'a [u8],
     image_size: u32,
+    only: Option<u32>,
     record_size: u64,
     root: u32,
     visited: BTreeSet<u32>,
@@ -812,6 +815,11 @@ impl<'a> Walk<'a> {
             if depth < 2 {
                 if child & 0x8000_0000 == 0 {
                     return Err(c"PE resource tree ends before language");
+                }
+                if let (0, Some(only)) = (depth, self.only) {
+                    if !matches!(identity, Key::Id(id) if id == only) {
+                        continue;
+                    }
                 }
                 let (next_kind, next_name) = (if depth == 0 { identity } else { kind }, if depth == 1 { identity } else { name });
                 self.directory(child & 0x7fff_ffff, depth + 1, next_kind, next_name, each, read)?;

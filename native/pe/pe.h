@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <initializer_list>
 #include <iterator>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -125,7 +126,8 @@ public:
 	std::vector<PEDelayImport> delay_imports() const;
 	// The exports, and with `named` every name in byte order beside the place of its export, viewed in the image's bytes.
 	std::vector<PEExport> exports(std::vector<std::pair<std::string_view, uint32_t>> *named = nullptr) const;
-	std::vector<PEResource> resources() const;
+	// Of one type alone, with the rest of the tree left unread, when a type is given.
+	std::vector<PEResource> resources(std::optional<uint32_t> type = std::nullopt) const;
 
 	bool is_64;
 	uint16_t machine;

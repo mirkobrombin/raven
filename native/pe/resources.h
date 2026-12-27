@@ -22,5 +22,7 @@ struct PEResource {
 // range of the directory the parse read, as offset and size.
 std::vector<PEResource> read_resources(PEDirectory directory,
 	std::span<const uint8_t> bytes, uint32_t image_size, std::vector<std::pair<size_t, size_t>> *read = nullptr);
+// The resources of one type, with the rest of the directory left unread.
+std::vector<PEResource> read_resources_of(uint32_t type, PEDirectory directory, std::span<const uint8_t> bytes, uint32_t image_size);
 
 }

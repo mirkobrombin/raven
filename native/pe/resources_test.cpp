@@ -56,6 +56,22 @@ int main(int argc, char **argv)
 			const auto directory = image.directories[2];
 			const auto original = image.file_span(directory.address, directory.size);
 			std::vector<uint8_t> altered(original.begin(), original.end());
+			// The resources of one type are those the whole tree holds of it, in the same order.
+			size_t of_types = 0;
+			for (const uint32_t type : {5U, 6U, 10U, 16U, 24U}) {
+				const auto alone = image.resources(type), listed = raven::read_resources_of(type, directory, original, image.image_size);
+				size_t at = 0;
+				for (const auto &resource : resources)
+					if (resource.type == raven::ResourceKey(type)) {
+						check(at < alone.size() && alone[at].name == resource.name && alone[at].language == resource.language &&
+							alone[at].entry_address == resource.entry_address && alone[at].data_address == resource.data_address,
+							"resources of one type differ from the whole tree's");
+						++at;
+					}
+				check(at == alone.size() && at == listed.size(), "resources of one type are not all there");
+				of_types += at;
+			}
+			check(of_types >= 1, "no resource of a numbered type was compared");
 			const auto put = [&](size_t offset, uint32_t value, size_t width = 4) {
 				for (size_t index = 0; index < width; ++index)
 					altered.at(offset + index) = static_cast<uint8_t>(value >> (index * 8));

@@ -67,14 +67,22 @@ std::vector<PEResource> read_resources(PEDirectory directory,
 	Context context;
 	context.read = read;
 	const char *refused = raven_pe_read_resources({directory.address, directory.size}, bytes.data(), bytes.size(), image_size,
-		sizeof(PEResource), &context, resource_found, read ? range_read : nullptr);
+		RAVEN_PE_EVERY_TYPE, sizeof(PEResource), &context, resource_found, read ? range_read : nullptr);
 	return finish(context, refused);
 }
 
-std::vector<PEResource> PEImage::resources() const
+std::vector<PEResource> read_resources_of(uint32_t type, PEDirectory directory, std::span<const uint8_t> bytes, uint32_t image_size)
 {
 	Context context;
-	return finish(context, raven_pe_resources(bytes.data(), bytes.size(), &parsed, sizeof(PEResource), &context, resource_found));
+	return finish(context, raven_pe_read_resources({directory.address, directory.size}, bytes.data(), bytes.size(), image_size,
+		type, sizeof(PEResource), &context, resource_found, nullptr));
+}
+
+std::vector<PEResource> PEImage::resources(std::optional<uint32_t> type) const
+{
+	Context context;
+	return finish(context, raven_pe_resources(bytes.data(), bytes.size(), &parsed, type.value_or(RAVEN_PE_EVERY_TYPE),
+		sizeof(PEResource), &context, resource_found));
 }
 
 }

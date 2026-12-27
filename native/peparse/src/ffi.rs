@@ -211,18 +211,24 @@ fn resource(found: &crate::Resource) -> RavenPeResource {
     }
 }
 
+/// The type whose resources alone are asked for; RAVEN_PE_EVERY_TYPE, which no identifier can be, asks for all.
+fn wanted(only: u32) -> Option<u32> {
+    (only != u32::MAX).then_some(only)
+}
+
 /// The resources of the image, each of whose data the file holds.
 #[no_mangle]
 pub unsafe extern "C" fn raven_pe_resources(
     data: *const u8,
     size: usize,
     headers: *const Headers,
+    only: u32,
     record_size: u64,
     context: *mut c_void,
     each: ResourceFound,
 ) -> *const c_char {
     let image = Image::with_headers(slice(data, size), &*headers);
-    result(image.resources(record_size, |found| each(context, &resource(found))))
+    result(image.resources(wanted(only), record_size, |found| each(context, &resource(found))))
 }
 
 /// The resource tree of a directory whose bytes are given, as read_resources reads it; `read` may be null.
@@ -232,6 +238,7 @@ pub unsafe extern "C" fn raven_pe_read_resources(
     data: *const u8,
     size: usize,
     image_size: u32,
+    only: u32,
     record_size: u64,
     context: *mut c_void,
     each: ResourceFound,
@@ -241,6 +248,7 @@ pub unsafe extern "C" fn raven_pe_read_resources(
         directory,
         slice(data, size),
         image_size,
+        wanted(only),
         record_size,
         |found| each(context, &resource(found)),
         |offset, length| {

@@ -144,7 +144,7 @@ fn read_everything(bytes: &[u8], seed: u64) -> usize {
     let _ = image.imports(|_| count());
     let _ = image.delay_imports(|_| count(), |_| count());
     let _ = image.exports(|_| count(), |_, _| count());
-    let _ = image.resources(64, |_| count());
+    let _ = image.resources(None, 64, |_| count());
     let _ = image.il_only();
     let rva = (seed % u64::from(image.image_size.max(1) + 16)) as u32;
     let _ = image.text_at(rva);
@@ -208,7 +208,7 @@ fn reads_the_sample() {
 
     let mut resources = Vec::new();
     image
-        .resources(64, |resource| {
+        .resources(None, 64, |resource| {
             let name = match resource.name {
                 Key::Name(bytes) => bytes.to_vec(),
                 Key::Id(_) => Vec::new(),
@@ -260,7 +260,7 @@ fn refuses_what_breaks_a_rule() {
     let mut broken = bytes.clone();
     broken[File::data(0x2614)..File::data(0x2614) + 4].copy_from_slice(&0x8000_0000u32.to_le_bytes());
     let image = Image::parse(&broken).unwrap();
-    assert_eq!(image.resources(64, |_| true), Err(c"unaligned or reused PE resource directory"));
+    assert_eq!(image.resources(None, 64, |_| true), Err(c"unaligned or reused PE resource directory"));
 }
 
 /// xorshift64*: the same changes on every run, so a failure names its iteration.
@@ -302,7 +302,7 @@ fn survives_random_changes() {
         let mut widened = bytes.clone();
         widen_il_only(&mut widened);
         let size = (random.next() % 0x200) as u32;
-        let _ = read_resources(Directory { address: 0x2600, size }, &bytes[0..size as usize], 0x3000, 64, |_| true, |_, _| ());
+        let _ = read_resources(Directory { address: 0x2600, size }, &bytes[0..size as usize], 0x3000, None, 64, |_| true, |_, _| ());
         // A file cut short anywhere.
         let cut = (random.next() as usize) % bytes.len();
         read_everything(&bytes[..cut], random.next());
