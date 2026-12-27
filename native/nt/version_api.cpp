@@ -8,6 +8,7 @@
 #include <cstring>
 #include <fstream>
 #include <optional>
+#include <span>
 
 namespace raven {
 
@@ -98,7 +99,7 @@ std::vector<uint8_t> whole_file(const std::filesystem::path &path)
 	return bytes;
 }
 
-std::optional<std::vector<uint8_t>> version_resource(const std::vector<uint8_t> &bytes, uint32_t &error)
+std::optional<std::vector<uint8_t>> version_resource(std::span<const uint8_t> bytes, uint32_t &error)
 {
 	try {
 		const PEImage image(bytes);
@@ -188,7 +189,9 @@ void register_version_api(ApiRegistry &registry, KernelContext &context)
 		const auto resolved = paths.resolve(name);
 		if (resolved && resolved->exists && std::filesystem::is_regular_file(resolved->host)) {
 			uint32_t error = 0;
-			if (auto block = version_resource(whole_file(resolved->host), error))
+			// Mapped, not read: the resource is a few hundred bytes of a file that may be large.
+			const auto file = ModuleBytes::map(resolved->host);
+			if (auto block = version_resource(file ? std::span<const uint8_t>(*file) : std::span<const uint8_t>(), error))
 				return block;
 			call.set_last_error(error);
 			return std::nullopt;
