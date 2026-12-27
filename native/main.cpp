@@ -57,6 +57,7 @@
 #include <sys/prctl.h>
 #include <sys/resource.h>
 #include <stdexcept>
+#include <tuple>
 
 #ifdef RAVEN_NATIVE_CPU
 // What the runtime frees once its process ended stays allocated: the kernel takes the memory back whole (raven::end_with_process).
@@ -567,11 +568,14 @@ int main(int argc, char **argv)
 								const bool notepad = name == "notepad.exe", wide = std::string_view(folder) == "system32";
 								const bool windows_folder = wide && (name == "regedit.exe" || name == "hh.exe" || name == "explorer.exe");
 								const auto source_file = from / program, windows = prefix.root() / "drive_c" / "windows";
-								if (!std::filesystem::exists(source_file, error))
+								// Every start looks at each of these files, so each is asked about once.
+								struct stat ours{};
+								if (::stat(source_file.c_str(), &ours))
 									continue;
 								const auto put_back = [&](const std::filesystem::path &target) {
-									if (std::filesystem::exists(target, error) && std::filesystem::file_size(target, error) == std::filesystem::file_size(source_file, error) &&
-										std::filesystem::last_write_time(target, error) >= std::filesystem::last_write_time(source_file, error))
+									struct stat theirs{};
+									if (!::stat(target.c_str(), &theirs) && theirs.st_size == ours.st_size &&
+										std::tie(theirs.st_mtim.tv_sec, theirs.st_mtim.tv_nsec) >= std::tie(ours.st_mtim.tv_sec, ours.st_mtim.tv_nsec))
 										return;
 									std::filesystem::copy_file(source_file, target, std::filesystem::copy_options::overwrite_existing, error);
 								};
