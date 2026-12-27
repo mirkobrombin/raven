@@ -4510,6 +4510,39 @@ raven_prelude_event_query_left:
 	.quad 0
 raven_prelude_event_query_end:
 
+/* The time in milliseconds at the home space's first word, as the deadline on the monotonic clock a wait of the guest is given at 0x310
+ * of the thread's block, whose address is then in R11. RCX comes back from R9, and a clock that cannot be read leaves to `refused`. */
+	.macro wait_deadline refused
+	mov eax, dword ptr [rsp + 8]
+	cmp eax, -1
+	je 2f
+	test eax, eax
+	je 1f
+	mov r9, rcx
+	mov qword ptr [rsp + 16], rdi
+	mov qword ptr [rsp + 24], rsi
+	mov edi, 1
+	mov rsi, qword ptr gs:0x30
+	add rsi, 0x310
+	mov eax, 228
+	call qword ptr [r10 + 16]
+	mov rdi, qword ptr [rsp + 16]
+	mov rsi, qword ptr [rsp + 24]
+	mov rcx, r9
+	test rax, rax
+	jne \refused
+	mov r11, qword ptr gs:0x30
+	imul rax, qword ptr [r11 + 0x310], 1000000000
+	add rax, qword ptr [r11 + 0x318]
+	mov edx, dword ptr [rsp + 8]
+	imul rdx, rdx, 1000000
+	add rax, rdx
+	jmp 1f
+2:	mov rax, -1
+1:	mov r11, qword ptr gs:0x30
+	mov qword ptr [r11 + 0x310], rax
+	.endm
+
 /* WaitForSingleObject of an event or semaphore the runtime lets the guest work, in the same table and window: NTSYNC_IOC_WAIT_ANY,
  * _IOWR('N', 0x82, struct ntsync_wait_args), on the table's device for the object and the table's alert, for a handle its slot marks
  * as one that may be waited for (bit 62). The wait is owned by the thread's id, as the kernel requires (only a mutex's ownership uses
@@ -4527,33 +4560,7 @@ raven_prelude_wait_single:
 	cmp dword ptr [r10 + 24], 0
 	jl 9f
 	mov dword ptr [rsp + 8], edx
-	mov rax, -1
-	cmp edx, -1
-	je 1f
-	xor eax, eax
-	test edx, edx
-	je 1f
-	mov r9, rcx
-	mov qword ptr [rsp + 16], rdi
-	mov qword ptr [rsp + 24], rsi
-	mov edi, 1
-	mov rsi, qword ptr gs:0x30
-	add rsi, 0x310
-	mov eax, 228
-	call qword ptr [r10 + 16]
-	mov rdi, qword ptr [rsp + 16]
-	mov rsi, qword ptr [rsp + 24]
-	mov rcx, r9
-	test rax, rax
-	jne 8f
-	mov r11, qword ptr gs:0x30
-	imul rax, qword ptr [r11 + 0x310], 1000000000
-	add rax, qword ptr [r11 + 0x318]
-	mov edx, dword ptr [rsp + 8]
-	imul rdx, rdx, 1000000
-	add rax, rdx
-1:	mov r11, qword ptr gs:0x30
-	mov qword ptr [r11 + 0x310], rax
+	wait_deadline 8f
 raven_prelude_wait_single_restart:
 	mov eax, ecx
 	shr eax, 2
