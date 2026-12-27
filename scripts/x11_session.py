@@ -7,6 +7,7 @@ screen, as labwc does for the Wayland tests, so a workflow finds a program's dia
 
 from pathlib import Path
 import os
+import select
 import shutil
 import struct
 import subprocess
@@ -39,20 +40,18 @@ class X11Session:
 
     def __enter__(self):
         self.work.mkdir(parents=True, exist_ok=True)
-        for number in range(90, 190):
-            if not Path(f"/tmp/.X11-unix/X{number}").exists() and not Path(f"/tmp/.X{number}-lock").exists():
-                self.display = number
-                break
-        else:
-            raise RuntimeError("no free X display number")
-        log = (self.work / "xvfb.log").open("wb")
-        self.server = subprocess.Popen(["Xvfb", f":{self.display}", "-screen", "0", f"{self.size[0]}x{self.size[1]}x24", "-fbdir",
-                                        str(self.work), "-nolisten", "tcp", "-noreset"], stdout=log, stderr=log)
-        deadline = time.monotonic() + 10
-        while not Path(f"/tmp/.X11-unix/X{self.display}").exists():
-            if self.server.poll() is not None or time.monotonic() > deadline:
-                raise RuntimeError("isolated X server did not start")
-            time.sleep(0.05)
+        # The server takes a free display itself and tells which: two sessions that looked for one at once could settle on the same.
+        told, tell = os.pipe()
+        with (self.work / "xvfb.log").open("wb") as log:
+            self.server = subprocess.Popen(["Xvfb", "-displayfd", str(tell), "-screen", "0", f"{self.size[0]}x{self.size[1]}x24", "-fbdir",
+                                            str(self.work), "-nolisten", "tcp", "-noreset"], stdout=log, stderr=log, pass_fds=[tell])
+        os.close(tell)
+        with os.fdopen(told, "rb") as answer:
+            ready = select.select([answer], [], [], 10)[0]
+            self.display = answer.readline().decode().strip() if ready else ""
+        if not self.display:
+            self.__exit__()
+            raise RuntimeError("isolated X server did not start")
         env = os.environ | self.environment()
         # Xvfb draws the pointer into the screen it saves; it starts in the middle, where windows are placed.
         subprocess.run(["xdotool", "mousemove", str(self.size[0] - 1), str(self.size[1] - 1)], env=env, check=True, timeout=10)
