@@ -74,3 +74,88 @@ static void answer_types(VkExternalMemoryProperties *properties)
 	properties->exportFromImportedHandleTypes = answered_types(properties->exportFromImportedHandleTypes);
 	properties->compatibleHandleTypes = answered_types(properties->compatibleHandleTypes);
 }
+
+// The memory that has a handle or was opened from one, with the global number of its resource in the runtime.
+struct shared_memory {
+	struct shared_memory *next;
+	VkDeviceMemory memory;
+	uint32_t number;
+};
+static struct shared_memory *shared;
+static pthread_mutex_t shared_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static uint64_t door(int number, void *record)
+{
+	return ((WINAPI uint64_t (*)(void *))(uintptr_t)vulkan_doors[number])(record);
+}
+
+struct memory_record {
+	VkDevice device;
+	const void *info;
+	VkDeviceMemory memory;
+	VkResult result;
+	uint32_t number;
+	int fd;
+};
+
+static void keep(VkDeviceMemory memory, uint32_t number)
+{
+	struct shared_memory *const item = malloc(sizeof *item);
+	if (!item)
+		return;
+	pthread_mutex_lock(&shared_lock);
+	*item = (struct shared_memory){shared, memory, number};
+	shared = item;
+	pthread_mutex_unlock(&shared_lock);
+}
+
+static uint64_t linux_allocate_memory(void *record)
+{
+	struct memory_record *const r = record;
+	VkMemoryAllocateInfo info = *(const VkMemoryAllocateInfo *)r->info;
+	VkBaseOutStructure *previous = (VkBaseOutStructure *)&info, *over = 0;
+	VkImportMemoryFdInfoKHR import = {VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR, 0, HOST_HANDLES, r->fd};
+	if (r->fd >= 0) {
+		while (previous->pNext->sType != VK_STRUCTURE_TYPE_IMPORT_MEMORY_WIN32_HANDLE_INFO_KHR)
+			previous = previous->pNext;
+		over = previous->pNext;
+		import.pNext = over->pNext;
+		previous->pNext = (VkBaseOutStructure *)&import;
+	}
+	struct handle_change changed[RAVEN_HANDLE_CHANGES];
+	const size_t count = host_handle_types(info.pNext, changed);
+	r->result = ((PFN_vkAllocateMemory)driver_command("vkAllocateMemory"))(r->device, &info, 0, &r->memory);
+	windows_handle_types(changed, count);
+	if (!over)
+		return 0;
+	previous->pNext = over;
+	// A successful import owns the descriptor.
+	if (r->result == VK_SUCCESS)
+		keep(r->memory, r->number);
+	else
+		close(r->fd);
+	return 0;
+}
+
+WINAPI VkResult hand_vkAllocateMemory(VkDevice device, const VkMemoryAllocateInfo *info, const VkAllocationCallbacks *allocator,
+	VkDeviceMemory *made)
+{
+	(void)allocator;
+	struct memory_record record = {device, info, VK_NULL_HANDLE, VK_SUCCESS, 0, -1};
+	for (const VkBaseInStructure *link = info->pNext; link; link = link->pNext)
+		if (link->sType == VK_STRUCTURE_TYPE_IMPORT_MEMORY_WIN32_HANDLE_INFO_KHR) {
+			const struct win32_import *const import = (const void *)link;
+			struct raven_vulkan_share share = {0, -1, import->type, 0, import->handle};
+			if (door(RAVEN_VULKAN_DOOR_OPEN, &share) != VK_SUCCESS)
+				return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+			record.fd = share.fd;
+			record.number = share.number;
+			break;
+		}
+	linux_call(linux_allocate_memory, &record);
+	if (record.result == VK_SUCCESS)
+		*made = record.memory;
+	else if (record.number)
+		door(RAVEN_VULKAN_DOOR_FORGET, (void *)(uintptr_t)record.number);
+	return record.result;
+}
