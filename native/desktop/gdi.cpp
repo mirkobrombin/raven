@@ -597,6 +597,29 @@ bool blit(DesktopObjects &objects, DesktopDC &destination, int32_t dx, int32_t d
 	if (abs_dw > 32768 || abs_dh > 32768)
 		throw uint32_t(87);
 	const bool same_bitmap = uses_source && source.bitmap == &painter.bitmap;
+	if (rop == rop_srccopy && abs_dw == abs_sw && abs_dh == abs_sh && !flip_x && !flip_y && source.bitmap->depth == 32 && painter.bitmap.depth == 32) {
+		// A straight copy moves the visible part of each row at once.
+		const int64_t device_left = dest_left + destination.origin_x, device_top = dest_top + destination.origin_y;
+		const int64_t left = device_left + std::max<int64_t>({0, -device_left, -src_left}), top = device_top + std::max<int64_t>({0, -device_top, -src_top});
+		const int64_t right = device_left + std::min<int64_t>({abs_dw, painter.bitmap.width - device_left, source.bitmap->width - src_left});
+		const int64_t bottom = device_top + std::min<int64_t>({abs_dh, painter.bitmap.height - device_top, source.bitmap->height - src_top});
+		if (left >= right || top >= bottom)
+			return false;
+		const auto areas = destination.paintable(left, top, right, bottom);
+		// Within one bitmap the rows go in the order that reads each before it is written, which one rectangle alone allows.
+		if (!same_bitmap || areas.size() < 2) {
+			const int64_t across = src_left - device_left, down = src_top - device_top;
+			for (const auto &area : areas) {
+				const size_t bytes = size_t(area.right - area.left) * 4;
+				for (int64_t row = 0, rows = int64_t(area.bottom) - area.top; row < rows; ++row) {
+					const int64_t y = down < 0 ? area.bottom - 1 - row : area.top + row;
+					std::memmove(painter.pixel_pointer(area.left, y), source.raw(area.left + across, y + down), bytes);
+				}
+				painter.mark(area.left, area.top, area.right, area.bottom);
+			}
+			return painter.changed();
+		}
+	}
 	std::vector<uint8_t> snapshot;
 	DesktopBitmap snapshot_bitmap;
 	if (same_bitmap) {
@@ -611,12 +634,6 @@ bool blit(DesktopObjects &objects, DesktopDC &destination, int32_t dx, int32_t d
 	const int64_t brush_base_x = int64_t(destination.origin_x) - destination.user_dx + destination.brush_org_x;
 	const int64_t brush_base_y = int64_t(destination.origin_y) - destination.user_dy + destination.brush_org_y;
 	const bool destination_mono = painter.bitmap.depth == 1 && painter.bitmap.palette.empty();
-	const bool fast_copy = rop == rop_srccopy && uses_source && abs_dw == abs_sw && abs_dh == abs_sh && !flip_x && !flip_y &&
-		source.bitmap->depth == 32 && painter.bitmap.depth == 32;
-	std::vector<DesktopRect> copy_areas;
-	if (fast_copy)
-		copy_areas = destination.paintable(dest_left + destination.origin_x, dest_top + destination.origin_y,
-			dest_left + destination.origin_x + abs_dw, dest_top + destination.origin_y + abs_dh);
 	for (int64_t row = 0; row < abs_dh; ++row) {
 		const int64_t device_y = dest_top + row + destination.origin_y;
 		if (device_y < 0 || device_y >= painter.bitmap.height)
@@ -625,22 +642,6 @@ bool blit(DesktopObjects &objects, DesktopDC &destination, int32_t dx, int32_t d
 		const int64_t source_y = src_top + (flip_y ? abs_sh - 1 - source_row_index : source_row_index);
 		if (uses_source && (source_y < 0 || source_y >= source.bitmap->height))
 			continue;
-		if (fast_copy) {
-			// A straight copy moves the visible part of each row at once.
-			const int64_t device_left = dest_left + destination.origin_x;
-			const int64_t first = std::max<int64_t>({0, -device_left, -src_left});
-			const int64_t last = std::min<int64_t>({abs_dw, painter.bitmap.width - device_left, source.bitmap->width - src_left});
-			for (const auto &area : copy_areas) {
-				if (device_y < area.top || device_y >= area.bottom)
-					continue;
-				const int64_t from = std::max<int64_t>(device_left + first, area.left), to = std::min<int64_t>(device_left + last, area.right);
-				if (from >= to)
-					continue;
-				std::memcpy(painter.pixel_pointer(from, device_y), source.raw(src_left + (from - device_left), source_y), size_t(to - from) * 4);
-				painter.mark(from, device_y, to, device_y + 1);
-			}
-			continue;
-		}
 		for (int64_t column = 0; column < abs_dw; ++column) {
 			const int64_t device_x = dest_left + column + destination.origin_x;
 			if (device_x < 0 || device_x >= painter.bitmap.width || !painter.visible(device_x, device_y))
