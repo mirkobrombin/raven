@@ -283,10 +283,19 @@ static COLORREF color_at(rtf_reader *reader, INT index, BOOL *automatic)
 	return *automatic ? 0 : reader->colors[index];
 }
 
+static BOOL same_word(const char *left, const char *right)
+{
+	while (*left && *left == *right) {
+		left++;
+		right++;
+	}
+	return *left == *right;
+}
+
 static void control_word(rtf_reader *reader, const char *word, BOOL has_value, INT value)
 {
 	rtf_state *state = &reader->states[reader->depth];
-#define IS(name) (!lstrcmpA(word, name))
+#define IS(name) same_word(word, name)
 	if (state->destination == DEST_FONTS) {
 		if (IS("f")) {
 			reader->font_being_read = -1;
@@ -568,7 +577,7 @@ static void parse_rtf(rtf_reader *reader)
 				if (c >= 0 && c != ' ')
 					put_back(reader);
 				// A destination marked as ignorable is dropped unless it is one read here.
-				if (star && reader->states[reader->depth].destination == DEST_TEXT && lstrcmpA(word, "pn")) {
+				if (star && reader->states[reader->depth].destination == DEST_TEXT && !same_word(word, "pn")) {
 					reader->states[reader->depth].destination = DEST_IGNORE;
 				} else {
 					control_word(reader, word, has_value, value);
