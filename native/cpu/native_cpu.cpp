@@ -2989,9 +2989,11 @@ int NativeProcess::wait_task(pid_t task, std::chrono::steady_clock::time_point d
 	// A thread whose guest went on by itself the last times polls less before it sleeps, down to a few looks, and one whose guest
 	// called or stopped while it polled goes back to polling for long: the polls of a guest that computes are processor time taken
 	// from the guests that run.
-	static thread_local unsigned patience = 200;
+	// The longest, some 150 microseconds, is a few times what the sleep and the wake it saves take.
+	constexpr unsigned longest = 60;
+	static thread_local unsigned patience = longest;
 	const auto came = [&](int result) {
-		patience = std::min(200u, patience * 2);
+		patience = std::min(longest, patience * 2);
 		return result;
 	};
 	const uint32_t *const stop = block ? agent::stop_word(task) : nullptr;
