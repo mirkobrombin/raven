@@ -1,4 +1,5 @@
 #include "bitblt.h"
+#include "pixel_rows.h"
 #include "nt/providers.h"
 #include <iostream>
 #include <stdexcept>
@@ -9,9 +10,34 @@ static void check(bool value,const char *message)
 	if (!value) throw std::runtime_error(message);
 }
 
+// Rows of every width up to a few lines and around the longest one copied by lines, whatever they lie beside: only their bytes change.
+static void copied_rows()
+{
+	constexpr size_t rows=3, room=4400, margin=100;
+	std::vector<uint8_t> from(rows*room);
+	for (size_t i=0;i<from.size();++i) from[i]=uint8_t(i*7+i/251);
+	const auto right=[&](size_t bytes,size_t from_step) {
+		std::vector<uint8_t> to(rows*room,0x5a),expected=to;
+		for (size_t row=0;row<rows;++row)
+			for (size_t at=0;at<bytes;++at) expected[row*room+margin+at]=from[row*from_step+at+1];
+		raven::copy_rows(to.data()+margin,ptrdiff_t(room),from.data()+1,ptrdiff_t(from_step),bytes,rows);
+		return to==expected;
+	};
+	for (size_t bytes=0;bytes<4200;bytes+=bytes<300 || bytes>4080 ? 1 : 97)
+		check(right(bytes,room) && right(bytes,0),"rows were not copied exactly");
+	for (const ptrdiff_t moved:{-70,-5,5,70}) {
+		auto same=from,expected=from;
+		for (size_t row=0;row<rows;++row)
+			for (size_t at=0;at<200;++at) expected[size_t(ptrdiff_t(row*room+margin+at)+moved)]=from[row*room+margin+at];
+		raven::copy_rows(same.data()+ptrdiff_t(margin)+moved,ptrdiff_t(room),same.data()+margin,ptrdiff_t(room),200,rows);
+		check(same==expected,"a row copied over itself lost its bytes");
+	}
+}
+
 int main(int argc,char **argv)
 {
 	try {
+		copied_rows();
 		check(argc==2,"bootstrap required");
 		raven::ModuleSet modules;
 		auto &module=modules.add("kernel32.dll",raven::environment_provider("kernel32.dll",0x180000000));
