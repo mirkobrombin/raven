@@ -174,7 +174,7 @@ struct TextRenderer::State {
 	SkFont linked(const SkFont &font,std::span<const uint8_t,92> definition,size_t index)
 	{
 		const auto [ascent,descent]=fallback_cells[index];
-		const auto room=cell(font,definition);
+		const auto room=prepared(definition)->cell;
 		const auto height=int32_t(field(definition,0));
 		const float whole=std::round(room.ascent)+room.descent,asked=height<0 ? float(-height) : height>0 && ascent+descent>0 ? float(height)/(ascent+descent) : 16.0f;
 		float size=std::floor((room.descent+0.5f)/std::max(descent,0.01f));
@@ -212,7 +212,77 @@ struct TextRenderer::State {
 	}
 
 	// Maps any logical font onto the bundled families and style, sizing it the way GDI does.
-	SkFont logical(std::span<const uint8_t,92> definition)
+	// What a logical font comes to: the face and size it is drawn with, the measured one too where there is one (the error that says why
+	// not otherwise), and its measures. A program draws with the same few fonts all the time, so they are kept until the library changes.
+	struct Prepared {
+		SkFont logical;
+		Cell cell;
+		std::optional<SkFont> measured;
+		size_t family=0;
+		uint32_t refusal=0;
+		TextMetrics metrics;
+	};
+	std::mutex prepared_lock;
+	std::map<std::array<uint8_t,92>,std::shared_ptr<const Prepared>> kept_fonts;
+	uint32_t kept_state=0;
+
+	std::shared_ptr<const Prepared> prepared(std::span<const uint8_t,92> definition)
+	{
+		std::array<uint8_t,92> key;
+		std::copy(definition.begin(),definition.end(),key.begin());
+		std::lock_guard guard(prepared_lock);
+		if (const auto now=fonts.state ? fonts.state() : 0; now!=kept_state) { kept_fonts.clear(); kept_state=now; }
+		if (const auto found=kept_fonts.find(key); found!=kept_fonts.end()) return found->second;
+		auto result=std::make_shared<Prepared>();
+		result->logical=find_logical(definition);
+		result->cell=cell(result->logical,definition);
+		try {
+			auto [font,family]=find_measured(definition);
+			result->measured=font; result->family=family;
+		} catch (const uint32_t &error) { result->refusal=error; }
+		result->metrics=result->measured ? measured_metrics(*result->measured,result->family) : logical_metrics(*result);
+		if (kept_fonts.size()>=512) kept_fonts.clear();
+		return kept_fonts.emplace(key,std::move(result)).first->second;
+	}
+
+	SkFont logical(std::span<const uint8_t,92> definition) { return prepared(definition)->logical; }
+
+	std::pair<SkFont,size_t> font(std::span<const uint8_t,92> definition)
+	{
+		const auto known=prepared(definition);
+		if (!known->measured) throw known->refusal;
+		return {*known->measured,known->family};
+	}
+
+	TextMetrics measured_metrics(const SkFont &font,size_t family)
+	{
+		SkFontMetrics source; font.getMetrics(&source);
+		const auto rounded=[](float value) { return int32_t(std::lround(value)); };
+		const auto ascent=rounded(-source.fAscent),descent=rounded(source.fDescent);
+		std::array<uint8_t,96> table{};
+		if (faces[family]->getTableData(0x4f532f32,0,table.size(),table.data())!=table.size())
+			throw std::runtime_error("qualified font has no complete OS/2 metrics");
+		const auto character=[&](size_t at) { return uint16_t((uint16_t(table[at])<<8)|table[at+1]); };
+		return {ascent+descent,ascent,descent,rounded(-source.fAscent+source.fDescent-font.getSize()),rounded(source.fLeading),
+			rounded(source.fAvgCharWidth),rounded(source.fMaxCharWidth),character(64),character(66),31,character(92),
+			uint8_t(family==0 ? 39 : family==1 ? 54 : 23)};
+	}
+
+	TextMetrics logical_metrics(const Prepared &known)
+	{
+		const auto &font=known.logical; const auto &cell=known.cell;
+		SkFontMetrics source; font.getMetrics(&source);
+		const auto rounded=[](float value) { return int32_t(std::lround(value)); };
+		const auto ascent=rounded(cell.ascent),descent=rounded(cell.descent);
+		const auto average=source.fAvgCharWidth>0 ? source.fAvgCharWidth : font.getSize()*0.5f;
+		const auto maximum=source.fMaxCharWidth>0 ? source.fMaxCharWidth : font.getSize();
+		// Fixed-pitch faces report no variable-pitch flag.
+		const bool fixed=is_fixed(font.getTypeface());
+		return {ascent+descent,ascent,descent,std::max(0,rounded(cell.ascent+cell.descent-font.getSize())),rounded(cell.leading),
+			rounded(average),rounded(maximum),32,255,31,32,uint8_t(fixed ? 0x36 : 0x27)};
+	}
+
+	SkFont find_logical(std::span<const uint8_t,92> definition)
 	{
 		const auto height=int32_t(field(definition,0)),weight=int32_t(field(definition,16));
 		const bool italic=definition[20]!=0;
@@ -278,7 +348,8 @@ struct TextRenderer::State {
 			if (value<32) value=0;
 	}
 
-	std::pair<SkFont,size_t> font(std::span<const uint8_t,92> definition)
+	// The font of the measured subset a definition names; anything else is refused.
+	std::pair<SkFont,size_t> find_measured(std::span<const uint8_t,92> definition)
 	{
 		const auto height=int32_t(field(definition,0));
 		if (height>=0 || height < -256 || field(definition,4) || field(definition,8) || field(definition,12) ||
@@ -722,7 +793,7 @@ std::vector<uint8_t> TextRenderer::render(std::span<const uint8_t,92> definition
 	if (!bitmap.installPixels(SkImageInfo::MakeA8(int(width),int(height)),alpha.data(),width)) throw std::bad_alloc();
 	SkCanvas canvas(bitmap); canvas.clear(SK_ColorTRANSPARENT);
 	SkPaint paint; paint.setColor(SK_ColorBLACK); paint.setAntiAlias(font.getEdging()!=SkFont::Edging::kAlias);
-	const auto baseline=SkScalar(origin_y)+SkScalar(std::lround(state->cell(font,definition).ascent));
+	const auto baseline=SkScalar(origin_y)+SkScalar(std::lround(state->prepared(definition)->cell.ascent));
 	const auto linked=[&](size_t index) { return state->linked(font,definition,index); };
 	const auto widths=resolved_widths(font,ids,linked);
 	std::vector<SkGlyphID> drawn; std::vector<SkPoint> points;
@@ -953,7 +1024,7 @@ std::vector<uint8_t> TextRenderer::render_glyphs(std::span<const uint8_t,92> def
 	if (!bitmap.installPixels(SkImageInfo::MakeA8(int(width),int(height)),alpha.data(),width)) throw std::bad_alloc();
 	SkCanvas canvas(bitmap); canvas.clear(SK_ColorTRANSPARENT);
 	SkPaint paint; paint.setColor(SK_ColorBLACK); paint.setAntiAlias(font.getEdging()!=SkFont::Edging::kAlias);
-	const auto baseline=SkScalar(origin_y)+SkScalar(std::lround(state->cell(font,definition).ascent));
+	const auto baseline=SkScalar(origin_y)+SkScalar(std::lround(state->prepared(definition)->cell.ascent));
 	std::vector<SkGlyphID> ids(glyphs.begin(),glyphs.end());
 	std::vector<SkScalar> widths(ids.size());
 	font.getWidths(ids,widths);
