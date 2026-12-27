@@ -528,16 +528,24 @@ std::optional<NativePaths::Resolved> NativePaths::resolve_direct(const std::u16s
 		result.exists = std::filesystem::is_directory(*host, error);
 		result.writable = false;
 	}
-	bool first = true;
+	const bool layered = !packaged && (path[0] | 0x20) != u'z' && app_layer().active();
+	// Whether no folder above the path is a link, the drive's own among them: `folder` tells it of the last part, `straight` of those above.
+	bool first = true, straight = true, folder = false;
+	if (layered)
+		case_match(prefix.root(), host->filename().string(), std::exchange(first, false), &folder);
 	while (!rest.empty()) {
 		const auto end = rest.find(u'\\');
 		const auto part = rest.substr(0, end);
 		if (!part.empty()) {
 			const auto name = to_utf8(part);
 			const bool last = end == rest.npos || end + 1 == rest.size();
-			if (const auto match = result.exists ? case_match(result.host, name, std::exchange(first, false)) : std::nullopt)
+			straight = straight && folder;
+			folder = false;
+			if (const auto match = result.exists ? case_match(result.host, name, std::exchange(first, false), &folder) : std::nullopt)
 				result.host /= *match;
 			else {
+				// What is not there is no link.
+				folder = true;
 				result.host /= name;
 				if (result.exists)
 					result.exists = false;
@@ -551,8 +559,8 @@ std::optional<NativePaths::Resolved> NativePaths::resolve_direct(const std::u16s
 			break;
 		rest = rest.substr(end + 1);
 	}
-	if (!packaged && (path[0] | 0x20) != u'z' && app_layer().active())
-		apply_layer(result);
+	if (layered)
+		apply_layer(result, false, straight);
 	if ((path[0] | 0x20) == u'z') {
 		const auto access = sandbox().access(result.host);
 		if (access == Sandbox::Access::none) {
@@ -628,9 +636,9 @@ bool NativePaths::shared(const std::filesystem::path &host) const
 	return relative.empty() ? in_prefix(host) : !in_layer && app_layer().owns(relative);
 }
 
-std::filesystem::path NativePaths::layer_root() const
+const std::filesystem::path &NativePaths::layer_root() const
 {
-	return layers_directory(prefix.root()) / app_layer().app().id;
+	return app_layer().root();
 }
 
 std::string NativePaths::layer_relative(const std::filesystem::path &host, bool &in_layer) const
@@ -697,7 +705,7 @@ std::filesystem::path NativePaths::through_links(const std::filesystem::path &ho
 	return whole ? target : target / host.filename();
 }
 
-void NativePaths::apply_layer(Resolved &result, bool followed) const
+void NativePaths::apply_layer(Resolved &result, bool followed, bool straight) const
 {
 	bool in_layer = false;
 	const auto relative = layer_relative(result.host, in_layer);
@@ -706,7 +714,12 @@ void NativePaths::apply_layer(Resolved &result, bool followed) const
 	const auto &layer = app_layer();
 	// The layer is walked by the prefix's spelling, each name matched without case like the prefix's own.
 	auto copy = layer_root();
-	bool found = std::filesystem::is_directory(copy), parent_found = found;
+	// The folder of the layers is watched as every folder looked in, so a program without a layer yet costs no look at the disk.
+	const auto layers = copy.parent_path();
+	const auto id = copy.filename().string();
+	bool folder = false;
+	bool found = case_match(layers, id, false, &folder) == id && (folder || std::filesystem::is_directory(copy)), parent_found = found;
+	const bool deletions = case_match(layers, id + ".deleted", false).has_value();
 	const std::filesystem::path parts(relative);
 	for (const auto &part : parts) {
 		parent_found = found;
@@ -719,10 +732,10 @@ void NativePaths::apply_layer(Resolved &result, bool followed) const
 		result.exists = result.parent_exists = true;
 		return;
 	}
-	const bool hidden = layer.deleted(relative), prefix_parent = result.parent_exists;
+	const bool hidden = deletions && layer.deleted(relative), prefix_parent = result.parent_exists;
 	// A path through a link to a folder of the prefix, where the layer holds none of its own, is the path of what the link points to, as
 	// Windows follows it: a change made through the link lands in the layer where the file really is, and the link stays a link.
-	if (!followed && !parent_found && !hidden)
+	if (!followed && !straight && !parent_found && !hidden)
 		if (const auto real = through_links(result.host); real != result.host) {
 			result.host = real;
 			apply_layer(result, true);
@@ -732,7 +745,7 @@ void NativePaths::apply_layer(Resolved &result, bool followed) const
 		result.exists = false;
 	if (!result.exists) {
 		const auto parent = std::filesystem::path(relative).parent_path().generic_string();
-		if (!parent.empty() && layer.deleted(parent))
+		if (!parent.empty() && deletions && layer.deleted(parent))
 			result.parent_exists = false;
 		else if (parent_found)
 			result.parent_exists = true;
