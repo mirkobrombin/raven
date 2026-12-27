@@ -4556,6 +4556,64 @@ raven_prelude_event_query_end:
 	mov qword ptr [r11 + 0x310], rax
 	.endm
 
+/* A thread whose last waits were short tries before it sleeps: what it waits for comes sooner than the kernel puts a thread to sleep and
+ * wakes it. A try is the whole wait again with a deadline that has passed (0), for as many ticks of the time stamp counter as the table's
+ * header allows, none on one processor. The thread's block keeps the deadline at 0x648, the counter where the wait began at 0x650 and at
+ * 0x658 how many short waits came in a row, up to two. A thread stopped meanwhile goes on from there as from any wait. RAX is the
+ * deadline and R11 the block. */
+	.macro begin_tries
+	mov qword ptr [r11 + 0x648], rax
+	mov r8, rax
+	rdtsc
+	shl rdx, 32
+	or rax, rdx
+	mov qword ptr [r11 + 0x650], rax
+	test r8, r8
+	je 4f
+	cmp dword ptr [r11 + 0x658], 2
+	jb 4f
+	mov qword ptr [r11 + 0x310], 0
+4:
+	.endm
+
+/* After a wait that ended with its deadline: again from `restart`, or on with a time that ran out. */
+	.macro try_again restart
+	mov r11, qword ptr gs:0x30
+	mov rax, qword ptr [r11 + 0x648]
+	cmp rax, qword ptr [r11 + 0x310]
+	je 4f
+	rdtsc
+	shl rdx, 32
+	or rax, rdx
+	sub rax, qword ptr [r11 + 0x650]
+	mov edx, dword ptr [r10 + 32]
+	cmp rax, rdx
+	jb 3f
+	mov rax, qword ptr [r11 + 0x648]
+	mov qword ptr [r11 + 0x310], rax
+3:	pause
+	jmp \restart
+4:
+	.endm
+
+/* After a wait that got what it waited for, in RAX, with the block in R11: whether it was a short one. */
+	.macro note_wait
+	mov r8, rax
+	rdtsc
+	shl rdx, 32
+	or rax, rdx
+	sub rax, qword ptr [r11 + 0x650]
+	mov edx, dword ptr [r10 + 32]
+	cmp rax, rdx
+	mov edx, 0
+	jae 3f
+	mov edx, dword ptr [r11 + 0x658]
+	cmp edx, 2
+	adc edx, 0
+3:	mov dword ptr [r11 + 0x658], edx
+	mov rax, r8
+	.endm
+
 /* WaitForSingleObject of an event or semaphore the runtime lets the guest work, in the same table and window: NTSYNC_IOC_WAIT_ANY,
  * _IOWR('N', 0x82, struct ntsync_wait_args), on the table's device for the object and the table's alert, for a handle its slot marks
  * as one that may be waited for (bit 62). The wait is owned by the thread's id, as the kernel requires (only a mutex's ownership uses
@@ -4574,6 +4632,7 @@ raven_prelude_wait_single:
 	jl 9f
 	mov dword ptr [rsp + 8], edx
 	wait_deadline 8f
+	begin_tries
 raven_prelude_wait_single_restart:
 	mov eax, ecx
 	shr eax, 2
@@ -4625,9 +4684,11 @@ raven_prelude_wait_single_closed:
 	cmp dword ptr [r11 + 0x324], 0
 	jne 8f
 	lock inc qword ptr [r10 + 8]
+	note_wait
 	xor eax, eax
 	ret
-2:	mov eax, 0x102
+2:	try_again raven_prelude_wait_single_restart
+	mov eax, 0x102
 	ret
 raven_prelude_wait_single_left:
 	lock dec dword ptr [r8 + 12]
@@ -4703,6 +4764,7 @@ raven_prelude_wait_several:
 	mov dword ptr [rsp + 12], eax
 	mov qword ptr [rsp + 32], rdx
 	wait_deadline 8f
+	begin_tries
 	mov dword ptr [r11 + 0x640], 0
 raven_prelude_wait_several_restart:
 	mov r11, qword ptr gs:0x30
@@ -4751,8 +4813,10 @@ raven_prelude_wait_several_closed:
 	cmp eax, ecx
 	jae 8f
 	lock inc qword ptr [r10 + 8]
+	note_wait
 	ret
-5:	mov eax, 0x102
+5:	try_again raven_prelude_wait_several_restart
+	mov eax, 0x102
 	ret
 raven_prelude_wait_several_left:
 	leave_slots raven_prelude_wait_several_giving, raven_prelude_wait_several_gave

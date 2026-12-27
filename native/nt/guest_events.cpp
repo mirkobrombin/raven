@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <thread>
@@ -151,6 +152,13 @@ void GuestEvents::shut()
 {
 	closing_down.store(true, std::memory_order_release);
 	std::atomic_ref(word(barred)).store(1, std::memory_order_seq_cst);
+}
+
+void GuestEvents::stop_tries()
+{
+	// A thread looks at the header between two tries, each a system call that does not sleep.
+	if (std::atomic_ref(*reinterpret_cast<uint32_t *>(table + tries)).exchange(0, std::memory_order_acq_rel))
+		std::this_thread::sleep_for(std::chrono::microseconds(200));
 }
 
 uint64_t GuestEvents::made_by_guest() const

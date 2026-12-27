@@ -20,6 +20,7 @@ namespace raven {
 // event itself, its second counts what it did, its third is the address of the agent's kernel gate the guest makes its ioctls through.
 // Then the guest's descriptors of the ntsync device and of the table's alert, a manual event every wait of the guest also waits for:
 // the runtime sets it while it waits for a slot's users, so that a thread asleep in a wait among them leaves and asks the runtime.
+// Last, for how many ticks of the time stamp counter a thread with short waits behind it tries before it sleeps.
 // A slot is {handle, descriptor, users}: the guest counts itself among its users, looks again
 // at the header and the handle, makes its ioctl and leaves. The runtime takes a slot back by clearing it and waiting until it has no
 // users, so no ioctl of the guest reaches an object after the runtime has let it go.
@@ -27,7 +28,7 @@ class GuestEvents {
 public:
 	// The guest maps the table in whole pages.
 	static constexpr size_t slots = 4096, slot_size = 16, header = 64, size = (header + slots * slot_size + 4095) & ~size_t(4095);
-	static constexpr size_t barred = 0, made = 8, gate = 16, device = 24, alert = 28, slot_handle = 0, slot_descriptor = 8, slot_users = 12;
+	static constexpr size_t barred = 0, made = 8, gate = 16, device = 24, alert = 28, tries = 32, slot_handle = 0, slot_descriptor = 8, slot_users = 12;
 	// A slot's handle is marked while the runtime pauses its object, and when it may be waited for (its access has SYNCHRONIZE): the
 	// sets and releases of the guest look past the second mark, its waits require it.
 	// A third mark is for a handle that may ask for an event's state (EVENT_QUERY_STATE).
@@ -60,6 +61,8 @@ public:
 	// While held, the guest works no event itself: a wait the runtime looks at by itself would not see what the guest set.
 	void hold();
 	void release();
+	// Has every wait of the guest sleep at once from now on: a pulse only releases the threads asleep. Returns once none tries any more.
+	void stop_tries();
 	uint64_t made_by_guest() const;
 	// How many handles the guest was given, told with what it made.
 	uint64_t handles_offered() const { return offered.load(std::memory_order_relaxed); }
