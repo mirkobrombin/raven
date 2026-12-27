@@ -1871,6 +1871,18 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
             add_dependencies(frame_restore_test frame_restore_fixture raven-bootstrap)
             add_test(NAME native_frame_restore COMMAND frame_restore_test $<TARGET_FILE:raven-bootstrap> ${FRAME_RESTORE_FIXTURE})
             set_tests_properties(native_frame_restore PROPERTIES TIMEOUT 30)
+            # Drawing left to the host thread, and the same drawing waited for.
+            set(DRAWN_AHEAD_FIXTURE ${CMAKE_CURRENT_BINARY_DIR}/drawn-ahead.exe)
+            add_custom_command(OUTPUT ${DRAWN_AHEAD_FIXTURE}
+                COMMAND ${RAVEN_MINGW64} -O2 -nostdlib -fno-stack-protector -Wl,--entry,raven_entry,--no-insert-timestamp
+                    -o ${DRAWN_AHEAD_FIXTURE} ${PROJECT_SOURCE_DIR}/testdata/native_loader/drawn_ahead_client.c -lkernel32 -luser32 -lgdi32
+                DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/drawn_ahead_client.c VERBATIM)
+            add_custom_target(drawn_ahead_fixture ALL DEPENDS ${DRAWN_AHEAD_FIXTURE})
+            add_test(NAME native_drawn_ahead COMMAND raven --run-process --execution=native --timeout-ms=80000 ${DRAWN_AHEAD_FIXTURE})
+            add_test(NAME native_drawn_in_calls COMMAND raven --run-process --execution=native --timeout-ms=80000 ${DRAWN_AHEAD_FIXTURE})
+            set_tests_properties(native_drawn_ahead native_drawn_in_calls PROPERTIES TIMEOUT 120 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+            set_property(TEST native_drawn_ahead PROPERTY ENVIRONMENT RAVEN_PARALLEL=1)
+            set_property(TEST native_drawn_in_calls PROPERTY ENVIRONMENT RAVEN_PARALLEL=1 RAVEN_DIRECT_DRAWING=1)
             set(OWNED_PLACE_FIXTURE ${CMAKE_CURRENT_BINARY_DIR}/owned-place.exe)
             add_custom_command(OUTPUT ${OWNED_PLACE_FIXTURE}
                 COMMAND ${RAVEN_MINGW64} -O2 -nostdlib -fno-stack-protector
