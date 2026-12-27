@@ -4256,6 +4256,8 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 						} catch (...) {
 							return std::nullopt;
 						}
+						if (call.declined())
+							return std::nullopt;
 						// The guest answers reads of the window's data and of its contexts from their records, which show the change before the
 						// call returns.
 						if (window) {
@@ -4284,6 +4286,8 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 				} catch (...) {
 					return std::nullopt;
 				}
+				if (call.declined())
+					return std::nullopt;
 				if (desktop_scope)
 					windows.finish_call();
 				return call.result;

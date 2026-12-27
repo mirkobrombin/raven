@@ -422,6 +422,8 @@ bool ApiRegistry::dispatch(NativeProcess &process, NativeEnvironment &environmen
 			throw;
 		call.fail(*error);
 	}
+	if (call.declined())
+		return false;
 	process.return_api(call.result);
 	return true;
 }

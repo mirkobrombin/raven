@@ -120,7 +120,7 @@ void NativeWindows::register_api(ApiRegistry &registry)
 		registry.add(whole ? "GetWindowDC" : "GetDC", 1, [this, whole](ApiCall &call) {
 			const auto *window = call[0] ? std::as_const(objects).window(call[0]) : nullptr;
 			if (!window || call[0] == desktop_window() || !window->dc)
-				throw ApiDeclined{};
+				return call.decline();
 			DesktopDC device{window->bitmap, window->bitmap, call[0]};
 			device.leased = true;
 			objects.configure_window_dc(call[0], device, whole);
@@ -131,7 +131,7 @@ void NativeWindows::register_api(ApiRegistry &registry)
 		});
 	registry.add("ReleaseDC", 2, [this](ApiCall &call) {
 		if (!call[0] || call[0] == desktop_window() || !std::as_const(objects).window(call[0]))
-			throw ApiDeclined{};
+			return call.decline();
 		const auto *device = objects.dc(call[1]);
 		if (!device || !device->leased || device->window != call[0])
 			throw uint32_t(1400);
@@ -141,7 +141,7 @@ void NativeWindows::register_api(ApiRegistry &registry)
 	// A peek at the calling thread's own queue, beside the turn; in the turn, and for what retrieve leaves to it, the window dispatch.
 	registry.add("PeekMessageW", 5, [this](ApiCall &call) {
 		if (!call.alone)
-			throw ApiDeclined{};
+			return call.decline();
 		const std::array<uint64_t, 5> arguments{call[0], call[1], call[2], call[3], call[4]};
 		const std::function<void(uint64_t, std::span<const uint8_t>)> write = [&call](uint64_t address, std::span<const uint8_t> bytes) {
 			call.write(address, bytes);

@@ -80,8 +80,13 @@ public:
 	// Served beside the turn by a host thread that does not hold it: guest memory, and the last error in the block of the host thread's
 	// own guest thread, are read and written straight from the child (see ApiNeedsTurn).
 	bool alone = false;
+	// Leaves the call to the providers after the registry, as throwing ApiDeclined does but without the cost of a throw: for a handler
+	// that declines often, returns at once and is reached only from the registry.
+	void decline() { declined_call = true; }
+	bool declined() const { return declined_call; }
 
 private:
+	bool declined_call = false;
 	uint8_t *lent_at(uint64_t address, size_t size) const;
 	// How many of the bytes wanted at an address can be read at once: a loan ends where its bytes do.
 	size_t readable(uint64_t address, size_t wanted) const;
