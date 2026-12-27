@@ -1,6 +1,7 @@
 #include "api.h"
 #include "brush.h"
 #include <algorithm>
+#include <cstring>
 
 namespace raven {
 
@@ -14,15 +15,17 @@ bool fill_rect(NativeProcess &process,DesktopObjects &objects,uint64_t handle,De
 	const auto left=std::max(int64_t(rect.left)+dc->origin_x,int64_t(0)),top=std::max(int64_t(rect.top)+dc->origin_y,int64_t(0));
 	const auto right=std::min(int64_t(rect.right)+dc->origin_x,int64_t(bitmap->width)),bottom=std::min(int64_t(rect.bottom)+dc->origin_y,int64_t(bitmap->height));
 	if (brush->hollow || right<=left || bottom<=top) return false;
-	const auto pixels=bitmap->pixels();
-	bool changed=false;
-	for (int64_t y=top;y<bottom;++y) for (int64_t x=left;x<right;++x) {
-		if (!dc->contains(x,y)) continue;
-		const auto row=bitmap->top_down ? size_t(y) : bitmap->height-1-size_t(y);
-		const size_t at=(row*bitmap->width+size_t(x))*4;
-		pixels[at]=uint8_t(brush->color>>16); pixels[at+1]=uint8_t(brush->color>>8); pixels[at+2]=uint8_t(brush->color); pixels[at+3]=0; changed=true;
-	}
-	return changed;
+	const auto areas=dc->paintable(left,top,right,bottom);
+	const uint8_t pixel[4]={uint8_t(brush->color>>16),uint8_t(brush->color>>8),uint8_t(brush->color),0};
+	auto *const pixels=bitmap->pixels().data();
+	for (const auto &area : areas)
+		for (int64_t y=area.top;y<area.bottom;++y) {
+			const auto row=bitmap->top_down ? size_t(y) : bitmap->height-1-size_t(y);
+			auto *const first=pixels+(row*bitmap->width+size_t(area.left))*4;
+			const size_t bytes=size_t(area.right-area.left)*4;
+			for (size_t at=0;at<bytes;at+=4) std::memcpy(first+at,pixel,4);
+		}
+	return !areas.empty();
 }
 
 bool NativeDesktop::fill(std::span<const uint64_t> args)
