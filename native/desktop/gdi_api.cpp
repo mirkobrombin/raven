@@ -135,6 +135,35 @@ DibImage decode_dib(const ApiCall &call, uint64_t info, uint64_t bits, uint32_t 
 	return image;
 }
 
+// Puts an image at its own size on a surface of 32 bits, with its first pixel at (left, top) of the surface: the rectangles the clip
+// leaves of the area take their part of each row at once. A DIB section keeps the alpha channel of what is copied into it.
+void place_image(Painter &painter, const DibImage &image, int64_t left, int64_t top, int64_t x0, int64_t y0, int64_t x1, int64_t y1)
+{
+	x0 = std::max<int64_t>({x0, left, 0});
+	y0 = std::max<int64_t>({y0, top, 0});
+	x1 = std::min<int64_t>({x1, left + image.width, painter.bitmap.width});
+	y1 = std::min<int64_t>({y1, top + image.height, painter.bitmap.height});
+	if (x0 >= x1 || y0 >= y1)
+		return;
+	const bool whole = painter.bitmap.dib_section || !image.has_alpha;
+	for (const auto &area : painter.dc.paintable(x0, y0, x1, y1)) {
+		const size_t count = size_t(area.right - area.left);
+		for (int64_t y = area.top; y < area.bottom; ++y) {
+			const uint32_t *from = &image.pixels[size_t(y - top) * image.width + size_t(area.left - left)];
+			uint8_t *to = painter.pixel_pointer(area.left, y);
+			if (whole) {
+				std::memcpy(to, from, count * 4);
+				continue;
+			}
+			for (size_t at = 0; at < count; ++at) {
+				const uint32_t pixel = from[at] & 0xffffff;
+				std::memcpy(to + at * 4, &pixel, 4);
+			}
+		}
+		painter.mark(area.left, area.top, area.right, area.bottom);
+	}
+}
+
 uint32_t colorref(uint32_t rgb) { return ((rgb & 0xff) << 16) | (rgb & 0xff00) | ((rgb >> 16) & 0xff); }
 
 // COLORREF to 0x00RRGGBB.
@@ -1680,6 +1709,17 @@ void NativeDesktop::register_gdi_api(ApiRegistry &registry)
 			const auto image = decode_dib(call, call[10], call[9], call.u32(11), rows, nullptr, first);
 			const bool top_down = call.load<int32_t>(call[10] + 8) < 0;
 			Painter painter(objects, dc);
+			if (painter.bitmap.depth == 32) {
+				const int64_t x = int64_t(corner[0]) + dc.origin_x, y = int64_t(corner[1]) + dc.origin_y;
+				const int64_t top = y - (top_down ? source_y : image.height - source_y - int64_t(height));
+				const int64_t given = std::min(int64_t(rows), int64_t(image.height) - first);
+				const int64_t given_top = top + (top_down ? int64_t(first) : image.height - first - given);
+				place_image(painter, image, x - source_x, top, x, std::max(y, given_top), x + width, std::min(y + height, given_top + given));
+				if (painter.changed())
+					touched(dc);
+				call.ret(uint64_t(given));
+				return;
+			}
 			for (int64_t row = 0; row < height; ++row) {
 				// A bottom-up image counts its rows from the lowest.
 				const int64_t stored = source_y + (top_down ? row : int64_t(height) - 1 - row);
@@ -1722,6 +1762,14 @@ void NativeDesktop::register_gdi_api(ApiRegistry &registry)
 			const uint32_t table = rop >> 16 & 0xff;
 			const DesktopBrush *brush = (table ^ table >> 4) & 0x0f ? &selected_brush(objects, dc) : nullptr;
 			const int64_t brush_x = int64_t(dc.origin_x) - dc.user_dx + dc.brush_org_x, brush_y = int64_t(dc.origin_y) - dc.user_dy + dc.brush_org_y;
+			if (rop == srccopy && painter.bitmap.depth == 32 && abs_dw == abs_sw && abs_dh == abs_sh && !flip_x && !flip_y) {
+				const int64_t x = dest_left + dc.origin_x, y = dest_top + dc.origin_y;
+				place_image(painter, image, x - sx, y - (top_down ? int64_t(sy) : image.height - sy - abs_sh), x, y, x + abs_dw, y + abs_dh);
+				if (painter.changed())
+					touched(dc);
+				call.ret(uint64_t(abs_dh));
+				return;
+			}
 			for (int64_t row = 0; row < abs_dh; ++row)
 				for (int64_t column = 0; column < abs_dw; ++column) {
 					const int64_t device_x = dest_left + column + dc.origin_x, device_y = dest_top + row + dc.origin_y;
