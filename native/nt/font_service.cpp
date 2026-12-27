@@ -1,3 +1,4 @@
+#include "font_index.h"
 #include "kernel_context.h"
 #include "prefix.h"
 #include "text.h"
@@ -23,6 +24,7 @@
 #include <memory>
 #include <mutex>
 #include <set>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -160,6 +162,76 @@ LibraryFace library_face(FT_Face face, FontSource source)
 	return {std::move(family), from_utf8(full_name(face)), std::move(source)};
 }
 
+// The scanned faces and the guest's records of them as the index keeps them, and back; false for bytes that are not such.
+std::vector<uint8_t> index_facts(const std::vector<uint8_t> &records)
+{
+	std::vector<uint8_t> facts;
+	const auto put_bytes = [&facts](const void *data, size_t size) {
+		put32(facts, uint32_t(size));
+		facts.insert(facts.end(), static_cast<const uint8_t *>(data), static_cast<const uint8_t *>(data) + size);
+	};
+	put_bytes(records.data(), records.size());
+	for (const auto &[family, full, source] : scanned_faces) {
+		put_bytes(family.name.data(), family.name.size() * 2);
+		put_bytes(full.data(), full.size() * 2);
+		put_bytes(source.path.data(), source.path.size());
+		for (const uint32_t value : {uint32_t(source.index), source.weight, uint32_t(source.italic), uint32_t(source.fixed)})
+			put32(facts, value);
+		put_bytes(family.unicode_ranges, sizeof family.unicode_ranges);
+		put_bytes(family.code_pages, sizeof family.code_pages);
+	}
+	return facts;
+}
+
+bool take_index_facts(std::span<const uint8_t> facts, std::vector<uint8_t> &records)
+{
+	bool whole = true;
+	const auto take = [&](size_t size) {
+		whole = whole && size <= facts.size();
+		const auto taken = facts.first(whole ? size : 0);
+		facts = facts.subspan(taken.size());
+		return taken;
+	};
+	const auto number = [&] {
+		const auto bytes = take(4);
+		uint32_t value = 0;
+		std::memcpy(&value, bytes.data(), bytes.size());
+		return value;
+	};
+	const auto wide = [&] {
+		const auto bytes = take(number());
+		std::u16string text(bytes.size() / 2, u'\0');
+		std::memcpy(text.data(), bytes.data(), text.size() * 2);
+		return text;
+	};
+	const auto fill = [&](std::span<uint32_t> values) {
+		const auto bytes = take(number());
+		whole = whole && bytes.size() == values.size_bytes();
+		std::memcpy(values.data(), bytes.data(), whole ? bytes.size() : 0);
+	};
+	const auto listed = take(number());
+	std::vector<LibraryFace> faces;
+	while (whole && !facts.empty()) {
+		LibraryFace face;
+		face.family.name = wide();
+		face.full = wide();
+		const auto path = take(number());
+		face.source.path.assign(path.begin(), path.end());
+		face.source.index = int(number());
+		face.family.weight = face.source.weight = number();
+		face.family.italic = face.source.italic = number() != 0;
+		face.family.fixed = face.source.fixed = number() != 0;
+		fill(face.family.unicode_ranges);
+		fill(face.family.code_pages);
+		faces.push_back(std::move(face));
+	}
+	if (!whole)
+		return false;
+	records.assign(listed.begin(), listed.end());
+	scanned_faces = std::move(faces);
+	return true;
+}
+
 // The system fonts, as records the guest reads: sizes, weight, style, width, flags, then path, family, face, full and PostScript names,
 // then the Win32 family and the typographic family and face. The family and face are the weight-stretch-style ones DirectWrite groups
 // by (name ids 21 and 22, else 1 and 2); GDI names a family by its Win32 name (id 1), which keeps Calibri Light or Arial Narrow apart
@@ -178,8 +250,11 @@ std::vector<uint8_t> scan_fonts()
 		return cache;
 	std::error_code error;
 	std::vector<std::filesystem::path> roots;
+	std::filesystem::path index_file;
 	try {
-		const auto installed = NativePrefix::from_environment().root() / "drive_c" / "windows" / "Fonts";
+		const auto prefix = NativePrefix::from_environment().root();
+		index_file = prefix / "fonts.index";
+		const auto installed = prefix / "drive_c" / "windows" / "Fonts";
 		if (std::filesystem::is_directory(installed, error))
 			roots.push_back(installed);
 	} catch (const std::exception &) {}
@@ -191,11 +266,20 @@ std::vector<uint8_t> scan_fonts()
 		roots.emplace_back(RAVEN_FONT_DIRECTORY);
 #endif
 	roots.insert(roots.end(), {"/usr/share/fonts", "/usr/local/share/fonts"});
+	std::string about;
+	for (const auto &root : roots)
+		about += root.string() + '\n';
+	if (const auto facts = index_file.empty() ? std::nullopt : FontIndex::load(index_file, about); facts && take_index_facts(*facts, cache))
+		return cache;
+	FontIndex index;
 	std::set<std::filesystem::path> seen;
 	for (const auto &root : roots) {
+		index.saw(root);
 		if (!std::filesystem::exists(root, error))
 			continue;
 		for (std::filesystem::recursive_directory_iterator walk(root, std::filesystem::directory_options::follow_directory_symlink, error), end; walk != end; walk.increment(error)) {
+			if (!error && walk->is_directory(error))
+				index.saw(walk->path());
 			if (error || !walk->is_regular_file(error))
 				continue;
 			auto extension = walk->path().extension().string();
@@ -207,6 +291,7 @@ std::vector<uint8_t> scan_fonts()
 			const auto target = std::filesystem::weakly_canonical(walk->path(), resolving);
 			if (!seen.insert(resolving ? walk->path() : target).second)
 				continue;
+			index.saw(walk->path());
 			FT_Face probe = nullptr;
 			if (FT_New_Face(library, walk->path().c_str(), 0, &probe))
 				continue;
@@ -250,6 +335,8 @@ std::vector<uint8_t> scan_fonts()
 			}
 		}
 	}
+	if (!index_file.empty())
+		index.save(index_file, about, index_facts(cache));
 	return cache;
 }
 
