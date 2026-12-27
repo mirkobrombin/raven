@@ -3154,6 +3154,39 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 				if (beside_api("ntdll.dll", service))
 					beside_names.emplace(address, service);
 			}
+	std::vector<uint64_t> served_stubs, yield_traps, queued_stubs;
+	for (const auto &[stub, name] : served_names) {
+		served_stubs.push_back(stub);
+		yield_traps.push_back(stub + served_yield);
+		if (parallel && std::getenv("RAVEN_QUEUED_GRAPHICS") &&
+			(queued_arguments("vulkan-1.dll", name) || queued_arguments("opengl32.dll", name)))
+			queued_stubs.push_back(stub);
+	}
+	// A thread inside a commit prelude must not lose the processor between taking a log slot and filling it: the prelude counts as a
+	// served stub for the scheduler, in two pieces as it is longer than one.
+	for (const auto &[module_key, module] : modules.all())
+		if (module->runtime_api) {
+			const std::string_view module_name = module_key.starts_with("system32-") ? std::string_view(module_key).substr(9) : std::string_view(module_key);
+			for (const auto &symbol : module->exports)
+				if (symbol.address && !symbol.names.empty() && symbol.forwarder.empty() && guest_commit_api(module_name, symbol.names.at(0)) &&
+					served_stub_rva(module->loaded.data(), module_name, symbol.names.at(0), symbol.address) != symbol.address)
+					for (const uint64_t piece : {uint64_t(0), uint64_t(served_trap)})
+						served_stubs.push_back(module->loaded.base() + symbol.address + piece);
+		}
+	// So must one between taking the screen context and reading which it is, or reading a window's or a region's record.
+	for (const auto &[module_key, module] : modules.all())
+		if (module->runtime_api) {
+			const std::string_view module_name = module_key.starts_with("system32-") ? std::string_view(module_key).substr(9) : std::string_view(module_key);
+			for (const auto &symbol : module->exports)
+				if (symbol.address && !symbol.names.empty() && symbol.forwarder.empty() && (module_name == "user32.dll" || module_name == "ntdll.dll" ||
+						(module_name == "gdi32.dll" && (symbol.names.at(0) == "RectInRegion" ||
+						symbol.names.at(0) == "PtInRegion" || symbol.names.at(0) == "GetRgnBox"))))
+					if (const auto *prelude = placed_block_prelude(module->loaded.data(), module_name, symbol.names.at(0), symbol.address);
+						prelude && prelude != &screen_release_dc_prelude() &&
+						served_stub_rva(module->loaded.data(), module_name, symbol.names.at(0), symbol.address) != symbol.address)
+						for (uint64_t piece = 0; piece < prelude->size(); piece += served_trap)
+							served_stubs.push_back(module->loaded.base() + symbol.address + piece);
+		}
 	// A warm host stops here, before the guest process exists: each start forked from it goes on with images of its own.
 	warm_point([&] {
 		for (const auto &[name, module] : modules.all())
@@ -3880,39 +3913,6 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 		stub_names.insert(served_names.begin(), served_names.end());
 		CallCycles::instance().set_names(std::move(stub_names));
 	}
-	std::vector<uint64_t> served_stubs, yield_traps, queued_stubs;
-	for (const auto &[stub, name] : served_names) {
-		served_stubs.push_back(stub);
-		yield_traps.push_back(stub + served_yield);
-		if (process.parallel() && std::getenv("RAVEN_QUEUED_GRAPHICS") &&
-			(queued_arguments("vulkan-1.dll", name) || queued_arguments("opengl32.dll", name)))
-			queued_stubs.push_back(stub);
-	}
-	// A thread inside a commit prelude must not lose the processor between taking a log slot and filling it: the prelude counts as a
-	// served stub for the scheduler, in two pieces as it is longer than one.
-	for (const auto &[module_key, module] : modules.all())
-		if (module->runtime_api) {
-			const std::string_view module_name = module_key.starts_with("system32-") ? std::string_view(module_key).substr(9) : std::string_view(module_key);
-			for (const auto &symbol : module->exports)
-				if (symbol.address && !symbol.names.empty() && symbol.forwarder.empty() && guest_commit_api(module_name, symbol.names.at(0)) &&
-					served_stub_rva(module->loaded.data(), module_name, symbol.names.at(0), symbol.address) != symbol.address)
-					for (const uint64_t piece : {uint64_t(0), uint64_t(served_trap)})
-						served_stubs.push_back(module->loaded.base() + symbol.address + piece);
-		}
-	// So must one between taking the screen context and reading which it is, or reading a window's or a region's record.
-	for (const auto &[module_key, module] : modules.all())
-		if (module->runtime_api) {
-			const std::string_view module_name = module_key.starts_with("system32-") ? std::string_view(module_key).substr(9) : std::string_view(module_key);
-			for (const auto &symbol : module->exports)
-				if (symbol.address && !symbol.names.empty() && symbol.forwarder.empty() && (module_name == "user32.dll" || module_name == "ntdll.dll" ||
-						(module_name == "gdi32.dll" && (symbol.names.at(0) == "RectInRegion" ||
-						symbol.names.at(0) == "PtInRegion" || symbol.names.at(0) == "GetRgnBox"))))
-					if (const auto *prelude = placed_block_prelude(module->loaded.data(), module_name, symbol.names.at(0), symbol.address);
-						prelude && prelude != &screen_release_dc_prelude() &&
-						served_stub_rva(module->loaded.data(), module_name, symbol.names.at(0), symbol.address) != symbol.address)
-						for (uint64_t piece = 0; piece < prelude->size(); piece += served_trap)
-							served_stubs.push_back(module->loaded.base() + symbol.address + piece);
-		}
 	start_guest_events(process, modules, served_pointers.places, service_query);
 	// The guest's events leave with the process: the next one in this runtime starts without them.
 	struct GuestEventsEnd {
