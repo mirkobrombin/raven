@@ -24,6 +24,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace raven {
@@ -83,7 +84,7 @@ FolderChecks folder_checks;
 // Looks for an entry that differs from name only by case, so Windows spellings find Linux files. The entries of a folder are kept by
 // their upper-case spelling: programs ask for files that are not there by the hundred, Office for a library at each click, and each miss
 // read the whole folder. A folder kept is watched with inotify, whose events the kernel queues as each change is made, so the queue
-// read before each lookup tells which listings went out of date, and a lookup in a folder that did not change looks at nothing on disk.
+// read before each lookup tells what each listing gained and lost, and a lookup in a folder that is watched looks at nothing on disk.
 // Without a watch (none left, or no inotify) a folder is checked by its time stamp at each lookup, and one changed in the last two
 // seconds is read again each time, as its time stamp may not have moved for a change made within the same tick.
 std::optional<std::string> case_match(const std::filesystem::path &directory, const std::string &name)
@@ -96,8 +97,24 @@ std::optional<std::string> case_match(const std::filesystem::path &directory, co
 	struct Listing {
 		timespec changed{};
 		int watch = -1;
-		std::unordered_map<std::string, bool> exact;
-		std::unordered_map<std::u16string, std::string> names;
+		std::unordered_set<std::string> exact;
+		// Names that differ only by case stand side by side, so one deleted leaves the others.
+		std::unordered_multimap<std::u16string, std::string> names;
+		void add(std::u16string folded, const char *name)
+		{
+			if (exact.emplace(name).second)
+				names.emplace(std::move(folded), name);
+		}
+		void remove(const std::u16string &folded, const char *name)
+		{
+			if (!exact.erase(name))
+				return;
+			for (auto [at, end] = names.equal_range(folded); at != end; ++at)
+				if (at->second == name) {
+					names.erase(at);
+					break;
+				}
+		}
 	};
 	struct Listings {
 		std::mutex lock;
@@ -131,8 +148,8 @@ std::optional<std::string> case_match(const std::filesystem::path &directory, co
 				watched.erase(watch);
 			}
 		}
-		// Drops the listings of the folders that changed since the last lookup.
-		void drain()
+		// Brings the listings up to what happened in their folders since the last lookup, and drops those of folders deleted or moved.
+		void drain(std::u16string (*key)(std::u16string))
 		{
 			alignas(inotify_event) char events[4096];
 			for (ssize_t length; notify >= 0 && (length = ::read(notify, events, sizeof events)) > 0;)
@@ -144,11 +161,20 @@ std::optional<std::string> case_match(const std::filesystem::path &directory, co
 							forget(folders.begin()->first);
 						continue;
 					}
-					if (const auto found = watched.find(event->wd); found != watched.end()) {
-						const auto spellings = found->second;
-						for (const auto &folder : spellings)
-							forget(folder);
+					const auto found = watched.find(event->wd);
+					if (found == watched.end())
+						continue;
+					const bool added = event->mask & (IN_CREATE | IN_MOVED_TO), removed = event->mask & (IN_DELETE | IN_MOVED_FROM);
+					if (event->len && (added || removed)) {
+						const auto folded = key(from_utf8(event->name));
+						for (const auto &folder : found->second)
+							if (const auto listing = folders.find(folder); listing != folders.end())
+								added ? listing->second.add(folded, event->name) : listing->second.remove(folded, event->name);
+						continue;
 					}
+					const auto spellings = found->second;
+					for (const auto &folder : spellings)
+						forget(folder);
 				}
 		}
 	};
@@ -160,7 +186,7 @@ std::optional<std::string> case_match(const std::filesystem::path &directory, co
 		listings->lock.unlock();
 	}) == 0;
 	std::lock_guard guard(listings->lock);
-	listings->drain();
+	listings->drain(key);
 	auto cached = listings->folders.find(directory.native());
 	if (cached == listings->folders.end() || cached->second.watch < 0) {
 		folder_checks.count.fetch_add(1, std::memory_order_relaxed);
@@ -176,7 +202,7 @@ std::optional<std::string> case_match(const std::filesystem::path &directory, co
 			if (listings->folders.size() > 4096)
 				while (!listings->folders.empty())
 					listings->forget(listings->folders.begin()->first);
-			// Watched before it is read: a change made while it is read drops the listing at the next lookup.
+			// Watched before it is read: a change made while it is read reaches the listing at the next lookup.
 			Listing listing{status.st_mtim, -1, {}, {}};
 			if (listings->notify >= 0)
 				listing.watch = ::inotify_add_watch(listings->notify, directory.c_str(),
@@ -189,10 +215,8 @@ std::optional<std::string> case_match(const std::filesystem::path &directory, co
 				std::error_code ignored;
 				return std::filesystem::exists(directory / name, ignored) ? std::optional<std::string>(name) : std::nullopt;
 			}
-			while (const auto *entry = ::readdir(handle)) {
-				listing.exact.emplace(entry->d_name, true);
-				listing.names.emplace(key(from_utf8(entry->d_name)), entry->d_name);
-			}
+			while (const auto *entry = ::readdir(handle))
+				listing.add(key(from_utf8(entry->d_name)), entry->d_name);
 			::closedir(handle);
 			if (listing.watch >= 0)
 				listings->watched[listing.watch].push_back(directory.native());
