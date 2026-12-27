@@ -40,6 +40,7 @@
 #include "x86_dsound.h"
 #include "x86_thread_api.h"
 #include "exceptions.h"
+#include "cpu/call_cycles.h"
 #include "cpu/served_stub.h"
 #include "processor_exception.h"
 
@@ -442,8 +443,10 @@ void serve_calls32(NativeProcess &process, ModuleSet &modules, const ApiTraps &t
 			int32_t relative = 0;
 			std::memcpy(&relative, module->loaded.data().data() + symbol.address + 6, 4);
 			code = symbol.address + 10 + relative;
-			if (const auto found = traps.find(trap); symbol.forwarder.empty() && found != traps.end())
+			if (const auto found = traps.find(trap); symbol.forwarder.empty() && found != traps.end()) {
 				served.emplace(stub, Served{found->second.first, SIZE_MAX});
+				CallCycles::instance().name_service(stub, std::string(found->second.first));
+			}
 		}
 		if (!code)
 			continue;
