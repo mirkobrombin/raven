@@ -257,6 +257,8 @@ void start_warm_host(int argc, char **argv)
 	::setsid();
 	if (::fork() != 0)
 		::_exit(0);
+	// The first exit handler runs last: what the others write as they end, such as the reports of RAVEN_CYCLES, still reaches the client.
+	::on_exit(tell_result, nullptr);
 	quiet_streams();
 	const int listener = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
 	socklen_t length = 0;
@@ -557,7 +559,6 @@ bool warm_ready()
 		::_exit(0);
 	put_streams(streams);
 	told_process = ::getpid();
-	::on_exit(tell_result, nullptr);
 	auto work = std::move(when_ready);
 	when_ready.clear();
 	for (const auto &step : work)
