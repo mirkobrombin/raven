@@ -3069,6 +3069,26 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 	} served_pointers;
 	std::vector<uint64_t> called_stubs;
 	std::map<uint64_t, std::string> beside_names;
+	for (const auto &[module_key, module] : modules.all()) {
+		if (!module->runtime_api)
+			continue;
+		const std::string_view module_name = module_key.starts_with("system32-") ? std::string_view(module_key).substr(9) : std::string_view(module_key);
+		for (const auto &symbol : module->exports) {
+			// The clock and the tick counts only read calibration; their pointers are safe while other threads run.
+			const auto *prelude = symbol.address && !symbol.names.empty() && symbol.forwarder.empty() ?
+				placed_block_prelude(module->loaded.data(), module_name, symbol.names.at(0), symbol.address) : nullptr;
+			if (symbol.address && !symbol.names.empty() && symbol.forwarder.empty() && !guest_event_api(module_name, symbol.names.at(0)) &&
+				!drawn_api(module_name, symbol.names.at(0)) && (guest_clock_api(module_name, symbol.names.at(0)) || prelude == &tick_prelude() || (!parallel && prelude) ||
+					(parallel && answer_wrapper_at(module->loaded.data(), symbol.address)) ||
+					(parallel && prelude && self_checked_api(module_name, symbol.names.at(0)))) &&
+				served_stub_rva(module->loaded.data(), module_name, symbol.names.at(0), symbol.address) != symbol.address) {
+				auto image = module->loaded.data();
+				int32_t displacement = 0;
+				std::memcpy(&displacement, image.data() + symbol.address + 3, 4);
+				served_pointers.places.push_back(image.data() + symbol.address + 7 + displacement);
+			}
+		}
+	}
 	// A warm host stops here, before the guest process exists: each start forked from it goes on with images of its own.
 	warm_point([&] {
 		for (const auto &[name, module] : modules.all())
@@ -3786,25 +3806,13 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 		throw std::runtime_error("cannot map the served call block");
 	const uint64_t served_guest = process.map_shared(served_file, 4096);
 	close(served_file);
+	for (auto *place : served_pointers.places)
+		std::memcpy(place, &served_guest, 8);
 	for (const auto &[module_key, module] : modules.all()) {
 		if (!module->runtime_api)
 			continue;
 		const std::string_view module_name = module_key.starts_with("system32-") ? std::string_view(module_key).substr(9) : std::string_view(module_key);
 		for (const auto &symbol : module->exports) {
-			// The clock and the tick counts only read calibration; their pointers are safe while other threads run.
-			const auto *prelude = symbol.address && !symbol.names.empty() && symbol.forwarder.empty() ?
-				placed_block_prelude(module->loaded.data(), module_name, symbol.names.at(0), symbol.address) : nullptr;
-			if (symbol.address && !symbol.names.empty() && symbol.forwarder.empty() && !guest_event_api(module_name, symbol.names.at(0)) &&
-				!drawn_api(module_name, symbol.names.at(0)) && (guest_clock_api(module_name, symbol.names.at(0)) || prelude == &tick_prelude() || (!process.parallel() && prelude) ||
-					(process.parallel() && answer_wrapper_at(module->loaded.data(), symbol.address)) ||
-					(process.parallel() && prelude && self_checked_api(module_name, symbol.names.at(0)))) &&
-				served_stub_rva(module->loaded.data(), module_name, symbol.names.at(0), symbol.address) != symbol.address) {
-				auto image = module->loaded.data();
-				int32_t displacement = 0;
-				std::memcpy(&displacement, image.data() + symbol.address + 3, 4);
-				std::memcpy(image.data() + symbol.address + 7 + displacement, &served_guest, 8);
-				served_pointers.places.push_back(image.data() + symbol.address + 7 + displacement);
-			}
 			if (!symbol.address || symbol.names.empty() || !symbol.forwarder.empty())
 				continue;
 			auto image = module->loaded.data();
