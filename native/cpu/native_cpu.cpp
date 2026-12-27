@@ -3148,16 +3148,9 @@ int NativeProcess::wait_task(pid_t task, std::chrono::steady_clock::time_point d
 		const bool polls = polling.fetch_add(1, std::memory_order_relaxed) < pollers && !warm_waiting();
 		~Poller() { polling.fetch_sub(1, std::memory_order_relaxed); }
 	} poller;
-	// A thread whose guest went on by itself the last times polls less before it sleeps, down to a few looks, and one whose guest
-	// called or stopped while it polled goes back to polling for long: the polls of a guest that computes are processor time taken
-	// from the guests that run.
-	// The longest, some 150 microseconds, is a few times what the sleep and the wake it saves take.
-	constexpr unsigned longest = 60;
-	static thread_local unsigned patience = longest;
-	const auto came = [&](int result) {
-		patience = std::min(longest, patience * 2);
-		return result;
-	};
+	// A call that comes at all while its host thread watches comes at once: polling for longer than the sleep and the wake it would save
+	// take, some microseconds, opened no program sooner and took processor time from the guests that run.
+	constexpr unsigned most = 3;
 	const unsigned rounds = spin::rounds(64);
 	const uint32_t *const stop = block ? agent::stop_word(task) : nullptr;
 	// A drawing the guest left counts as a call: the calling thread draws it while the guest goes on.
@@ -3166,11 +3159,11 @@ int NativeProcess::wait_task(pid_t task, std::chrono::steady_clock::time_point d
 		return __atomic_load_n(&block[0], __ATOMIC_SEQ_CST) ||
 			(draws && __atomic_load_n(&block[DrawingQueue::head], __ATOMIC_SEQ_CST) != block[DrawingQueue::tail]);
 	};
-	for (unsigned polls = poller.polls ? 200 - patience : 199;; ++polls) {
-		if (block && polls < 200)
+	for (unsigned polls = poller.polls ? 0 : most - 1;; ++polls) {
+		if (block && polls < most)
 			for (unsigned looks = 0; looks < rounds; ++looks) {
 				if (left())
-					return came(-4);
+					return -4;
 				if (stop && __atomic_load_n(stop, __ATOMIC_ACQUIRE) == agent::posted)
 					break;
 				__builtin_ia32_pause();
@@ -3183,7 +3176,7 @@ int NativeProcess::wait_task(pid_t task, std::chrono::steady_clock::time_point d
 		// one side or rung by the other.
 		static_assert(served_stub::bell * 8 == 160 && served_stub::ring * 8 == 168 && served_stub::bell > ServedQueue::gl_elements &&
 			served_stub::ring < ServedQueue::records, "the stub's offsets of the bell are written into its code");
-		const uint64_t ring = block && polls >= 200 && agent::bells() ? agent::ring(task) : 0;
+		const uint64_t ring = block && polls >= most && agent::bells() ? agent::ring(task) : 0;
 		if (ring) {
 			auto *const words = const_cast<uint64_t *>(block);
 			__atomic_store_n(&words[served_stub::bell], uint64_t(1), __ATOMIC_RELAXED);
@@ -3198,17 +3191,17 @@ int NativeProcess::wait_task(pid_t task, std::chrono::steady_clock::time_point d
 			errno = error;
 		} else {
 			// A host thread without a bell would not hear of a drawing: the guest makes its calls while it sleeps.
-			auto *const enabled = draws && polls >= 200 ? const_cast<uint64_t *>(&block[DrawingQueue::enabled]) : nullptr;
+			auto *const enabled = draws && polls >= most ? const_cast<uint64_t *>(&block[DrawingQueue::enabled]) : nullptr;
 			if (enabled)
 				__atomic_store_n(enabled, uint64_t(0), __ATOMIC_SEQ_CST);
 			// The stub of a 32-bit guest that finds the bell up stops at once, which wakes this thread (see raven_served_calls32).
-			auto *const up = block && polls >= 200 ? const_cast<uint64_t *>(&block[served_stub::bell]) : nullptr;
+			auto *const up = block && polls >= most ? const_cast<uint64_t *>(&block[served_stub::bell]) : nullptr;
 			if (up)
 				__atomic_store_n(up, uint64_t(1), __ATOMIC_SEQ_CST);
 			if (up && left())
 				result = -1, errno = EINTR;
 			else
-				result = agent::wait(task, &status, polls < 200 ? WNOHANG | __WALL : __WALL);
+				result = agent::wait(task, &status, polls < most ? WNOHANG | __WALL : __WALL);
 			const int error = errno;
 			if (up)
 				__atomic_store_n(up, uint64_t(0), __ATOMIC_RELEASE);
@@ -3217,19 +3210,17 @@ int NativeProcess::wait_task(pid_t task, std::chrono::steady_clock::time_point d
 			errno = error;
 		}
 		if (result == task)
-			return polls < 200 ? came(status) : status;
+			return status;
 		if (result == -1 && errno != EINTR)
 			throw std::runtime_error(waited_wrong("cannot wait for a native guest task", task));
 		if (block && left())
-			return came(-4);
+			return -4;
 		if (interrupted && interrupted())
 			return -3;
 		if (std::chrono::steady_clock::now() >= deadline)
 			return -1;
-		if (polls == 199) {
+		if (polls == most - 1) {
 			// The next wait sleeps: an alarm ends it at the deadline.
-			if (poller.polls)
-				patience = std::max(4u, patience / 2);
 			const auto left = std::chrono::duration_cast<std::chrono::nanoseconds>(deadline - std::chrono::steady_clock::now()).count();
 			itimerspec alarm{};
 			alarm.it_value.tv_sec = left / 1000000000;
