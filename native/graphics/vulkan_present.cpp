@@ -2,6 +2,7 @@
 #include "desktop/foreign_surface.h"
 #include "desktop/shared_pixels.h"
 #include "graphics/vulkan_inprocess.h"
+#include "nt/gpu_share.h"
 
 #include <algorithm>
 #include <array>
@@ -90,6 +91,58 @@ VulkanPresenter::~VulkanPresenter()
 }
 
 // A descriptor the guest has open, as one of the runtime's own; -1 when it cannot be had.
+void VulkanPresenter::know_guest(int id)
+{
+	if (guest < 0)
+		guest = int(::syscall(SYS_pidfd_open, id, 0));
+}
+
+// The memory's resource, new or already kept, as a handle of the asked type.
+bool VulkanPresenter::share(raven_vulkan_share &record)
+{
+	if (!handle_table)
+		return false;
+	std::shared_ptr<GpuShare> resource;
+	if (const auto found = shares.find(record.number); found != shares.end())
+		resource = found->second;
+	else {
+		know_guest(record.process);
+		const int descriptor = take_descriptor(record.fd);
+		if (descriptor < 0)
+			return false;
+		resource = std::make_shared<GpuShare>(descriptor);
+	}
+	const uint32_t number = resource->global();
+	record.handle = number;
+	if (record.type != VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_KMT_BIT) {
+		const auto made = handle_table->add_object(resource);
+		if (made.status)
+			return false;
+		record.handle = made.value;
+	}
+	if (record.number != number)
+		shares.emplace(number, std::move(resource));
+	record.number = number;
+	return true;
+}
+
+// The resource of a handle, kept for the memory the guest opens it as, with a descriptor of it in the guest.
+bool VulkanPresenter::open(raven_vulkan_share &record)
+{
+	const auto resource = record.type == VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_KMT_BIT ? global_gpu_share(uint32_t(record.handle)) :
+		handle_table ? handle_table->object_as<GpuShare>(record.handle) : nullptr;
+	const int descriptor = resource ? resource->duplicate() : -1;
+	if (descriptor < 0)
+		return false;
+	record.fd = process.hand_descriptor(descriptor);
+	::close(descriptor);
+	if (record.fd < 0)
+		return false;
+	record.number = resource->global();
+	shares.emplace(record.number, resource);
+	return true;
+}
+
 int VulkanPresenter::take_descriptor(int number)
 {
 	return guest < 0 || number < 0 ? -1 : int(::syscall(SYS_pidfd_getfd, guest, number, 0));
@@ -171,8 +224,7 @@ uint64_t VulkanPresenter::create(const raven_vulkan_swapchain &record)
 				record.width, record.height, record.format, why);
 		return uint64_t(0);
 	};
-	if (guest < 0)
-		guest = int(::syscall(SYS_pidfd_open, record.process, 0));
+	know_guest(record.process);
 	if (!device && !instance && !open_device(record))
 		return refused("no runtime device on its GPU");
 	if (!device || std::memcmp(device_uuid, record.device_uuid, VK_UUID_SIZE) || std::memcmp(driver_uuid, record.driver_uuid, VK_UUID_SIZE))
@@ -662,6 +714,19 @@ bool VulkanPresenter::dispatch(std::string_view name)
 			process.write_alone(a[0] + offsetof(raven_vulkan_swapchain, ring), places, sizeof places);
 		}
 		process.return_api(number);
+		return true;
+	}
+	if (is(RAVEN_VULKAN_DOOR_SHARE) || is(RAVEN_VULKAN_DOOR_OPEN)) {
+		raven_vulkan_share record{};
+		const bool done = process.read_alone(a[0], &record, sizeof record) && (is(RAVEN_VULKAN_DOOR_SHARE) ? share(record) : open(record)) &&
+			process.write_alone(a[0], &record, sizeof record);
+		process.return_api(uint64_t(int64_t(done ? VK_SUCCESS : VK_ERROR_INVALID_EXTERNAL_HANDLE)));
+		return true;
+	}
+	if (is(RAVEN_VULKAN_DOOR_FORGET)) {
+		if (const auto resource = shares.find(uint32_t(a[0])); resource != shares.end())
+			shares.erase(resource);
+		process.return_api(0);
 		return true;
 	}
 	const auto found = shown.find(a[0]);

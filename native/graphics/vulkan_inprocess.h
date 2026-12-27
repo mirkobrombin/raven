@@ -5,7 +5,7 @@
 // The record the runtime hands raven_vulkan_inprocess in the guest's Vulkan library (vulkan_inprocess.c) through unix_call: the
 // guest's Linux side and the runtime's doors, and back the commands' names and Windows entries, both arrays of `count` addresses in the
 // guest.
-#define RAVEN_VULKAN_INPROCESS_VERSION 5
+#define RAVEN_VULKAN_INPROCESS_VERSION 6
 #define RAVEN_VULKAN_INPROCESS_LIBRARY "raven-vulkan-linux.so"
 
 // The doors: private exports of the runtime's vulkan-1.dll the library calls from Windows code for what only the runtime knows, as a
@@ -15,9 +15,13 @@
 #define RAVEN_VULKAN_DOOR_PRESENT 2
 #define RAVEN_VULKAN_DOOR_RETIRE 3
 #define RAVEN_VULKAN_DOOR_SHOWN 4
-#define RAVEN_VULKAN_DOORS 5
+#define RAVEN_VULKAN_DOOR_SHARE 5
+#define RAVEN_VULKAN_DOOR_OPEN 6
+#define RAVEN_VULKAN_DOOR_FORGET 7
+#define RAVEN_VULKAN_DOORS 8
 #define RAVEN_VULKAN_DOOR_NAMES \
-	{"raven_vulkan_extent", "raven_vulkan_swapchain", "raven_vulkan_present", "raven_vulkan_retire", "raven_vulkan_shown"}
+	{"raven_vulkan_extent", "raven_vulkan_swapchain", "raven_vulkan_present", "raven_vulkan_retire", "raven_vulkan_shown", \
+		"raven_vulkan_share", "raven_vulkan_open", "raven_vulkan_forget"}
 
 // A swap chain the program made, as raven_vulkan_swapchain(&record) hands it to the runtime, which answers a number for it or 0. The
 // images are 2D, one level and one layer, optimally tiled and exclusive to a queue family; each has memory of its own, whose opaque file
@@ -63,6 +67,16 @@ struct raven_vulkan_ring {
 		uint32_t image;
 		int32_t fd;
 	} entries[RAVEN_VULKAN_RING_ENTRIES];
+};
+
+// Memory the program shares by Windows handles. raven_vulkan_share(&record) has the runtime keep a resource for the memory a descriptor of
+// the guest is for, or takes the one `number` names, and writes its number and a handle of the asked type for it; raven_vulkan_open(&record)
+// finds the resource of a handle and gives the guest a new descriptor of its memory. Both answer a VkResult, and each number they first
+// give is kept until raven_vulkan_forget(number).
+struct raven_vulkan_share {
+	int32_t process, fd;
+	uint32_t type, number;
+	uint64_t handle;
 };
 
 struct raven_vulkan_inprocess {

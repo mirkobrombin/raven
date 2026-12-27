@@ -13,6 +13,7 @@
 #include <utility>
 
 struct raven_vulkan_swapchain;
+struct raven_vulkan_share;
 
 namespace raven {
 
@@ -37,6 +38,8 @@ public:
 	// The doors' names, in the order the library numbers them (graphics/vulkan_inprocess.h).
 	static std::span<const std::string_view> doors();
 	bool dispatch(std::string_view name);
+	// Where the program's handles to shared memory are.
+	void set_handle_table(NativeObjects &table) { handle_table = &table; }
 
 private:
 	struct Shown;
@@ -54,9 +57,15 @@ private:
 	void settle(Shown &shown);
 	void forget(Shown &shown);
 	int take_descriptor(int guest);
+	void know_guest(int process);
+	bool share(raven_vulkan_share &record);
+	bool open(raven_vulkan_share &record);
 
 	NativeProcess &process;
 	VulkanBridge::SurfaceSource windows;
+	NativeObjects *handle_table = nullptr;
+	// The resources of the program's shared memory by global number, once for each memory that has one.
+	std::multimap<uint32_t, std::shared_ptr<GpuShare>> shares;
 	std::mutex lock;
 	int guest = -1;
 	VkInstance instance = VK_NULL_HANDLE;

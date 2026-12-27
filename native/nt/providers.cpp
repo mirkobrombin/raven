@@ -2839,6 +2839,7 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 		windows.host_platform()};
 	vulkan.set_surface_source(surface_source);
 	VulkanPresenter presenter(process, surface_source);
+	presenter.set_handle_table(kernel_objects);
 #endif
 	const auto remaining = [&] { return std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()); };
 	size_t debug_bytes=0;
