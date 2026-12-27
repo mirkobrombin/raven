@@ -50,9 +50,8 @@ public:
 		bool other_width = false;
 	};
 	std::optional<Resolved> resolve(std::u16string_view path) const;
-	// Whether resolve may find the path beside the turn, while the turn changes what it reads: not under the program's layer, whose
-	// records the turn changes, nor on the host drive, whose refusals the sandbox records, nor with WOW64's redirection, which the
-	// thread turns off and on.
+	// Whether resolve may find the path beside the turn, while the turn changes what it reads: not on the host drive, whose refusals the
+	// sandbox records, nor with WOW64's redirection, which the thread turns off and on.
 	bool resolves_alone(std::u16string_view path) const;
 	// Whether a host file or folder appears in the listing of its folder: everything in the prefix's drives, only what the sandbox grants
 	// or leads to on Z:.

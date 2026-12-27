@@ -340,6 +340,7 @@ void AppLayer::read_made() const
 
 void AppLayer::claim(std::string_view relative) const
 {
+	const std::lock_guard guarded(guard);
 	if (!active() || owns(relative))
 		return;
 	const auto file = layer.parent_path() / (owner.id + ".made");
@@ -356,6 +357,7 @@ void AppLayer::claim(std::string_view relative) const
 
 void AppLayer::claim_key(std::u16string_view folded) const
 {
+	const std::lock_guard guarded(guard);
 	if (!active() || owns_key(folded))
 		return;
 	const auto file = layer.parent_path() / (owner.id + ".made");
@@ -374,6 +376,7 @@ bool AppLayer::owns(std::string_view relative) const
 {
 	if (!active())
 		return true;
+	const std::lock_guard guarded(guard);
 	for (const auto &folder : owner.folders)
 		if (within(relative, folder))
 			return true;
@@ -405,6 +408,7 @@ bool AppLayer::owns_key(std::u16string_view folded) const
 {
 	if (!active())
 		return true;
+	const std::lock_guard guarded(guard);
 	for (const auto &key : owner.keys)
 		if (within_key(folded, key))
 			return true;
@@ -470,6 +474,7 @@ bool AppLayer::deleted(std::string_view relative) const
 {
 	if (!active())
 		return false;
+	const std::lock_guard guarded(guard);
 	read_deleted();
 	if (removed.empty())
 		return false;
@@ -481,6 +486,7 @@ bool AppLayer::deleted(std::string_view relative) const
 
 void AppLayer::mark_deleted(std::string_view relative, bool value) const
 {
+	const std::lock_guard guarded(guard);
 	read_deleted();
 	const auto text = lower(relative);
 	const bool present = std::find(removed.begin(), removed.end(), text) != removed.end();

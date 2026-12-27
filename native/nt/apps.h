@@ -1,6 +1,7 @@
 #pragma once
 
 #include <filesystem>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -77,6 +78,8 @@ private:
 	void read_made() const;
 	InstalledApp owner;
 	std::filesystem::path prefix, layer;
+	// Held by every question about what follows, as host threads look paths up beside the turn too, and by what changes it.
+	mutable std::recursive_mutex guard;
 	mutable std::vector<std::string> removed, made;
 	mutable std::vector<std::u16string> made_keys;
 	mutable long long removed_stamp = -2, made_stamp = -2;
