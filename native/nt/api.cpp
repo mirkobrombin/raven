@@ -1,5 +1,6 @@
 #include "api.h"
 
+#include <array>
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
@@ -254,9 +255,11 @@ std::u16string ApiCall::wide(uint64_t address, size_t limit) const
 	while (text.size() <= limit) {
 		const uint64_t at_address = address + text.size() * 2;
 		const size_t room = readable(at_address, 4096 - at_address % 4096);
-		// A character that lies across two pages is read whole.
-		const auto bytes = read(at_address, std::max<size_t>(room & ~size_t(1), 2));
-		for (size_t at = 0; at + 1 < bytes.size(); at += 2) {
+		// A character that lies across two pages is read whole. Most text is short, so little is read at first.
+		std::array<uint8_t, 4096> bytes;
+		const size_t size = std::max<size_t>(std::min<size_t>(room, text.empty() ? 256 : bytes.size()) & ~size_t(1), 2);
+		read_into(at_address, bytes.data(), size);
+		for (size_t at = 0; at < size; at += 2) {
 			const char16_t character = char16_t(bytes[at] | bytes[at + 1] << 8);
 			if (!character)
 				return text;
@@ -272,11 +275,13 @@ std::string ApiCall::narrow(uint64_t address, size_t limit) const
 	std::string text;
 	while (text.size() <= limit) {
 		const size_t room = readable(address + text.size(), 4096 - (address + text.size()) % 4096);
-		const auto bytes = read(address + text.size(), room);
-		for (const auto byte : bytes) {
-			if (!byte)
+		std::array<uint8_t, 4096> bytes;
+		const size_t size = std::min<size_t>(room, text.empty() ? 256 : bytes.size());
+		read_into(address + text.size(), bytes.data(), size);
+		for (size_t at = 0; at < size; ++at) {
+			if (!bytes[at])
 				return text;
-			text.push_back(char(byte));
+			text.push_back(char(bytes[at]));
 		}
 	}
 	trace_long_string(address, limit);
