@@ -40,8 +40,10 @@
 #include "x86_dsound.h"
 #include "x86_thread_api.h"
 #include "exceptions.h"
+#include "cpu/served_stub.h"
 #include "processor_exception.h"
 
+#include <sys/mman.h>
 #include <unistd.h>
 #include <algorithm>
 #include <cctype>
@@ -411,6 +413,63 @@ bool kernel_string_api(NativeProcess &process, NativeEnvironment &environment, c
 		return true;
 	}
 	return false;
+}
+
+using ApiTraps = std::map<uint64_t, std::pair<std::string_view, uint32_t>>;
+using ApiAnswer = std::function<bool(std::string_view, size_t *)>;
+
+// Gives the served exports of the providers (see served_words32) the block they leave their calls in. An export that leads to a component
+// keeps its breakpoint, which leads there.
+void serve_calls32(NativeProcess &process, ModuleSet &modules, const ApiTraps &traps, const ApiAnswer &answer)
+{
+	// A trace names every call as it stops.
+	if (std::getenv("RAVEN_TRACE_X86"))
+		return;
+	struct Served {
+		std::string_view name;
+		size_t dispatcher;
+	};
+	std::unordered_map<uint64_t, Served> served;
+	std::vector<uint64_t> stubs, shared;
+	std::vector<uint8_t *> fields;
+	for (const auto &[key, module] : modules.all()) {
+		if (!module->runtime_api)
+			continue;
+		uint64_t code = 0;
+		for (const auto &symbol : module->exports) {
+			const uint64_t stub = module->loaded.base() + symbol.address, trap = symbol.address ? api_trap_address32(*module, symbol.address) : stub;
+			if (trap == stub)
+				continue;
+			stubs.push_back(stub);
+			int32_t relative = 0;
+			std::memcpy(&relative, module->loaded.data().data() + symbol.address + 6, 4);
+			code = symbol.address + 10 + relative;
+			if (const auto found = traps.find(trap); symbol.forwarder.empty() && found != traps.end())
+				served.emplace(stub, Served{found->second.first, SIZE_MAX});
+		}
+		if (!code)
+			continue;
+		shared.push_back(module->loaded.base() + code);
+		fields.push_back(module->loaded.data().data() + code + served_stub::calls32_block() - 4);
+	}
+	if (served.empty())
+		return;
+	const int file = memfd_create("raven-served-calls", MFD_CLOEXEC);
+	if (file < 0 || ftruncate(file, 4096) != 0)
+		throw std::runtime_error("cannot create the served call block");
+	void *const mapped = mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, file, 0);
+	if (mapped == MAP_FAILED)
+		throw std::runtime_error("cannot map the served call block");
+	const std::shared_ptr<uint64_t> block(static_cast<uint64_t *>(mapped), [](uint64_t *view) { munmap(view, 4096); });
+	const auto guest = uint32_t(process.map_shared(file, 4096));
+	close(file);
+	process.set_served_calls32(block.get(), std::move(stubs), std::move(shared), [&process, answer, block, served = std::move(served)](uint64_t stub) mutable {
+		const auto found = served.find(stub);
+		if (found == served.end() || !answer(found->second.name, &found->second.dispatcher))
+			process.decline_served();
+	});
+	for (auto *const field : fields)
+		std::memcpy(field, &guest, 4);
 }
 
 uint64_t provider_base(const ModuleSet &modules, uint32_t size)
@@ -1320,6 +1379,7 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 			return true;
 		}
 	};
+	serve_calls32(process, modules, traps, answer);
 	const auto invoke = [&](uint64_t address, std::span<const uint64_t> arguments) {
 		auto budget = remaining();
 		if (budget.count() <= 0)

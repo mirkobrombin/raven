@@ -167,6 +167,11 @@ bool NativeX86Threads::dispatch(std::string_view name)
 			process.return_api(0);
 			return true;
 		}
+		// A served call cannot wait: it is asked again as one that stops the program.
+		if (!free && process.serving()) {
+			process.decline_served();
+			return true;
+		}
 		if (!free)
 			threads.block([&section, id] { return section.owner == 0 || section.owner == id; }, std::nullopt);
 		section.owner = id;
