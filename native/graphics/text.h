@@ -117,6 +117,18 @@ public:
 	std::vector<uint8_t> render_glyphs(std::span<const uint8_t,92> definition,std::span<const uint16_t> glyphs,
 		uint32_t width,uint32_t height,int32_t origin_x,int32_t origin_y,std::span<const int32_t> offsets={});
 
+	// Text or glyphs as GDI draws them, in the measured way where the font and the text allow it and as render() does otherwise: the
+	// coverage of the box, and the part of it that has any ink, empty when none has. The runs drawn last are kept, as programs draw the
+	// same words over and over.
+	struct Run {
+		std::vector<uint8_t> coverage;
+		uint32_t left=0,top=0,right=0,bottom=0;
+	};
+	std::shared_ptr<const Run> run(std::span<const uint8_t,92> definition,std::span<const uint16_t> text,bool are_glyphs,
+		uint32_t width,uint32_t height,int32_t origin_x,int32_t origin_y,std::span<const int32_t> offsets);
+	// Cumulative advances, measured in the same way.
+	std::vector<int32_t> text_advances(std::span<const uint8_t,92> definition,std::span<const uint16_t> text);
+
 private:
 	struct State;
 	std::unique_ptr<State> state;

@@ -16,6 +16,7 @@
 #include <map>
 #include <string>
 #include <mutex>
+#include <unordered_map>
 #include <vector>
 #include <initializer_list>
 #include <stdexcept>
@@ -211,7 +212,6 @@ struct TextRenderer::State {
 		return false;
 	}
 
-	// Maps any logical font onto the bundled families and style, sizing it the way GDI does.
 	// What a logical font comes to: the face and size it is drawn with, the measured one too where there is one (the error that says why
 	// not otherwise), and its measures. A program draws with the same few fonts all the time, so they are kept until the library changes.
 	struct Prepared {
@@ -282,6 +282,36 @@ struct TextRenderer::State {
 			rounded(average),rounded(maximum),32,255,31,32,uint8_t(fixed ? 0x36 : 0x27)};
 	}
 
+	// The runs drawn last, by all that says how they look. The older half goes when the newer one is full.
+	using Runs=std::unordered_map<std::string,std::shared_ptr<const Run>>;
+	std::mutex runs_lock;
+	Runs runs,older_runs;
+	size_t runs_bytes=0;
+	uint32_t runs_state=0;
+	static constexpr size_t most_run_bytes=4*1024*1024;
+
+	std::shared_ptr<const Run> kept_run(const std::string &key)
+	{
+		std::lock_guard guard(runs_lock);
+		if (const auto now=fonts.state ? fonts.state() : 0; now!=runs_state) { runs.clear(); older_runs.clear(); runs_bytes=0; runs_state=now; }
+		if (const auto found=runs.find(key); found!=runs.end()) return found->second;
+		const auto found=older_runs.find(key);
+		if (found==older_runs.end()) return {};
+		auto result=found->second;
+		older_runs.erase(found);
+		keep_run(key,result);
+		return result;
+	}
+	// With runs_lock held.
+	void keep_run(const std::string &key,std::shared_ptr<const Run> run)
+	{
+		const size_t bytes=key.size()+run->coverage.size();
+		if (bytes>most_run_bytes/4) return;
+		if (runs_bytes+bytes>most_run_bytes) { older_runs=std::move(runs); runs.clear(); runs_bytes=0; }
+		if (runs.emplace(key,std::move(run)).second) runs_bytes+=bytes;
+	}
+
+	// Maps any logical font onto the bundled families and style, sizing it the way GDI does.
 	SkFont find_logical(std::span<const uint8_t,92> definition)
 	{
 		const auto height=int32_t(field(definition,0)),weight=int32_t(field(definition,16));
@@ -491,6 +521,49 @@ std::vector<int32_t> TextRenderer::advances(std::span<const uint8_t,92> definiti
 	return result;
 }
 
+std::vector<int32_t> TextRenderer::text_advances(std::span<const uint8_t,92> definition,std::span<const uint16_t> text)
+{
+	if (state->prepared(definition)->measured && measured_text(text))
+		try { return advances(definition,text); } catch (const uint32_t &) {}
+	return logical_advances(definition,text);
+}
+
+std::shared_ptr<const TextRenderer::Run> TextRenderer::run(std::span<const uint8_t,92> definition,std::span<const uint16_t> text,bool are_glyphs,
+	uint32_t width,uint32_t height,int32_t origin_x,int32_t origin_y,std::span<const int32_t> offsets)
+{
+	std::string key(reinterpret_cast<const char *>(definition.data()),definition.size());
+	const std::array<uint32_t,6> place{are_glyphs,width,height,uint32_t(origin_x),uint32_t(origin_y),uint32_t(text.size())};
+	key.append(reinterpret_cast<const char *>(place.data()),sizeof place);
+	key.append(reinterpret_cast<const char *>(text.data()),text.size_bytes());
+	key.append(reinterpret_cast<const char *>(offsets.data()),offsets.size_bytes());
+	if (auto kept=state->kept_run(key)) return kept;
+	auto result=std::make_shared<Run>();
+	auto &coverage=result->coverage;
+	// Qualified fonts keep their measured monochrome glyphs; everything else is anti-aliased.
+	if (!are_glyphs && state->prepared(definition)->measured && measured_text(text))
+		try {
+			std::vector<std::array<int32_t,2>> positions;
+			for (const auto offset : offsets) positions.push_back({offset,0});
+			coverage=mask(definition,text,width,height,origin_x,origin_y,positions);
+			for (auto &value : coverage) value=value ? 255 : 0;
+		} catch (const uint32_t &) { coverage.clear(); }
+	if (coverage.empty())
+		coverage=are_glyphs ? render_glyphs(definition,text,width,height,origin_x,origin_y,offsets) :
+			render(definition,text,width,height,origin_x,origin_y,offsets);
+	result->left=width; result->top=height;
+	for (uint32_t row=0;row<height;++row) {
+		const auto line=std::span(coverage).subspan(size_t(row)*width,width);
+		const auto inked=[](uint8_t value) { return value!=0; };
+		const auto first=std::find_if(line.begin(),line.end(),inked);
+		if (first==line.end()) continue;
+		const auto last=std::find_if(line.rbegin(),line.rend(),inked).base();
+		result->left=std::min(result->left,uint32_t(first-line.begin())); result->right=std::max(result->right,uint32_t(last-line.begin()));
+		result->top=std::min(result->top,row); result->bottom=row+1;
+	}
+	std::lock_guard guard(state->runs_lock);
+	state->keep_run(key,result);
+	return result;
+}
 
 // The glyphs for UTF-16 text; characters the face lacks come from a fallback face when one has them, otherwise they use the
 // replacement glyph, and controls draw nothing.
