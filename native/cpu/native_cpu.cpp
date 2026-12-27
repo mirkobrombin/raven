@@ -4236,7 +4236,8 @@ void NativeProcess::set_served_calls32(std::vector<uint64_t> stubs, std::vector<
 
 void NativeProcess::set_call_stubs(std::vector<uint64_t> stubs)
 {
-	std::sort(stubs.begin(), stubs.end());
+	if (!std::is_sorted(stubs.begin(), stubs.end()))
+		std::sort(stubs.begin(), stubs.end());
 	state->call_stubs = std::move(stubs);
 }
 

@@ -2395,28 +2395,13 @@ static int32_t guest_descriptor(NativeProcess &process, int descriptor)
 // objects, a host thread for each guest thread and more than one processor (on one, the thread a set wakes runs before the setter goes
 // on, which the runtime arranges: see NativeThreads::hand_over_to). The table's address goes where the event preludes read it, among
 // `places`, which are cleared when the process ends. RAVEN_GUEST_EVENTS=0 leaves every set to the runtime.
-static void start_guest_events(NativeProcess &process, ModuleSet &modules, std::vector<uint8_t *> &places, const ServiceQuery &query)
+static void start_guest_events(NativeProcess &process, std::vector<NativeProcess::GuestWindow> windows, std::vector<uint8_t *> pointers,
+	std::vector<uint8_t *> &places, const ServiceQuery &query)
 {
 	const char *const wanted = std::getenv("RAVEN_GUEST_EVENTS");
 	if ((wanted && std::string_view(wanted) == "0") || !process.parallel() || !process.kernel_gate() || !raven_waits_kernel(kernel_waits()) ||
 		NativeThreads::one_processor())
 		return;
-	std::vector<NativeProcess::GuestWindow> windows;
-	std::vector<uint8_t *> pointers;
-	for (const auto &[module_key, module] : modules.all()) {
-		if (!module->runtime_api)
-			continue;
-		const std::string_view module_name = module_key.starts_with("system32-") ? std::string_view(module_key).substr(9) : std::string_view(module_key);
-		for (const auto &symbol : module->exports)
-			if (symbol.address && !symbol.names.empty() && symbol.forwarder.empty() && guest_event_api(module_name, symbol.names.at(0)) &&
-				placed_block_prelude(module->loaded.data(), module_name, symbol.names.at(0), symbol.address)) {
-				auto image = module->loaded.data();
-				int32_t displacement = 0;
-				std::memcpy(&displacement, image.data() + symbol.address + 3, 4);
-				pointers.push_back(image.data() + symbol.address + 7 + displacement);
-				windows.push_back(event_window(module->loaded.base() + symbol.address, symbol.names.at(0)));
-			}
-	}
 	if (query.table) {
 		pointers.push_back(query.table);
 		windows.push_back(event_window(query.start, "NtQueryEvent"));
@@ -3195,7 +3180,8 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 	for (const NativePaths files(prefix); const auto &[name, module] : modules.all())
 		locations.emplace(module.get(), module_location(*module, entry, launch ? launch->image_path : from_utf8(entry.name), files));
 	// The words of the images this process writes for the guest to read: the block's address in front of the calls the guest answers.
-	std::vector<uint8_t *> written = served_pointers.places;
+	std::vector<uint8_t *> written = served_pointers.places, event_pointers;
+	std::vector<NativeProcess::GuestWindow> event_windows;
 	for (const auto &[module_key, module] : modules.all()) {
 		const std::string_view module_name = module_key.starts_with("system32-") ? std::string_view(module_key).substr(9) : std::string_view(module_key);
 		if (module->runtime_api)
@@ -3206,8 +3192,13 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 					int32_t displacement = 0;
 					std::memcpy(&displacement, image.data() + symbol.address + 3, 4);
 					written.push_back(image.data() + symbol.address + 7 + displacement);
+					if (guest_event_api(module_name, symbol.names.at(0))) {
+						event_pointers.push_back(written.back());
+						event_windows.push_back(event_window(module->loaded.base() + symbol.address, symbol.names.at(0)));
+					}
 				}
 	}
+	std::sort(called_stubs.begin(), called_stubs.end());
 	// A warm host stops here, before the guest process exists: each start forked from it goes on with images of its own.
 	warm_point([&] {
 		// The runtime's own libraries lend their pages, but not where the program's Vulkan commands are put later.
@@ -3288,6 +3279,8 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 	}
 	environment.prepare_parameters(*launch,standard_handles);
 	ApiRegistry api_registry, desktop_api;
+	api_registry.reserve(8192);
+	desktop_api.reserve(2048);
 	// Compilers can address executable TLS through slot zero without reading its index.
 	auto tls_order = order;
 	std::erase(tls_order, &entry);
@@ -3940,7 +3933,7 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 		stub_names.insert(served_names.begin(), served_names.end());
 		CallCycles::instance().set_names(std::move(stub_names));
 	}
-	start_guest_events(process, modules, served_pointers.places, service_query);
+	start_guest_events(process, std::move(event_windows), std::move(event_pointers), served_pointers.places, service_query);
 	// The guest's events leave with the process: the next one in this runtime starts without them.
 	struct GuestEventsEnd {
 		~GuestEventsEnd()

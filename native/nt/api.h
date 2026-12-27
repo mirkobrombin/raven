@@ -104,6 +104,8 @@ std::optional<uint32_t> call_failure(const std::exception &failure, std::string_
 class ApiRegistry {
 public:
 	void add(std::string_view name, uint32_t arguments, ApiHandler handler);
+	// Makes room for so many calls at once.
+	void reserve(size_t calls) { entries.reserve(calls); }
 	// Puts a handler in front of the one there is, which it gets to answer through; with none, that leaves the call to the providers after
 	// the registry.
 	void wrap(std::string_view name, uint32_t arguments, std::function<void(ApiCall &, const ApiHandler &previous)> handler);
