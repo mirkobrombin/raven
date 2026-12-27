@@ -61,6 +61,9 @@ with tempfile.TemporaryDirectory() as prefix:
 	start("second", False)
 	time.sleep(6)
 	start("third", True)
+	# Starts that follow one another at once each have a process, their own streams and their own status, and none sees the last one.
+	for number in range(8):
+		start(f"again {number}", True)
 	# The host and the start it forked ahead outlive the test; they are this prefix's, and end before it is removed.
 	marker = f"RAVEN_PREFIX={prefix}".encode()
 	host = []

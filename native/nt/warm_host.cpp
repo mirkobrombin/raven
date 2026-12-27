@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <iostream>
 #include <map>
 #include <string>
@@ -375,17 +376,21 @@ void warm_point(const std::function<void()> &detach)
 	const int ended = ::signalfd(-1, &children, SFD_CLOEXEC);
 	std::map<pid_t, Serving> serving;
 	// The next start is forked before its request comes: it makes its guest process and waits at warm_ready for the request's standard
-	// streams, so a request finds a start already made. It runs while the host waits, with the host's quiet streams.
-	pid_t spare = -1;
-	int spare_channel = -1;
+	// streams, so a request finds a start already made. It runs while the host waits, with the host's quiet streams. Once starts follow
+	// one another two are kept, as the next request can come before the start behind the last one is made.
+	struct Spare {
+		pid_t process = -1;
+		int channel = -1;
+	};
+	std::deque<Spare> spares;
+	size_t wanted = 1;
 	bool stale = false;
 	// The request being given out, which a start forked meanwhile must not keep.
 	int streams[handed_count]{-1, -1, -1, -1}, pending = -1;
-	const auto drop_spare = [&] {
-		if (spare_channel >= 0)
-			::close(spare_channel);
-		spare_channel = -1;
-		spare = -1;
+	const auto drop_spares = [&] {
+		for (const auto &spare : spares)
+			::close(spare.channel);
+		spares.clear();
 	};
 	// Forks the next start; true in it, which goes on with the start.
 	const auto prepare_spare = [&] {
@@ -402,6 +407,7 @@ void warm_point(const std::function<void()> &detach)
 				::close(other.connection);
 				::close(other.channel);
 			}
+			drop_spares();
 			for (const int stream : streams)
 				if (stream >= 0)
 					::close(stream);
@@ -419,27 +425,34 @@ void warm_point(const std::function<void()> &detach)
 			::close(pair[0]);
 			return false;
 		}
-		spare = child;
-		spare_channel = pair[0];
+		spares.push_back({child, pair[0]});
+		return false;
+	};
+	const auto prepare_spares = [&] {
+		for (size_t missing = wanted - std::min(wanted, spares.size()); missing; --missing)
+			if (prepare_spare())
+				return true;
 		return false;
 	};
 	// Gives a request to the start forked for it, with its standard streams.
 	const auto dispatch = [&](int connection) {
-		const bool sent = spare >= 0 && send_streams(spare_channel, streams);
+		const Spare spare = spares.empty() ? Spare{} : spares.front();
+		if (!spares.empty())
+			spares.pop_front();
+		const bool sent = spare.process >= 0 && send_streams(spare.channel, streams);
 		for (int &stream : streams) {
 			::close(stream);
 			stream = -1;
 		}
 		pending = -1;
 		if (!sent) {
-			drop_spare();
+			::close(spare.channel);
 			reply(connection, reply_refused, 0);
 			::close(connection);
 			return;
 		}
-		serving[spare] = {connection, std::exchange(spare_channel, -1)};
-		reply(connection, reply_process, spare);
-		drop_spare();
+		serving[spare.process] = {connection, spare.channel};
+		reply(connection, reply_process, spare.process);
 	};
 	// The request this process was prepared for goes to the first start; the host itself keeps quiet streams.
 	for (int stream = 0; stream <= 2; ++stream)
@@ -456,7 +469,7 @@ void warm_point(const std::function<void()> &detach)
 	dispatch(pending);
 	if (listener < 0 || ended < 0)
 		::_exit(0);
-	if (prepare_spare())
+	if (prepare_spares())
 		return;
 	for (;;) {
 		std::vector<pollfd> waiting{{ended, POLLIN, 0}, {listener, stale ? short(0) : short(POLLIN), 0}};
@@ -486,9 +499,12 @@ void warm_point(const std::function<void()> &detach)
 				if (const auto found = serving.find(process); found != serving.end()) {
 					found->second.answer(status);
 					serving.erase(found);
-				} else if (process == spare)
+				} else if (const auto lost = std::find_if(spares.begin(), spares.end(), [process](const Spare &spare) { return spare.process == process; });
+					lost != spares.end()) {
 					// A start that ended before its request: the next request has one forked for it.
-					drop_spare();
+					::close(lost->channel);
+					spares.erase(lost);
+				}
 			}
 			if (stale && serving.empty())
 				::_exit(0);
@@ -513,17 +529,18 @@ void warm_point(const std::function<void()> &detach)
 			reply(connection, reply_refused, 0);
 			::close(connection);
 			stale = true;
-			drop_spare();
+			drop_spares();
 			::close(listener);
 			listener = -1;
 			if (serving.empty())
 				::_exit(0);
 			continue;
 		}
-		if (spare < 0 && prepare_spare())
+		if (spares.empty() && prepare_spare())
 			return;
 		dispatch(connection);
-		if (prepare_spare())
+		wanted = 2;
+		if (prepare_spares())
 			return;
 	}
 }
