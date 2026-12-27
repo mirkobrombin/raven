@@ -786,8 +786,8 @@ std::optional<std::vector<NativePaths::Entry>> NativePaths::entries(const std::f
 			if (const std::string_view name = item->d_name; name != "." && name != "..")
 				others.emplace(name);
 	}
-	// Everything in a folder of the layer shows, and all of the prefix to a program without one.
-	const bool all = in_layer || (!app_layer().active() && in_prefix(directory / "."));
+	// Everything in a folder of the layer shows, and all of the prefix to a program that deleted nothing there.
+	const bool all = in_layer || (in_prefix(directory / ".") && !app_layer().any_deleted());
 	std::vector<Entry> found;
 	for (;;) {
 		errno = 0;

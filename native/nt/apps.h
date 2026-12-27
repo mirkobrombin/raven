@@ -69,6 +69,7 @@ public:
 	// Paths deleted in the layer that the prefix still holds, relative to the prefix.
 	bool deleted(std::string_view relative) const;
 	void mark_deleted(std::string_view relative, bool value) const;
+	bool any_deleted() const;
 	// A file of the layer went away, deleted or moved: the prefix file it stood for stays hidden from the program.
 	void hide(const std::filesystem::path &host) const;
 	std::filesystem::path registry() const { return layer.parent_path() / (layer.filename().string() + ".reg"); }

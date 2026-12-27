@@ -484,6 +484,14 @@ bool AppLayer::deleted(std::string_view relative) const
 	return false;
 }
 
+bool AppLayer::any_deleted() const
+{
+	const std::lock_guard guarded(guard);
+	if (active())
+		read_deleted();
+	return !removed.empty();
+}
+
 void AppLayer::mark_deleted(std::string_view relative, bool value) const
 {
 	const std::lock_guard guarded(guard);
