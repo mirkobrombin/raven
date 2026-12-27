@@ -52,6 +52,8 @@ def write_record(path, record):
 def runtime_paths(build):
     native = build / "native"
     files = [native / "raven", native / "raven-runtime", native / "raven-bootstrap"]
+    # The guest whose Vulkan calls run in its own process (see vulkan_inprocess_requested).
+    files += [native / name for name in ("raven-bootstrap-linux", "raven-vulkan-linux.so") if (native / name).exists()]
     names = """comctl32.dll raven-user32.dll raven-shell.dll raven-dwrite.dll raven-d2d1.dll
         raven-uianimation.dll ucrtbase.dll raven-rtl.dll raven-storage.dll
         msi.dll cabinet.dll sxs.dll rpcrt4.dll msxml3.dll atl100.dll atl.dll atl80.dll atl90.dll atl110.dll oleaut32.dll

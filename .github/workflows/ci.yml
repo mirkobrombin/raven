@@ -565,15 +565,17 @@ jobs:
 
       - name: Build
         # Every file that does not build is listed in one run: the older libraries here are where these binaries break first.
-        run: cmake --build "${BUILD}" -j "$(nproc)" --target raven raven-runtime raven_vst -- -k
+        run: cmake --build "${BUILD}" -j "$(nproc)" --target raven raven-runtime raven_vst raven-bootstrap-linux raven-vulkan-linux -- -k
 
       - name: Check portability
-        run: python3 .github/scripts/check_portable.py 2.34 "${BUILD}/native/raven" "${BUILD}/native/raven-runtime" "${BUILD}/native/raven-vst.so"
+        run: |
+          python3 .github/scripts/check_portable.py 2.34 "${BUILD}/native/raven" "${BUILD}/native/raven-runtime" "${BUILD}/native/raven-vst.so" \
+            "${BUILD}/native/raven-bootstrap-linux" "${BUILD}/native/raven-vulkan-linux.so"
 
       - name: Pack host binaries
         run: |
           tar -C "${BUILD}/native" -cf /opt/ci/portable.tar --transform 's/^host-features.txt$/portable-features.txt/' raven raven-runtime \
-            raven-vst.so host-features.txt
+            raven-vst.so raven-bootstrap-linux raven-vulkan-linux.so host-features.txt
 
       - name: Upload host binaries
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -665,7 +667,8 @@ jobs:
         run: |
           tar -C "${BUILD}/native" -m -xf /opt/ci/portable/portable.tar
           diff -u "${BUILD}/native/host-features.txt" "${BUILD}/native/portable-features.txt"
-          python3 .github/scripts/check_portable.py 2.34 "${BUILD}/native/raven" "${BUILD}/native/raven-runtime" "${BUILD}/native/raven-vst.so"
+          python3 .github/scripts/check_portable.py 2.34 "${BUILD}/native/raven" "${BUILD}/native/raven-runtime" "${BUILD}/native/raven-vst.so" \
+            "${BUILD}/native/raven-bootstrap-linux" "${BUILD}/native/raven-vulkan-linux.so"
 
       - name: Seal
         run: python3 scripts/package-native.py seal --source "${GITHUB_WORKSPACE}" --build "${BUILD}"
