@@ -2,6 +2,7 @@
 #include "gdi.h"
 #include "mapping.h"
 #include "printer.h"
+#include "cpu/served_queue.h"
 #include "nt/api.h"
 #include "nt/text.h"
 #include "nt/sandbox.h"
@@ -313,6 +314,43 @@ uint32_t print_document(const Sandbox::Printer &printer, std::vector<uint8_t> do
 	return printer_jobs().print(printer, std::move(document), copies);
 }
 
+
+void NativeDesktop::draw_left(const uint64_t *record)
+{
+	auto *const dc = objects.drawn_dc(record[1]);
+	if (!dc)
+		return;
+	const auto number = [record](size_t word) { return int32_t(uint32_t(record[word])); };
+	bool changed = false;
+	try {
+		switch (record[0]) {
+		case DrawingQueue::move:
+			dc->position_x = number(2);
+			dc->position_y = number(3);
+			break;
+		case DrawingQueue::line: {
+			Painter painter(objects, *dc);
+			Painter::Stroke stroke;
+			painter.line(dc->position_x, dc->position_y, number(2), number(3), selected_pen(objects, *dc), false, stroke);
+			changed = painter.changed();
+			dc->position_x = number(2);
+			dc->position_y = number(3);
+			break;
+		}
+		case DrawingQueue::copy:
+			if (auto *const source = objects.drawn_dc(record[6]))
+				changed = blit(objects, *dc, number(2), number(3), number(4), number(5), source, number(7), number(8), number(4), number(5), rop_srccopy);
+			break;
+		case DrawingQueue::paint:
+			changed = blit(objects, *dc, number(2), number(3), number(4), number(5), nullptr, 0, 0, number(4), number(5), uint32_t(record[6]));
+			break;
+		}
+	} catch (const uint32_t &) {
+		// The call had its answer already.
+	}
+	if (changed && dc->window && dc->leased)
+		drew(*dc);
+}
 
 void NativeDesktop::register_gdi_api(ApiRegistry &registry)
 {

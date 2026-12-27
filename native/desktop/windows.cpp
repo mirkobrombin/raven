@@ -3512,7 +3512,12 @@ void NativeWindows::publish_dc(uint64_t handle,const DesktopDC *device)
 	// than move, is left to the runtime.
 	const bool near_origin=!device->mapped && device->user_dx>=INT16_MIN && device->user_dx<=INT16_MAX && device->user_dy>=INT16_MIN && device->user_dy<=INT16_MAX;
 	const uint32_t origin=near_origin ? uint32_t(uint16_t(device->user_dx)) | uint32_t(uint16_t(device->user_dy))<<16 : 0x80008000U;
-	const uint32_t fields[6]={device->text_color,device->background_color,device->background_mode,device->text_align,device->window ? 1U : 0U,origin};
+	// Drawing on a plain context depends on nothing but what the runtime holds, and nobody reads the pixels without the runtime: the guest
+	// need not wait for it (see DrawingQueue).
+	const auto *bitmap=std::as_const(objects).bitmap(device->bitmap);
+	const bool plain=bitmap && bitmap->depth==32 && !bitmap->dib_section && !device->mapped && !device->path && !device->printer && !device->foreign;
+	const uint32_t traits=(device->window ? 1U : 0U) | (plain ? 4U : 0U);
+	const uint32_t fields[6]={device->text_color,device->background_color,device->background_mode,device->text_align,traits,origin};
 	if (occupant==handle && !std::memcmp(slot+8,fields,24))
 		return;
 	std::memset(slot,0,8);

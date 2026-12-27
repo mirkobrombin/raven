@@ -424,6 +424,8 @@ public:
 	uint32_t set_dc_brush_color(uint32_t color);
 	uint32_t set_dc_pen_color(uint32_t color);
 	bool delete_font(uint64_t font);
+	// A context to draw on, for a caller that changes nothing of it the guest's tables hold.
+	DesktopDC *drawn_dc(uint64_t handle);
 	const DesktopBrush *brush(uint64_t handle) const;
 	uint32_t system_color(int32_t index) const;
 	uint64_t system_brush(int32_t index) const;

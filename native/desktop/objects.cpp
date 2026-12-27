@@ -484,6 +484,13 @@ DesktopDC *DesktopObjects::dc(uint64_t handle)
 	return record;
 }
 
+DesktopDC *DesktopObjects::drawn_dc(uint64_t handle)
+{
+	const TableHold hold(*this, false);
+	const auto found = objects.find(handle);
+	return found == objects.end() ? nullptr : std::get_if<DesktopDC>(&found->second);
+}
+
 const DesktopDC *DesktopObjects::dc(uint64_t handle) const
 {
 	const TableHold hold(*this, false);

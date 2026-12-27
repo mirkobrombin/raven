@@ -65,6 +65,8 @@ public:
 		const DesktopRect area{edge(dc.bounds->left+dx),edge(dc.bounds->top+dy),edge(dc.bounds->right+dx),edge(dc.bounds->bottom+dy)};
 		updated(dc.window,&area);
 	}
+	// Carries out a drawing a guest thread left without waiting for it (see DrawingQueue), but for a text.
+	void draw_left(const uint64_t *record);
 	// Lets GDI services call guest callbacks such as font enumeration procedures.
 	void set_call(std::function<NativeResult(uint64_t,std::span<const uint64_t>)> call) { invoke=std::move(call); }
 	// Module whose resources answer LoadBitmap/LoadImage requests that name no module (the OEM bitmaps).
