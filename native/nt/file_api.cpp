@@ -500,21 +500,52 @@ static ssize_t serial_take(int descriptor, std::vector<uint8_t> &buffer, size_t 
 	return count;
 }
 
+// Memory a transfer passes through, kept by its host thread: made anew for each it would be cleared and paged in every time, which costs a
+// large transfer more than its copy. A larger piece than programs commonly move is given back when the transfer ends.
+class TransferBuffer {
+public:
+	static constexpr size_t kept = 1 << 20;
+	explicit TransferBuffer(size_t size)
+	{
+		thread_local std::unique_ptr<uint8_t[]> own;
+		if (size > kept)
+			large = std::make_unique_for_overwrite<uint8_t[]>(size);
+		else if (!own)
+			own = std::make_unique_for_overwrite<uint8_t[]>(kept);
+		bytes = size > kept ? large.get() : own.get();
+	}
+	uint8_t *data() const { return bytes; }
+private:
+	std::unique_ptr<uint8_t[]> large;
+	uint8_t *bytes = nullptr;
+};
+
 static void read_beside(NativeObjects &objects, ApiCall &call)
 {
 	const auto file = plain_file(objects, call);
 	if (!file->readable())
 		throw ApiNeedsTurn{};
-	std::vector<uint8_t> buffer(call.u32(2));
+	// In pieces that stay in the processor's cache between the two copies.
+	constexpr size_t piece = 256 << 10;
+	const TransferBuffer buffer(piece);
+	const size_t size = call.u32(2);
 	std::lock_guard lock(file->transfer);
 	const off_t position = ::lseek(file->descriptor, 0, SEEK_CUR);
 	if (position < 0)
 		throw ApiNeedsTurn{};
-	ssize_t count;
-	do count = ::pread(file->descriptor, buffer.data(), buffer.size(), position); while (count < 0 && errno == EINTR);
-	if (count < 0)
-		throw ApiNeedsTurn{};
-	call.write(call[1], std::span<const uint8_t>(buffer.data(), size_t(count)));
+	size_t count = 0;
+	while (count < size) {
+		const size_t wanted = std::min(piece, size - count);
+		const auto got = ::pread(file->descriptor, buffer.data(), wanted, position + off_t(count));
+		if (got < 0 && errno == EINTR)
+			continue;
+		if (got < 0)
+			throw ApiNeedsTurn{};
+		call.write(call[1] + count, std::span<const uint8_t>(buffer.data(), size_t(got)));
+		count += size_t(got);
+		if (size_t(got) < wanted)
+			break;
+	}
 	call.store<uint32_t>(call[3], uint32_t(count));
 	::lseek(file->descriptor, position + off_t(count), SEEK_SET);
 	call.ret(1);
@@ -525,13 +556,15 @@ static void write_beside(NativeObjects &objects, ApiCall &call)
 	const auto file = plain_file(objects, call);
 	if (!file->writable())
 		throw ApiNeedsTurn{};
-	const auto bytes = call.read(call[1], call.u32(2));
+	const size_t size = call.u32(2);
+	const TransferBuffer buffer(size);
+	call.read_into(call[1], buffer.data(), size);
 	// The count is cleared first, as Windows does: once the bytes are written the call cannot be served again, and the count's word is
 	// known to take a store.
 	call.store<uint32_t>(call[3], 0);
 	std::lock_guard lock(file->transfer);
 	ssize_t count;
-	do count = ::write(file->descriptor, bytes.data(), bytes.size()); while (count < 0 && errno == EINTR);
+	do count = ::write(file->descriptor, buffer.data(), size); while (count < 0 && errno == EINTR);
 	if (count < 0)
 		throw ApiNeedsTurn{};
 	try {
