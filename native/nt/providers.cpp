@@ -408,7 +408,7 @@ static bool beside_api(std::string_view module, std::string_view name)
 	// hand-written one takes it by its name.
 	if (module == "vulkan-1.dll")
 		return !vulkan_inprocess_requested() && (name.starts_with("vkCmd") || vulkan_beside_api(name));
-	static constexpr std::array<std::string_view, 13> files{"ReadFile", "WriteFile", "SetFilePointer", "SetFilePointerEx", "GetFileSize",
+	static constexpr std::array<std::string_view, 14> files{"ReadFile", "WriteFile", "FindNextFileW", "SetFilePointer", "SetFilePointerEx", "GetFileSize",
 		"GetFileSizeEx", "VirtualQuery", "VirtualAlloc", "VirtualFree", "VirtualProtect", "CreateEventW", "CloseHandle",
 		"GetFileAttributesW"};
 	if ((module == "kernel32.dll" || module == "kernelbase.dll") && std::find(files.begin(), files.end(), name) != files.end())

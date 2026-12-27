@@ -3,6 +3,7 @@
 #include "objects.h"
 
 #include <filesystem>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <unistd.h>
@@ -68,6 +69,9 @@ public:
 	// Held while the file pointer is read or moved, which calls served beside the turn and in it both do (see read_beside).
 	std::mutex transfer;
 	FileWindow window;
+	// The guest's own descriptor of the open file, which it moves long pieces through itself (see long_transfer), and what closes it.
+	int guest_descriptor = -1;
+	std::function<void(int)> drop_guest_descriptor;
 	std::shared_ptr<FindObject> directory_scan;
 	std::u16string directory_pattern;
 	bool describe(InheritedHandle &record) const override
@@ -113,6 +117,8 @@ public:
 	};
 	std::vector<Entry> entries;
 	size_t next = 0;
+	// Held while an entry is taken, which calls served beside the turn do at once.
+	std::mutex taking;
 };
 
 }

@@ -66,6 +66,8 @@ const uint8_t *FileWindow::at(int descriptor, uint64_t position, size_t size)
 
 FileObject::~FileObject()
 {
+	if (guest_descriptor >= 0)
+		drop_guest_descriptor(guest_descriptor);
 	if (descriptor >= 0)
 		::close(descriptor);
 	if (lock_descriptor >= 0)
@@ -544,6 +546,29 @@ private:
 	uint8_t *bytes = nullptr;
 };
 
+// Has the guest's own thread read or write a long piece at the file's position, with `transfer` held: the kernel copies the bytes between
+// the file and the program's memory once. What the system call returned; nothing where the thread cannot, or the piece is short.
+static std::optional<int64_t> long_transfer(FileObject &file, ApiCall &call, bool write, uint64_t address, size_t size)
+{
+	constexpr size_t least = 64 << 10;
+	if (size < least)
+		return std::nullopt;
+	if (file.guest_descriptor < 0) {
+		if (!call.process.memory_beside() || call.process.mode() != NativeMode::x64)
+			return std::nullopt;
+		auto &process = call.process;
+		file.guest_descriptor = process.hand_descriptor(file.descriptor);
+		file.drop_guest_descriptor = [&process](int descriptor) {
+			try {
+				process.drop_descriptor(descriptor);
+			} catch (const std::runtime_error &) {
+				// The guest is gone, and its descriptors with it.
+			}
+		};
+	}
+	return call.process.transfer_beside(write, file.guest_descriptor, address, size);
+}
+
 static void read_beside(NativeObjects &objects, ApiCall &call)
 {
 	uint64_t length = 0;
@@ -556,9 +581,14 @@ static void read_beside(NativeObjects &objects, ApiCall &call)
 	if (position < 0)
 		throw ApiNeedsTurn{};
 	size_t count = 0;
+	if (uint64_t(position) < length) {
+		// Both descriptors are of one open file, whose position the read moved.
+		const auto read = long_transfer(*file, call, false, call[1], size_t(std::min<uint64_t>(size, length - uint64_t(position))));
+		count = size_t(std::max<int64_t>(read.value_or(0), 0));
+	}
 	// Below this a copy costs less than the pages of the file mapped for it.
 	constexpr size_t mapped = 32 << 10;
-	if (size >= mapped && uint64_t(position) < length) {
+	if (!count && size >= mapped && uint64_t(position) < length) {
 		const size_t there = size_t(std::min<uint64_t>(size, length - uint64_t(position)));
 		const auto *bytes = there >= mapped ? file->window.at(file->descriptor, uint64_t(position), there) : nullptr;
 		if (bytes && call.process.copy_alone(call[1], bytes, there))
@@ -590,14 +620,24 @@ static void write_beside(NativeObjects &objects, ApiCall &call)
 	if (!file->writable())
 		throw ApiNeedsTurn{};
 	const size_t size = call.u32(2);
-	const TransferBuffer buffer(size);
-	call.read_into(call[1], buffer.data(), size);
 	// The count is cleared first, as Windows does: once the bytes are written the call cannot be served again, and the count's word is
-	// known to take a store.
-	call.store<uint32_t>(call[3], 0);
-	std::lock_guard lock(file->transfer);
-	ssize_t count;
-	do count = ::write(file->descriptor, buffer.data(), size); while (count < 0 && errno == EINTR);
+	// known to take a store. Bytes that hold the count's word are read before it is.
+	const bool apart = call[3] >= call[1] + size || call[3] + 4 <= call[1];
+	std::unique_lock lock(file->transfer, std::defer_lock);
+	ssize_t count = 0;
+	if (apart) {
+		call.store<uint32_t>(call[3], 0);
+		lock.lock();
+		count = long_transfer(*file, call, true, call[1], size).value_or(0);
+	}
+	if (count <= 0) {
+		const TransferBuffer buffer(size);
+		call.read_into(call[1], buffer.data(), size);
+		call.store<uint32_t>(call[3], 0);
+		if (!lock)
+			lock.lock();
+		do count = ::write(file->descriptor, buffer.data(), size); while (count < 0 && errno == EINTR);
+	}
 	if (count < 0)
 		throw ApiNeedsTurn{};
 	try {
@@ -3322,16 +3362,20 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 		find_first(call, 0, 2);
 	});
 	registry.add("FindNextFileW", 2, [&, resolve, missing, file_of, copy_file, find_first](ApiCall &call) {
-		const auto found = objects.object_as<FindObject>(call[0]);
+		const auto found = call.alone ? std::dynamic_pointer_cast<FindObject>(objects.object_alone(call[0], 0)) : objects.object_as<FindObject>(call[0]);
+		if (!found && call.alone)
+			throw ApiNeedsTurn{};
 		if (!found) {
 			call.fail(6);
 			return;
 		}
+		std::lock_guard taking(found->taking);
 		if (found->next >= found->entries.size()) {
 			call.fail(18);
 			return;
 		}
-		call.write(call[1], find_data(found->entries[found->next++]));
+		call.write(call[1], find_data(found->entries[found->next]));
+		++found->next;
 		call.ret(1);
 	});
 	registry.add("FindClose", 1, [&, resolve, missing, file_of, copy_file, find_first](ApiCall &call) {
