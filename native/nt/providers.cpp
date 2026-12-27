@@ -42,6 +42,7 @@
 #include "cpu/served_queue.h"
 #include "cpu/preludes.h"
 #include "cpu/served_stub.h"
+#include "cpu/spin.h"
 #include "cpu/call_cycles.h"
 #ifdef RAVEN_OPENGL
 #include "graphics/opengl_bridge.h"
@@ -496,6 +497,7 @@ static std::vector<uint8_t> served_stub_code(int32_t to_pointer, bool asked = fa
 	std::vector<uint8_t> code(stub.begin(), stub.end());
 	const int32_t displacement = to_pointer - 7;
 	std::memcpy(code.data() + 3, &displacement, 4);
+	spin::fit(code, served_stub::rounds());
 	if (asked)
 		std::copy(served_stub::asked_tail().begin(), served_stub::asked_tail().end(), code.begin() + served_tail);
 	return code;
@@ -2203,8 +2205,10 @@ std::vector<uint8_t> runtime_provider(std::string_view name, uint64_t base,
 	put(directory + 32, rva(name_table));
 	put(directory + 36, rva(ordinals));
 	text(module_name, name);
-	if (served32)
+	if (served32) {
 		std::copy(served_stub::calls32().begin(), served_stub::calls32().end(), bytes.begin() + ptrdiff_t(served32_start));
+		spin::fit(bytes, served32_start + served_stub::calls32_rounds());
+	}
 	size_t cursor = module_name + name.size() + 1;
 	size_t fast_next = 0, served_next = 0, clock_next = 0, commit_next = 0, strings_next = strings_start, blocks_next = blocks_start;
 	size_t queued_next = queued_start, services_next = services_start;

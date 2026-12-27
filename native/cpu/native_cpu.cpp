@@ -4,6 +4,7 @@
 #include "agent_tasks.h"
 #include "served_queue.h"
 #include "served_stub.h"
+#include "spin.h"
 #include "call_cycles.h"
 #include "nt/warm_host.h"
 #include "nt/runtime_profile.h"
@@ -1620,7 +1621,9 @@ void NativeProcess::start_agent()
 	// The agent's system calls are made outside the gate, which the filter stops; under the agent, Syscall User Dispatch takes its place.
 	if (state->seccomp)
 		throw std::runtime_error("the agent cannot start under the system call filter");
-	const auto code = agent::code();
+	std::vector<uint8_t> code(agent::code().begin(), agent::code().end());
+	spin::fit(code, agent::handler_rounds());
+	spin::fit(code, agent::service_rounds());
 	if (code.size() > 4096)
 		throw std::runtime_error("the agent does not fit its page");
 	const uint64_t page = map_memory(4096, PROT_READ | PROT_WRITE);
@@ -1896,7 +1899,7 @@ uint64_t NativeProcess::agent_syscall(uint64_t number, uint64_t a1, uint64_t a2,
 	::syscall(SYS_futex, progress, FUTEX_WAKE, 1, nullptr, nullptr, 0);
 	// Most calls take a few microseconds, less than going to sleep for them does. A start prepared ahead of its request is in no hurry.
 	static const bool alone = std::thread::hardware_concurrency() < 2;
-	for (unsigned looks = alone || warm_waiting() ? 0 : 200; looks && __atomic_load_n(progress, __ATOMIC_ACQUIRE) != word::done; --looks)
+	for (unsigned looks = alone || warm_waiting() ? 0 : spin::rounds(200); looks && __atomic_load_n(progress, __ATOMIC_ACQUIRE) != word::done; --looks)
 		__builtin_ia32_pause();
 	const timespec slice{0, 100'000'000};
 	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
@@ -3048,6 +3051,7 @@ int NativeProcess::wait_task(pid_t task, std::chrono::steady_clock::time_point d
 		patience = std::min(longest, patience * 2);
 		return result;
 	};
+	const unsigned rounds = spin::rounds(64);
 	const uint32_t *const stop = block ? agent::stop_word(task) : nullptr;
 	// A drawing the guest left counts as a call: the calling thread draws it while the guest goes on.
 	const bool draws = block && block[DrawingQueue::present];
@@ -3057,7 +3061,7 @@ int NativeProcess::wait_task(pid_t task, std::chrono::steady_clock::time_point d
 	};
 	for (unsigned polls = poller.polls ? 200 - patience : 199;; ++polls) {
 		if (block && polls < 200)
-			for (unsigned looks = 0; looks < 64; ++looks) {
+			for (unsigned looks = 0; looks < rounds; ++looks) {
 				if (left())
 					return came(-4);
 				if (stop && __atomic_load_n(stop, __ATOMIC_ACQUIRE) == agent::posted)

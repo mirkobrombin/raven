@@ -5,6 +5,7 @@
 #include "guest_events.h"
 #include "cpu/agent_tasks.h"
 #include "cpu/call_cycles.h"
+#include "cpu/spin.h"
 #include "desktop_lock.h"
 #include "handle_channel.h"
 #include "child_process.h"
@@ -1849,8 +1850,9 @@ int NativeThreads::park(pid_t task, std::chrono::steady_clock::time_point limit,
 	// than most calls. It is kept for a few microseconds only, and only while no other thread waits for it.
 	if (block) {
 		const uint32_t *const stop = agent::stop_word(task);
+		const unsigned most = spin::rounds(256);
 		unsigned looks = 0;
-		for (; looks < 256 && !lined.load(std::memory_order_relaxed); ++looks) {
+		for (; looks < most && !lined.load(std::memory_order_relaxed); ++looks) {
 			if (__atomic_load_n(&block[0], __ATOMIC_ACQUIRE)) {
 				// One that needs nothing of the runtime is answered here and the guest goes on; one that has to block parks first.
 				beside_wanted = false;
@@ -1870,7 +1872,7 @@ int NativeThreads::park(pid_t task, std::chrono::steady_clock::time_point limit,
 				break;
 			__builtin_ia32_pause();
 		}
-		if (looks == 256 && stop && __atomic_load_n(stop, __ATOMIC_ACQUIRE) == agent::posted)
+		if (looks == most && stop && __atomic_load_n(stop, __ATOMIC_ACQUIRE) == agent::posted)
 			late_stops.fetch_add(1, std::memory_order_relaxed);
 	}
 	{
