@@ -1,5 +1,6 @@
 #include "gdi.h"
 #include "mapping.h"
+#include "pixel_rows.h"
 
 #include <algorithm>
 #include <cmath>
@@ -235,8 +236,10 @@ void Painter::fill(int64_t left, int64_t top, int64_t right, int64_t bottom, con
 			const auto pixel = surface_pixel(brush.color);
 			for (size_t i = 0; i < bytes; i += 4)
 				std::memcpy(first + i, &pixel, 4);
-			for (int64_t y = area.top + 1; y < area.bottom; ++y)
-				std::memcpy(row_pointer(y) + size_t(area.left) * 4, first, bytes);
+			if (area.bottom - area.top > 1) {
+				auto *const second = row_pointer(area.top + 1) + size_t(area.left) * 4;
+				copy_rows(second, second - first, first, 0, bytes, int64_t(area.bottom) - area.top - 1);
+			}
 			mark(area.left, area.top, area.right, area.bottom);
 			continue;
 		}
@@ -633,8 +636,7 @@ bool blit(DesktopObjects &objects, DesktopDC &destination, int32_t dx, int32_t d
 				// The rows of a bitmap lie evenly, so the second tells how far each is from the one before.
 				const ptrdiff_t to_next = rows > 1 ? painter.pixel_pointer(area.left, first + step) - to : 0;
 				const ptrdiff_t from_next = rows > 1 ? source.raw(area.left + across, first + step + down) - from : 0;
-				for (int64_t row = 0; row < rows; ++row)
-					std::memmove(to + row * to_next, from + row * from_next, bytes);
+				copy_rows(to, to_next, from, from_next, bytes, rows);
 				painter.mark(area.left, area.top, area.right, area.bottom);
 			}
 			return painter.changed();
