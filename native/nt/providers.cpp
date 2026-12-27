@@ -3046,13 +3046,37 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 	// A start a warm host forked ahead has no time limit until its request comes (warm_ready below).
 	auto deadline = std::chrono::steady_clock::now() + (warm_waiting() ? std::chrono::milliseconds(86400000) : timeout);
 	NativeEnvironment environment(process, entry.loaded.base(), uint32_t(::getpid()), 1);
-	// Placed silently by default; RAVEN_VULKAN_INPROCESS=1 asks for it by name, and is told that it took place.
-	if (vulkan_inprocess) {
+	// The Vulkan library and its driver enter the program's process with its first Vulkan call, as most programs make none. The first
+	// thread is bound to the Linux side here, the others as they start (NativeProcess::new_thread); without a selector the calls stay
+	// with the runtime's bridge.
+	const PEModule *const guest_vulkan = vulkan_inprocess && process.linux_side() &&
+		process.bind_linux_thread(process.context().registers.gs_base, process.save_thread(false).task) ?
+		modules.all().at("vulkan-1.dll").get() : nullptr;
+	enum class VulkanEntry { absent, entering, placed };
+	std::atomic<VulkanEntry> vulkan_entry{VulkanEntry::absent};
+	// The breakpoints of the exports that are the guest's own commands once it has entered; the runtime's doors beside them stay.
+	const auto vulkan_command = [&](uint64_t trap) {
+		if (!guest_vulkan || trap < guest_vulkan->loaded.base() || trap - guest_vulkan->loaded.base() >= guest_vulkan->image.image_size)
+			return false;
+		static constexpr std::string_view doors[] = RAVEN_VULKAN_DOOR_NAMES;
+		const auto name = traps.find(trap);
+		return name != traps.end() && std::find(std::begin(doors), std::end(doors), name->second) == std::end(doors);
+	};
+	const auto enter_vulkan = [&] {
+		auto expected = VulkanEntry::absent;
+		if (!vulkan_entry.compare_exchange_strong(expected, VulkanEntry::entering)) {
+			// Another thread brings it in: this one comes back to its breakpoint until the command is there.
+			if (expected == VulkanEntry::entering)
+				std::this_thread::sleep_for(std::chrono::milliseconds(1));
+			return;
+		}
 		const size_t placed = place_vulkan_in_guest(process, *modules.all().at("vulkan-1.dll"),
 			runtime_directory / RAVEN_VULKAN_INPROCESS_LIBRARY);
+		vulkan_entry = VulkanEntry::placed;
+		// Silent by default; RAVEN_VULKAN_INPROCESS=1 asks for it by name, and is told that it took place.
 		if (const char *setting = std::getenv("RAVEN_VULKAN_INPROCESS"); setting && std::string_view(setting) == "1")
 			std::fprintf(stderr, "raven: Vulkan in the program's process: %zu commands\n", placed);
-	}
+	};
 	const bool has_launch = launch.has_value();
 	if (!launch) {
 		NativeLaunch initial;
@@ -3254,6 +3278,19 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 					result = process.resume(budget);
 					continue;
 				}
+			// A command of the guest's own Vulkan runs from its export once the library is in.
+			if (!service_name && vulkan_command(result.value)) {
+				enter_vulkan();
+				auto native = process.context();
+				native.registers.rip = result.value;
+				native.registers.orig_rax = uint64_t(-1);
+				process.redirect(native, process.callback_depth());
+				budget = remaining();
+				if (budget.count() <= 0)
+					return NativeResult{NativeStop::timeout, 0, result.instruction, 0};
+				result = process.resume(budget);
+				continue;
+			}
 			const auto found = traps.find(result.value);
 			if (!service_name && found == traps.end()) {
 				// A breakpoint that is no API: where it sits and who reached it.

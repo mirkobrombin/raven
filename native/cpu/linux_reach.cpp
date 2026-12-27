@@ -39,7 +39,8 @@ LinuxReach::~LinuxReach()
 uint64_t LinuxReach::call(uint64_t entry, std::initializer_list<uint64_t> arguments)
 {
 	const std::vector<uint64_t> words(arguments);
-	const auto result = process.call(entry, words, std::chrono::seconds(20));
+	const auto result = process.active() ? process.callback(entry, words, std::chrono::seconds(20)) :
+		process.call(entry, words, std::chrono::seconds(20));
 	if (result.stop != NativeStop::returned) {
 		char described[160];
 		std::snprintf(described, sizeof described, " (stop %d, value %#llx at %#llx, signal %d, fault at %#llx)", int(result.stop),
