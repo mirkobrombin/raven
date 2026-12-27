@@ -210,7 +210,7 @@ uint32_t status_from_error(uint32_t error)
 	}
 }
 
-FindObject::Entry entry_of(const std::filesystem::path &path, const std::u16string &name)
+FindObject::Entry entry_of(const std::filesystem::path &path, const std::u16string &name, bool *there = nullptr)
 {
 	FindObject::Entry entry{name, attribute_normal, 0, 0, 0, 0};
 	struct stat metadata{};
@@ -218,6 +218,8 @@ FindObject::Entry entry_of(const std::filesystem::path &path, const std::u16stri
 		metadata = {};
 		return entry;
 	}
+	if (there)
+		*there = true;
 	struct stat target{};
 	const bool link = S_ISLNK(metadata.st_mode);
 	if (link && !::stat(path.c_str(), &target))
@@ -3290,12 +3292,13 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 		std::sort(names.begin(), names.end(), [](const auto &a, const auto &b) { return compare_fold(a, b) < 0; });
 		for (const auto &name : names) {
 			// A name only the other side of the program's layer holds is read there.
-			auto host = paths.preferred(resolved->host / to_utf8(name));
-			std::error_code error;
-			if (!std::filesystem::exists(std::filesystem::symlink_status(host, error)))
+			const auto host = paths.preferred(resolved->host / to_utf8(name));
+			bool there = false;
+			auto entry = entry_of(host, name, &there);
+			if (!there)
 				if (const auto other = paths.resolve(directory + u"\\" + name))
-					host = other->host;
-			found->entries.push_back(entry_of(host, name));
+					entry = entry_of(other->host, name);
+			found->entries.push_back(std::move(entry));
 		}
 		if (found->entries.empty()) {
 			call.set_last_error(wild ? 2 : (paths.resolve(path) && paths.resolve(path)->parent_exists ? 2 : 3));
