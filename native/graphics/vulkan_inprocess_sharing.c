@@ -320,3 +320,70 @@ WINAPI VkResult hand_vkGetPhysicalDeviceImageFormatProperties2KHR(VkPhysicalDevi
 	linux_call(linux_image_format, &record);
 	return record.result;
 }
+
+static uint64_t linux_external_buffer(void *record)
+{
+	struct query_record *const r = record;
+	VkPhysicalDeviceExternalBufferInfo info = *(const VkPhysicalDeviceExternalBufferInfo *)r->info;
+	const int asked = (info.handleType & WINDOWS_HANDLES) != 0;
+	if (asked)
+		info.handleType = HOST_HANDLES;
+	((PFN_vkGetPhysicalDeviceExternalBufferProperties)driver_command(r->name))((VkPhysicalDevice)(uintptr_t)r->handle, &info, r->answer);
+	if (asked)
+		answer_types(&((VkExternalBufferProperties *)r->answer)->externalMemoryProperties);
+	return 0;
+}
+
+WINAPI void hand_vkGetPhysicalDeviceExternalBufferProperties(VkPhysicalDevice device, const VkPhysicalDeviceExternalBufferInfo *info,
+	VkExternalBufferProperties *properties)
+{
+	struct query_record record = {"vkGetPhysicalDeviceExternalBufferProperties", (uintptr_t)device, info, 0, properties, VK_SUCCESS};
+	linux_call(linux_external_buffer, &record);
+}
+
+WINAPI void hand_vkGetPhysicalDeviceExternalBufferPropertiesKHR(VkPhysicalDevice device, const VkPhysicalDeviceExternalBufferInfo *info,
+	VkExternalBufferProperties *properties)
+{
+	struct query_record record = {"vkGetPhysicalDeviceExternalBufferPropertiesKHR", (uintptr_t)device, info, 0, properties, VK_SUCCESS};
+	linux_call(linux_external_buffer, &record);
+}
+
+// What an image or a buffer not made yet will need: both commands take their information, whose create info has the chain.
+static uint64_t linux_future_needs(void *record)
+{
+	struct query_record *const r = record;
+	struct handle_change changed[RAVEN_HANDLE_CHANGES];
+	const size_t count = host_handle_types(r->chain, changed);
+	((void (*)(VkDevice, const void *, void *))driver_command(r->name))((VkDevice)(uintptr_t)r->handle, r->info, r->answer);
+	windows_handle_types(changed, count);
+	return 0;
+}
+
+static void future_needs(const char *name, VkDevice device, const void *info, const void *chain, VkMemoryRequirements2 *needs)
+{
+	struct query_record record = {name, (uintptr_t)device, info, chain, needs, VK_SUCCESS};
+	linux_call(linux_future_needs, &record);
+}
+
+WINAPI void hand_vkGetDeviceImageMemoryRequirements(VkDevice device, const VkDeviceImageMemoryRequirements *info, VkMemoryRequirements2 *needs)
+{
+	future_needs("vkGetDeviceImageMemoryRequirements", device, info, info->pCreateInfo->pNext, needs);
+}
+
+WINAPI void hand_vkGetDeviceImageMemoryRequirementsKHR(VkDevice device, const VkDeviceImageMemoryRequirements *info,
+	VkMemoryRequirements2 *needs)
+{
+	future_needs("vkGetDeviceImageMemoryRequirementsKHR", device, info, info->pCreateInfo->pNext, needs);
+}
+
+WINAPI void hand_vkGetDeviceBufferMemoryRequirements(VkDevice device, const VkDeviceBufferMemoryRequirements *info,
+	VkMemoryRequirements2 *needs)
+{
+	future_needs("vkGetDeviceBufferMemoryRequirements", device, info, info->pCreateInfo->pNext, needs);
+}
+
+WINAPI void hand_vkGetDeviceBufferMemoryRequirementsKHR(VkDevice device, const VkDeviceBufferMemoryRequirements *info,
+	VkMemoryRequirements2 *needs)
+{
+	future_needs("vkGetDeviceBufferMemoryRequirementsKHR", device, info, info->pCreateInfo->pNext, needs);
+}
