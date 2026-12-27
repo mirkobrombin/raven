@@ -8432,6 +8432,13 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_custom_target(sandbox_fixture${width} ALL DEPENDS ${sandbox_client})
                     add_test(NAME native_sandbox_x${width} COMMAND raven --run-process --execution=native ${sandbox_client})
                     set_tests_properties(native_sandbox_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                    # The same program from a folder of the prefix that is on none of its drives, which it knows by its name on drive Z.
+                    set(beside_drives ${CMAKE_CURRENT_BINARY_DIR}/beside-prefix${width})
+                    file(MAKE_DIRECTORY ${beside_drives}/game)
+                    add_test(NAME native_sandbox_beside_drives_x${width} COMMAND sh -c "cp \"$2\" \"$3\" && exec \"$1\" --run-process --execution=native \"$3/sandbox-client${width}.exe\""
+                        beside $<TARGET_FILE:raven> ${sandbox_client} ${beside_drives}/game)
+                    set_tests_properties(native_sandbox_beside_drives_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                        ENVIRONMENT RAVEN_PREFIX=${beside_drives})
                     # Host bridges: the pipe names a prefix declares (native-bridge.py, after this loop).
                     set(bridge_client ${CMAKE_CURRENT_BINARY_DIR}/bridge-client${width}.exe)
                     add_custom_command(OUTPUT ${bridge_client}

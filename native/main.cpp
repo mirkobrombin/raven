@@ -534,8 +534,12 @@ int main(int argc, char **argv)
 					raven::sandbox().load(prefix.root());
 					raven::sandbox().allow_system_reading();
 					if (handle_channel_fd<0 && !command_line_text) {
+						// A folder the program knows by its name on drive Z is granted; one on a drive of the prefix is the program's already. The
+						// prefix's own folder holds the grants and the registry, which no program is handed.
 						const auto root=std::filesystem::absolute(prefix.root()).lexically_normal().string()+"/";
-						if (!directory.lexically_normal().string().starts_with(root)) raven::sandbox().grant(directory,true);
+						const auto folder=directory.lexically_normal().string();
+						if (!folder.starts_with(root) || (folder!=root && raven::NativePaths(prefix).dos(directory).starts_with(u"Z:")))
+							raven::sandbox().grant(directory,true);
 						for (int i=last_file+1;i<argc;++i) {
 							std::string text=argv[i];
 							if (text.size()>2 && (text[0]=='Z' || text[0]=='z') && text[1]==':') {
