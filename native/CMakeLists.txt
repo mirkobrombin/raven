@@ -1883,6 +1883,15 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
             set_tests_properties(native_drawn_ahead native_drawn_in_calls PROPERTIES TIMEOUT 120 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
             set_property(TEST native_drawn_ahead PROPERTY ENVIRONMENT RAVEN_PARALLEL=1)
             set_property(TEST native_drawn_in_calls PROPERTY ENVIRONMENT RAVEN_PARALLEL=1 RAVEN_DIRECT_DRAWING=1)
+            set(QUICK_CALLS_FIXTURE ${CMAKE_CURRENT_BINARY_DIR}/quick-calls.exe)
+            add_custom_command(OUTPUT ${QUICK_CALLS_FIXTURE}
+                COMMAND ${RAVEN_MINGW64} -O2 -nostdlib -fno-stack-protector -fno-builtin -Wl,--entry,raven_entry,--no-insert-timestamp
+                    -o ${QUICK_CALLS_FIXTURE} ${PROJECT_SOURCE_DIR}/testdata/native_loader/quick_calls_client.c -lkernel32
+                DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/quick_calls_client.c VERBATIM)
+            add_custom_target(quick_calls_fixture ALL DEPENDS ${QUICK_CALLS_FIXTURE})
+            add_test(NAME native_quick_calls COMMAND raven --run-process --execution=native --timeout-ms=80000 ${QUICK_CALLS_FIXTURE})
+            set_tests_properties(native_quick_calls PROPERTIES TIMEOUT 120 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                ENVIRONMENT "RAVEN_PARALLEL=1;RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/test-prefixes/native_quick_calls")
             set(LONG_TRANSFER_FIXTURE ${CMAKE_CURRENT_BINARY_DIR}/long-transfer.exe)
             add_custom_command(OUTPUT ${LONG_TRANSFER_FIXTURE}
                 COMMAND ${RAVEN_MINGW64} -O2 -nostdlib -fno-stack-protector -fno-builtin -Wl,--entry,raven_entry,--no-insert-timestamp
