@@ -157,19 +157,23 @@ timespec timespec_from(uint64_t ticks)
 	return {time_t(since_unix / 10000000ULL), long(since_unix % 10000000ULL * 100)};
 }
 
-uint32_t attributes_of(const struct stat &metadata, const std::filesystem::path &path)
+uint32_t attributes_of(const struct stat &metadata, std::string_view name, std::optional<uint32_t> kept)
 {
 	uint32_t attributes = S_ISDIR(metadata.st_mode) ? attribute_directory : attribute_archive;
 	if (S_ISLNK(metadata.st_mode))
 		attributes |= attribute_reparse;
 	if (!(metadata.st_mode & 0222))
 		attributes |= attribute_readonly;
-	if (const auto kept = kept_file_attributes(path))
+	if (kept)
 		return attributes | (*kept & (attribute_hidden | attribute_system | (S_ISDIR(metadata.st_mode) ? attribute_readonly : 0)));
-	const auto name = path.filename().string();
 	if (name.size() > 1 && name[0] == '.' && name != "..")
 		attributes |= attribute_hidden;
 	return attributes;
+}
+
+uint32_t attributes_of(const struct stat &metadata, const std::filesystem::path &path)
+{
+	return attributes_of(metadata, path.filename().native(), kept_file_attributes(path));
 }
 
 // What a handle tells of its file's attributes. One opened on a link itself tells the link: a reparse point, a folder when it points to
@@ -234,20 +238,27 @@ uint32_t status_from_error(uint32_t error)
 	}
 }
 
-FindObject::Entry entry_of(const std::filesystem::path &path, const std::u16string &name)
+// An entry of a folder. One that lies in `folder`, the descriptor of the folder `inside`, is looked at from there, so the kernel does not
+// walk the whole path again for each.
+FindObject::Entry entry_of(const std::filesystem::path &path, std::u16string name, int folder = -1, const std::filesystem::path &inside = {})
 {
-	FindObject::Entry entry{name, attribute_normal, 0, 0, 0, 0};
+	const std::string_view whole = path.native(), above = inside.native();
+	const bool near = folder >= 0 && whole.size() > above.size() + 1 && whole.starts_with(above) && whole[above.size()] == '/' &&
+		whole.find('/', above.size() + 1) == whole.npos;
+	const char *const place = near ? path.c_str() + above.size() + 1 : path.c_str();
+	const int from = near ? folder : AT_FDCWD;
+	FindObject::Entry entry{std::move(name), attribute_normal, 0, 0, 0, 0};
 	struct stat metadata{};
-	if (::lstat(path.c_str(), &metadata)) {
+	if (::fstatat(from, place, &metadata, AT_SYMLINK_NOFOLLOW)) {
 		metadata = {};
 		return entry;
 	}
 	struct stat target{};
 	const bool link = S_ISLNK(metadata.st_mode);
-	if (link && !::stat(path.c_str(), &target))
+	if (link && !::fstatat(from, place, &target, 0))
 		metadata = target;
 	// A link reports what it points at, marked as the reparse point it is.
-	entry.attributes = attributes_of(metadata, path) | (link ? attribute_reparse : 0);
+	entry.attributes = attributes_of(metadata, whole.substr(whole.rfind('/') + 1), kept_file_attributes(from, place)) | (link ? attribute_reparse : 0);
 	entry.creation = filetime(metadata.st_ctim);
 	entry.access = filetime(metadata.st_atim);
 	entry.write = filetime(metadata.st_mtim);
@@ -255,12 +266,12 @@ FindObject::Entry entry_of(const std::filesystem::path &path, const std::u16stri
 	return entry;
 }
 
-void put32(std::vector<uint8_t> &bytes, size_t at, uint32_t value)
+void put32(std::span<uint8_t> bytes, size_t at, uint32_t value)
 {
 	std::memcpy(bytes.data() + at, &value, 4);
 }
 
-void put64(std::vector<uint8_t> &bytes, size_t at, uint64_t value)
+void put64(std::span<uint8_t> bytes, size_t at, uint64_t value)
 {
 	std::memcpy(bytes.data() + at, &value, 8);
 }
@@ -2290,15 +2301,17 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 			return;
 		}
 		struct stat own{};
-		if (!resolved->exists || paths.status(resolved->host, own, false)) {
+		const auto [folder, place] = paths.place(resolved->host);
+		if (!resolved->exists || ::fstatat(folder, place, &own, AT_SYMLINK_NOFOLLOW)) {
 			call.set_last_error(missing(*resolved));
 			return;
 		}
 		const bool link = S_ISLNK(own.st_mode);
-		if (!link || paths.status(resolved->host, metadata, true))
+		if (!link || ::fstatat(folder, place, &metadata, 0))
 			metadata = own;
 		call.set_last_error(0);
-		call.ret(attributes_of(metadata, resolved->host) | (link ? attribute_reparse : 0));
+		const std::string_view whole = resolved->host.native();
+		call.ret(attributes_of(metadata, whole.substr(whole.rfind('/') + 1), kept_file_attributes(folder, place)) | (link ? attribute_reparse : 0));
 	});
 	registry.add("GetFileAttributesExW", 3, [&, resolve, missing, file_of](ApiCall &call) {
 		const auto name = call.wide(call[0]);
@@ -3317,20 +3330,21 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 		}
 		auto found = std::make_shared<FindObject>();
 		const bool wild = pattern.find_first_of(u"*?<>") != pattern.npos;
+		std::unique_ptr<DIR, int (*)(DIR *)> listing(nullptr, ::closedir);
 		std::vector<NativePaths::Entry> names;
 		if (wild) {
 			const int listed = open_host(resolved->host, O_RDONLY | O_DIRECTORY);
-			DIR *handle = listed < 0 ? nullptr : ::fdopendir(listed);
-			if (!handle && listed >= 0)
-				::close(listed);
-			if (!handle) {
-				call.set_last_error(error_of(errno));
+			listing.reset(listed < 0 ? nullptr : ::fdopendir(listed));
+			if (!listing) {
+				const int error = errno;
+				if (listed >= 0)
+					::close(listed);
+				call.set_last_error(error_of(error));
 				return;
 			}
-			auto listed_names = paths.entries(resolved->host, handle, [&](std::u16string_view name) {
+			auto listed_names = paths.entries(resolved->host, listing.get(), [&](std::u16string_view name) {
 				return (directory.size() > 3 || (name != u"." && name != u"..")) && wildcard(pattern, name);
 			});
-			::closedir(handle);
 			if (listed_names)
 				names = std::move(*listed_names);
 		} else {
@@ -3338,10 +3352,19 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 			if (target && target->exists)
 				names.push_back({from_utf8(target->host.filename().string()), target->host});
 		}
-		std::sort(names.begin(), names.end(), [](const auto &a, const auto &b) { return compare_fold(a.name, b.name) < 0; });
+		// Sorted by their upper-case spelling, made once for each name rather than at each comparison.
+		std::vector<std::pair<std::u16string, size_t>> order;
+		order.reserve(names.size());
+		for (const auto &[name, host] : names) {
+			auto folded = name;
+			for (auto &character : folded)
+				character = upper_case(character);
+			order.emplace_back(std::move(folded), order.size());
+		}
+		std::sort(order.begin(), order.end());
 		found->entries.reserve(names.size());
-		for (const auto &[name, host] : names)
-			found->entries.push_back(entry_of(host, name));
+		for (const auto &[folded, index] : order)
+			found->entries.push_back(entry_of(names[index].host, std::move(names[index].name), listing ? ::dirfd(listing.get()) : -1, resolved->host));
 		if (found->entries.empty()) {
 			call.set_last_error(wild ? 2 : (paths.resolve(path) && paths.resolve(path)->parent_exists ? 2 : 3));
 			return;
