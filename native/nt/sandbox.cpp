@@ -13,6 +13,7 @@
 #include <fcntl.h>
 #include <fstream>
 #include <iterator>
+#include <memory>
 #include <mutex>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -26,6 +27,17 @@ namespace {
 // out of a grant and /home names the same folders as /var/home.
 std::filesystem::path real(const std::filesystem::path &host)
 {
+	// Most requests name what exists, or a new name in a folder that does: the C library follows those links in one walk.
+	const auto followed = [](const std::filesystem::path &path) {
+		const std::unique_ptr<char, decltype(&std::free)> found(::realpath(path.c_str(), nullptr), &std::free);
+		return found ? std::filesystem::path(found.get()) : std::filesystem::path();
+	};
+	if (auto whole = followed(host); !whole.empty())
+		return whole;
+	const bool missing = errno == ENOENT;
+	if (const auto name = host.filename(); missing && host.has_parent_path() && !name.empty() && name != "." && name != "..")
+		if (const auto folder = followed(host.parent_path()); !folder.empty())
+			return folder / name;
 	std::error_code error;
 	auto result = std::filesystem::weakly_canonical(host, error);
 	return error ? host.lexically_normal() : result;
@@ -472,16 +484,19 @@ Sandbox::Access Sandbox::access(const std::filesystem::path &host) const
 	if (trusted_program)
 		return Access::write;
 	const auto path = real(host);
+	refresh();
+	std::lock_guard guard(configuration_lock());
 	Access result = Access::none;
-	for (const auto &grant : grants()) {
-		if (within(path, grant.host)) {
-			if (grant.write)
-				return Access::write;
-			result = Access::read;
-		} else if (result == Access::none && within(grant.host, path)) {
-			result = Access::traverse;
+	for (const std::vector<Grant> *kind : std::initializer_list<const std::vector<Grant> *>{&session, &configured, &system})
+		for (const auto &grant : *kind) {
+			if (within(path, grant.host)) {
+				if (grant.write)
+					return Access::write;
+				result = Access::read;
+			} else if (result == Access::none && within(grant.host, path)) {
+				result = Access::traverse;
+			}
 		}
-	}
 	return result;
 }
 

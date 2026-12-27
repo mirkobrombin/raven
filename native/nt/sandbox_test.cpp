@@ -42,6 +42,10 @@ int main()
 
 	check(sandbox.access(root / "home/user/Documents") == Access::write, "the granted folder cannot be written");
 	check(sandbox.access(root / "home/user/Documents/letters/new.txt") == Access::write, "a new file in the granted folder cannot be made");
+	check(sandbox.access(root / "home/user/Documents/new/deeper/file.txt") == Access::write, "a new folder in the granted folder cannot be made");
+	check(sandbox.access(root / "house/user/Documents/new.txt") == Access::write, "a new file by another name of the folder is refused");
+	check(sandbox.access(root / "home/user/Documents/keys/new") == Access::none, "a new file behind a link leads out of a granted folder");
+	check(sandbox.access(root / "home/user/Documents/new/../../.ssh/new") == Access::none, "a parent step below a new folder leads out");
 	check(sandbox.access(root / "home/user/Pictures/cat.png") == Access::read, "the file granted for reading differs");
 	check(sandbox.access(root / "home/user/Pictures") == Access::traverse, "the folder of a granted file does not lead to it");
 	check(sandbox.access(root / "home/user/Pictures/dog.png") == Access::none, "a file beside a granted one is reachable");
