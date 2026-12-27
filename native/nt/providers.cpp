@@ -2985,7 +2985,10 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 	// components are in place first, as the registry registers the classes their lists name.
 	const auto prefix = NativePrefix::from_environment();
 	prefix.place_runtime_components(std::filesystem::path(bootstrap).parent_path());
-	NativeRegistry hive(prefix.registry_file());
+	// It stays when the process ends with the program: nothing of it is left to write, and freeing its thousands of keys only takes time.
+	const std::unique_ptr<NativeRegistry, void (*)(NativeRegistry *)> hive_place(new NativeRegistry(prefix.registry_file()),
+		[](NativeRegistry *place) { if (releasing_memory()) delete place; });
+	NativeRegistry &hive = *hive_place;
 	// A warm host stops here, before the guest process exists: each start forked from it goes on with images of its own.
 	warm_point([&] {
 		for (const auto &[name, module] : modules.all())

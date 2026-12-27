@@ -513,15 +513,16 @@ void NativeChild::stop()
 		kill(-group, SIGKILL);
 		// Other threads of the runtime reap tasks of the group as well (a host thread its own task as its thread ends), and a waitpid
 		// that sleeps for a task another thread then reaps is not woken: it would sleep on with nothing left to wait for. The group is
-		// waited for without sleeping in the kernel, until none of its tasks is left.
-		for (;;) {
+		// waited for without sleeping in the kernel, until none of its tasks is left: a small program's are gone in a tenth of a
+		// millisecond, one with much memory takes longer.
+		for (long pause_time = 50'000;; pause_time = std::min(pause_time * 2, 1'000'000L)) {
 			int status = 0;
 			const pid_t reaped = waitpid(-group, &status, __WALL | WNOHANG);
 			if (reaped > 0 || (reaped == -1 && errno == EINTR))
 				continue;
 			if (reaped == -1)
 				break;
-			const timespec pause{0, 1'000'000};
+			const timespec pause{0, pause_time};
 			nanosleep(&pause, nullptr);
 		}
 		agent::release_group(group);
