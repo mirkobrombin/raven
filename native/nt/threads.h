@@ -128,6 +128,10 @@ struct GuestThread {
 	std::atomic<int64_t> entered_at{0}, left_at{0};
 	// How many waits the thread has begun, in the runtime or outside: one that grew since a set woke it waits again.
 	std::atomic<uint64_t> waits{0};
+	// How many threads this one started sleep until it waits (see NativeThreads::host_main), on the low half of `waits`.
+	std::atomic<uint32_t> watched{0};
+	void begin_wait();
+	void watch_waits(uint64_t seen, std::chrono::microseconds longest);
 	// The thread's end as an object of the process's table of waits, made the first time a wait needs it (see NativeThreads::end_object)
 	// and set when the thread ends: a wait on a thread among events, mutexes and semaphores is ended by whoever ends the thread.
 	std::mutex end_lock;
