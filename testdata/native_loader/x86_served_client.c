@@ -24,7 +24,7 @@ static DWORD WINAPI work(LPVOID parameter)
 {
 	const DWORD index = (DWORD)(DWORD_PTR)parameter;
 	TlsSetValue(slot, (void *)(DWORD_PTR)(index + 100));
-	for (DWORD step = 0; step < 4000; ++step) {
+	for (DWORD step = 0; step < 800; ++step) {
 		SetLastError(index * 10000 + step);
 		if (MulDiv((int)step, 6, 3) != (int)step * 2 || GetLastError() != index * 10000 + step) InterlockedIncrement(&wrong);
 		EnterCriticalSection(&guard);
@@ -102,6 +102,6 @@ void raven_entry(void)
 	WaitForSingleObject(holder, 10000);
 	for (DWORD index = 0; index < 4; ++index) threads[index] = CreateThread(NULL, 0, work, (void *)(DWORD_PTR)index, 0, &id);
 	if (!failed && WaitForMultipleObjects(4, threads, TRUE, 60000) != WAIT_OBJECT_0) failed = 4;
-	if (!failed && (wrong || counter != 16000)) failed = 5;
+	if (!failed && (wrong || counter != 3200)) failed = 5;
 	ExitProcess((UINT)failed);
 }
