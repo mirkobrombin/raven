@@ -249,4 +249,65 @@ raven_gate_request_syscall_done:
 	ret
 raven_gate_page_end:
 
+/* What the served exports of a 32-bit provider share. An export is mov eax, its own address; call here; ret with its cleanup; and the
+ * breakpoint the call falls back to, 13 bytes in. This leaves the time, ESP and the arguments, as many as the cleanup counts and eight at
+ * the most, at words 1 to 4 of the block, publishes the export's address and waits like the 64-bit stub, then returns to the export's
+ * RET with the answer in EDX:EAX; or, for a call without a block or one the runtime declines, to its breakpoint, with the stack, ECX and
+ * EDX as the caller left them. The runtime fills in the block's address, which ends at the label. A call that finds the bell set, the
+ * runtime asleep, stops at once instead of waiting for nobody. */
+	.global raven_served_calls32, raven_served_calls32_block, raven_served_calls32_wait, raven_served_calls32_end
+	.code32
+raven_served_calls32:
+	push edx
+	push ecx
+	mov ecx, eax
+	.byte 0xb8	/* mov eax, the block's address */
+	.long 0
+raven_served_calls32_block:
+	test eax, eax
+	jz short 7f
+	push ebx
+	mov dword ptr [eax + 40], esp
+	mov edx, dword ptr [esp + 12]
+	movzx edx, word ptr [edx + 1]
+	jmp short 2f
+1:	mov ebx, dword ptr [esp + edx + 20]
+	mov dword ptr [eax + edx + 8], ebx
+2:	sub edx, 4
+	jns short 1b
+	mov ebx, eax
+	rdtsc
+	mov dword ptr [ebx + 96], eax
+	mov dword ptr [ebx + 100], edx
+	xchg dword ptr [ebx], ecx
+	cmp dword ptr [ebx + 160], 0
+	jne short raven_served_calls32_wait
+3:	mov ecx, 1000
+4:	cmp dword ptr [ebx], 0
+	je short 5f
+	pause
+	dec ecx
+	jnz short 4b
+raven_served_calls32_wait:
+	int3
+	jmp short 3b
+5:	rdtsc
+	mov dword ptr [ebx + 120], eax
+	mov dword ptr [ebx + 124], edx
+	cmp dword ptr [ebx + 88], 0
+	jne short 6f
+	mov eax, dword ptr [ebx + 80]
+	mov edx, dword ptr [ebx + 84]
+	pop ebx
+	pop ecx
+	add esp, 4
+	ret
+6:	pop ebx
+7:	pop ecx
+	pop edx
+	add dword ptr [esp], 3
+	ret
+raven_served_calls32_end:
+	.code64
+
 	.section .note.GNU-stack, "", @progbits

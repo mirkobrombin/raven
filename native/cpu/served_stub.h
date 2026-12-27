@@ -11,7 +11,8 @@ extern "C" const uint8_t raven_served_stub[], raven_served_stub_end[], raven_ser
 	raven_gate_exchange32[], raven_gate_exchange64[], raven_gate_exchange32_done[], raven_gate_exchange64_done[], raven_gate_request[],
 	raven_gate_request_return[], raven_gate_request_exchange64[], raven_gate_request_exchange32[], raven_gate_request_syscall[], raven_gate_request_syscall_done[],
 	raven_answer_wrapper[], raven_answer_wrapper_end[], raven_answer_wrapper_pointer[], raven_answer_wrapper_answer[],
-	raven_answer_wrapper_stub[], raven_answer_wrapper_gives_up[];
+	raven_answer_wrapper_stub[], raven_answer_wrapper_gives_up[], raven_served_calls32[], raven_served_calls32_block[],
+	raven_served_calls32_wait[], raven_served_calls32_end[];
 
 namespace raven::served_stub {
 
@@ -51,5 +52,12 @@ inline size_t answer_call() { return answer_offset(raven_answer_wrapper_answer);
 inline size_t answer_stub() { return answer_offset(raven_answer_wrapper_stub); }
 inline size_t answer_end() { return answer_offset(raven_answer_wrapper_end); }
 inline size_t answer_gives_up() { return answer_offset(raven_answer_wrapper_gives_up); }
+
+// A 32-bit provider's served export: the bytes it has, where its breakpoint is, and the arguments a call can have; and what the exports
+// share, with where the field that holds the block's address ends and the breakpoint of a long wait.
+constexpr size_t size32 = 16, trap32 = 13, arguments32 = 8;
+inline std::span<const uint8_t> calls32() { return {raven_served_calls32, size_t(raven_served_calls32_end - raven_served_calls32)}; }
+inline size_t calls32_block() { return size_t(raven_served_calls32_block - raven_served_calls32); }
+inline size_t calls32_wait() { return size_t(raven_served_calls32_wait - raven_served_calls32); }
 
 }
