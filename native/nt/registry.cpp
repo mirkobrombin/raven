@@ -1000,14 +1000,23 @@ std::string NativeRegistry::keep(Key &key)
 	return records;
 }
 
-std::vector<std::u16string> NativeRegistry::children(const std::u16string &folded) const
+const std::vector<std::u16string> &NativeRegistry::children(const std::u16string &folded) const
 {
-	std::vector<std::u16string> result;
+	if (listed.changes == keys.changes && listed.folded == folded)
+		return listed.names;
+	listed = {folded, keys.changes, {}};
 	const auto prefix = folded + u'\\';
-	for (auto found = keys.lower_bound(prefix); found != keys.end() && found->first.starts_with(prefix); ++found)
-		if (found->first.find(u'\\', prefix.size()) == found->first.npos)
-			result.push_back(found->first);
-	return result;
+	for (auto found = keys.lower_bound(prefix); found != keys.end() && found->first.starts_with(prefix);) {
+		const auto below = found->first.find(u'\\', prefix.size());
+		if (below == found->first.npos) {
+			const auto &path = found->second.path;
+			listed.names.push_back(path.substr(path.find_last_of(u'\\') + 1));
+			++found;
+		} else
+			// What is below a subkey stands together: on to the first key past it.
+			found = keys.lower_bound(found->first.substr(0, below) + char16_t(u'\\' + 1));
+	}
+	return listed.names;
 }
 
 uint32_t NativeRegistry::remove_key(uint64_t parent, std::u16string_view path)
@@ -1048,7 +1057,7 @@ uint32_t NativeRegistry::remove_tree(uint64_t parent, std::u16string_view path)
 	const auto shown = found->second.path;
 	keys.erase(keys.lower_bound(prefix), std::find_if(keys.lower_bound(prefix), keys.end(), [&](const auto &item) { return !item.first.starts_with(prefix); }));
 	if (path.empty())
-		keys[folded].values.clear();
+		keys.at(folded).values.clear();
 	else
 		keys.erase(folded);
 	for (auto &[handle, target] : open_keys)
@@ -1090,11 +1099,10 @@ uint32_t NativeRegistry::enum_key(uint64_t key, uint32_t index, std::u16string &
 	}
 	if (!keys.contains(folded) && !predefined(key))
 		return key_deleted;
-	const auto subkeys = children(folded);
+	const auto &subkeys = children(folded);
 	if (index >= subkeys.size())
 		return 259;
-	const auto &display = keys.at(subkeys[index]).path;
-	name = display.substr(display.find_last_of(u'\\') + 1);
+	name = subkeys[index];
 	return 0;
 }
 
@@ -1138,8 +1146,7 @@ uint32_t NativeRegistry::info(uint64_t key, Info &result) const
 	result.path = own != keys.end() ? own->second.path : shown.empty() ? folded : shown;
 	for (const auto &child : children(folded)) {
 		++result.subkeys;
-		const auto &display = keys.at(child).path;
-		result.longest_subkey = std::max<uint32_t>(result.longest_subkey, uint32_t(display.size() - display.find_last_of(u'\\') - 1));
+		result.longest_subkey = std::max<uint32_t>(result.longest_subkey, uint32_t(child.size()));
 	}
 	if (own != keys.end())
 		for (const auto &[unused, value] : own->second.values) {

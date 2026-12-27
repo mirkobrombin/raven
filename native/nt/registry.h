@@ -74,7 +74,21 @@ private:
 	Stamp current_stamp() const { return stamp_of(file); }
 	void replay_layer();
 	void refresh() const;
-	std::map<std::u16string, Key> keys;
+	// The keys by folded path, with a count of the times one was added or removed, which says whether what was found among them still holds.
+	class KeyTable : private std::map<std::u16string, Key> {
+		using Table = std::map<std::u16string, Key>;
+	public:
+		using Table::iterator, Table::at, Table::begin, Table::end, Table::find, Table::contains, Table::lower_bound;
+		uint64_t changes = 0;
+		template<typename... Arguments>
+		auto emplace(Arguments &&...arguments) { ++changes; return Table::emplace(std::forward<Arguments>(arguments)...); }
+		template<typename... Arguments>
+		auto try_emplace(Arguments &&...arguments) { ++changes; return Table::try_emplace(std::forward<Arguments>(arguments)...); }
+		template<typename... Arguments>
+		auto erase(Arguments &&...arguments) { ++changes; return Table::erase(std::forward<Arguments>(arguments)...); }
+		void clear() { ++changes; Table::clear(); }
+	};
+	KeyTable keys;
 	std::map<uint64_t, std::u16string> open_keys;
 	std::map<uint64_t, std::u16string> overrides;
 	uint64_t next = 0x300;
@@ -91,8 +105,15 @@ private:
 		return value;
 	}
 	bool resolve(uint64_t parent, std::u16string_view path, std::u16string &folded, std::u16string &display) const;
-	// Folded paths of the immediate subkeys of a folded key path, in key order.
-	std::vector<std::u16string> children(const std::u16string &folded) const;
+	// The names of the immediate subkeys of a folded key path, in key order. A program lists a key by asking for one subkey after the
+	// other, so those of the last key asked for are kept until a key is added or removed.
+	const std::vector<std::u16string> &children(const std::u16string &folded) const;
+	struct Children {
+		std::u16string folded;
+		uint64_t changes = UINT64_MAX;
+		std::vector<std::u16string> names;
+	};
+	mutable Children listed;
 	void save() const;
 	void load();
 	// The hive file's records from `from` on: each applies to the keys in the order the file holds them. The size read is returned.
@@ -101,7 +122,7 @@ private:
 	// The key the last record named, by its path as the file spells it: a key's values follow it in the file, and each would otherwise
 	// look the same long path up again. Forgotten as a replay begins and when a record deletes keys.
 	std::string recent_path;
-	std::map<std::u16string, Key>::iterator recent_key;
+	KeyTable::iterator recent_key;
 	// Appends the records of one change under the prefix's lock, after reading what other processes appended first.
 	// The key the change is to decides which file holds it, when the hive has a layer.
 	void journal(const std::string &records, std::u16string_view folded);
