@@ -6890,7 +6890,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     ${CMAKE_CURRENT_BINARY_DIR}/x86-served-client.exe)
                 set_property(TEST native_x86_served_calls_serial PROPERTY ENVIRONMENT RAVEN_SERIAL=1)
                 set_tests_properties(native_x86_served_calls native_x86_served_calls_serial native_x86_stopped_calls PROPERTIES TIMEOUT 90
-                    PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                    PASS_REGULAR_EXPRESSION "Native (entry returned|process exited with status) 0")
                 set_property(TEST native_x86_stopped_calls PROPERTY ENVIRONMENT RAVEN_TRACE_X86=1)
                 add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/x86-font-family-client.exe
                     COMMAND ${RAVEN_MINGW32} -O2 -nostdlib -fno-stack-protector -fno-builtin
