@@ -30,6 +30,7 @@ struct PainterSurface {
 			return;
 		painter.plot(x, y, alpha >= 0.998 ? color : mix(painter.read(x, y), color, alpha));
 	}
+	void cover(int64_t left, int64_t top, int64_t right, int64_t bottom, uint32_t color) { painter.cover(left, top, right, bottom, color); }
 };
 
 using Shapes = shapes::Shapes<PainterSurface>;

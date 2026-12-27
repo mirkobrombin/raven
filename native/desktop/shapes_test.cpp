@@ -3,7 +3,10 @@
 #include <algorithm>
 #include <chrono>
 #include <ctime>
+#include <initializer_list>
 #include <iostream>
+#include <map>
+#include <optional>
 #include <stdexcept>
 #include <tuple>
 #include <vector>
@@ -17,6 +20,26 @@ static void check(bool value,const char *message)
 struct Recorder {
 	std::vector<std::tuple<int64_t,int64_t,uint32_t,double>> marks;
 	void blend(int64_t x,int64_t y,uint32_t color,double alpha) { marks.emplace_back(x,y,color,alpha); }
+};
+
+// The pixels as they end, by place.
+struct Plain {
+	std::map<std::pair<int64_t,int64_t>,uint32_t> pixels;
+	void blend(int64_t x,int64_t y,uint32_t color,double alpha)
+	{
+		auto &pixel=pixels[{x,y}];
+		pixel=alpha>=0.998 ? color : raven::shapes::mix(pixel,color,alpha);
+	}
+};
+
+struct Blocks : Plain {
+	int blocks=0;
+	void cover(int64_t left,int64_t top,int64_t right,int64_t bottom,uint32_t color)
+	{
+		++blocks;
+		for (int64_t y=top;y<bottom;++y)
+			for (int64_t x=left;x<right;++x) pixels[{x,y}]=color;
+	}
 };
 
 struct Discard {
@@ -65,6 +88,17 @@ int main()
 						if (outer-inner>0.002) expected.blend(x,y,0x445566,std::min(outer-inner,1.0));
 					}
 				check(drawn.marks==expected.marks,"a rounded rectangle is not drawn as its coverage gives");
+			}
+		// A surface given blocks of one color ends with the pixels it has when each is blended on its own.
+		for (const auto &[left,top,right,bottom,radius,width,ox,oy] : cases)
+			for (const auto &[fill,border] : std::initializer_list<std::pair<std::optional<uint32_t>,std::optional<uint32_t>>>{
+				{0x112233,0x445566},{0x112233,std::nullopt},{std::nullopt,0x445566}}) {
+				Plain one;
+				Blocks many;
+				raven::shapes::Shapes<Plain>{one,ox,oy}.rounded(left,top,right,bottom,radius,fill,border,width);
+				raven::shapes::Shapes<Blocks>{many,ox,oy}.rounded(left,top,right,bottom,radius,fill,border,width);
+				check(one.pixels==many.pixels,"blocks of a rounded rectangle differ from its pixels");
+				check(many.blocks>0 || right-left<16 || !fill,"no block was given to the surface");
 			}
 		// A border alone costs its perimeter: ten times the side takes about ten times as long, not a hundred.
 		const auto small=outline_time(200),large=outline_time(2000);

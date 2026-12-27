@@ -41,6 +41,27 @@ struct Shapes {
 		return outside + std::min(std::max(qx, qy), 0.0) - radius;
 	}
 
+	// Whether the surface can be given a block of pixels of one color at once.
+	template<class Target>
+	static constexpr bool covers = requires(Target &target) { target.cover(int64_t(0), int64_t(0), int64_t(0), int64_t(0), uint32_t(0)); };
+
+	// The pixels of a block that the fill or the border alone covers whole, or neither touches: false when they are to be blended one by one.
+	// The block of the rows inside is given with its first row, and the others find it done.
+	bool cover(int64_t left, int64_t top, int64_t right, int64_t bottom, std::optional<uint32_t> fill, std::optional<uint32_t> border,
+		double inner, double edge, bool first)
+	{
+		const bool filled = fill && inner > 0.002, edged = border && edge > 0.002;
+		if (!filled && !edged)
+			return true;
+		if constexpr (covers<Surface>)
+			if (filled != edged && (filled ? inner : edge) >= 0.998) {
+				if (first)
+					surface.cover(left, top, right, bottom, filled ? *fill : *border);
+				return true;
+			}
+		return false;
+	}
+
 	// A rounded rectangle with an optional fill and an optional border of the given width, laid inside its bounds.
 	void rounded(double left, double top, double right, double bottom, double radius, std::optional<uint32_t> fill,
 		std::optional<uint32_t> border, double width = 1)
@@ -51,12 +72,20 @@ struct Shapes {
 		// A border alone covers nothing farther than this inside every edge: such pixels are skipped, so an outline costs its perimeter,
 		// not its area.
 		const double band = radius + width + 1;
+		// The columns and the rows whose pixels all lie farther than the band inside: a row covers the columns alike, and those rows cover
+		// them whole.
+		const int64_t column = int64_t(std::floor(left + band - 0.5)) + 1, columns_end = int64_t(std::ceil(right - band - 0.5));
+		const int64_t row = int64_t(std::floor(top + band - 0.5)) + 1, rows_end = int64_t(std::ceil(bottom - band - 0.5));
 		for (int64_t y = int64_t(std::floor(top)); y < int64_t(std::ceil(bottom)); ++y)
 			for (int64_t x = int64_t(std::floor(left)); x < int64_t(std::ceil(right)); ++x) {
-				if (!fill && double(y) + 0.5 > top + band && double(y) + 0.5 < bottom - band && double(x) + 0.5 > left + band &&
-					double(x) + 0.5 < right - band) {
-					x = int64_t(std::ceil(right - band - 0.5)) - 1;
-					continue;
+				const bool within = y >= row && y < rows_end;
+				if (x == column && column < columns_end && (within || covers<Surface>)) {
+					const double d = rounded_distance(double(x) + 0.5, double(y) + 0.5, left, top, right, bottom, radius);
+					const double outer = std::clamp(0.5 - d, 0.0, 1.0), inner = border ? std::clamp(0.5 - (d + width), 0.0, 1.0) : outer;
+					if (cover(column, y, columns_end, within ? rows_end : y + 1, fill, border, inner, outer - inner, !within || y == row)) {
+						x = columns_end - 1;
+						continue;
+					}
 				}
 				const double d = rounded_distance(double(x) + 0.5, double(y) + 0.5, left, top, right, bottom, radius);
 				const double outer = std::clamp(0.5 - d, 0.0, 1.0);
