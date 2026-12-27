@@ -1864,6 +1864,10 @@ uint64_t NativeProcess::agent_syscall(uint64_t number, uint64_t a1, uint64_t a2,
 	std::memcpy(&service[word::arguments], arguments, sizeof arguments);
 	__atomic_store_n(progress, word::waiting, __ATOMIC_RELEASE);
 	::syscall(SYS_futex, progress, FUTEX_WAKE, 1, nullptr, nullptr, 0);
+	// Most calls take a few microseconds, less than going to sleep for them does. A start prepared ahead of its request is in no hurry.
+	static const bool alone = std::thread::hardware_concurrency() < 2;
+	for (unsigned looks = alone || warm_waiting() ? 0 : 200; looks && __atomic_load_n(progress, __ATOMIC_ACQUIRE) != word::done; --looks)
+		__builtin_ia32_pause();
 	const timespec slice{0, 100'000'000};
 	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
 	while (__atomic_load_n(progress, __ATOMIC_ACQUIRE) != word::done) {

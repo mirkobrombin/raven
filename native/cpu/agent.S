@@ -162,14 +162,15 @@ raven_agent_service:
 	mov eax, 20
 	cmp dword ptr [rbx + 72], 0
 	cmovne ecx, eax
-2:	cmp dword ptr [rbx], 1
+	/* It sleeps on the state it saw: an answer the runtime has not read yet is waited on like none. */
+2:	mov edx, dword ptr [rbx]
+	cmp edx, 1
 	je short 3f
 	pause
 	dec ecx
 	jnz short 2b
 	mov rdi, rbx
 	mov esi, FUTEX_WAIT
-	xor edx, edx
 	xor r10d, r10d
 	mov eax, SYS_FUTEX
 	syscall
