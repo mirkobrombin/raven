@@ -15,7 +15,7 @@ constexpr std::array<std::pair<std::string_view, uint32_t>, 22> thread_exports{{
 	{"CreateThread", 6}, {"DeleteCriticalSection", 1}, {"EnterCriticalSection", 1}, {"ExitThread", 1}, {"GetCurrentThreadStackLimits", 2}, {"GetExitCodeThread", 2},
 	{"InitializeCriticalSection", 1}, {"InitializeCriticalSectionAndSpinCount", 2}, {"InitializeCriticalSectionEx", 3}, {"LeaveCriticalSection", 1}, {"ResumeThread", 1},
 	// The ntdll forms of the same calls, which programs that name the RTL directly (vox.dll among them) import: a status instead of the
-	// last error, and the same host-side sections as the kernel32 forms, since a 32-bit section has no guest implementation.
+	// last error, and the same sections as the kernel32 forms.
 	{"RtlDeleteCriticalSection", 1}, {"RtlEnterCriticalSection", 1}, {"RtlInitializeCriticalSection", 1}, {"RtlInitializeCriticalSectionAndSpinCount", 2},
 	{"RtlInitializeCriticalSectionEx", 3}, {"RtlLeaveCriticalSection", 1}, {"RtlTryEnterCriticalSection", 1},
 	{"Sleep", 1}, {"SwitchToThread", 0}, {"TryEnterCriticalSection", 1},
@@ -35,11 +35,39 @@ std::span<const std::pair<std::string_view, uint32_t>> NativeX86Threads::exports
 	return thread_exports;
 }
 
-void NativeX86Threads::mirror_section(uint64_t address, const Section &section)
+// LockCount as the guest's own functions keep it (see raven-rtl/x86_kernel.c); RecursionCount and OwningThread follow it.
+constexpr uint32_t section_free = UINT32_MAX, section_held = uint32_t(-2), section_waited = uint32_t(-6);
+
+NativeX86Threads::Section NativeX86Threads::section(uint64_t address) const
 {
-	// LockCount is -1 while the section is free and -2 while a thread holds it; RecursionCount and OwningThread follow it.
-	const uint32_t fields[3] = {section.depth ? 0xfffffffeU : UINT32_MAX, section.depth, section.depth ? section.owner : 0};
-	process.write_memory(address + 4, std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(fields), sizeof fields));
+	Section fields;
+	std::memcpy(&fields, process.read_memory(address + 4, 12).data(), 12);
+	// Memory nobody set up is a section nobody holds.
+	fields.free = fields.count == section_free || (!fields.count && !fields.depth && !fields.owner);
+	return fields;
+}
+
+bool NativeX86Threads::take_section(uint64_t address, uint32_t id, bool waited)
+{
+	const auto now = section(address);
+	const bool nested = now.owner == id && now.depth;
+	if (!nested && (!now.free || process.compare_exchange(address + 4, now.count, waited ? section_waited : section_held, 4) != now.count))
+		return false;
+	const uint32_t fields[2] = {nested ? now.depth + 1 : 1, id};
+	process.write_memory(address + 8, std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(fields), sizeof fields));
+	return true;
+}
+
+void NativeX86Threads::await_section(uint64_t address)
+{
+	const auto now = section(address);
+	// The mark sends the holder to the runtime when it leaves, which looks at this wait again.
+	if (!now.free && now.count != section_waited && process.compare_exchange(address + 4, now.count, section_waited, 4) != now.count)
+		return;
+	threads.block([this, address] {
+		const auto then = section(address);
+		return then.free || then.count != section_waited;
+	}, std::nullopt, false, true);
 }
 
 bool NativeX86Threads::dispatch(std::string_view name)
@@ -135,7 +163,8 @@ bool NativeX86Threads::dispatch(std::string_view name)
 		}
 		process.return_api(0);
 	} else if (name == "DeleteCriticalSection" || name == "RtlDeleteCriticalSection") {
-		sections.erase(args[0]);
+		const uint32_t fields[3] = {section_free, 0, 0};
+		process.write_memory(args[0] + 4, std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(fields), sizeof fields));
 		process.return_api(0);
 	} else if (name == "InitializeCriticalSection" || name == "InitializeCriticalSectionAndSpinCount" || name == "InitializeCriticalSectionEx" ||
 		name == "RtlInitializeCriticalSection" || name == "RtlInitializeCriticalSectionAndSpinCount" || name == "RtlInitializeCriticalSectionEx") {
@@ -148,7 +177,6 @@ bool NativeX86Threads::dispatch(std::string_view name)
 			process.return_api(rtl ? 0xc000000dU : 0);
 			return true;
 		}
-		sections.erase(args[0]);
 		const bool no_debug = extended && (uint32_t(args[2]) & 0x01000000U);
 		if (!no_debug && !section_debug)
 			section_debug = process.map_memory(4096, PROT_READ | PROT_WRITE);
@@ -161,28 +189,31 @@ bool NativeX86Threads::dispatch(std::string_view name)
 		name == "RtlEnterCriticalSection" || name == "RtlTryEnterCriticalSection") {
 		const bool trying = name == "TryEnterCriticalSection" || name == "RtlTryEnterCriticalSection";
 		const uint32_t id = threads.current_id();
-		auto &section = sections[args[0]];
-		const bool free = section.owner == 0 || section.owner == id;
-		if (!free && trying) {
-			process.return_api(0);
-			return true;
-		}
-		// A served call cannot wait: it is asked again as one that stops the program.
-		if (!free && process.serving()) {
+		// A served call can neither wait nor exchange a word: it is asked again as one that stops the program.
+		if (process.serving()) {
 			process.decline_served();
 			return true;
 		}
-		if (!free)
-			threads.block([&section, id] { return section.owner == 0 || section.owner == id; }, std::nullopt);
-		section.owner = id;
-		++section.depth;
-		mirror_section(args[0], section);
-		process.return_api(trying ? 1 : 0);
+		const bool taken = take_section(args[0], id, waiters.contains(args[0]));
+		if (taken || trying) {
+			process.return_api(taken && trying);
+			return true;
+		}
+		++waiters[args[0]];
+		do
+			await_section(args[0]);
+		while (!take_section(args[0], id, waiters[args[0]] > 1));
+		if (!--waiters[args[0]])
+			waiters.erase(args[0]);
+		process.return_api(0);
 	} else if (name == "LeaveCriticalSection" || name == "RtlLeaveCriticalSection") {
-		auto &section = sections[args[0]];
-		if (section.depth > 0 && --section.depth == 0)
-			section.owner = 0;
-		mirror_section(args[0], section);
+		const auto now = section(args[0]);
+		const bool last = now.depth <= 1;
+		const uint32_t fields[3] = {last ? section_free : now.count, last ? 0 : now.depth - 1, last ? 0 : now.owner};
+		// The count goes last: once it says free, another thread writes the others.
+		process.write_memory(args[0] + 8, std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(&fields[1]), 8));
+		if (last)
+			process.write_memory(args[0] + 4, std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(fields), 4));
 		process.return_api(0);
 	} else if (name == "SwitchToThread") {
 		process.return_api(threads.yield());
