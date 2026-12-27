@@ -1324,6 +1324,22 @@ void NativeProcess::set_guest_windows(std::vector<GuestWindow> windows, uint64_t
 	leave_guest_window = std::move(leave);
 }
 
+// Lets go of what the thread of the block lists as held in its window.
+static void leave_listed(pid_t task, uint64_t block)
+{
+	using Window = NativeProcess::GuestWindow;
+	uint32_t count = 0;
+	uint64_t held[Window::most];
+	if (!read_task(task, block + Window::listed, &count, sizeof count) || count > Window::most || !read_task(task, block + Window::list, held, count * 8))
+		throw std::runtime_error("cannot read what a native task holds in a guest window");
+	for (uint32_t index = 0; index < count; ++index)
+		leave_guest_window(held[index]);
+	uint32_t none = 0;
+	const iovec local{&none, sizeof none}, remote{reinterpret_cast<void *>(block + Window::listed), sizeof none};
+	if (count && process_vm_writev(task, &local, 1, &remote, 1, 0) != ssize_t(sizeof none))
+		throw std::runtime_error("cannot clear what a native task holds in a guest window");
+}
+
 void NativeProcess::settle_window(pid_t task)
 {
 	if (guest_windows.empty())
@@ -1344,7 +1360,9 @@ void NativeProcess::settle_window(pid_t task)
 	const GuestWindow &window = *(after - 1);
 	const uint64_t offset = at - window.start;
 	const bool made = gated ? registers.rip == gate + 2 : offset >= window.returned && offset < window.closed;
-	const bool unmade = gated ? registers.rip == gate : (offset >= window.opened && offset <= window.called) || offset == window.left;
+	const bool several = window.gave != 0;
+	const bool unmade = gated ? registers.rip == gate : (offset >= (several ? window.restart : window.opened) && offset <= window.called) ||
+		(several ? offset >= window.left && offset < window.gave : offset == window.left);
 	if ((gated && offset != window.returned) || (!made && !unmade))
 		return;
 	if (gated)
@@ -1355,8 +1373,11 @@ void NativeProcess::settle_window(pid_t task)
 		registers.orig_rax = uint64_t(-1);
 		registers.rax = uint64_t(-EINTR);
 	}
-	leave_guest_window(registers.r8);
-	if (made || (offset >= window.saved && offset != window.left)) {
+	if (!several || (offset >= window.opened && offset < window.noted) || (!gated && (offset == window.letting || offset == window.giving)))
+		leave_guest_window(registers.r8);
+	if (several)
+		leave_listed(task, registers.gs_base);
+	if (made || (offset >= window.saved && offset < window.closed)) {
 		uint64_t home[2];
 		if (!read_task(task, registers.rsp + 16, home, sizeof home))
 			throw std::runtime_error("cannot read the home space of a native task in a guest window");

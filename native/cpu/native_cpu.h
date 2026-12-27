@@ -299,6 +299,10 @@ public:
 		uint32_t opened, saved, called, returned, closed, left;
 		// Where a thread that did not make the call resumes.
 		uint32_t restart = 0;
+		// A window that holds several things (`gave` is not 0) begins at `restart` and has its `left` last up to `gave`. What it holds is
+		// listed in the thread's block, with R8 on top of it between `opened` and `noted`, at `letting` and at `giving`.
+		uint32_t noted = 0, letting = 0, giving = 0, gave = 0;
+		static constexpr uint32_t list = 0x440, listed = 0x640, most = 64;
 	};
 	// Kept for the process, as the pauses of its tasks are; `gate` is kernel_gate's.
 	static void set_guest_windows(std::vector<GuestWindow> windows, uint64_t gate, std::function<void(uint64_t)> leave);
