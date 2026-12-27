@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tarfile
 import time
@@ -92,6 +93,14 @@ def runtime_paths(build):
         if path.is_symlink() or not path.is_file():
             raise RuntimeError(f"runtime input must be a regular file: {path}")
     return paths
+
+
+def copy_runtime(build, output):
+    """Lays the runtime out as the bundle does, to run a build without packaging it."""
+    for name, path in runtime_paths(build).items():
+        target = output / "runtime" / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(path, target)
 
 
 def runtime_files(build):
@@ -270,7 +279,7 @@ def bundle(source, build, output, source_output, test_report, materials_path):
 
 def main():
     parser = argparse.ArgumentParser(description="Record a native build and package its corresponding sources and licenses")
-    parser.add_argument("mode", choices=("prepare", "seal", "bundle"))
+    parser.add_argument("mode", choices=("prepare", "seal", "bundle", "copy"))
     parser.add_argument("--source", type=Path, required=True)
     parser.add_argument("--build", type=Path, required=True)
     parser.add_argument("--output", type=Path)
@@ -293,6 +302,10 @@ def main():
                 raise RuntimeError("runtime predates its source record; rebuild first")
             record = dict(inputs=inputs, binaries=runtime_files(build), finished=time.time())
             write_record(build / "native-distribution-build.json", record)
+        elif args.mode == "copy":
+            if not args.output:
+                raise RuntimeError("copy requires --output")
+            copy_runtime(build, args.output.resolve())
         else:
             if not args.output or not args.source_output or not args.test_report:
                 raise RuntimeError("bundle requires --output, --source-output and --test-report")
