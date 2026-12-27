@@ -31,6 +31,19 @@ What cannot be known in advance, a grant made later through the file dialog, goe
 
 Where the kernel can, abstract Unix sockets outside the confinement are closed too. `RAVEN_TRACE_CONFINE=1` tells whether the confinement took effect.
 
+## Host bridges
+
+A host bridge is a named pipe that a Linux program, its helper, serves instead of a program of the prefix. Software outside Raven installs the helper.
+
+- The line `bridge NAME` in `sandbox.conf` gives the pipe `\\.\pipe\NAME` to the bridge. A name has letters, digits, `.`, `_` and `-`.
+- The file `/usr/share/raven/bridges/NAME.conf` names the helper, in the line `helper = /absolute/path`.
+
+Only root can have write access to that file, to the helper and to the folders above them. Symbolic links are not permitted there.
+
+When a program opens the pipe, the broker starts a new helper outside the confinement. The helper gets the path of the prefix as its argument and the connection, a socket, as descriptor 3. It starts in the folder `/`. The connection is a byte stream.
+
+No program of the prefix can serve the pipe: `CreateNamedPipe` fails with error 5. When there is no permitted helper, an open fails with error 2, and `sandbox.log` in the prefix gets a line with the refused file. When the runtime is not confined, an open fails with error 5.
+
 ## What each program owns
 
 Programs in one prefix see one another, as on a Windows machine: an add-in finds the program it extends, a launcher finds the games it installed. What keeps them apart is ownership.
