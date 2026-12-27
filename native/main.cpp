@@ -741,8 +741,8 @@ int main(int argc, char **argv)
 					// first libraries are found before the process exists.
 					{
 						std::string manifest;
-						for (const auto &resource : entry->image.resources())
-							if (resource.type == raven::ResourceKey{uint32_t(24)} && resource.name == raven::ResourceKey{uint32_t(1)} && resource.size < 1024 * 1024) {
+						for (const auto &resource : entry->image.resources(24))
+							if (resource.name == raven::ResourceKey{uint32_t(1)} && resource.size < 1024 * 1024) {
 								const auto bytes = entry->image.file_span(resource.data_address, resource.size);
 								manifest.assign(reinterpret_cast<const char *>(bytes.data()), bytes.size());
 								break;
