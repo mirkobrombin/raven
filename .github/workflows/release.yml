@@ -271,6 +271,12 @@ jobs:
       id-token: write # signing the provenance attestation
       attestations: write # storing the provenance attestation
     steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.revision.outputs.sha }}
+          persist-credentials: false
+
       - name: Download bundle
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -288,12 +294,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           SHA: ${{ needs.revision.outputs.sha }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          gh release delete nightly --yes --cleanup-tag 2>/dev/null || true
-          notes="Built from main at ${SHA} on $(date -u +%Y-%m-%d)."
-          gh release create nightly dist/* --prerelease --latest=false --target "${SHA}" --title "Nightly ${SHA:0:7}" --notes "${notes}"
+        run: .github/scripts/publish-nightly.sh "${SHA}" dist/*
 
       - name: Create the draft
         if: env.TAG != 'nightly'

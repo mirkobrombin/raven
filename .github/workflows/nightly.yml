@@ -204,13 +204,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           SHA: ${{ steps.published.outputs.sha }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          gh release delete nightly --yes --cleanup-tag 2>/dev/null || true
-          notes="Built from main at ${SHA} on $(date -u +%Y-%m-%d)."
-          gh release create nightly /opt/ci/dist/* --prerelease --latest=false --target "${SHA}" \
-            --title "Nightly ${SHA:0:7}" --notes "${notes}"
+        run: .github/scripts/publish-nightly.sh "${SHA}" /opt/ci/dist/*
 
   benchmark:
     name: Benchmark
