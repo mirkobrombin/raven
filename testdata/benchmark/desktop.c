@@ -80,3 +80,65 @@ static void messages(HWND window)
 	bench_report("window_create", start, WINDOWS);
 }
 
+/* The same shapes for a bitmap and for a window; the names of the figures begin with the place drawn to. */
+static void draw(const char *place, HDC target, HDC picture)
+{
+	static const wchar_t text[] = L"The quick brown fox jumps over the lazy dog";
+	char name[48];
+	HBRUSH brushes[2] = {CreateSolidBrush(RGB(200, 40, 40)), CreateSolidBrush(RGB(40, 40, 200))};
+	LONGLONG start = bench_now();
+	for (int index = 0; index < DRAWN; ++index) {
+		const RECT area = {index % 500, index % 380, index % 500 + 100, index % 380 + 80};
+		bench_check("fill", FillRect(target, &area, brushes[index & 1]));
+	}
+	GdiFlush();
+	wsprintfA(name, "%s_fill", place);
+	bench_report(name, start, DRAWN);
+
+	start = bench_now();
+	for (int index = 0; index < DRAWN; ++index)
+		bench_check("line", MoveToEx(target, index % WIDE, 0, NULL) && LineTo(target, WIDE - index % WIDE, HIGH));
+	GdiFlush();
+	wsprintfA(name, "%s_line", place);
+	bench_report(name, start, DRAWN);
+
+	start = bench_now();
+	for (int index = 0; index < DRAWN; ++index)
+		bench_check("copy", BitBlt(target, index % 500, index % 340, 128, 128, picture, 0, 0, SRCCOPY));
+	GdiFlush();
+	wsprintfA(name, "%s_copy", place);
+	bench_report(name, start, DRAWN);
+
+	SetBkMode(target, TRANSPARENT);
+	start = bench_now();
+	for (int index = 0; index < DRAWN; ++index)
+		bench_check("text", TextOutW(target, index % 200, index % 440, text, ARRAYSIZE(text) - 1));
+	GdiFlush();
+	wsprintfA(name, "%s_text", place);
+	bench_report(name, start, DRAWN);
+	DeleteObject(brushes[0]);
+	DeleteObject(brushes[1]);
+}
+
+void __stdcall entry(void)
+{
+	instance = GetModuleHandleW(NULL);
+	const WNDCLASSW class_info = {CS_OWNDC, procedure, 0, 0, instance, NULL, LoadCursorW(NULL, (LPCWSTR)IDC_ARROW),
+		(HBRUSH)(COLOR_WINDOW + 1), NULL, L"RavenBench"};
+	bench_check("class", RegisterClassW(&class_info));
+	HWND window = CreateWindowExW(0, L"RavenBench", L"Desktop benchmark", WS_OVERLAPPEDWINDOW, 50, 50, WIDE, HIGH, NULL, NULL, instance, NULL);
+	bench_check("window", window != NULL);
+	ShowWindow(window, SW_SHOW);
+	UpdateWindow(window);
+	pump();
+	messages(window);
+
+	HDC screen = GetDC(window);
+	HDC picture = CreateCompatibleDC(screen), memory = CreateCompatibleDC(screen);
+	bench_check("bitmaps", SelectObject(picture, CreateCompatibleBitmap(screen, 128, 128)) &&
+		SelectObject(memory, CreateCompatibleBitmap(screen, WIDE, HIGH)));
+	bench_check("picture", PatBlt(picture, 0, 0, 128, 128, WHITENESS));
+	draw("bitmap", memory, picture);
+	draw("window", screen, picture);
+	bench_done();
+}
