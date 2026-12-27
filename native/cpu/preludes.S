@@ -4305,8 +4305,8 @@ raven_prelude_event_\name\()_end:
 
 /* ReleaseSemaphore of a semaphore the runtime lets the guest work, in the same table and window as the events: NTSYNC_IOC_SEM_RELEASE,
  * _IOWR('N', 0x81, __u32), adds the count the caller's home space holds and gives back the previous one there. A release that asks
- * for the previous count, or of no count at all, goes to the runtime, as does one the kernel refuses (beyond the maximum), with the
- * caller's registers: the count is kept in the home space before `restart`, where a thread the runtime moves back to resumes, since
+ * for the previous count, or of no count at all, goes to the runtime, as does one the kernel refuses for another reason than the
+ * maximum, with the caller's registers: the count is kept in the home space before `restart`, where a thread the runtime moves back to resumes, since
  * RDX and R8 hold other words in the window. */
 	.global raven_prelude_semaphore_release, raven_prelude_semaphore_release_restart, raven_prelude_semaphore_release_opened
 	.global raven_prelude_semaphore_release_saved, raven_prelude_semaphore_release_called, raven_prelude_semaphore_release_returned
@@ -4352,9 +4352,15 @@ raven_prelude_semaphore_release_returned:
 raven_prelude_semaphore_release_closed:
 	mov rcx, r9
 	test rax, rax
-	jne 8f
+	jne 7f
 	lock inc qword ptr [r10 + 8]
 	mov eax, 1
+	ret
+/* -EOVERFLOW: a release past the semaphore's maximum changes nothing and fails with ERROR_TOO_MANY_POSTS, as the runtime answers it. */
+7:	cmp rax, -75
+	jne 8f
+	mov dword ptr gs:0x68, 298
+	xor eax, eax
 	ret
 raven_prelude_semaphore_release_left:
 	lock dec dword ptr [r8 + 12]
