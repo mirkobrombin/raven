@@ -276,26 +276,55 @@ static bool gdi_beside_api(std::string_view name)
 	return std::find(names.begin(), names.end(), name) != names.end();
 }
 
-// The objects a drawing call beside the turn works on when it may run under the shared desktop lock (see DesktopLock): the memory
-// contexts it names and the bitmaps selected into them, and the bitmap GetDIBits and SetDIBits name. None when it may not: a call that
-// moves the current position or saves and restores a context's state changes what other calls read, and a window's context, a foreign
-// one or the screen's reaches the window's surface and its damage, which the desktop keeps whole. An unknown handle goes the usual way
-// as well, which answers it.
-static std::optional<std::vector<uint64_t>> drawing_objects(std::string_view name, std::span<const uint64_t> words, const DesktopObjects &objects,
-	uint64_t screen)
+// What the shared desktop lock needs to know of a call by its name (see drawing_objects and window_call), found once for a call beside
+// the turn.
+struct DesktopCall {
+	enum class Window { none, own, takes, releases, longs };
+	// The memory contexts it draws on or reads, and whether its second argument is a bitmap.
+	size_t contexts = 0;
+	bool by_bitmap = false;
+	Window window = Window::none;
+};
+
+static DesktopCall desktop_call_of(std::string_view name)
 {
 	static constexpr std::array<std::string_view, 14> one{"PatBlt", "FillRect", "FrameRect", "GetPixel", "Rectangle", "Ellipse", "RoundRect",
 		"Polygon", "Polyline", "PolyPolyline", "FillRgn", "FrameRgn", "GradientFill", "StretchDIBits"};
 	static constexpr std::array<std::string_view, 4> two{"BitBlt", "StretchBlt", "GdiAlphaBlend", "AlphaBlend"};
 	static constexpr std::array<std::string_view, 2> bitmaps{"SetDIBits", "GetDIBits"};
+	static constexpr std::array<std::string_view, 4> longs{"SetWindowLongPtrW", "SetWindowLongPtrA", "SetWindowLongW", "SetWindowLongA"};
+	static constexpr std::array<std::string_view, 6> own{"SetPropW", "SetPropA", "RemovePropW", "RemovePropA", "InvalidateRect", "ValidateRect"};
 	const auto listed = [name](const auto &names) { return std::find(names.begin(), names.end(), name) != names.end(); };
-	const bool by_bitmap = listed(bitmaps);
-	const size_t contexts = listed(one) || by_bitmap ? 1 : listed(two) ? 2 : 0;
-	if (!contexts || words.size() < (contexts == 2 ? 6 : by_bitmap ? 2 : 1))
+	DesktopCall call;
+	call.by_bitmap = listed(bitmaps);
+	call.contexts = listed(one) || call.by_bitmap ? 1 : listed(two) ? 2 : 0;
+	call.window = listed(own) ? DesktopCall::Window::own : name == "GetDC" || name == "GetWindowDC" ? DesktopCall::Window::takes :
+		name == "ReleaseDC" ? DesktopCall::Window::releases : listed(longs) ? DesktopCall::Window::longs : DesktopCall::Window::none;
+	return call;
+}
+
+// The handles whose stripes a call takes (see DesktopStripes).
+struct StripeHandles {
+	std::array<uint64_t, DesktopStripes::most> handles{};
+	size_t count = 0;
+
+	void add(uint64_t handle) { handles.at(count++) = handle; }
+	std::span<const uint64_t> list() const { return std::span(handles).first(count); }
+};
+
+// The objects a drawing call beside the turn works on when it may run under the shared desktop lock (see DesktopLock): the memory
+// contexts it names and the bitmaps selected into them, and the bitmap GetDIBits and SetDIBits name. None when it may not: a call that
+// moves the current position or saves and restores a context's state changes what other calls read, and a window's context, a foreign
+// one or the screen's reaches the window's surface and its damage, which the desktop keeps whole. An unknown handle goes the usual way
+// as well, which answers it.
+static std::optional<StripeHandles> drawing_objects(const DesktopCall &call, std::span<const uint64_t> words, const DesktopObjects &objects,
+	uint64_t screen)
+{
+	if (!call.contexts || words.size() < (call.contexts == 2 ? 6 : call.by_bitmap ? 2 : 1))
 		return std::nullopt;
-	std::vector<uint64_t> handles;
+	StripeHandles handles;
 	for (const size_t index : {size_t(0), size_t(5)}) {
-		if (index && contexts < 2)
+		if (index && call.contexts < 2)
 			break;
 		// A transfer without a source names none.
 		if (index && !words[index])
@@ -303,11 +332,11 @@ static std::optional<std::vector<uint64_t>> drawing_objects(std::string_view nam
 		const auto *dc = objects.dc(words[index]);
 		if (!dc || dc->window || dc->foreign || dc->leased || dc->recorder || words[index] == screen)
 			return std::nullopt;
-		handles.push_back(words[index]);
-		handles.push_back(dc->bitmap);
+		handles.add(words[index]);
+		handles.add(dc->bitmap);
 	}
-	if (by_bitmap)
-		handles.push_back(words[1]);
+	if (call.by_bitmap)
+		handles.add(words[1]);
 	return handles;
 }
 
@@ -322,22 +351,20 @@ struct WindowCall {
 	bool takes_context = false;
 };
 
-static std::optional<WindowCall> window_call(std::string_view name, std::span<const uint64_t> words, const DesktopObjects &objects)
+static std::optional<WindowCall> window_call(DesktopCall::Window kind, std::span<const uint64_t> words, const DesktopObjects &objects)
 {
-	static constexpr std::array<std::string_view, 4> longs{"SetWindowLongPtrW", "SetWindowLongPtrA", "SetWindowLongW", "SetWindowLongA"};
-	static constexpr std::array<std::string_view, 6> own{"SetPropW", "SetPropA", "RemovePropW", "RemovePropA", "InvalidateRect", "ValidateRect"};
-	const auto listed = [name](const auto &names) { return std::find(names.begin(), names.end(), name) != names.end(); };
-	if (words.empty() || !words[0] || !objects.window(words[0]))
+	if (kind == DesktopCall::Window::none || words.empty() || !words[0] || !objects.window(words[0]))
 		return std::nullopt;
-	if (listed(own))
+	if (kind == DesktopCall::Window::own)
 		return WindowCall{words[0]};
-	if (name == "GetDC" || name == "GetWindowDC")
+	if (kind == DesktopCall::Window::takes)
 		return WindowCall{words[0], 0, true};
-	if (name == "ReleaseDC" && words.size() >= 2)
+	if (words.size() < 2)
+		return std::nullopt;
+	if (kind == DesktopCall::Window::releases)
 		return WindowCall{words[0], words[1]};
-	if (const int32_t index = words.size() >= 2 ? int32_t(uint32_t(words[1])) : 0; listed(longs) && (index == -21 || index >= 0))
-		return WindowCall{words[0]};
-	return std::nullopt;
+	const int32_t index = int32_t(uint32_t(words[1]));
+	return index == -21 || index >= 0 ? std::optional(WindowCall{words[0]}) : std::nullopt;
 }
 
 static bool beside_api(std::string_view module, std::string_view name)
@@ -3042,8 +3069,11 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 			// Nor do the calls that read state or draw, nor changes of a window's own data and properties or taking its contexts: they put
 			// nothing in a queue, and a window they leave needing paint wakes its thread itself (see NativeWindows::set_tell).
 			const auto own_window = [&] {
+				const auto kind = desktop_call_of(api_name).window;
+				if (kind == DesktopCall::Window::none)
+					return false;
 				const DesktopSharedScope shared;
-				return window_call(api_name, process.api_arguments(2), std::as_const(desktop_objects)).has_value();
+				return window_call(kind, process.api_arguments(2), std::as_const(desktop_objects)).has_value();
 			};
 			if (!keep_quiet.contains(api_name) && !inert.contains(api_name) && !own_window())
 				windows.wake(environment.thread_id());
@@ -3115,7 +3145,7 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 					std::cerr << " on thread " << threads_ptr->current_id();
 				std::cerr << '\n';
 			}
-			if (const char *spec = std::getenv("RAVEN_STEP")) {
+			if (static const char *const spec = std::getenv("RAVEN_STEP"); spec) {
 				// Diagnosis aid: NAME:OCCURRENCE:COUNT single-steps COUNT instructions after the OCCURRENCE-th return of NAME.
 				static std::map<std::string,int> seen;
 				const std::string text(spec);
@@ -3857,13 +3887,17 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 							return std::nullopt;
 						}
 					}
+					const auto shape = desktop_call_of(named->second);
 					auto handles = logged ? std::nullopt :
-						drawing_objects(named->second, words, std::as_const(desktop_objects), windows.published_screen_dc());
-					const auto window = logged || handles ? std::nullopt : window_call(named->second, words, std::as_const(desktop_objects));
-					if (window)
-						handles = std::vector<uint64_t>{window->window, window->context};
+						drawing_objects(shape, words, std::as_const(desktop_objects), windows.published_screen_dc());
+					const auto window = logged || handles ? std::nullopt : window_call(shape.window, words, std::as_const(desktop_objects));
+					if (window) {
+						handles.emplace();
+						handles->add(window->window);
+						handles->add(window->context);
+					}
 					if (handles) {
-						const DesktopStripes stripes(*handles);
+						const DesktopStripes stripes(handles->list());
 						ApiCall call(process, environment, std::move(words));
 						call.alone = true;
 						try {
