@@ -625,7 +625,7 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 			const auto view = std::lower_bound(names.begin(), names.end(), exported);
 			const auto shared = registry_words(exported);
 			const uint32_t fixed = kernel32_table().words_of(exported, shared != UINT32_MAX ? shared : 0);
-			traps.emplace(provider.loaded.base() + symbol.address, std::pair{*view, words_of("kernel32.dll", exported, fixed) * 4});
+			traps.emplace(api_trap_address32(provider, symbol.address), std::pair{*view, words_of("kernel32.dll", exported, fixed) * 4});
 		}
 	}
 	const auto add_desktop = [&](const char *dll, std::span<const std::string_view> implemented, std::span<const std::string_view> pending) {
@@ -647,7 +647,7 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 			const auto view = std::lower_bound(exports.begin(), exports.end(), exported);
 			const auto found = desktop_arguments().find(exported);
 			const uint32_t fixed = found != desktop_arguments().end() ? found->second : registry_words(exported) != UINT32_MAX ? registry_words(exported) : 0;
-			traps.emplace(provider.loaded.base() + symbol.address, std::pair{*view, words_of(dll, exported, fixed) * 4});
+			traps.emplace(api_trap_address32(provider, symbol.address), std::pair{*view, words_of(dll, exported, fixed) * 4});
 		}
 	};
 	std::vector<std::string_view> user_pending{"CheckMenuItem", "DialogBoxParamW", "EndDialog", "GetDesktopWindow",
@@ -745,7 +745,7 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 				if (native != names.end() && *native == wanted)
 					name = *native;
 			}
-			traps.emplace(provider.loaded.base() + symbol.address, std::pair{name, words_of(dll, exported, count(exported)) * 4});
+			traps.emplace(api_trap_address32(provider, symbol.address), std::pair{name, words_of(dll, exported, count(exported)) * 4});
 		}
 	};
 	add_library("kernelbase.dll", {}, {}, [](std::string_view name) {
@@ -875,8 +875,9 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 		for (const auto &symbol : module->exports) {
 			if (symbol.forwarder.empty() || !symbol.address || symbol.names.empty())
 				continue;
-			const uint64_t stub = module->loaded.base() + symbol.address;
-			if (traps.contains(stub) || symbol.address >= bytes.size() || bytes[symbol.address] != 0xcc)
+			const uint64_t stub = api_trap_address32(*module, symbol.address);
+			const uint64_t offset = stub - module->loaded.base();
+			if (traps.contains(stub) || offset >= bytes.size() || bytes[offset] != 0xcc)
 				continue;
 			try {
 				forwarded_traps.emplace(stub, modules.resolve({name, symbol.names.front(), 0, false, 0}));

@@ -1929,6 +1929,33 @@ std::vector<uint8_t> moved_provider(std::vector<uint8_t> bytes, uint64_t base)
 	return bytes;
 }
 
+std::optional<uint32_t> served_words32(std::string_view module, std::string_view name)
+{
+	static const std::map<std::string_view, std::map<std::string_view, uint32_t>> served{
+		{"kernel32.dll", {{"CompareStringW", 6}, {"EnterCriticalSection", 1}, {"GetCurrentProcessId", 0}, {"GetCurrentThreadId", 0}, {"GetLastError", 0},
+			{"GetStringTypeW", 4}, {"GetTickCount", 0}, {"LCMapStringW", 6}, {"LeaveCriticalSection", 1}, {"MulDiv", 3}, {"MultiByteToWideChar", 6},
+			{"QueryPerformanceCounter", 1}, {"SetLastError", 1}, {"TlsGetValue", 1}, {"TlsSetValue", 2}, {"TryEnterCriticalSection", 1},
+			{"WideCharToMultiByte", 8}, {"lstrcmpA", 2}, {"lstrcmpW", 2}, {"lstrcmpiA", 2}, {"lstrcmpiW", 2}, {"lstrlenA", 1}, {"lstrlenW", 1}}},
+		{"user32.dll", {{"ClientToScreen", 2}, {"GetClientRect", 2}, {"GetParent", 1}, {"GetSysColor", 1}, {"GetSystemMetrics", 1},
+			{"GetWindowLongA", 2}, {"GetWindowLongW", 2}, {"GetWindowRect", 2}, {"IsWindow", 1}, {"IsWindowVisible", 1}, {"ScreenToClient", 2}}},
+		{"gdi32.dll", {{"GetDeviceCaps", 2}, {"GetTextExtentPoint32W", 4}, {"GetTextMetricsW", 2}, {"SelectObject", 2}, {"SetBkColor", 2},
+			{"SetBkMode", 2}, {"SetTextColor", 2}}}};
+	const auto library = served.find(module);
+	if (library == served.end())
+		return std::nullopt;
+	const auto found = library->second.find(name);
+	return found == library->second.end() ? std::nullopt : std::optional(found->second);
+}
+
+uint64_t api_trap_address32(const PEModule &provider, uint32_t address)
+{
+	const auto image = provider.loaded.data();
+	const uint64_t at = provider.loaded.base() + address;
+	const bool stub = size_t(address) + served_stub::size32 <= image.size() && image[address] == 0xb8 && image[address + 5] == 0xe8 &&
+		image[address + served_stub::trap32] == 0xcc;
+	return stub ? at + served_stub::trap32 : at;
+}
+
 std::vector<uint8_t> runtime_provider(std::string_view name, uint64_t base,
 	std::span<const std::string_view> exports, bool x86, std::span<const std::string_view> data_exports,
 	std::span<const std::pair<std::string_view, uint16_t>> ordinal_exports, bool fast_paths)
@@ -2040,7 +2067,10 @@ std::vector<uint8_t> runtime_provider(std::string_view name, uint64_t base,
 	const size_t queued_start = blocks_start + block_size;
 	const size_t queued_end = queued_start + queued_count * queued_prelude_size;
 	const size_t services_start = service_count ? (queued_end + 63) & ~size_t(63) : queued_end;
-	const size_t end = services_start + service_count * service_room;
+	// The code the served exports of a 32-bit provider share.
+	const bool served32 = x86 && std::any_of(exports.begin(), exports.end(), [&](const auto symbol) { return served_words32(name, symbol).has_value(); });
+	const size_t served32_start = services_start + service_count * service_room;
+	const size_t end = served32_start + (served32 ? served_stub::calls32().size() : 0);
 	std::vector<uint8_t> bytes((end + 511) & ~size_t(511));
 	const auto rva = [](size_t offset) { return 0x1000 + offset - 0x200; };
 	const auto put = [&](size_t offset, uint64_t value, size_t width = 4) {
@@ -2091,6 +2121,8 @@ std::vector<uint8_t> runtime_provider(std::string_view name, uint64_t base,
 	put(directory + 32, rva(name_table));
 	put(directory + 36, rva(ordinals));
 	text(module_name, name);
+	if (served32)
+		std::copy(served_stub::calls32().begin(), served_stub::calls32().end(), bytes.begin() + ptrdiff_t(served32_start));
 	size_t cursor = module_name + name.size() + 1;
 	size_t fast_next = 0, served_next = 0, clock_next = 0, commit_next = 0, strings_next = strings_start, blocks_next = blocks_start;
 	size_t queued_next = queued_start, services_next = services_start;
@@ -2099,6 +2131,16 @@ std::vector<uint8_t> runtime_provider(std::string_view name, uint64_t base,
 		const uint32_t service = x86 ? 0 : nt_service_number(name, exports[index]);
 		bytes[code] = 0xcc;
 		bytes[code + 1] = 0xc3;
+		if (const auto words = x86 ? served_words32(name, exports[index]) : std::nullopt) {
+			// mov eax, the export's address; call the shared code; ret with the cleanup; int3.
+			bytes[code] = 0xb8;
+			put(code + 1, base + rva(code));
+			bytes[code + 5] = 0xe8;
+			put(code + 6, served32_start - (code + 10));
+			bytes[code + 10] = 0xc2;
+			put(code + 11, *words * 4, 2);
+			bytes[code + served_stub::trap32] = 0xcc;
+		}
 		// Hooking libraries copy an x64 entry preamble into a trampoline; keep the breakpoint beyond their 14-byte jump space.
 		if (!x86 && (fast_paths || name == "user32.dll")) {
 			std::fill_n(bytes.begin() + ptrdiff_t(code), 14, 0x90);

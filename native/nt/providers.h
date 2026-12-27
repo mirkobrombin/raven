@@ -23,6 +23,11 @@ std::vector<uint8_t> moved_provider(std::vector<uint8_t> bytes, uint64_t base);
 size_t fast_stub_trap_offset(std::string_view module, std::string_view name);
 // The breakpoint a 64-bit provider export ends in when the runtime serves it: behind a guest-side prelude when the export has one.
 uint64_t api_trap_address(const PEModule &provider, std::string_view module, std::string_view name, uint32_t address);
+// The argument words of a 32-bit export the runtime answers while the program waits in its stub (see raven_served_calls32), if it is one:
+// its handler calls nothing back, does not block and needs no register of the program.
+std::optional<uint32_t> served_words32(std::string_view module, std::string_view name);
+// The breakpoint of a 32-bit provider export: behind its stub when the runtime serves it, at its start otherwise.
+uint64_t api_trap_address32(const PEModule &provider, uint32_t address);
 // Runs a PE32 process in host compatibility mode; only the API providers listed in x86_process.cpp exist so far.
 // A source of libraries shipped beside the program lets a program import them statically: they are loaded with it, and their entry points run
 // before the program's.
