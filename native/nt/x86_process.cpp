@@ -57,6 +57,7 @@
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace raven {
@@ -212,35 +213,54 @@ struct NamedWords {
 	uint32_t words;
 };
 
+struct HostExports {
+	std::vector<NamedWords> names;
+	std::unordered_map<std::string_view, uint32_t> words;
+
+	void add(std::string_view name, uint32_t count)
+	{
+		if (words.emplace(name, count).second)
+			names.push_back({name, count});
+	}
+	uint32_t words_of(std::string_view name, uint32_t otherwise) const
+	{
+		const auto found = words.find(name);
+		return found != words.end() ? found->second : otherwise;
+	}
+};
+
 // The names a module exports from the host, with the words each takes: the fixed table, the shared handlers and the system services.
-std::vector<NamedWords> host_exports(std::string_view module)
+// Made once for each module, as the providers ask for every name's words. Only the thread that starts the process asks.
+const HostExports &host_exports(std::string_view module)
 {
-	std::vector<NamedWords> result;
+	static std::map<std::string, HostExports, std::less<>> made;
+	const auto known = made.find(module);
+	if (known != made.end())
+		return known->second;
+	HostExports &result = made[std::string(module)];
 	for (const auto &item : shared_exports)
 		if (item.module == module)
-			result.push_back({item.name, item.words});
+			result.add(item.name, item.words);
 	for (const auto &item : NativeX86System::exports())
 		if (item.module == module)
-			result.push_back({item.name, item.words});
-	const auto published = system_export_names(module);
-	for (const auto name : shared_allowed) {
-		const auto words = registry_words(name);
-		const auto duplicate = std::any_of(result.begin(), result.end(), [&](const auto &item) { return item.name == name; });
-		if (words != UINT32_MAX && !duplicate && std::find(published.begin(), published.end(), name) != published.end())
-			result.push_back({name, words});
-	}
+			result.add(item.name, item.words);
+	const auto names = system_export_names(module);
+	const std::unordered_set<std::string_view> published(names.begin(), names.end());
+	for (const auto name : shared_allowed)
+		if (published.contains(name))
+			if (const auto words = registry_words(name); words != UINT32_MAX)
+				result.add(name, words);
 	return result;
 }
 
-const std::vector<NamedWords> &kernel32_table()
+const HostExports &kernel32_table()
 {
 	static const auto table = [] {
-		std::vector<NamedWords> result;
+		HostExports result;
 		for (const auto &[name, words] : kernel32_exports)
-			result.push_back({name, words});
-		for (const auto &item : host_exports("kernel32.dll"))
-			if (std::none_of(result.begin(), result.end(), [&](const auto &fixed) { return fixed.name == item.name; }))
-				result.push_back(item);
+			result.add(name, words);
+		for (const auto &item : host_exports("kernel32.dll").names)
+			result.add(item.name, item.words);
 		return result;
 	}();
 	return table;
@@ -293,7 +313,7 @@ const std::map<std::string_view, uint32_t> &desktop_arguments()
 		{"ExitWindowsEx",2},{"MessageBoxA",4},{"SetWindowPos",7},{"RealizePalette",1},{"CreateHalftonePalette",1},{"SelectPalette",3},{"PatBlt",6},{"CreatePalette",1},
 	};
 	for (const auto module : {"user32.dll", "gdi32.dll"})
-		for (const auto &item : host_exports(module))
+		for (const auto &item : host_exports(module).names)
 			counts.emplace(item.name, item.words);
 	// The display driver thunks each take one pointer to their parameter structure, except the one that shares objects.
 	counts.emplace("D3DKMTShareObjects", 5);
@@ -592,7 +612,7 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 	std::map<uint64_t, std::pair<std::string_view, uint32_t>> traps;
 	if (!modules.all().contains("kernel32.dll")) {
 		std::vector<std::string_view> own_names;
-		for (const auto &item : kernel32_table())
+		for (const auto &item : kernel32_table().names)
 			own_names.push_back(item.name);
 		const auto names = with_imports("kernel32.dll", own_names);
 		const auto size = PEImage(runtime_provider("kernel32.dll", 0x70000000ULL, names, true)).image_size;
@@ -602,9 +622,9 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 		overlay(provider, "kernel32.dll");
 		for (const auto &symbol : provider.exports) {
 			const auto &exported = symbol.names.at(0);
-			const auto found = std::find_if(kernel32_table().begin(), kernel32_table().end(), [&](const auto &item) { return item.name == exported; });
-			const auto view = std::find(names.begin(), names.end(), exported);
-			const uint32_t fixed = found != kernel32_table().end() ? found->words : registry_words(exported) != UINT32_MAX ? registry_words(exported) : 0;
+			const auto view = std::lower_bound(names.begin(), names.end(), exported);
+			const auto shared = registry_words(exported);
+			const uint32_t fixed = kernel32_table().words_of(exported, shared != UINT32_MAX ? shared : 0);
 			traps.emplace(provider.loaded.base() + symbol.address, std::pair{*view, words_of("kernel32.dll", exported, fixed) * 4});
 		}
 	}
@@ -624,7 +644,7 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 			if (symbol.names.empty() || !symbol.forwarder.empty())
 				continue;
 			const auto &exported = symbol.names.at(0);
-			const auto view = std::find(exports.begin(), exports.end(), exported);
+			const auto view = std::lower_bound(exports.begin(), exports.end(), exported);
 			const auto found = desktop_arguments().find(exported);
 			const uint32_t fixed = found != desktop_arguments().end() ? found->second : registry_words(exported) != UINT32_MAX ? registry_words(exported) : 0;
 			traps.emplace(provider.loaded.base() + symbol.address, std::pair{*view, words_of(dll, exported, fixed) * 4});
@@ -644,9 +664,9 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 	for (const auto name : system_export_names("gdi32.dll"))
 		if (name.starts_with("D3DKMT"))
 			gdi_pending.push_back(name);
-	for (const auto &item : host_exports("user32.dll"))
+	for (const auto &item : host_exports("user32.dll").names)
 		user_pending.push_back(item.name);
-	for (const auto &item : host_exports("gdi32.dll"))
+	for (const auto &item : host_exports("gdi32.dll").names)
 		gdi_pending.push_back(item.name);
 	add_desktop("user32.dll", NativeDesktop::user_exports(), user_pending);
 	add_desktop("gdi32.dll", NativeDesktop::gdi_exports(), gdi_pending);
@@ -734,24 +754,18 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 		return words == UINT32_MAX ? 0 : words;
 	});
 	std::vector<std::string_view> advapi_names;
-	for (const auto &item : host_exports("advapi32.dll"))
+	for (const auto &item : host_exports("advapi32.dll").names)
 		advapi_names.push_back(item.name);
 	std::sort(advapi_names.begin(), advapi_names.end());
 	add_library("advapi32.dll", advapi_names, {}, [](std::string_view name) {
-		for (const auto &item : host_exports("advapi32.dll"))
-			if (item.name == name)
-				return item.words;
-		return uint32_t(0);
+		return host_exports("advapi32.dll").words_of(name, 0);
 	});
 	std::vector<std::string_view> setupapi_names;
-	for (const auto &item : host_exports("setupapi.dll"))
+	for (const auto &item : host_exports("setupapi.dll").names)
 		setupapi_names.push_back(item.name);
 	std::sort(setupapi_names.begin(), setupapi_names.end());
 	add_library("setupapi.dll", setupapi_names, {}, [](std::string_view name) {
-		for (const auto &item : host_exports("setupapi.dll"))
-			if (item.name == name)
-				return item.words;
-		return uint32_t(0);
+		return host_exports("setupapi.dll").words_of(name, 0);
 	});
 	// msvcrt.dll answers for the runtime's own entry points and, through forwarders, for everything the C runtime component implements.
 	std::vector<std::string_view> crt_names(NativeCRT::exports().begin(), NativeCRT::exports().end());
@@ -809,17 +823,14 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 	add_library("version.dll", version_exports, {}, [](std::string_view name) { return registry_words(name); });
 	std::vector<std::string_view> shell_names(shell_exports.begin(), shell_exports.end());
 	shell_names.push_back("SHBrowseForFolderW");
-	for (const auto &item : host_exports("shell32.dll"))
+	for (const auto &item : host_exports("shell32.dll").names)
 		shell_names.push_back(item.name);
 	std::sort(shell_names.begin(), shell_names.end());
 	shell_names.erase(std::unique(shell_names.begin(), shell_names.end()), shell_names.end());
 	add_library("shell32.dll", shell_names, {}, [](std::string_view name) {
 		if (name == "SHBrowseForFolderW")
 			return uint32_t(1);
-		for (const auto &item : host_exports("shell32.dll"))
-			if (item.name == name)
-				return item.words;
-		return uint32_t(4);
+		return host_exports("shell32.dll").words_of(name, 4);
 	});
 	// The common controls come from the common controls component once it is built for 32 bits; until then these names resolve and fail when called.
 	static constexpr std::array<std::string_view, 5> controls_names{"ImageList_AddMasked", "ImageList_Create", "ImageList_Destroy", "InitCommonControls", "InitCommonControlsEx"};
@@ -828,14 +839,11 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 		return uint32_t(name == "ImageList_Create" ? 5 : name == "ImageList_AddMasked" ? 3 : name == "ImageList_Destroy" || name == "InitCommonControlsEx" ? 1 : 0);
 	}, controls_ordinals);
 	std::vector<std::string_view> ole_names;
-	for (const auto &item : host_exports("ole32.dll"))
+	for (const auto &item : host_exports("ole32.dll").names)
 		ole_names.push_back(item.name);
 	std::sort(ole_names.begin(), ole_names.end());
 	add_library("ole32.dll", ole_names, {}, [](std::string_view name) {
-		for (const auto &item : host_exports("ole32.dll"))
-			if (item.name == name)
-				return item.words;
-		return uint32_t(0);
+		return host_exports("ole32.dll").words_of(name, 0);
 	});
 	// A system library the runtime has no provider for yet is served for the names the graph imports from it, with the shared handlers.
 	std::set<std::string> served;
