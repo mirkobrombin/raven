@@ -378,11 +378,10 @@ std::vector<uint8_t> TextRenderer::mask(std::span<const uint8_t,92> definition,s
 	auto [font,family]=state->font(definition); (void)family;
 	const auto ids=glyphs(font,text);
 	font.setEdging(SkFont::Edging::kAlias);
-	std::vector<uint8_t> pixels(size_t(width)*height*4);
+	std::vector<uint8_t> coverage(size_t(width)*height);
 	SkBitmap bitmap;
-	if (!bitmap.installPixels(SkImageInfo::Make(int(width),int(height),kBGRA_8888_SkColorType,kOpaque_SkAlphaType),pixels.data(),size_t(width)*4))
-		throw std::bad_alloc();
-	SkCanvas canvas(bitmap); canvas.clear(SK_ColorWHITE); SkPaint paint; paint.setColor(SK_ColorBLACK);
+	if (!bitmap.installPixels(SkImageInfo::MakeA8(int(width),int(height)),coverage.data(),width)) throw std::bad_alloc();
+	SkCanvas canvas(bitmap); SkPaint paint; paint.setColor(SK_ColorBLACK);
 	const auto ascent=metrics(definition).ascent;
 	if(positions.empty())canvas.drawSimpleText(text.data(),text.size_bytes(),SkTextEncoding::kUTF16,SkScalar(x),SkScalar(int64_t(y)+ascent),font,paint);
 	else{
@@ -391,10 +390,9 @@ std::vector<uint8_t> TextRenderer::mask(std::span<const uint8_t,92> definition,s
 		for(const auto &position:positions)points.push_back({SkScalar(int64_t(x)+position[0]),SkScalar(int64_t(y)+ascent+position[1])});
 		canvas.drawGlyphs({ids.data(),ids.size()},{points.data(),points.size()},{0,0},font,paint);
 	}
-	std::vector<uint8_t> coverage(size_t(width)*height);
-	for (size_t i=0;i<coverage.size();++i) {
-		if (pixels[i*4]!=0 && pixels[i*4]!=255) throw std::runtime_error("qualified monochrome text produced intermediate coverage");
-		coverage[i]=pixels[i*4]==0;
+	for (auto &value : coverage) {
+		if (value!=0 && value!=255) throw std::runtime_error("qualified monochrome text produced intermediate coverage");
+		value&=1;
 	}
 	return coverage;
 }
