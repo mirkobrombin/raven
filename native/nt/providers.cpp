@@ -1537,6 +1537,23 @@ static const std::vector<uint8_t> &silent_trace_prelude()
 	return code;
 }
 
+// The drawing calls that leave a record for the thread's host thread and go on (see DrawingQueue). They read a pointer of their own,
+// which the runtime gives only while host threads draw.
+static bool drawn_api(std::string_view module, std::string_view name)
+{
+	return module == "gdi32.dll" && (name == "MoveToEx" || name == "LineTo" || name == "BitBlt" || name == "PatBlt" || name == "TextOutW" || name == "ExtTextOutW");
+}
+
+template<const uint8_t *begin, const uint8_t *end>
+static const std::vector<uint8_t> &drawn_prelude()
+{
+	static_assert(DrawingQueue::head * 8 == 0x1000 && DrawingQueue::enabled * 8 == 0x1008 && DrawingQueue::limit * 8 == 0x1010 &&
+		DrawingQueue::tail * 8 == 0x1040 && DrawingQueue::records * 8 == 0x1100 && DrawingQueue::words == 32 && DrawingQueue::capacity == 32 &&
+		DrawingQueue::most_characters == 108 && DrawingQueue::text == 5 && served_stub::ring * 8 == 168, "the drawn preludes' offsets are written into their code");
+	static const std::vector<uint8_t> code = prelude_code(begin, end);
+	return code;
+}
+
 static const std::vector<uint8_t> *block_prelude(std::string_view module, std::string_view name)
 {
 	if (module == "ravenhost.dll" && name == "RavenTrace") {
@@ -1631,6 +1648,12 @@ static const std::vector<uint8_t> *block_prelude(std::string_view module, std::s
 		add({"gdi32.dll"}, {"GetTextAlign"}, dc_get_text_align_prelude);
 		add({"gdi32.dll"}, {"LPtoDP"}, dc_to_device_prelude);
 		add({"gdi32.dll"}, {"DPtoLP"}, dc_to_logical_prelude);
+		add({"gdi32.dll"}, {"MoveToEx"}, drawn_prelude<raven_prelude_drawn_move, raven_prelude_drawn_move_end>);
+		add({"gdi32.dll"}, {"LineTo"}, drawn_prelude<raven_prelude_drawn_line, raven_prelude_drawn_line_end>);
+		add({"gdi32.dll"}, {"BitBlt"}, drawn_prelude<raven_prelude_drawn_copy, raven_prelude_drawn_copy_end>);
+		add({"gdi32.dll"}, {"PatBlt"}, drawn_prelude<raven_prelude_drawn_paint, raven_prelude_drawn_paint_end>);
+		add({"gdi32.dll"}, {"TextOutW"}, drawn_prelude<raven_prelude_drawn_text, raven_prelude_drawn_text_end>);
+		add({"gdi32.dll"}, {"ExtTextOutW"}, drawn_prelude<raven_prelude_drawn_text_extended, raven_prelude_drawn_text_extended_end>);
 		add({"user32.dll"}, {"DestroyIcon"}, destroy_icon_prelude);
 		add({"gdi32.dll"}, {"DeleteDC"}, delete_dc_prelude);
 		add({"gdi32.dll"}, {"DeleteObject"}, delete_object_prelude);
@@ -2187,7 +2210,8 @@ std::vector<uint8_t> runtime_provider(std::string_view name, uint64_t base,
 			const size_t answer = code, wrapper = blocks_next;
 			if (wrapped)
 				blocks_next += answer_wrapper_slot;
-			const int32_t displacement = int32_t(served_start + (wrapped ? 24 : guest_event_api(name, exports[index]) ? 32 : 0)) - int32_t(code) - 7;
+			const int32_t displacement = int32_t(served_start + (wrapped ? 24 : guest_event_api(name, exports[index]) ? 32 :
+				drawn_api(name, exports[index]) ? 40 : 0)) - int32_t(code) - 7;
 			std::memcpy(bytes_of.data() + 3, &displacement, 4);
 			const int32_t relative = int32_t(wrapped ? wrapper + served_stub::answer_gives_up() : trap) - int32_t(code + bytes_of.size());
 			std::memcpy(bytes_of.data() + bytes_of.size() - 4, &relative, 4);
@@ -3577,7 +3601,7 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 			const auto *prelude = symbol.address && !symbol.names.empty() && symbol.forwarder.empty() ?
 				placed_block_prelude(module->loaded.data(), module_name, symbol.names.at(0), symbol.address) : nullptr;
 			if (symbol.address && !symbol.names.empty() && symbol.forwarder.empty() && !guest_event_api(module_name, symbol.names.at(0)) &&
-				(guest_clock_api(module_name, symbol.names.at(0)) || prelude == &tick_prelude() || (!process.parallel() && prelude) ||
+				!drawn_api(module_name, symbol.names.at(0)) && (guest_clock_api(module_name, symbol.names.at(0)) || prelude == &tick_prelude() || (!process.parallel() && prelude) ||
 					(process.parallel() && answer_wrapper_at(module->loaded.data(), symbol.address)) ||
 					(process.parallel() && prelude && self_checked_api(module_name, symbol.names.at(0)))) &&
 				served_stub_rva(module->loaded.data(), module_name, symbol.names.at(0), symbol.address) != symbol.address) {
