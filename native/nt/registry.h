@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstring>
+#include <algorithm>
 #include <sys/types.h>
 #include <functional>
 #include <cstdint>
@@ -94,9 +96,27 @@ private:
 	Log log, layer_log;
 	void replay_layer();
 	void refresh() const;
+	// Orders paths as comparing their characters one by one does, four at a time: paths of one part of the registry begin alike for long.
+	struct PathOrder {
+		using is_transparent = void;
+		bool operator()(std::u16string_view left, std::u16string_view right) const
+		{
+			const size_t common = std::min(left.size(), right.size());
+			size_t at = 0;
+			for (uint64_t first, second; at + 4 <= common; at += 4) {
+				std::memcpy(&first, left.data() + at, sizeof(first));
+				std::memcpy(&second, right.data() + at, sizeof(second));
+				if (first != second)
+					break;
+			}
+			while (at < common && left[at] == right[at])
+				++at;
+			return at < common ? left[at] < right[at] : left.size() < right.size();
+		}
+	};
 	// The keys by folded path, with a count of the times one was added or removed, which says whether what was found among them still holds.
-	class KeyTable : private std::map<std::u16string, Key> {
-		using Table = std::map<std::u16string, Key>;
+	class KeyTable : private std::map<std::u16string, Key, PathOrder> {
+		using Table = std::map<std::u16string, Key, PathOrder>;
 	public:
 		using Table::iterator, Table::at, Table::begin, Table::end, Table::find, Table::contains, Table::lower_bound;
 		uint64_t changes = 0;
