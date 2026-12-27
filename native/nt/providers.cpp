@@ -2426,8 +2426,9 @@ static void start_guest_events(NativeProcess &process, std::vector<NativeProcess
 		process.drop_descriptor(device);
 	std::memcpy(table + GuestEvents::device, alerted < 0 ? &alerted : &device, 4);
 	std::memcpy(table + GuestEvents::alert, &alerted, 4);
-	// Some 10 microseconds: a thread that is awake answers in two or three, and one that is not is worth sleeping for.
-	const uint32_t tries = NativeThreads::one_processor() ? 0 : 30000;
+	// Some 20 microseconds, a little more than two threads that wake each other need for one round: after one such round they find each
+	// other awake, and one that waits for longer is worth sleeping.
+	const uint32_t tries = NativeThreads::one_processor() ? 0 : 60000;
 	std::memcpy(table + GuestEvents::tries, &tries, 4);
 	NativeProcess::set_guest_windows(std::move(windows), gate, [table, guest](uint64_t slot) {
 		if (slot >= guest + GuestEvents::header && slot < guest + GuestEvents::size)
