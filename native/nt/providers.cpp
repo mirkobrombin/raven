@@ -978,6 +978,12 @@ static const std::vector<uint8_t> &wait_single_prelude()
 	return code;
 }
 
+// Where NtQueryEvent's prelude is in the page of services, and the runtime's view of the word it reads the guest events table from.
+struct ServiceQuery {
+	uint64_t start = 0;
+	uint8_t *table = nullptr;
+};
+
 // The window of an event or semaphore prelude placed at `start` (see NativeProcess::GuestWindow), from the labels of its code.
 static NativeProcess::GuestWindow event_window(uint64_t start, std::string_view name)
 {
@@ -992,6 +998,12 @@ static NativeProcess::GuestWindow event_window(uint64_t start, std::string_view 
 		return {start, at(raven_prelude_semaphore_release_opened), at(raven_prelude_semaphore_release_saved),
 			at(raven_prelude_semaphore_release_called), at(raven_prelude_semaphore_release_returned), at(raven_prelude_semaphore_release_closed),
 			at(raven_prelude_semaphore_release_left), at(raven_prelude_semaphore_release_restart)};
+	}
+	if (name == "NtQueryEvent") {
+		const auto at = [](const uint8_t *label) { return uint32_t(label - raven_prelude_event_query); };
+		return {start, at(raven_prelude_event_query_opened), at(raven_prelude_event_query_saved), at(raven_prelude_event_query_called),
+			at(raven_prelude_event_query_returned), at(raven_prelude_event_query_closed), at(raven_prelude_event_query_left),
+			at(raven_prelude_event_query_restart)};
 	}
 	const bool set = name == "SetEvent";
 	const auto at = [base = set ? raven_prelude_event_set : raven_prelude_event_reset](const uint8_t *label) { return uint32_t(label - base); };
@@ -1765,18 +1777,33 @@ static uint32_t nt_service_number(std::string_view module, std::string_view name
 // Maps the page before any guest code runs. An entry leads to the stub given for its number, and without one makes the system call;
 // the flag is set only where some entry has a stub. With RAVEN_CYCLES the flag is set and the system calls go through the timed routine
 // after the entries, which stamps them (see raven_service_timed): it gives the address after that routine's system call, or 0.
-static uint64_t map_service_page(NativeProcess &process, const std::map<uint32_t, uint64_t> &stubs)
+// NtQueryEvent's entry leads to its prelude, after the entries too, and that to the stub; `view` keeps the runtime's view of the page.
+static uint64_t map_service_page(NativeProcess &process, const std::map<uint32_t, uint64_t> &stubs, std::shared_ptr<uint8_t> &view,
+	ServiceQuery &query)
 {
 	const size_t entries = (1 + nt_services().size()) * service_entry_size;
 	const bool timed = CallCycles::instance().enabled();
 	const size_t timed_size = size_t(raven_service_timed_end - raven_service_timed), landing_at = entries + timed_size;
 	const size_t used = timed ? landing_at + size_t(raven_service_landing_end - raven_service_landing) : entries;
-	std::vector<uint8_t> page((used + 4095) & ~size_t(4095), 0xcc);
+	const uint32_t queried = nt_service_number("ntdll.dll", "NtQueryEvent");
+	const bool queries = stubs.contains(queried);
+	const size_t query_size = size_t(raven_prelude_event_query_end - raven_prelude_event_query), table_at = (used + 63) & ~size_t(63);
+	const size_t query_at = table_at + 64;
+	std::vector<uint8_t> page(((queries ? query_at + query_size : used) + 4095) & ~size_t(4095), 0xcc);
+	if (queries) {
+		std::memset(&page[table_at], 0, 8);
+		std::copy(raven_prelude_event_query, raven_prelude_event_query_end, page.begin() + ptrdiff_t(query_at));
+		const int32_t displacement = int32_t(table_at) - int32_t(query_at) - 7;
+		std::memcpy(&page[query_at + 3], &displacement, 4);
+		std::memcpy(&page[query_at + query_size - 8], &stubs.at(queried), 8);
+		query.start = service_page + query_at;
+	}
 	page[0] = timed || !stubs.empty();
 	for (size_t at = service_entry_size; at < entries; at += service_entry_size) {
 		if (const auto stub = stubs.find(uint32_t(service_page + at)); stub != stubs.end()) {
 			const auto jump = std::copy(raven_service_stubbed, raven_service_stubbed_end, page.begin() + ptrdiff_t(at));
-			std::memcpy(&*jump, &stub->second, 8);
+			const uint64_t target = queries && service_page + at == queried ? query.start : stub->second;
+			std::memcpy(&*jump, &target, 8);
 		} else if (timed) {
 			page[at] = 0xe9;
 			const int32_t displacement = int32_t(entries) - int32_t(at + 5);
@@ -1798,6 +1825,10 @@ static uint64_t map_service_page(NativeProcess &process, const std::map<uint32_t
 	}
 	try {
 		process.map_shared(descriptor, page.size(), 0, service_page);
+		if (void *const mapped = mmap(nullptr, page.size(), PROT_READ | PROT_WRITE, MAP_SHARED, descriptor, 0); mapped != MAP_FAILED) {
+			view.reset(static_cast<uint8_t *>(mapped), [size = page.size()](uint8_t *place) { munmap(place, size); });
+			query.table = queries ? view.get() + table_at : nullptr;
+		}
 	} catch (...) {
 		close(descriptor);
 		throw;
@@ -2213,7 +2244,7 @@ static int32_t guest_descriptor(NativeProcess &process, int descriptor)
 // objects, a host thread for each guest thread and more than one processor (on one, the thread a set wakes runs before the setter goes
 // on, which the runtime arranges: see NativeThreads::hand_over_to). The table's address goes where the event preludes read it, among
 // `places`, which are cleared when the process ends. RAVEN_GUEST_EVENTS=0 leaves every set to the runtime.
-static void start_guest_events(NativeProcess &process, ModuleSet &modules, std::vector<uint8_t *> &places)
+static void start_guest_events(NativeProcess &process, ModuleSet &modules, std::vector<uint8_t *> &places, const ServiceQuery &query)
 {
 	const char *const wanted = std::getenv("RAVEN_GUEST_EVENTS");
 	if ((wanted && std::string_view(wanted) == "0") || !process.parallel() || !process.kernel_gate() || !raven_waits_kernel(kernel_waits()) ||
@@ -2234,6 +2265,10 @@ static void start_guest_events(NativeProcess &process, ModuleSet &modules, std::
 				pointers.push_back(image.data() + symbol.address + 7 + displacement);
 				windows.push_back(event_window(module->loaded.base() + symbol.address, symbol.names.at(0)));
 			}
+	}
+	if (query.table) {
+		pointers.push_back(query.table);
+		windows.push_back(event_window(query.start, "NtQueryEvent"));
 	}
 	if (windows.empty())
 		return;
@@ -3418,6 +3453,9 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 	std::map<uint64_t, std::string> stub_names;
 	// The pointers live in the module images, which outlast this process: they are cleared when it ends so that another process mapping
 	// the same images starts with its stubs trapping.
+	// Outlives the pointers below, one of which is in it.
+	std::shared_ptr<uint8_t> service_view;
+	ServiceQuery service_query;
 	struct ServedPointers {
 		std::vector<uint8_t *> places;
 		std::vector<std::pair<uint8_t *, std::array<uint8_t, 12>>> entries;
@@ -3525,7 +3563,7 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 				if (beside_api("ntdll.dll", service))
 					beside_names.emplace(address, service);
 			}
-		timed_service_return = map_service_page(process, entered);
+		timed_service_return = map_service_page(process, entered, service_view, service_query);
 	}
 	if (cycles_named) {
 		stub_names.insert(served_names.begin(), served_names.end());
@@ -3564,7 +3602,7 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 						for (uint64_t piece = 0; piece < prelude->size(); piece += served_trap)
 							served_stubs.push_back(module->loaded.base() + symbol.address + piece);
 		}
-	start_guest_events(process, modules, served_pointers.places);
+	start_guest_events(process, modules, served_pointers.places, service_query);
 	// The guest's events leave with the process: the next one in this runtime starts without them.
 	struct GuestEventsEnd {
 		~GuestEventsEnd()

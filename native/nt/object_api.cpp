@@ -174,6 +174,8 @@ bool NativeObjectAPI::dispatch(std::string_view name)
 				else {
 					const auto state=objects.query_event(args[0]); status=state.status;
 					if (!status) { std::array<uint8_t,8> output{}; put(output,0,state.value,8); process.write_memory(args[2],output); }
+					// The next question about this handle the guest may answer itself.
+					if (!status) objects.offer_to_guest(args[0]);
 				}
 			}
 		} else {
