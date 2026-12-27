@@ -2195,7 +2195,8 @@ void NativeThreads::admin_main()
 		}
 		enter(admin);
 		try {
-			if (process.gone())
+			// The end of the process has gone through every thread by then: one a due timer or a wait started now would never be told to leave.
+			if (process.gone() || tearing_down)
 				throw ThreadExit{0};
 			admin_sources.clear();
 			serve();

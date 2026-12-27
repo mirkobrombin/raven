@@ -8591,6 +8591,15 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_custom_target(cowait_fixture${width} ALL DEPENDS ${cowait_client})
                     add_test(NAME native_cowait_x${width} COMMAND raven --run-process --execution=native --timeout-ms=20000 ${cowait_client})
                     set_tests_properties(native_cowait_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                    # A program that ends while its timers are due (timer_exit_client.c).
+                    set(timer_exit_client ${CMAKE_CURRENT_BINARY_DIR}/timer-exit-client${width}.exe)
+                    add_custom_command(OUTPUT ${timer_exit_client}
+                        COMMAND ${accprop_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${accprop_entry},--no-insert-timestamp
+                            -o ${timer_exit_client} ${LOADER_SOURCES}/timer_exit_client.c -lkernel32
+                        DEPENDS ${LOADER_SOURCES}/timer_exit_client.c VERBATIM)
+                    add_custom_target(timer_exit_fixture${width} ALL DEPENDS ${timer_exit_client})
+                    add_test(NAME native_timer_exit_x${width} COMMAND raven --run-process --execution=native ${timer_exit_client})
+                    set_tests_properties(native_timer_exit_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                     if(width EQUAL 64)
                         set(timer_queue_client ${CMAKE_CURRENT_BINARY_DIR}/timer-queue-client${width}.exe)
                         add_custom_command(OUTPUT ${timer_queue_client}
