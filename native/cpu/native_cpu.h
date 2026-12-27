@@ -395,6 +395,7 @@ private:
 	void make_served_block(uint64_t teb, uint64_t &guest, uint64_t *&host);
 	void place_served_block(uint64_t teb, uint64_t guest);
 	uint64_t map_file(int descriptor, size_t size, uint64_t offset, bool transfer, uint64_t address = 0);
+	uint64_t map_view(uint64_t guest_descriptor, size_t size, uint64_t offset, uint64_t address);
 	uint64_t receive_descriptor(int descriptor, uint64_t scratch);
 	// Memory of the guest's own, or the part of the store that begins at `stored`.
 	uint64_t map_pages(size_t size, int protection, uint64_t address, std::optional<uint64_t> stored);

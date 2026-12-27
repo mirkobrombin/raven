@@ -54,6 +54,12 @@
 
 namespace raven {
 
+// A system call made in the guest that the kernel answered with an error number.
+struct GuestCallRefused : std::runtime_error {
+	GuestCallRefused(const char *caller, int number) : std::runtime_error(std::string(caller) + " syscall: " + std::strerror(number)), error(number) {}
+	int error;
+};
+
 // Parallel guests are served by one host thread per guest thread, each tracing its own task; RAVEN_COROUTINE_HOST=1 keeps the older
 // host, where one thread serves every task and switches between coroutines.
 bool threaded_host()
@@ -732,7 +738,7 @@ uint64_t NativeChild::run_owned(uint64_t entry, uint64_t trap, uint64_t number, 
 	if (registers.rip != trap + 1)
 		throw std::runtime_error("native syscall stopped outside its gate");
 	if (registers.rax >= uint64_t(-4095))
-		throw std::runtime_error("native syscall: " + std::string(std::strerror(static_cast<int>(-registers.rax))));
+		throw GuestCallRefused("native", static_cast<int>(-registers.rax));
 	return registers.rax;
 }
 
@@ -778,7 +784,7 @@ std::vector<uint64_t> NativeChild::syscalls(std::span<const std::array<uint64_t,
 	syscall(SYS_munmap, table, length);
 	for (const auto &call : done) {
 		if (call[0] >= uint64_t(-4095))
-			throw std::runtime_error("native syscall: " + std::string(std::strerror(static_cast<int>(-call[0]))));
+			throw GuestCallRefused("native", static_cast<int>(-call[0]));
 		results.push_back(call[0]);
 	}
 	return results;
@@ -847,6 +853,9 @@ struct NativeProcess::State {
 	SharedFile store;
 	uint64_t guest_store = UINT64_MAX;
 	off_t store_end = 0;
+	// Where the next view of a 64-bit guest goes (see map_view).
+	static constexpr uint64_t first_view = 0x21000000000;
+	uint64_t next_view = first_view;
 	std::unique_ptr<SharedView> store_view(size_t size);
 	std::map<uint64_t, std::unique_ptr<SharedView>> shared_views;
 	void share_image(LoadedImage &image);
@@ -1647,7 +1656,7 @@ uint64_t NativeProcess::memory_syscall(uint64_t number, uint64_t a1, uint64_t a2
 		const uint64_t arguments[] = {number, a1, a2, a3, a4, a5, a6};
 		const uint64_t result = run_in_stub(state->atomic_gate + served_stub::gate_offset(raven_gate_request_syscall), arguments);
 		if (result >= uint64_t(-4095))
-			throw std::runtime_error("native syscall: " + std::string(std::strerror(static_cast<int>(-result))));
+			throw GuestCallRefused("native", static_cast<int>(-result));
 		return result;
 	}
 	return owned_call(0, 0, number, a1, a2, a3, a4, a5, a6);
@@ -1964,7 +1973,7 @@ uint64_t NativeProcess::agent_syscall(uint64_t number, uint64_t a1, uint64_t a2,
 	const uint64_t result = service[word::result];
 	__atomic_store_n(progress, word::idle, __ATOMIC_RELAXED);
 	if (result >= uint64_t(-4095))
-		throw std::runtime_error("agent syscall: " + std::string(std::strerror(static_cast<int>(-result))));
+		throw GuestCallRefused("agent", static_cast<int>(-result));
 	return result;
 }
 
@@ -2099,9 +2108,8 @@ uint64_t NativeProcess::map_descriptor(int descriptor, size_t size, uint64_t off
 	const auto flags = fcntl(descriptor, F_GETFL);
 	if (flags == -1 || (flags & O_ACCMODE) != O_RDWR || (offset & 4095) || offset > INT64_MAX || size > INT64_MAX - offset)
 		throw std::runtime_error("invalid native mapping descriptor or offset");
-	// map_file reserves one allocation granule more than the view, after a scratch page that can take the first granule of the same gap;
-	// without that room an x86 guest's reservation lands above 4 GiB and stops the process.
-	if (optional && state->mode == NativeMode::x86 && !low_gap(state->memory_reader(), size + 0x20000, state->limit()))
+	// map_file takes a scratch page first, which can take the first granule of the gap the view would go in.
+	if (optional && state->mode == NativeMode::x86 && !low_gap(state->memory_reader(), size + 0x10000, state->limit()))
 		return 0;
 	auto view = std::make_unique<State::SharedView>();
 	view->size = size;
@@ -2151,6 +2159,42 @@ uint64_t NativeProcess::receive_descriptor(int descriptor, uint64_t scratch)
 	return uint64_t(received);
 }
 
+// Windows places views on the 64 KiB allocation granularity and programs round view addresses down to it, so a view starts on such a
+// boundary, which the kernel does not choose by itself: 64-bit programs get their views one after another from a place where nothing else
+// is put, and a view that finds something there all the same goes further on.
+uint64_t NativeProcess::map_view(uint64_t guest_descriptor, size_t size, uint64_t offset, uint64_t address)
+{
+	constexpr uint64_t granularity = 0x10000, further = uint64_t(1) << 36, last = 0x600000000000;
+	state->allocations.reserve(state->allocations.size() + 1);
+	const bool chosen = !address && state->mode != NativeMode::x86;
+	if (!address && !chosen)
+		address = low_place(state->memory_reader(), size, state->limit());
+	uint64_t mapped = 0;
+	for (unsigned tries = 0; !mapped; ++tries) {
+		if (state->next_view + size > last)
+			state->next_view = State::first_view;
+		const uint64_t place = chosen ? state->next_view : address;
+		try {
+			mapped = memory_syscall(SYS_mmap, place, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED_NOREPLACE, guest_descriptor, offset);
+		} catch (const GuestCallRefused &refusal) {
+			if (!chosen || refusal.error != EEXIST || tries == 8)
+				throw;
+			state->next_view += further;
+			continue;
+		}
+		if (mapped != place) {
+			state->child->stop();
+			throw std::runtime_error("host returned an invalid shared mapping address");
+		}
+		if (chosen)
+			state->next_view += (size + 2 * granularity - 1) & ~(granularity - 1);
+	}
+	state->mappings.insert_or_assign(mapped, ImageMapping{mapped, size, 0, PROT_READ | PROT_WRITE});
+	++state->mapping_changes;
+	state->allocations.emplace_back(mapped, size);
+	return mapped;
+}
+
 uint64_t NativeProcess::map_file(int descriptor, size_t size, uint64_t offset, bool transfer, uint64_t address)
 {
 	std::lock_guard memory(state->memory_lock);
@@ -2163,7 +2207,7 @@ uint64_t NativeProcess::map_file(int descriptor, size_t size, uint64_t offset, b
 	std::vector<uint8_t> name(path.begin(), path.end());
 	name.push_back(0);
 	const auto scratch = map_memory(4096, PROT_READ | PROT_WRITE);
-	uint64_t guest_descriptor = uint64_t(-1);
+	uint64_t guest_descriptor = uint64_t(-1), mapped = 0;
 	try {
 		if (transfer) {
 			guest_descriptor = receive_descriptor(descriptor, scratch);
@@ -2172,36 +2216,15 @@ uint64_t NativeProcess::map_file(int descriptor, size_t size, uint64_t offset, b
 			// Reopen only the host-owned memfd; guest code never executes the Linux syscall.
 			guest_descriptor = memory_syscall(SYS_openat, uint64_t(AT_FDCWD), scratch, O_RDWR | O_CLOEXEC);
 		}
-		// Windows places views on the 64 KiB allocation granularity and programs round view addresses down to it, so a view starts on
-		// such a boundary: a reservation one granule larger is made, the file is mapped over its aligned part and the slack is returned.
-		// A view asked for at an address goes exactly there and needs no slack.
-		const uint64_t granularity = address ? 0 : 0x10000;
-		const auto hint = address ? address : state->mode == NativeMode::x86 ? low_place(state->memory_reader(), size + granularity, state->limit()) : 0;
-		const auto reserved = memory_syscall(SYS_mmap, hint, size + granularity, PROT_NONE,
-			MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | (hint ? MAP_FIXED_NOREPLACE : 0), uint64_t(-1), 0);
-		if (reserved >= state->limit() || size + granularity > state->limit() - reserved || (address && reserved != address)) {
-			state->child->stop();
-			throw std::runtime_error("host returned an invalid shared mapping address");
-		}
-		const uint64_t aligned = granularity ? (reserved + granularity - 1) & ~(granularity - 1) : reserved;
-		const auto mapped = memory_syscall(SYS_mmap, aligned, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, guest_descriptor, offset);
-		if (mapped != aligned) {
-			state->child->stop();
-			throw std::runtime_error("host returned an invalid shared mapping address");
-		}
-		if (aligned > reserved)
-			memory_syscall(SYS_munmap, reserved, aligned - reserved);
-		if (reserved + size + granularity > aligned + size)
-			memory_syscall(SYS_munmap, aligned + size, reserved + size + granularity - aligned - size);
+		mapped = map_view(guest_descriptor, size, offset, address);
 		memory_syscall(SYS_close, guest_descriptor, 0);
 		guest_descriptor = uint64_t(-1);
 		unmap_memory(scratch);
-		state->mappings.insert_or_assign(mapped, ImageMapping{mapped, size, 0, PROT_READ | PROT_WRITE});
-		++state->mapping_changes;
-		state->allocations.emplace_back(mapped, size);
 		return mapped;
 	} catch (...) {
 		try {
+			if (mapped)
+				unmap_memory(mapped);
 			if (guest_descriptor != uint64_t(-1))
 				memory_syscall(SYS_close, guest_descriptor, 0);
 			unmap_memory(scratch);
