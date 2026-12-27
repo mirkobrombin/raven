@@ -3979,6 +3979,86 @@ raven_prelude_queued_\name\()_end:
 	queued gl_draw_elements, 4, gl_draw_elements
 	queued gl_bind_buffer, 2, gl_bind_buffer
 
+/* The drawing a thread leaves in the ring of its block (see DrawingQueue in served_queue.h): MoveToEx without the old position, LineTo,
+ * a plain BitBlt, PatBlt, and TextOutW and ExtTextOutW of a short text. The contexts' table must say the context is plain (see
+ * NativeWindows::publish_dc), and the arguments must be ones the call cannot refuse: everything else, and a full ring, takes the stub. */
+	.macro drawn_begin name
+	.global raven_prelude_drawn_\name, raven_prelude_drawn_\name\()_end
+raven_prelude_drawn_\name:
+	mov r10, qword ptr [rip + 0]
+	test r10, r10
+	je .Ldrawn_\name\()_slow
+	mov r11, qword ptr [r10 + 0x748]
+	test r11, r11
+	je .Ldrawn_\name\()_slow
+	mov r10, rcx
+	drawn_context \name
+	.endm
+
+/* The context in R10 is plain; R11 holds the contexts' table. */
+	.macro drawn_context name
+	test r10, r10
+	je .Ldrawn_\name\()_slow
+	mov eax, r10d
+	and eax, 0x3ff
+	shl eax, 5
+	lea rax, [r11 + rax + 0x1000]
+	test dword ptr [rax + 0x18], 4
+	je .Ldrawn_\name\()_slow
+	cmp r10, qword ptr [rax]
+	jne .Ldrawn_\name\()_slow
+	.endm
+
+/* A coordinate from -2^18 to 2^18, so that no line is too long to draw. */
+	.macro drawn_near name, register
+	lea eax, [\register + 0x40000]
+	cmp eax, 0x80000
+	ja .Ldrawn_\name\()_slow
+	.endm
+
+/* The next record in R10, with its kind and the first arguments; R11 is the ring, at the block's second page. */
+	.macro drawn_record name, kind
+	mov r11, qword ptr gs:[0x1ff0]
+	test r11, r11
+	je .Ldrawn_\name\()_slow
+	add r11, 0x1000
+	cmp qword ptr [r11 + 8], 1
+	jne .Ldrawn_\name\()_slow
+	mov rax, qword ptr [r11]
+	cmp rax, qword ptr [r11 + 0x10]
+	jne 1f
+	mov r10, qword ptr [r11 + 0x40]
+	add r10, 32
+	mov qword ptr [r11 + 0x10], r10
+	cmp rax, r10
+	je .Ldrawn_\name\()_slow
+1:	and eax, 31
+	shl eax, 8
+	lea r10, [r11 + rax + 0x100]
+	mov qword ptr [r10], \kind
+	mov qword ptr [r10 + 8], rcx
+	mov qword ptr [r10 + 16], rdx
+	mov qword ptr [r10 + 24], r8
+	.endm
+
+/* Hands the record over. The exchange orders it before the look at the bell of a host thread that sleeps, as in a served stub. */
+	.macro drawn_end name
+	mov rax, qword ptr [r11]
+	inc rax
+	xchg qword ptr [r11], rax
+	mov rax, qword ptr [r11 - 0x1000 + 168]
+	test rax, rax
+	je 2f
+	lea r10, [r11 - 0x1000]
+	call rax
+2:	mov eax, 1
+	ret
+.Ldrawn_\name\()_slow:
+	.byte 0xe9
+	.long 0
+raven_prelude_drawn_\name\()_end:
+	.endm
+
 /* An export of ntdll that is a system service, in the 24 bytes of Windows 10's: programs that hook ntdll check them, copy them
  * elsewhere and run the copy (Chromium's sandbox/win/src/service_resolver_64.cc shows which they check). The runtime writes the number
  * where `service` ends and the address of its flag where `flag` ends. With the flag clear the export makes the system call. With it set
