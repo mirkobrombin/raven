@@ -182,6 +182,23 @@ uint32_t handle_attributes(const FileObject &file, const struct stat &metadata)
 	return attributes_of(target, file.path) | attribute_reparse;
 }
 
+// The host's status of an open handle's file. A server end of a pipe that has no client has no socket of its own yet; the one its
+// clients connect to answers for it.
+bool handle_status(const FileObject &file, struct stat &metadata)
+{
+	const auto *pipe = file.descriptor < 0 ? dynamic_cast<const PipeObject *>(&file) : nullptr;
+	return ::fstat(pipe && pipe->listener ? pipe->listener->descriptor : file.descriptor, &metadata) == 0;
+}
+
+// The name of a handle's file as its device knows it: without the drive, or for a pipe without the \\.\pipe before it. An anonymous pipe
+// has none here.
+std::u16string name_on_device(const FileObject &file)
+{
+	if (const auto *pipe = dynamic_cast<const PipeObject *>(&file))
+		return pipe->name.empty() ? std::u16string() : u"\\" + pipe->name;
+	return file.dos_path.size() >= 2 && file.dos_path[1] == u':' ? file.dos_path.substr(2) : file.dos_path;
+}
+
 uint32_t error_of(int error, bool missing_parent = false)
 {
 	return error == ENOENT && missing_parent ? 3 : windows_error(error);
@@ -2129,7 +2146,7 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 		}
 		const auto file = file_of(call[0]);
 		struct stat metadata{};
-		if (!file || ::fstat(file->descriptor, &metadata)) {
+		if (!file || !handle_status(*file, metadata)) {
 			call.fail(6);
 			return;
 		}
@@ -2152,8 +2169,7 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 			bytes[21] = S_ISDIR(metadata.st_mode) ? 1 : 0;
 			break;
 		case 2: {
-			// The name without its drive, as the volume knows it.
-			const auto name = file->dos_path.size() >= 2 && file->dos_path[1] == u':' ? file->dos_path.substr(2) : file->dos_path;
+			const auto name = name_on_device(*file);
 			bytes.assign(4 + name.size() * 2, 0);
 			put32(bytes, 0, uint32_t(name.size() * 2));
 			std::memcpy(bytes.data() + 4, name.data(), name.size() * 2);
@@ -2975,7 +2991,7 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 		};
 		const auto file = file_of(call[0]);
 		struct stat metadata{};
-		if (!file || ::fstat(file->descriptor, &metadata)) {
+		if (!file || !handle_status(*file, metadata)) {
 			call.ret(invalid_handle);
 			return;
 		}
@@ -2997,7 +3013,7 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 			const off_t at = S_ISDIR(metadata.st_mode) ? 0 : ::lseek(file->descriptor, 0, SEEK_CUR);
 			return uint64_t(at < 0 ? 0 : at);
 		};
-		const auto name = file->dos_path.size() >= 2 && file->dos_path[1] == u':' ? file->dos_path.substr(2) : file->dos_path;
+		const auto name = name_on_device(*file);
 		const auto put_name = [&](std::vector<uint8_t> &bytes, size_t at) {
 			bytes.resize(at + 4 + name.size() * 2);
 			put32(bytes, at, uint32_t(name.size() * 2));
