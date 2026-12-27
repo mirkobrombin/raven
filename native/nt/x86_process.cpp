@@ -1323,41 +1323,50 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 		return true;
 	};
 	// Runs one guest call, answering every API trap until the call returns or stops for another reason.
-	// Who answers a call, asked in this order. A served call remembers in `known` who answered it, and asks that one first the next time.
-	const std::vector<std::function<bool(std::string_view)>> dispatchers{
-		[&](std::string_view api) { return environment.dispatch(api); },
-		[&](std::string_view api) { return thread_api.dispatch(api); },
-		[&](std::string_view api) { return system_api.dispatch(api); },
-		[&](std::string_view api) { return compat.dispatch(api); },
-		[&](std::string_view api) { return direct3d9.dispatch(api); },
-		[&](std::string_view api) { return directsound.dispatch(api); },
-		malloc_dispatch,
+	// Who answers a call, asked in this order. A served call remembers in `known` the first that may answer it, and asks from there the
+	// next time: a registry can leave one call of a name to those after it and answer another, as it does for a metafile's context.
+	struct Dispatcher {
+		std::function<bool(std::string_view)> answers;
+		const ApiRegistry *registry = nullptr;
+	};
+	const std::vector<Dispatcher> dispatchers{
+		{[&](std::string_view api) { return environment.dispatch(api); }},
+		{[&](std::string_view api) { return thread_api.dispatch(api); }},
+		{[&](std::string_view api) { return system_api.dispatch(api); }},
+		{[&](std::string_view api) { return compat.dispatch(api); }},
+		{[&](std::string_view api) { return direct3d9.dispatch(api); }},
+		{[&](std::string_view api) { return directsound.dispatch(api); }},
+		{malloc_dispatch},
 #ifdef RAVEN_VULKAN_THUNK32
-		[&](std::string_view api) { return vulkan32.dispatch(api); },
+		{[&](std::string_view api) { return vulkan32.dispatch(api); }},
 #endif
 #ifdef RAVEN_OPENGL
-		opengl_dispatch,
+		{opengl_dispatch, &opengl_api},
 #endif
-		[&](std::string_view api) { return object_api.dispatch(api); },
-		[&](std::string_view api) { return module_api.dispatch(api); },
-		[&](std::string_view api) { return resources.dispatch(api); },
-		[&](std::string_view api) { return memory.dispatch(api); },
-		[&](std::string_view api) { return kernel_string_api(process, environment, entry, *launch, api); },
-		[&](std::string_view api) { return shared_api.dispatch(process, environment, api, true); },
-		desktop_dispatch,
-		[&](std::string_view api) { return profile.dispatch(api); },
-		[&](std::string_view api) { return crt.dispatch(api); },
-		[&](std::string_view api) { return unsupported_library(process, environment, api); }};
+		{[&](std::string_view api) { return object_api.dispatch(api); }},
+		{[&](std::string_view api) { return module_api.dispatch(api); }},
+		{[&](std::string_view api) { return resources.dispatch(api); }},
+		{[&](std::string_view api) { return memory.dispatch(api); }},
+		{[&](std::string_view api) { return kernel_string_api(process, environment, entry, *launch, api); }},
+		{[&](std::string_view api) { return shared_api.dispatch(process, environment, api, true); }, &shared_api},
+		{desktop_dispatch},
+		{[&](std::string_view api) { return profile.dispatch(api); }},
+		{[&](std::string_view api) { return crt.dispatch(api); }},
+		{[&](std::string_view api) { return unsupported_library(process, environment, api); }}};
 	const auto answer = [&](std::string_view api, size_t *known) {
 		try {
-			if (known && *known < dispatchers.size() && dispatchers[*known](api))
+			const bool remembered = known && *known < dispatchers.size();
+			size_t first = dispatchers.size();
+			for (size_t index = remembered ? *known : 0; index < dispatchers.size(); ++index) {
+				const auto &[answers, registry] = dispatchers[index];
+				if (!remembered && registry && registry->has(api))
+					first = std::min(first, index);
+				if (!answers(api))
+					continue;
+				if (known && !remembered)
+					*known = std::min(first, index);
 				return true;
-			for (size_t index = 0; index < dispatchers.size(); ++index)
-				if (dispatchers[index](api)) {
-					if (known)
-						*known = index;
-					return true;
-				}
+			}
 			return false;
 		} catch (const std::exception &failure) {
 			const auto error = call_failure(failure, api);
