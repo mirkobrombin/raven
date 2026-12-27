@@ -1049,6 +1049,15 @@ void OpenGLBridge::register_api(ApiRegistry &registry, NativeThreads &threads)
 		pid_t self = pid_t(::gettid());
 		s.bound.compare_exchange_strong(self, 0);
 	});
+	registry.later([](std::string_view name) {
+		return name.starts_with("gl") || name.starts_with("wgl") || name == "SwapBuffers" || name == "ChoosePixelFormat" ||
+			name == "DescribePixelFormat" || name == "SetPixelFormat" || name == "GetPixelFormat";
+	}, [this](ApiRegistry &calls) { register_calls(calls); });
+}
+
+void OpenGLBridge::register_calls(ApiRegistry &registry)
+{
+	auto &s = *state;
 	const auto choose = [&s](ApiCall &call) {
 		if (!s.dc_window(call[0])) { call.fail(6); return; }
 		if (!call[1] || call.load<uint16_t>(call[1]) < 40 || call.load<uint16_t>(call[1] + 2) != 1 ||

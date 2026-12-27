@@ -372,23 +372,23 @@ struct BesideCall {
 	enum class Kind { sleep, memory, query, event, graphics, registry };
 	std::string name;
 	Kind kind = Kind::registry;
-	const ApiRegistry::Entry *entry = nullptr;
+	// Found as the calls are registered, or for one registered later (ApiRegistry::later) by its first call.
+	mutable std::atomic<const ApiRegistry::Entry *> entry = nullptr;
 	// A call of the desktop's, one that peeks at the queue, and what it is to the shared lock.
 	bool desktop = false, peeks = false;
 	DesktopCall shape{};
 };
 
-static BesideCall beside_call_of(const std::string &name)
+static void describe_beside_call(BesideCall &call, const std::string &name)
 {
 	using Kind = BesideCall::Kind;
-	BesideCall call{name};
+	call.name = name;
 	call.kind = name == "Sleep" || name == "SleepEx" || name == "SwitchToThread" ? Kind::sleep :
 		name == "VirtualAlloc" || name == "VirtualFree" || name == "VirtualProtect" ? Kind::memory : name == "VirtualQuery" ? Kind::query :
 		name == "NtQueryEvent" ? Kind::event : name.starts_with("vk") ? Kind::graphics : Kind::registry;
 	call.desktop = desktop_beside_api(name) || gdi_beside_api(name);
 	call.peeks = name == "PeekMessageW";
 	call.shape = desktop_call_of(name);
-	return call;
 }
 
 static bool beside_api(std::string_view module, std::string_view name)
@@ -4085,7 +4085,7 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 	std::unordered_map<uint64_t, const GeneratedCommand *> vulkan_routes;
 	std::unordered_map<uint64_t, BesideCall> beside_calls;
 	for (const auto &[stub, name] : beside_names)
-		beside_calls.emplace(stub, beside_call_of(name));
+		describe_beside_call(beside_calls[stub], name);
 #ifdef RAVEN_VULKAN
 	for (const auto &[stub, name] : beside_names)
 		if (const auto *route = name.starts_with("vk") ? VulkanBridge::beside_route(name) : nullptr)
@@ -4156,7 +4156,11 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 					return graphics_beside ? graphics_beside(beside.name, nullptr, arguments) : std::nullopt;
 				// The window manager's handlers are the desktop's registry; the others are the runtime's.
 				const bool desktop_call = beside.desktop;
-				const auto *const entry = beside.entry;
+				const auto *entry = beside.entry.load(std::memory_order_acquire);
+				if (!entry && beside.name.starts_with("gl")) {
+					entry = api_registry.entry(beside.name);
+					beside.entry.store(entry, std::memory_order_release);
+				}
 				if (!entry)
 					return std::nullopt;
 				const uint32_t count = entry->arguments;
@@ -4646,7 +4650,8 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 	if (call_stubs() && !std::getenv("RAVEN_DIRECT_DRAWING"))
 		start_drawing(process, environment, modules, served_pointers.places, served_guest, windows, desktop, desktop_objects, desktop_api);
 	for (auto &[stub, call] : beside_calls)
-		call.entry = (call.desktop ? desktop_api : api_registry).entry(call.name);
+		if (!call.name.starts_with("gl"))
+			call.entry = (call.desktop ? desktop_api : api_registry).entry(call.name);
 	std::vector<const PEModule *> attached;
 	attached.reserve(order.size());
 	const auto notify_tls = [&](const PEModule &module, uint64_t reason) {

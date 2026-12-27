@@ -32,9 +32,11 @@ public:
 	// What the bridge needs of the rest, before its calls are registered: running a guest function, and the drawing calls by name.
 	void set_guest(std::function<NativeResult(uint64_t, std::span<const uint64_t>)> invoke,
 		std::function<std::optional<std::pair<uint32_t, ApiHandler>>(std::string_view)> find_drawing);
+	// The calls themselves are registered at the first look for one: they are thousands, and few programs draw with them.
 	void register_api(ApiRegistry &registry, NativeThreads &threads);
 
 private:
+	void register_calls(ApiRegistry &registry);
 	struct State;
 	std::unique_ptr<State> state;
 };

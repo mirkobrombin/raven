@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <new>
 #include <stdexcept>
 #include <system_error>
@@ -329,10 +330,32 @@ void ApiRegistry::wrap(std::string_view name, uint32_t arguments, std::function<
 	entry.handler = [previous = std::move(previous), handler = std::move(handler)](ApiCall &call) { handler(call, previous); };
 }
 
+struct ApiRegistry::Later {
+	bool (*named)(std::string_view name);
+	std::function<void(ApiRegistry &)> fill;
+	std::once_flag filled;
+	ApiRegistry registry;
+};
+
+void ApiRegistry::later(bool (*named)(std::string_view name), std::function<void(ApiRegistry &)> fill)
+{
+	if (late)
+		throw std::logic_error("a registry keeps one family of calls for later");
+	late = std::make_shared<Later>();
+	late->named = named;
+	late->fill = std::move(fill);
+	late->registry.adding_kernel = adding_kernel;
+	late->registry.adding_desktop = adding_desktop;
+}
+
 const ApiRegistry::Entry *ApiRegistry::entry(std::string_view name) const
 {
-	const auto found = entries.find(name);
-	return found != entries.end() ? &found->second : nullptr;
+	if (const auto found = entries.find(name); found != entries.end())
+		return &found->second;
+	if (!late || !late->named(name))
+		return nullptr;
+	std::call_once(late->filled, [&] { late->fill(late->registry); });
+	return late->registry.entry(name);
 }
 
 bool ApiRegistry::kernel(std::string_view name) const
@@ -349,18 +372,18 @@ bool ApiRegistry::desktop(std::string_view name) const
 
 std::optional<std::pair<uint32_t,ApiHandler>> ApiRegistry::find(std::string_view name) const
 {
-	const auto found = entries.find(name);
-	if (found == entries.end())
+	const auto *found = entry(name);
+	if (!found)
 		return std::nullopt;
-	return std::make_pair(found->second.arguments, found->second.handler);
+	return std::make_pair(found->arguments, found->handler);
 }
 
 const ApiHandler &ApiRegistry::handler(std::string_view name) const
 {
-	const auto found = entries.find(name);
-	if (found == entries.end())
+	const auto *found = entry(name);
+	if (!found)
 		throw std::logic_error("no handler is registered for " + std::string(name));
-	return found->second.handler;
+	return found->handler;
 }
 
 thread_local const char *api_in_progress = "";
@@ -369,7 +392,7 @@ bool ApiRegistry::dispatch(NativeProcess &process, NativeEnvironment &environmen
 {
 	const auto found = entries.find(name);
 	if (found == entries.end())
-		return false;
+		return entry(name) && late->registry.dispatch(process, environment, name, widen_handles);
 	auto words = process.api_arguments(found->second.arguments);
 	if (widen_handles)
 		for (auto &word : words)

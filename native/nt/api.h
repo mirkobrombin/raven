@@ -109,12 +109,14 @@ public:
 	// Puts a handler in front of the one there is, which it gets to answer through; with none, that leaves the call to the providers after
 	// the registry.
 	void wrap(std::string_view name, uint32_t arguments, std::function<void(ApiCall &, const ApiHandler &previous)> handler);
+	// Handlers added at the first look for a name `named` says is one of theirs: a family of thousands that few programs call.
+	void later(bool (*named)(std::string_view name), std::function<void(ApiRegistry &)> fill);
 	struct Entry {
 		uint32_t arguments;
 		ApiHandler handler;
 		bool kernel = false, desktop = false;
 	};
-	bool has(std::string_view name) const { return entries.contains(name); }
+	bool has(std::string_view name) const { return entry(name); }
 	// What is registered under a name, null for nothing: it stays where it is as long as the registry.
 	const Entry *entry(std::string_view name) const;
 	// The handler and word count registered under a name, for adapters that reuse it.
@@ -140,6 +142,8 @@ private:
 	};
 	// Every call of the program looks its name up here, some more than once.
 	std::unordered_map<std::string, Entry, NameHash, std::equal_to<>> entries;
+	struct Later;
+	std::shared_ptr<Later> late;
 	bool adding_kernel = false, adding_desktop = false;
 };
 
