@@ -61,4 +61,67 @@ bool ready(NativeProcess &process, Table &shared)
 
 }
 
+std::unique_ptr<GuestListing> GuestListing::open(NativeProcess &process, uint64_t handle)
+{
+	auto &shared = table();
+	std::lock_guard guard(shared.lock);
+	const size_t row = size_t(handle >> 2) % rows;
+	if (!handle || !ready(process, shared) || shared.named[row])
+		return nullptr;
+	const auto piece = std::find(shared.lent.begin(), shared.lent.end(), false);
+	if (piece == shared.lent.end())
+		return nullptr;
+	*piece = shared.named[row] = true;
+	const auto index = size_t(piece - shared.lent.begin());
+	auto &words = shared.row(row);
+	words.entries = shared.guest + table_size + index * piece_size;
+	words.copied = 0;
+	__atomic_store_n(&words.state, uint64_t(0), __ATOMIC_RELEASE);
+	__atomic_store_n(&words.handle, handle, __ATOMIC_RELEASE);
+	return std::unique_ptr<GuestListing>(new GuestListing(row, index));
+}
+
+void GuestListing::join(NativeProcess &process)
+{
+	process.set_thread_listings(table().guest);
+}
+
+GuestListing::~GuestListing()
+{
+	auto &shared = table();
+	__atomic_store_n(&shared.row(row).handle, uint64_t(0), __ATOMIC_SEQ_CST);
+	uint32_t count = 0;
+	const bool free = !lost && taken(count);
+	std::lock_guard guard(shared.lock);
+	if (free)
+		shared.lent[piece] = shared.named[row] = false;
+}
+
+uint8_t *GuestListing::entries() const
+{
+	return table().host + table_size + piece * piece_size;
+}
+
+void GuestListing::offer(uint32_t count)
+{
+	__atomic_store_n(&table().row(row).state, uint64_t(count) << 32, __ATOMIC_SEQ_CST);
+}
+
+bool GuestListing::taken(uint32_t &count)
+{
+	auto &words = table().row(row);
+	const uint64_t state = __atomic_exchange_n(&words.state, uint64_t(0), __ATOMIC_SEQ_CST);
+	count = std::min(uint32_t(state), uint32_t(state >> 32));
+	const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(20);
+	while (__atomic_load_n(&words.copied, __ATOMIC_ACQUIRE) < count) {
+		if (std::chrono::steady_clock::now() >= until) {
+			lost = true;
+			return false;
+		}
+		std::this_thread::yield();
+	}
+	__atomic_store_n(&words.copied, uint64_t(0), __ATOMIC_RELAXED);
+	return true;
+}
+
 }
