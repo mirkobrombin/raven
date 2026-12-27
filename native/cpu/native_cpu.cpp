@@ -868,6 +868,8 @@ struct NativeProcess::State {
 	std::vector<uint64_t> queued_stubs;
 	// Walked at every synchronous served call, so it is kept flat.
 	std::vector<std::pair<uint64_t, uint64_t *>> queued_blocks;
+	// What draws the records a thread left in its block's ring; empty while the threads leave none.
+	Drawing drawing;
 	std::map<uint64_t *, uint64_t> served_owners;
 	// Where the code the served exports of 32-bit providers share stands.
 	std::vector<uint64_t> served_shared32;
@@ -2705,6 +2707,40 @@ void NativeProcess::set_concurrent_queued(std::function<std::optional<uint64_t>(
 	state->concurrent_queued = std::move(alone);
 }
 
+bool NativeProcess::set_drawing(Drawing draw)
+{
+	// A host thread that sleeps while its guest runs hears of a drawing through its bell alone.
+	if (!parallel() || state->mode != NativeMode::x64 || !agent::bells())
+		return false;
+	std::lock_guard memory(state->memory_lock);
+	state->drawing = std::move(draw);
+	for (const auto &[block, teb] : state->served_owners)
+		block[DrawingQueue::present] = block[DrawingQueue::enabled] = 1;
+	return true;
+}
+
+bool NativeProcess::draw_left(uint64_t *block, bool alone)
+{
+	if (!block || !block[DrawingQueue::present])
+		return true;
+	uint64_t tail = block[DrawingQueue::tail];
+	if (__atomic_load_n(&block[DrawingQueue::head], __ATOMIC_ACQUIRE) == tail)
+		return true;
+	bool given = false;
+	return state->drawing([&]() -> const uint64_t * {
+		// The guest may use a record again once the next one is asked for.
+		if (std::exchange(given, false))
+			__atomic_store_n(&block[DrawingQueue::tail], ++tail, __ATOMIC_RELEASE);
+		const uint64_t head = __atomic_load_n(&block[DrawingQueue::head], __ATOMIC_ACQUIRE);
+		if (head == tail)
+			return nullptr;
+		if (head - tail > DrawingQueue::capacity)
+			throw std::runtime_error("a thread's drawing exceeds its ring");
+		given = true;
+		return block + DrawingQueue::records + (tail % DrawingQueue::capacity) * DrawingQueue::words;
+	}, alone);
+}
+
 void NativeProcess::set_concurrent_service(std::function<std::optional<uint64_t>(uint64_t, uint64_t, const uint64_t *)> alone)
 {
 	state->concurrent_service = std::move(alone);
@@ -2760,8 +2796,13 @@ bool NativeProcess::serve_alone(uint64_t *block)
 	if (!block || !state->concurrent_served)
 		return false;
 	const uint64_t stub = __atomic_load_n(&block[0], __ATOMIC_ACQUIRE);
+	// What the thread drew before the call comes first; the guest may have left nothing else, and goes on.
+	if (!draw_left(block, true))
+		return false;
+	if (!stub)
+		return true;
 	// A completion (the low bit) goes the usual way. The guest spins in its stub, served or called, and takes the answer as from any.
-	if (!stub || (stub & 1))
+	if (stub & 1)
 		return false;
 	// The calls the thread queued before this one come first; one that needs the turn leaves this one to the turn, which drains them.
 	if (block[ServedQueue::enabled] && !drain_queued_alone(block))
@@ -2849,10 +2890,16 @@ int NativeProcess::wait_task(pid_t task, std::chrono::steady_clock::time_point d
 		return result;
 	};
 	const uint32_t *const stop = block ? agent::stop_word(task) : nullptr;
+	// A drawing the guest left counts as a call: the calling thread draws it while the guest goes on.
+	const bool draws = block && block[DrawingQueue::present];
+	const auto left = [&] {
+		return __atomic_load_n(&block[0], __ATOMIC_SEQ_CST) ||
+			(draws && __atomic_load_n(&block[DrawingQueue::head], __ATOMIC_SEQ_CST) != block[DrawingQueue::tail]);
+	};
 	for (unsigned polls = poller.polls ? 200 - patience : 199;; ++polls) {
 		if (block && polls < 200)
 			for (unsigned looks = 0; looks < 64; ++looks) {
-				if (__atomic_load_n(&block[0], __ATOMIC_ACQUIRE))
+				if (left())
 					return came(-4);
 				if (stop && __atomic_load_n(stop, __ATOMIC_ACQUIRE) == agent::posted)
 					break;
@@ -2871,7 +2918,7 @@ int NativeProcess::wait_task(pid_t task, std::chrono::steady_clock::time_point d
 			auto *const words = const_cast<uint64_t *>(block);
 			__atomic_store_n(&words[served_stub::bell], uint64_t(1), __ATOMIC_RELAXED);
 			__atomic_store_n(&words[served_stub::ring], ring, __ATOMIC_SEQ_CST);
-			if (__atomic_load_n(&block[0], __ATOMIC_SEQ_CST))
+			if (left())
 				result = -1, errno = EINTR;
 			else
 				result = agent::wait(task, &status, __WALL, reinterpret_cast<uint32_t *>(&words[served_stub::bell]));
@@ -2880,13 +2927,24 @@ int NativeProcess::wait_task(pid_t task, std::chrono::steady_clock::time_point d
 			__atomic_store_n(&words[served_stub::bell], uint64_t(0), __ATOMIC_RELEASE);
 			errno = error;
 		} else {
-			result = agent::wait(task, &status, polls < 200 ? WNOHANG | __WALL : __WALL);
+			// A host thread without a bell would not hear of a drawing: the guest makes its calls while it sleeps.
+			auto *const enabled = draws && polls >= 200 ? const_cast<uint64_t *>(&block[DrawingQueue::enabled]) : nullptr;
+			if (enabled)
+				__atomic_store_n(enabled, uint64_t(0), __ATOMIC_SEQ_CST);
+			if (enabled && left())
+				result = -1, errno = EINTR;
+			else
+				result = agent::wait(task, &status, polls < 200 ? WNOHANG | __WALL : __WALL);
+			const int error = errno;
+			if (enabled)
+				__atomic_store_n(enabled, uint64_t(1), __ATOMIC_RELEASE);
+			errno = error;
 		}
 		if (result == task)
 			return polls < 200 ? came(status) : status;
 		if (result == -1 && errno != EINTR)
 			throw std::runtime_error(waited_wrong("cannot wait for a native guest task", task));
-		if (block && __atomic_load_n(&block[0], __ATOMIC_ACQUIRE))
+		if (block && left())
 			return came(-4);
 		if (interrupted && interrupted())
 			return -3;
@@ -3625,6 +3683,11 @@ NativeResult NativeProcess::resume_task(std::chrono::milliseconds timeout)
 			if (status == -4) {
 				// The guest left a call in its block and waits for the answer without having stopped.
 				const uint64_t stub = __atomic_load_n(&block[0], __ATOMIC_ACQUIRE);
+				draw_left(block, false);
+				if (!stub) {
+					runs = true;
+					continue;
+				}
 				if (stub & 1)
 					return returned(block, stub, std::exchange(held_in_stub, false));
 				if (!held_in_stub && serve_alone(block)) {
@@ -3777,6 +3840,8 @@ NativeResult NativeProcess::resume_task(std::chrono::milliseconds timeout)
 			throw std::runtime_error("native guest exited outside the runtime boundary");
 		state->side().stopped = true;
 		drain_queued_calls(true);
+		if (parallel())
+			draw_left(state->side().served_block, false);
 		trace(PTRACE_GETREGS, child.pid(), &registers);
 		signal = WSTOPSIG(status);
 		if (parallel() && signal == SIGSTOP) {
@@ -3946,14 +4011,17 @@ void NativeProcess::make_served_block(uint64_t teb, uint64_t &guest, uint64_t *&
 	if (descriptor < 0)
 		throw std::runtime_error("cannot create thread call block");
 	try {
-		if (ftruncate(descriptor, 4096) != 0)
+		const size_t size = state->mode == NativeMode::x64 ? DrawingQueue::block_size : 4096;
+		if (ftruncate(descriptor, off_t(size)) != 0)
 			throw std::runtime_error("cannot size thread call block");
-		guest = map_descriptor(descriptor, 4096);
+		guest = map_descriptor(descriptor, size);
 		// Raven's extended TEB holds this thread's command block beyond the Windows fields.
 		write_memory(teb + 0x1ff0, std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(&guest), 8));
 		host = static_cast<uint64_t *>(state->shared_views.at(guest)->host);
 		state->served_owners.emplace(host, teb);
 		host[request_routine] = state->request_gate;
+		if (state->drawing)
+			host[DrawingQueue::present] = host[DrawingQueue::enabled] = 1;
 		if (state->mode == NativeMode::x64 && std::getenv("RAVEN_QUEUED_GRAPHICS")) {
 			host[ServedQueue::enabled] = 1;
 			state->queued_blocks.emplace_back(guest, host);

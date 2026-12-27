@@ -266,6 +266,12 @@ public:
 	// The same for a call the guest queued earlier, which serve_alone answers first: `alone` gets the stub and the record's eight
 	// argument words followed by its four floating-point ones.
 	void set_concurrent_queued(std::function<std::optional<uint64_t>(uint64_t, const uint64_t *)> alone);
+	// Draws what a guest thread left in its block's ring (see DrawingQueue), on the thread's own host thread: `next` gives the records in
+	// order, each once the one before is drawn, and nothing at the end. `alone` says the host thread is outside the turn; the answer is
+	// false when the record last given needs the turn, which begins with it. Without a way to hear of drawings nothing is set.
+	using Drawing = std::function<bool(const std::function<const uint64_t *()> &next, bool alone)>;
+	bool set_drawing(Drawing draw);
+	bool draw_left(uint64_t *block, bool alone);
 	// The same for a system call that stopped a guest in the agent's hands: `alone` gets the address after the instruction, the number,
 	// and the four argument words followed by the stack pointer. The guest goes on at that address with the result in RAX.
 	void set_concurrent_service(std::function<std::optional<uint64_t>(uint64_t, uint64_t, const uint64_t *)> alone);
