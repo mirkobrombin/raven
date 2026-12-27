@@ -10,6 +10,7 @@
 #include <utility>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 
 namespace raven {
 
@@ -106,7 +107,14 @@ public:
 	// Puts a handler in front of the one there is, which it gets to answer through; with none, that leaves the call to the providers after
 	// the registry.
 	void wrap(std::string_view name, uint32_t arguments, std::function<void(ApiCall &, const ApiHandler &previous)> handler);
-	bool has(std::string_view name) const { return entries.contains(std::string(name)); }
+	struct Entry {
+		uint32_t arguments;
+		ApiHandler handler;
+		bool kernel = false, desktop = false;
+	};
+	bool has(std::string_view name) const { return entries.contains(name); }
+	// What is registered under a name, null for nothing: it stays where it is as long as the registry.
+	const Entry *entry(std::string_view name) const;
 	// The handler and word count registered under a name, for adapters that reuse it.
 	std::optional<std::pair<uint32_t,ApiHandler>> find(std::string_view name) const;
 	// The handler under a name that one of the runtime's own calls answers through: a missing one is a mistake of the runtime.
@@ -124,12 +132,12 @@ public:
 	bool desktop(std::string_view name) const;
 
 private:
-	struct Entry {
-		uint32_t arguments;
-		ApiHandler handler;
-		bool kernel = false, desktop = false;
+	struct NameHash {
+		using is_transparent = void;
+		size_t operator()(std::string_view name) const { return std::hash<std::string_view>{}(name); }
 	};
-	std::map<std::string, Entry> entries;
+	// Every call of the program looks its name up here, some more than once.
+	std::unordered_map<std::string, Entry, NameHash, std::equal_to<>> entries;
 	bool adding_kernel = false, adding_desktop = false;
 };
 

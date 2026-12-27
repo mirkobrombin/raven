@@ -329,21 +329,27 @@ void ApiRegistry::wrap(std::string_view name, uint32_t arguments, std::function<
 	entry.handler = [previous = std::move(previous), handler = std::move(handler)](ApiCall &call) { handler(call, previous); };
 }
 
+const ApiRegistry::Entry *ApiRegistry::entry(std::string_view name) const
+{
+	const auto found = entries.find(name);
+	return found != entries.end() ? &found->second : nullptr;
+}
+
 bool ApiRegistry::kernel(std::string_view name) const
 {
-	const auto found = entries.find(std::string(name));
-	return found != entries.end() && found->second.kernel;
+	const auto *found = entry(name);
+	return found && found->kernel;
 }
 
 bool ApiRegistry::desktop(std::string_view name) const
 {
-	const auto found = entries.find(std::string(name));
-	return found != entries.end() && found->second.desktop;
+	const auto *found = entry(name);
+	return found && found->desktop;
 }
 
 std::optional<std::pair<uint32_t,ApiHandler>> ApiRegistry::find(std::string_view name) const
 {
-	const auto found = entries.find(std::string(name));
+	const auto found = entries.find(name);
 	if (found == entries.end())
 		return std::nullopt;
 	return std::make_pair(found->second.arguments, found->second.handler);
@@ -351,7 +357,7 @@ std::optional<std::pair<uint32_t,ApiHandler>> ApiRegistry::find(std::string_view
 
 const ApiHandler &ApiRegistry::handler(std::string_view name) const
 {
-	const auto found = entries.find(std::string(name));
+	const auto found = entries.find(name);
 	if (found == entries.end())
 		throw std::logic_error("no handler is registered for " + std::string(name));
 	return found->second.handler;
@@ -361,7 +367,7 @@ thread_local const char *api_in_progress = "";
 
 bool ApiRegistry::dispatch(NativeProcess &process, NativeEnvironment &environment, std::string_view name, bool widen_handles) const
 {
-	const auto found = entries.find(std::string(name));
+	const auto found = entries.find(name);
 	if (found == entries.end())
 		return false;
 	auto words = process.api_arguments(found->second.arguments);
