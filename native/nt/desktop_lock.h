@@ -6,9 +6,9 @@
 #include <x86intrin.h>
 #include <mutex>
 #include <pthread.h>
+#include <span>
 #include <stdexcept>
 #include <thread>
-#include <vector>
 
 #include "cpu/call_cycles.h"
 #include "desktop/desktop_hold.h"
@@ -169,14 +169,19 @@ struct DesktopRelease {
 // two scopes never wait for each other in a circle; a stripe is held only inside one call, never over a callback.
 class DesktopStripes {
 public:
-	explicit DesktopStripes(const std::vector<uint64_t> &handles)
+	// The most objects a call names: two contexts with their bitmaps, and one more bitmap.
+	static constexpr size_t most = 5;
+
+	explicit DesktopStripes(std::span<const uint64_t> handles)
 	{
+		if (handles.size() > most)
+			throw std::logic_error("a call names more objects than the desktop's stripes are taken for");
 		for (const uint64_t handle : handles)
 			if (handle)
-				taken.push_back(stripe(handle));
-		std::sort(taken.begin(), taken.end());
-		taken.erase(std::unique(taken.begin(), taken.end()), taken.end());
-		for (const size_t index : taken)
+				taken[held++] = stripe(handle);
+		std::sort(taken.begin(), taken.begin() + held);
+		held = size_t(std::unique(taken.begin(), taken.begin() + held) - taken.begin());
+		for (const size_t index : std::span(taken).first(held))
 			if (!locks()[index].try_lock()) {
 				const uint64_t started = __rdtsc();
 				locks()[index].lock();
@@ -185,8 +190,8 @@ public:
 	}
 	~DesktopStripes()
 	{
-		for (auto index = taken.rbegin(); index != taken.rend(); ++index)
-			locks()[*index].unlock();
+		while (held)
+			locks()[taken[--held]].unlock();
 	}
 	DesktopStripes(const DesktopStripes &) = delete;
 	DesktopStripes &operator=(const DesktopStripes &) = delete;
@@ -200,7 +205,8 @@ private:
 		static std::array<std::mutex, count> made;
 		return made;
 	}
-	std::vector<size_t> taken;
+	std::array<size_t, most> taken;
+	size_t held = 0;
 };
 
 }
