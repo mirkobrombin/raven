@@ -127,3 +127,57 @@ jobs:
           path: ${{ runner.temp }}/ci/result-${{ matrix.group }}.json
           retention-days: 90
 
+  report:
+    name: Compare
+    needs: [runtimes, measure]
+    if: always() && needs.runtimes.result == 'success'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      actions: read # the figures of the nights before
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the figures
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: benchmark-result-*
+          path: ${{ runner.temp }}/results
+
+      - name: Download the versions
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: benchmark-versions
+          path: ${{ runner.temp }}/versions
+
+      # Each night hands the history to the next one; only main's counts.
+      - name: Take the history
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          id=$(gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts?name=benchmark-history&per_page=100" \
+            --jq '[.artifacts[] | select(.workflow_run.head_branch == "main" and (.expired | not))] | sort_by(.created_at) | last | .id // empty')
+          if [ -n "${id}" ]; then
+            gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts/${id}/zip" > "${RUNNER_TEMP}/history.zip"
+            unzip -q "${RUNNER_TEMP}/history.zip" history.json -d "${RUNNER_TEMP}"
+          fi
+
+      - name: Put them together
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/benchmark-report.py "${RUNNER_TEMP}/results" "${RUNNER_TEMP}/versions/versions.json" "${RUNNER_TEMP}/history.json" |
+            tee -a "${GITHUB_STEP_SUMMARY}"
+
+      - name: Upload the history
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: benchmark-history
+          path: ${{ runner.temp }}/history.json
+          retention-days: 90
