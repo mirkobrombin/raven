@@ -100,6 +100,8 @@ private:
 		template<typename... Arguments>
 		auto emplace(Arguments &&...arguments) { ++changes; return Table::emplace(std::forward<Arguments>(arguments)...); }
 		template<typename... Arguments>
+		auto emplace_hint(Arguments &&...arguments) { ++changes; return Table::emplace_hint(std::forward<Arguments>(arguments)...); }
+		template<typename... Arguments>
 		auto try_emplace(Arguments &&...arguments) { ++changes; return Table::try_emplace(std::forward<Arguments>(arguments)...); }
 		template<typename... Arguments>
 		auto erase(Arguments &&...arguments) { ++changes; return Table::erase(std::forward<Arguments>(arguments)...); }

@@ -15,6 +15,7 @@
 #include <charconv>
 #include <fstream>
 #include <initializer_list>
+#include <iterator>
 #include <stdexcept>
 #include <tuple>
 #include <utility>
@@ -1423,7 +1424,9 @@ void NativeRegistry::apply(std::string_view text)
 	if (fields[0] == "K" && count == 2) {
 		auto path = field_text(fields[1]);
 		auto folded = fold(path);
-		recent_key = keys.emplace(std::move(folded), Key{std::move(path), {}}).first;
+		// A saved hive holds its keys in order, each to be added right after the one before it.
+		const auto place = recent_path.empty() || recent_key == keys.end() ? keys.end() : std::next(recent_key);
+		recent_key = keys.emplace_hint(place, std::move(folded), Key{std::move(path), {}});
 		recent_path = fields[1];
 	} else if (fields[0] == "V" && count == 5) {
 		const auto name = field_text(fields[2]);
