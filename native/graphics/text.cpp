@@ -410,23 +410,23 @@ TextRenderer::~TextRenderer() = default;
 
 TextMetrics TextRenderer::metrics(std::span<const uint8_t,92> definition)
 {
-	auto [font,family]=state->font(definition); SkFontMetrics source; font.getMetrics(&source);
-	const auto rounded=[](float value) { return int32_t(std::lround(value)); };
-	const auto ascent=rounded(-source.fAscent),descent=rounded(source.fDescent);
-	std::array<uint8_t,96> table{};
-	if (state->faces[family]->getTableData(0x4f532f32,0,table.size(),table.data())!=table.size())
-		throw std::runtime_error("qualified font has no complete OS/2 metrics");
-	const auto character=[&](size_t at) { return uint16_t((uint16_t(table[at])<<8)|table[at+1]); };
-	return {ascent+descent,ascent,descent,rounded(-source.fAscent+source.fDescent-font.getSize()),rounded(source.fLeading),
-		rounded(source.fAvgCharWidth),rounded(source.fMaxCharWidth),character(64),character(66),31,character(92),
-		uint8_t(family==0 ? 39 : family==1 ? 54 : 23)};
+	const auto known=state->prepared(definition);
+	if (!known->measured) throw known->refusal;
+	return known->metrics;
+}
+
+// Whether text has only characters the measured fonts were measured with.
+static bool measured_text(std::span<const uint16_t> text)
+{
+	return std::all_of(text.begin(),text.end(),[](uint16_t c) {
+		return (c>=32 && c<=126) || (c>=0x00a0 && c<=0x024f) || (c>=0x0370 && c<=0x03ff) || (c>=0x1e00 && c<=0x1eff);
+	});
 }
 
 static std::vector<SkGlyphID> glyphs(const SkFont &font,std::span<const uint16_t> text)
 {
 	if (text.size()>4096) throw uint32_t(87);
-	for (const auto c : text)
-		if (!((c>=32 && c<=126) || (c>=0x00a0 && c<=0x024f) || (c>=0x0370 && c<=0x03ff) || (c>=0x1e00 && c<=0x1eff))) throw uint32_t(120);
+	if (!measured_text(text)) throw uint32_t(120);
 	std::vector<SkGlyphID> result(text.size());
 	const auto count=font.textToGlyphs(text.data(),text.size_bytes(),SkTextEncoding::kUTF16,result);
 	if (count!=text.size()) throw uint32_t(120);
@@ -646,17 +646,7 @@ TextMetrics TextRenderer::logical_metrics(std::span<const uint8_t,92> definition
 		return {size,size,0,0,0,size,size,32,255,31,32,0x32};
 	}
 	// Fonts inside the qualified subset keep their measured OS/2 metrics.
-	try { return metrics(definition); } catch (const uint32_t &) {}
-	auto font=state->logical(definition); SkFontMetrics source; font.getMetrics(&source);
-	const auto rounded=[](float value) { return int32_t(std::lround(value)); };
-	const auto cell=state->cell(font,definition);
-	const auto ascent=rounded(cell.ascent),descent=rounded(cell.descent);
-	const auto average=source.fAvgCharWidth>0 ? source.fAvgCharWidth : font.getSize()*0.5f;
-	const auto maximum=source.fMaxCharWidth>0 ? source.fMaxCharWidth : font.getSize();
-	// Fixed-pitch faces report no variable-pitch flag.
-	const bool fixed=state->is_fixed(font.getTypeface());
-	return {ascent+descent,ascent,descent,std::max(0,rounded(cell.ascent+cell.descent-font.getSize())),rounded(cell.leading),
-		rounded(average),rounded(maximum),32,255,31,32,uint8_t(fixed ? 0x36 : 0x27)};
+	return state->prepared(definition)->metrics;
 }
 
 std::vector<uint8_t> TextRenderer::logical_table(std::span<const uint8_t,92> definition,uint32_t tag)
