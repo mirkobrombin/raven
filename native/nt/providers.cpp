@@ -3194,10 +3194,25 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 	std::unordered_map<const PEModule *, std::u16string> locations;
 	for (const NativePaths files(prefix); const auto &[name, module] : modules.all())
 		locations.emplace(module.get(), module_location(*module, entry, launch ? launch->image_path : from_utf8(entry.name), files));
+	// The words of the images this process writes for the guest to read: the block's address in front of the calls the guest answers.
+	std::vector<uint8_t *> written = served_pointers.places;
+	for (const auto &[module_key, module] : modules.all()) {
+		const std::string_view module_name = module_key.starts_with("system32-") ? std::string_view(module_key).substr(9) : std::string_view(module_key);
+		if (module->runtime_api)
+			for (const auto &symbol : module->exports)
+				if (symbol.address && !symbol.names.empty() && symbol.forwarder.empty() &&
+					placed_block_prelude(module->loaded.data(), module_name, symbol.names.at(0), symbol.address)) {
+					auto image = module->loaded.data();
+					int32_t displacement = 0;
+					std::memcpy(&displacement, image.data() + symbol.address + 3, 4);
+					written.push_back(image.data() + symbol.address + 7 + displacement);
+				}
+	}
 	// A warm host stops here, before the guest process exists: each start forked from it goes on with images of its own.
 	warm_point([&] {
+		// The runtime's own libraries lend their pages, but not where the program's Vulkan commands are put later.
 		for (const auto &[name, module] : modules.all())
-			module->loaded.detach();
+			module->loaded.detach(name != "vulkan-1.dll" && (module->runtime_api || name.starts_with("raven-")), written);
 	});
 	const auto runtime_directory = std::filesystem::path(bootstrap).parent_path();
 	const bool vulkan_inprocess = vulkan_inprocess_requested() && modules.all().contains("vulkan-1.dll") &&

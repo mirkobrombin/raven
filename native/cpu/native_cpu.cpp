@@ -1048,6 +1048,8 @@ NativeProcess::NativeProcess(std::span<LoadedImage *const> images, const std::st
 		if (mapped_image->data().size() > state->limit() || mapped_image->base() > state->limit() - mapped_image->data().size())
 			throw std::runtime_error("native image does not fit the guest address space");
 		descriptors.push_back(mapped_image->descriptor());
+		if (mapped_image->lender() >= 0)
+			descriptors.push_back(mapped_image->lender());
 	}
 	// The first thread's stack is as large as the program's headers reserve, as Windows makes it, from 1 MiB to 64 MiB. Both sides map
 	// it; the guest is born with its file.
@@ -1065,6 +1067,9 @@ NativeProcess::NativeProcess(std::span<LoadedImage *const> images, const std::st
 		image_calls.push_back(calls.size());
 		calls.push_back({SYS_mmap, mapped_image->base(), mapped_image->data().size(), PROT_NONE, MAP_SHARED | MAP_FIXED_NOREPLACE,
 			static_cast<uint64_t>(mapped_image->descriptor()), 0});
+		for (const auto &range : mapped_image->lent())
+			calls.push_back({SYS_mmap, range.address, range.size, PROT_NONE, MAP_PRIVATE | MAP_FIXED,
+				static_cast<uint64_t>(mapped_image->lender()), range.file_offset});
 		for (const auto &mapping : mapped_image->mappings())
 			calls.push_back({SYS_mprotect, mapping.address, mapping.size, static_cast<uint64_t>(mapping.protection), 0, 0, 0});
 	}
