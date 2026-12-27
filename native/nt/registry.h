@@ -135,7 +135,9 @@ private:
 	void load();
 	// The hive file's records from `from` on: each applies to the keys in the order the file holds them. The size read is returned.
 	long long replay(long long from);
-	void apply(const std::string &record);
+	void apply(std::string_view record);
+	// Applies whole lines of records and returns how many bytes they took.
+	size_t apply_lines(std::string_view records);
 	// The key the last record named, by its path as the file spells it: a key's values follow it in the file, and each would otherwise
 	// look the same long path up again. Forgotten as a replay begins and when a record deletes keys.
 	std::string recent_path;

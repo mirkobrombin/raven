@@ -122,6 +122,39 @@ std::string unescape(std::string_view text)
 	return result;
 }
 
+// What a file holds from an offset on; nothing for one that cannot be read.
+std::string read_from(const std::filesystem::path &path, long long from)
+{
+	std::ifstream input(path, std::ios::binary | std::ios::ate);
+	const long long end = input ? (long long)input.tellg() : 0;
+	std::string bytes(size_t(std::max(end - from, 0LL)), '\0');
+	input.seekg(from);
+	input.read(bytes.data(), std::streamsize(bytes.size()));
+	bytes.resize(size_t(std::max<std::streamsize>(input.gcount(), 0)));
+	return bytes;
+}
+
+// A field of a record as text: unescaped and decoded at once when it is plain ASCII, as almost every one is.
+std::u16string field_text(std::string_view text)
+{
+	std::u16string result(text.size(), u'\0');
+	size_t size = 0;
+	for (size_t index = 0; index < text.size(); ++index) {
+		char character = text[index];
+		if (static_cast<unsigned char>(character) >= 0x80 || (character == '\\' && index + 1 >= text.size()))
+			return decode_utf8(unescape(text));
+		if (character == '\\') {
+			character = text[++index];
+			if (static_cast<unsigned char>(character) >= 0x80)
+				return decode_utf8(unescape(text));
+			character = character == 't' ? '\t' : character == 'n' ? '\n' : character == 'r' ? '\r' : character;
+		}
+		result[size++] = char16_t(character);
+	}
+	result.resize(size);
+	return result;
+}
+
 }
 
 NativeRegistry::NativeRegistry(std::filesystem::path file) : file(std::move(file))
@@ -1321,11 +1354,7 @@ void NativeRegistry::replay_layer()
 {
 	if (layer_file.empty())
 		return;
-	std::ifstream input(layer_file, std::ios::binary);
-	std::string line;
-	recent_path.clear();
-	while (std::getline(input, line) && !input.eof())
-		apply(line);
+	apply_lines(read_from(layer_file, 0));
 }
 
 void NativeRegistry::set_layer(std::filesystem::path layer, std::function<bool(std::u16string_view)> owns,
@@ -1363,26 +1392,24 @@ void NativeRegistry::load()
 
 long long NativeRegistry::replay(long long from)
 {
-	std::ifstream input(file, std::ios::binary);
-	input.seekg(from);
-	std::string line;
-	long long position = from;
-	recent_path.clear();
-	// Only whole lines count: a record another process is still writing is read the next time.
-	while (std::getline(input, line) && !input.eof()) {
-		position += (long long)line.size() + 1;
-		apply(line);
-	}
-	loaded = position;
-	return position;
+	return loaded = from + (long long)apply_lines(read_from(file, from));
 }
 
-void NativeRegistry::apply(const std::string &line)
+size_t NativeRegistry::apply_lines(std::string_view records)
+{
+	recent_path.clear();
+	// Only whole lines count: a record another process is still writing is read the next time.
+	size_t start = 0;
+	for (size_t end; (end = records.find('\n', start)) != records.npos; start = end + 1)
+		apply(records.substr(start, end - start));
+	return start;
+}
+
+void NativeRegistry::apply(std::string_view text)
 {
 	// The fields of the record, without copies; a record of more fields than any kind has is unknown.
 	std::array<std::string_view, 6> fields{};
 	size_t count = 0;
-	const std::string_view text(line);
 	size_t start = 0;
 	for (size_t tab; count < fields.size() - 1 && (tab = text.find('\t', start)) != text.npos; start = tab + 1)
 		fields[count++] = text.substr(start, tab - start);
@@ -1394,27 +1421,28 @@ void NativeRegistry::apply(const std::string &line)
 		return uint32_t(value);
 	};
 	if (fields[0] == "K" && count == 2) {
-		const auto path = decode_utf8(unescape(fields[1]));
-		recent_key = keys.emplace(fold(path), Key{path, {}}).first;
+		auto path = field_text(fields[1]);
+		auto folded = fold(path);
+		recent_key = keys.emplace(std::move(folded), Key{std::move(path), {}}).first;
 		recent_path = fields[1];
 	} else if (fields[0] == "V" && count == 5) {
-		const auto name = decode_utf8(unescape(fields[2]));
+		const auto name = field_text(fields[2]);
 		if (recent_path.empty() || recent_path != fields[1]) {
-			recent_key = keys.find(fold(decode_utf8(unescape(fields[1]))));
+			recent_key = keys.find(fold(field_text(fields[1])));
 			recent_path = fields[1];
 		}
 		const auto found = recent_key;
 		// A value set by a process that had not yet read another one's deletion of the key is lost with the key, as on Windows.
 		if (found != keys.end())
-			found->second.values[fold(name)] = Value{name, number(fields[3]), unhex(fields[4])};
+			found->second.values.insert_or_assign(found->second.values.end(), fold(name), Value{name, number(fields[3]), unhex(fields[4])});
 	} else if (fields[0] == "Y" && count == 3) {
 		// A value deleted.
-		if (const auto found = keys.find(fold(decode_utf8(unescape(fields[1])))); found != keys.end())
-			found->second.values.erase(fold(decode_utf8(unescape(fields[2]))));
+		if (const auto found = keys.find(fold(field_text(fields[1]))); found != keys.end())
+			found->second.values.erase(fold(field_text(fields[2])));
 	} else if (fields[0] == "X" && count == 3) {
 		recent_path.clear();
 		// A key deleted with everything below it, or emptied ("0") when it stays.
-		const auto folded = fold(decode_utf8(unescape(fields[1])));
+		const auto folded = fold(field_text(fields[1]));
 		const auto prefix = folded + u'\\';
 		keys.erase(keys.lower_bound(prefix), std::find_if(keys.lower_bound(prefix), keys.end(), [&](const auto &item) { return !item.first.starts_with(prefix); }));
 		if (fields[2] == "0") {
@@ -1422,7 +1450,7 @@ void NativeRegistry::apply(const std::string &line)
 				found->second.values.clear();
 		} else
 			keys.erase(folded);
-	} else if (!line.empty()) {
+	} else if (!text.empty()) {
 		throw std::runtime_error("registry hive contains an unknown record");
 	}
 }
