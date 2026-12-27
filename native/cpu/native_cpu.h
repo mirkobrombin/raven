@@ -111,6 +111,8 @@ public:
 	bool read_alone(uint64_t address, void *into, size_t size) const;
 	// The same for writing: false when any of it is not writable in the guest, which then sees none of the bytes that did not go.
 	bool write_alone(uint64_t address, const void *from, size_t size);
+	// The same with the kernel reading `from`, which may be a mapped file that another program cuts short: the copy fails then.
+	bool copy_alone(uint64_t address, const void *from, size_t size);
 	// Whether a host thread that does not hold the turn may map, protect and free guest memory: the agent's service thread then makes
 	// the system calls, for any host thread, and the records of the guest's memory have their own lock.
 	bool memory_beside() const;

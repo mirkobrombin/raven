@@ -1406,6 +1406,11 @@ bool NativeProcess::write_alone(uint64_t address, const void *from, size_t size)
 			std::memcpy(shared, from, size);
 			return true;
 		}
+	return copy_alone(address, from, size);
+}
+
+bool NativeProcess::copy_alone(uint64_t address, const void *from, size_t size)
+{
 	const pid_t task = state->memory_reader();
 	for (size_t offset = 0; offset < size;) {
 		const iovec local{const_cast<uint8_t *>(static_cast<const uint8_t *>(from)) + offset, size - offset};

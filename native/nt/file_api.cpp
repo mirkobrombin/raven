@@ -42,6 +42,28 @@
 
 namespace raven {
 
+FileWindow::~FileWindow()
+{
+	if (base)
+		::munmap(base, length);
+}
+
+const uint8_t *FileWindow::at(int descriptor, uint64_t position, size_t size)
+{
+	if (!base || position < start || position + size > start + length) {
+		if (base)
+			::munmap(std::exchange(base, nullptr), length);
+		start = position & ~(step - 1);
+		if (size > length - step)
+			return nullptr;
+		void *const mapped = ::mmap(nullptr, length, PROT_READ, MAP_SHARED, descriptor, off_t(start));
+		if (mapped == MAP_FAILED)
+			return nullptr;
+		base = static_cast<uint8_t *>(mapped);
+	}
+	return base + (position - start);
+}
+
 FileObject::~FileObject()
 {
 	if (descriptor >= 0)
@@ -433,7 +455,7 @@ private:
 // ReadFile and WriteFile of a plain file served beside the turn (ApiCall::alone): a regular file opened for synchronous transfers, no
 // OVERLAPPED, a count to report. Anything else (a pipe, a console, an overlapped handle, an error to report) is served in the turn. The
 // file pointer moves only once the guest holds what was read, so a read that needs the turn after all is served again from where it began.
-static std::shared_ptr<FileObject> plain_file(NativeObjects &objects, ApiCall &call)
+static std::shared_ptr<FileObject> plain_file(NativeObjects &objects, ApiCall &call, uint64_t *length = nullptr)
 {
 	if (call[4] || !call[3] || call.u32(2) > (16U << 20))
 		throw ApiNeedsTurn{};
@@ -441,6 +463,8 @@ static std::shared_ptr<FileObject> plain_file(NativeObjects &objects, ApiCall &c
 	struct stat status{};
 	if (!file || file->directory || (file->flags & 0x40000000U) || ::fstat(file->descriptor, &status) || !S_ISREG(status.st_mode))
 		throw ApiNeedsTurn{};
+	if (length)
+		*length = uint64_t(status.st_size);
 	return file;
 }
 
@@ -522,18 +546,27 @@ private:
 
 static void read_beside(NativeObjects &objects, ApiCall &call)
 {
-	const auto file = plain_file(objects, call);
+	uint64_t length = 0;
+	const auto file = plain_file(objects, call, &length);
 	if (!file->readable())
 		throw ApiNeedsTurn{};
-	// In pieces that stay in the processor's cache between the two copies.
-	constexpr size_t piece = 256 << 10;
-	const TransferBuffer buffer(piece);
 	const size_t size = call.u32(2);
 	std::lock_guard lock(file->transfer);
 	const off_t position = ::lseek(file->descriptor, 0, SEEK_CUR);
 	if (position < 0)
 		throw ApiNeedsTurn{};
 	size_t count = 0;
+	// Below this a copy costs less than the pages of the file mapped for it.
+	constexpr size_t mapped = 32 << 10;
+	if (size >= mapped && uint64_t(position) < length) {
+		const size_t there = size_t(std::min<uint64_t>(size, length - uint64_t(position)));
+		const auto *bytes = there >= mapped ? file->window.at(file->descriptor, uint64_t(position), there) : nullptr;
+		if (bytes && call.process.copy_alone(call[1], bytes, there))
+			count = there;
+	}
+	// The rest, and a read the window could not make, in pieces that stay in the processor's cache between the two copies.
+	constexpr size_t piece = 256 << 10;
+	const TransferBuffer buffer(piece);
 	while (count < size) {
 		const size_t wanted = std::min(piece, size - count);
 		const auto got = ::pread(file->descriptor, buffer.data(), wanted, position + off_t(count));
