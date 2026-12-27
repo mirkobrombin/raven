@@ -17,6 +17,8 @@ build=(
     # The Wayland desktop is generated from wayland-protocols, and the OpenGL bridge links EGL, GL and GLU.
     mesa-libEGL-devel mesa-libGL-devel mesa-libGLU-devel
     vulkan-loader-devel vulkan-headers openssl-devel
+    # The raven command is linked statically, which spares each start the loading of the C++ library.
+    glibc-static libstdc++-static
     # The configure step registers the software Vulkan tests only when it finds Mesa's driver manifest, and the ones that run under
     # the validation layer only when it finds the layer.
     mesa-vulkan-drivers vulkan-validation-layers

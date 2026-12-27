@@ -508,7 +508,7 @@ jobs:
           dnf install -y --setopt=install_weak_deps=False git python3 python3-fonttools cmake make ccache clang llvm lld bison patch \
             tar xz zstd cargo rust wayland-devel wayland-protocols-devel libxkbcommon-devel libxkbcommon-x11-devel libxcb-devel \
             pixman-devel freetype-devel mesa-libEGL-devel mesa-libGL-devel mesa-libGLU-devel vulkan-loader-devel vulkan-headers \
-            openssl-devel zlib-devel binutils perl-IPC-Cmd perl-FindBin perl-Time-Piece perl-File-Compare perl-File-Copy
+            openssl-devel zlib-devel glibc-static libstdc++-static binutils perl-IPC-Cmd perl-FindBin perl-Time-Piece perl-File-Compare perl-File-Copy
           dnf clean all
           git config --global --add safe.directory "*"
 
