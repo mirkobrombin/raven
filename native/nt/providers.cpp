@@ -1584,13 +1584,17 @@ static bool drawn_api(std::string_view module, std::string_view name)
 	return module == "gdi32.dll" && (name == "MoveToEx" || name == "LineTo" || name == "BitBlt" || name == "PatBlt" || name == "TextOutW" || name == "ExtTextOutW");
 }
 
-template<const uint8_t *begin, const uint8_t *end>
+template<const uint8_t *begin, const uint8_t *rounds, const uint8_t *end>
 static const std::vector<uint8_t> &drawn_prelude()
 {
 	static_assert(DrawingQueue::head * 8 == 0x1000 && DrawingQueue::enabled * 8 == 0x1008 && DrawingQueue::limit * 8 == 0x1010 &&
 		DrawingQueue::tail * 8 == 0x1040 && DrawingQueue::records * 8 == 0x1100 && DrawingQueue::words == 32 && DrawingQueue::capacity == 32 &&
 		DrawingQueue::most_characters == 108 && DrawingQueue::text == 5 && DrawingQueue::fill == 6 && served_stub::ring * 8 == 168, "the drawn preludes' offsets are written into their code");
-	static const std::vector<uint8_t> code = prelude_code(begin, end);
+	static const std::vector<uint8_t> code = [] {
+		auto made = prelude_code(begin, end);
+		spin::fit(made, size_t(rounds - begin));
+		return made;
+	}();
 	return code;
 }
 
@@ -1691,13 +1695,13 @@ static const std::vector<uint8_t> *block_prelude(std::string_view module, std::s
 		add({"gdi32.dll"}, {"GetTextAlign"}, dc_get_text_align_prelude);
 		add({"gdi32.dll"}, {"LPtoDP"}, dc_to_device_prelude);
 		add({"gdi32.dll"}, {"DPtoLP"}, dc_to_logical_prelude);
-		add({"gdi32.dll"}, {"MoveToEx"}, drawn_prelude<raven_prelude_drawn_move, raven_prelude_drawn_move_end>);
-		add({"gdi32.dll"}, {"LineTo"}, drawn_prelude<raven_prelude_drawn_line, raven_prelude_drawn_line_end>);
-		add({"gdi32.dll"}, {"BitBlt"}, drawn_prelude<raven_prelude_drawn_copy, raven_prelude_drawn_copy_end>);
-		add({"gdi32.dll"}, {"PatBlt"}, drawn_prelude<raven_prelude_drawn_paint, raven_prelude_drawn_paint_end>);
-		add({"user32.dll"}, {"FillRect"}, drawn_prelude<raven_prelude_drawn_fill, raven_prelude_drawn_fill_end>);
-		add({"gdi32.dll"}, {"TextOutW"}, drawn_prelude<raven_prelude_drawn_text, raven_prelude_drawn_text_end>);
-		add({"gdi32.dll"}, {"ExtTextOutW"}, drawn_prelude<raven_prelude_drawn_text_extended, raven_prelude_drawn_text_extended_end>);
+		add({"gdi32.dll"}, {"MoveToEx"}, drawn_prelude<raven_prelude_drawn_move, raven_prelude_drawn_move_rounds, raven_prelude_drawn_move_end>);
+		add({"gdi32.dll"}, {"LineTo"}, drawn_prelude<raven_prelude_drawn_line, raven_prelude_drawn_line_rounds, raven_prelude_drawn_line_end>);
+		add({"gdi32.dll"}, {"BitBlt"}, drawn_prelude<raven_prelude_drawn_copy, raven_prelude_drawn_copy_rounds, raven_prelude_drawn_copy_end>);
+		add({"gdi32.dll"}, {"PatBlt"}, drawn_prelude<raven_prelude_drawn_paint, raven_prelude_drawn_paint_rounds, raven_prelude_drawn_paint_end>);
+		add({"user32.dll"}, {"FillRect"}, drawn_prelude<raven_prelude_drawn_fill, raven_prelude_drawn_fill_rounds, raven_prelude_drawn_fill_end>);
+		add({"gdi32.dll"}, {"TextOutW"}, drawn_prelude<raven_prelude_drawn_text, raven_prelude_drawn_text_rounds, raven_prelude_drawn_text_end>);
+		add({"gdi32.dll"}, {"ExtTextOutW"}, drawn_prelude<raven_prelude_drawn_text_extended, raven_prelude_drawn_text_extended_rounds, raven_prelude_drawn_text_extended_end>);
 		add({"user32.dll"}, {"DestroyIcon"}, destroy_icon_prelude);
 		add({"gdi32.dll"}, {"DeleteDC"}, delete_dc_prelude);
 		add({"gdi32.dll"}, {"DeleteObject"}, delete_object_prelude);

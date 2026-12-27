@@ -4033,9 +4033,10 @@ raven_prelude_queued_\name\()_end:
 
 /* The drawing a thread leaves in the ring of its block (see DrawingQueue in served_queue.h): MoveToEx without the old position, LineTo,
  * a plain BitBlt, PatBlt, FillRect, and TextOutW and ExtTextOutW of a short text. The contexts' table must say the context is plain (see
- * NativeWindows::publish_dc), and the arguments must be ones the call cannot refuse: everything else, and a full ring, takes the stub. */
+ * NativeWindows::publish_dc), and the arguments must be ones the call cannot refuse: everything else, and a ring that stays full, takes
+ * the stub. */
 	.macro drawn_begin name
-	.global raven_prelude_drawn_\name, raven_prelude_drawn_\name\()_end
+	.global raven_prelude_drawn_\name, raven_prelude_drawn_\name\()_rounds, raven_prelude_drawn_\name\()_end
 raven_prelude_drawn_\name:
 	mov r10, qword ptr [rip + 0]
 	test r10, r10
@@ -4068,7 +4069,9 @@ raven_prelude_drawn_\name:
 	ja .Ldrawn_\name\()_slow
 	.endm
 
-/* The next record in R10, with its kind and the first arguments; R11 is the ring, at the block's second page. */
+/* The next record in R10, with its kind and the first arguments; R11 is the ring, at the block's second page. In a full ring the thread
+ * waits until four records are drawn, not until all are, so that it goes on beside its host thread; drawings that take long send it to
+ * the stub. The runtime makes the rounds of the wait those of the processor, in the field that ends at `rounds` (see spin.h). */
 	.macro drawn_record name, kind
 	mov r11, qword ptr gs:[0x1ff0]
 	test r11, r11
@@ -4079,11 +4082,19 @@ raven_prelude_drawn_\name:
 	mov rax, qword ptr [r11]
 	cmp rax, qword ptr [r11 + 0x10]
 	jne 1f
-	mov r10, qword ptr [r11 + 0x40]
-	add r10, 32
-	mov qword ptr [r11 + 0x10], r10
-	cmp rax, r10
-	je .Ldrawn_\name\()_slow
+	mov r10d, 2000
+raven_prelude_drawn_\name\()_rounds:
+3:	mov rax, qword ptr [r11 + 0x40]
+	add rax, 28
+	cmp rax, qword ptr [r11]
+	jae 4f
+	pause
+	dec r10d
+	jnz 3b
+	jmp .Ldrawn_\name\()_slow
+4:	add rax, 4
+	mov qword ptr [r11 + 0x10], rax
+	mov rax, qword ptr [r11]
 1:	and eax, 31
 	shl eax, 8
 	lea r10, [r11 + rax + 0x100]
