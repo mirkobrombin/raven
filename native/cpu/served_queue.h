@@ -16,7 +16,7 @@ struct ServedQueue {
 // guest leaves drawing only while `enabled` is 1; `limit` is the head at which it looks at the tail again. A record is its kind, the
 // context, and the call's other arguments in order (see the drawn preludes); a text brings its characters.
 struct DrawingQueue {
-	enum Kind : uint64_t { move = 1, line, copy, paint, text };
+	enum Kind : uint64_t { move = 1, line, copy, paint, text, fill };
 	static constexpr size_t head = 512, enabled = 513, limit = 514, tail = 520;
 	static constexpr size_t records = 544, words = 32, capacity = 32, characters = 5, most_characters = (words - characters) * 4;
 	// Whether a block has the ring, among the words of its first page, and the size of one that has.

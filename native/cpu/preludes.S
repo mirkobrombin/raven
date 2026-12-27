@@ -4034,7 +4034,7 @@ raven_prelude_queued_\name\()_end:
 	queued gl_bind_buffer, 2, gl_bind_buffer
 
 /* The drawing a thread leaves in the ring of its block (see DrawingQueue in served_queue.h): MoveToEx without the old position, LineTo,
- * a plain BitBlt, PatBlt, and TextOutW and ExtTextOutW of a short text. The contexts' table must say the context is plain (see
+ * a plain BitBlt, PatBlt, FillRect, and TextOutW and ExtTextOutW of a short text. The contexts' table must say the context is plain (see
  * NativeWindows::publish_dc), and the arguments must be ones the call cannot refuse: everything else, and a full ring, takes the stub. */
 	.macro drawn_begin name
 	.global raven_prelude_drawn_\name, raven_prelude_drawn_\name\()_end
@@ -4183,6 +4183,21 @@ raven_prelude_drawn_\name\()_end:
 	mov rax, qword ptr [rsp + 48]
 	mov qword ptr [r10 + 48], rax
 	drawn_end paint
+
+/* FillRect: the brush must stand in the table the runtime writes after the log of contexts (see DesktopObjects::show_brush). */
+	drawn_begin fill
+	test rdx, rdx
+	je .Ldrawn_fill_slow
+	test r8, r8
+	je .Ldrawn_fill_slow
+	movzx eax, r8b
+	cmp qword ptr [r11 + rax * 8 + 0x400], r8
+	jne .Ldrawn_fill_slow
+	drawn_record fill, 6
+	mov qword ptr [r10 + 48], r8
+	movups xmm0, xmmword ptr [rdx]
+	movups xmmword ptr [r10 + 16], xmm0
+	drawn_end fill
 
 	drawn_begin text
 	test r9, r9

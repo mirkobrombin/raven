@@ -286,6 +286,8 @@ bool DesktopObjects::erase(uint64_t handle)
 	const auto previous_brush=device ? device->brush : 0;
 	const auto previous_pen=device ? device->pen : 0;
 	used -= object_size(found->second);
+	if (brush_table && brush_table[handle % shown_brushes] == handle)
+		__atomic_store_n(&brush_table[handle % shown_brushes], uint64_t(0), __ATOMIC_RELEASE);
 	objects.erase(found);
 	if (const auto *previous=font(previous_font); previous && previous->pending_delete && !font_selected(previous_font))
 		erase(previous_font);

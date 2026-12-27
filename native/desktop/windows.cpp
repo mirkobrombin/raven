@@ -3473,6 +3473,8 @@ void NativeWindows::set_dc_table(uint8_t *table)
 {
 	dc_table=table;
 	const DesktopScope desktop_scope;
+	static_assert(brushes_at>=8+64*8 && brushes_at+DesktopObjects::shown_brushes*8<=dc_slots_at && brushes_at==0x400,"the drawn FillRect reads the brushes there");
+	objects.set_brush_table(reinterpret_cast<uint64_t *>(table+brushes_at));
 	objects.touched_dcs().overflow=true;
 	publish_dcs();
 }

@@ -49,6 +49,12 @@ static BOOL draw(Sheet *sheet, BOOL look)
 		DRAW(PatBlt(sheet->picture, step % 32, 0, 8, 32, step % 2 ? WHITENESS : BLACKNESS));
 		DRAW(BitBlt(target, step * 11 % WIDE, step * 13 % HIGH, 32, 32, sheet->picture, 0, 0, SRCCOPY));
 		DRAW(PatBlt(sheet->picture, 0, step % 32, 32, 4, DSTINVERT));
+		/* The brush goes, and its handle may come back with another color, right after it filled. */
+		const HBRUSH brush = step % 4 ? CreateSolidBrush(RGB(step * 5, step, 90)) : (HBRUSH)(COLOR_HIGHLIGHT + 1);
+		const RECT area = {step % 90 - 8, step * 3 % HIGH - 4, step % 90 + step % 13, step * 3 % HIGH + 9};
+		DRAW(FillRect(target, &area, brush));
+		DRAW(FillRect(target, &area, brush));
+		if (step % 4) DeleteObject(brush);
 		DRAW(TextOutW(target, step % 100, step * 3 % HIGH, words, step % 116 + 1));
 		DRAW(ExtTextOutW(target, step % 60, step * 7 % HIGH, 0, NULL, words + step % 40, 12, NULL));
 	}

@@ -315,6 +315,17 @@ uint32_t print_document(const Sandbox::Printer &printer, std::vector<uint8_t> do
 }
 
 
+// The brush a fill names: a handle, or a small integer that is a system color's index plus one.
+static const DesktopBrush &fill_brush(const DesktopObjects &objects, uint64_t name)
+{
+	const uint64_t handle = name && name <= 31 ? objects.system_brush(int32_t(name - 1)) : name;
+	const auto *brush = objects.brush(handle);
+	if (!brush)
+		throw uint32_t(handle > 0 && handle <= 32 ? 120 : 6);
+	objects.show_brush(name);
+	return *brush;
+}
+
 void NativeDesktop::draw_left(const uint64_t *record)
 {
 	auto *const dc = objects.drawn_dc(record[1]);
@@ -344,6 +355,14 @@ void NativeDesktop::draw_left(const uint64_t *record)
 		case DrawingQueue::paint:
 			changed = blit(objects, *dc, number(2), number(3), number(4), number(5), nullptr, 0, 0, number(4), number(5), uint32_t(record[6]));
 			break;
+		case DrawingQueue::fill: {
+			int32_t area[4];
+			std::memcpy(area, &record[2], sizeof area);
+			Painter painter(objects, *dc);
+			painter.fill(area[0], area[1], area[2], area[3], fill_brush(objects, record[6]));
+			changed = painter.changed();
+			break;
+		}
 		}
 	} catch (const uint32_t &) {
 		// The call had its answer already.
@@ -1438,15 +1457,9 @@ void NativeDesktop::register_gdi_api(ApiRegistry &registry)
 		guarded(call, 0, [&] {
 			auto &dc = require_dc(call, 0);
 			const auto rect = read_rect(call, call[1]);
-			uint64_t handle = call[2];
-			// Small integers are system color indices plus one.
-			if (handle && handle <= 31)
-				handle = objects.system_brush(int32_t(handle - 1));
-			const auto *brush = objects.brush(handle);
-			if (!brush)
-				throw uint32_t(handle > 0 && handle <= 32 ? 120 : 6);
+			const auto &brush = fill_brush(objects, call[2]);
 			Painter painter(objects, dc);
-			painter.fill(rect.left, rect.top, rect.right, rect.bottom, *brush);
+			painter.fill(rect.left, rect.top, rect.right, rect.bottom, brush);
 			if (painter.changed())
 				touched(dc);
 			call.ret(1);

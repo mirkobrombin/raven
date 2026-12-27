@@ -1555,6 +1555,8 @@ static const std::vector<uint8_t> &silent_trace_prelude()
 // which the runtime gives only while host threads draw.
 static bool drawn_api(std::string_view module, std::string_view name)
 {
+	if (module == "user32.dll")
+		return name == "FillRect";
 	return module == "gdi32.dll" && (name == "MoveToEx" || name == "LineTo" || name == "BitBlt" || name == "PatBlt" || name == "TextOutW" || name == "ExtTextOutW");
 }
 
@@ -1563,7 +1565,7 @@ static const std::vector<uint8_t> &drawn_prelude()
 {
 	static_assert(DrawingQueue::head * 8 == 0x1000 && DrawingQueue::enabled * 8 == 0x1008 && DrawingQueue::limit * 8 == 0x1010 &&
 		DrawingQueue::tail * 8 == 0x1040 && DrawingQueue::records * 8 == 0x1100 && DrawingQueue::words == 32 && DrawingQueue::capacity == 32 &&
-		DrawingQueue::most_characters == 108 && DrawingQueue::text == 5 && served_stub::ring * 8 == 168, "the drawn preludes' offsets are written into their code");
+		DrawingQueue::most_characters == 108 && DrawingQueue::text == 5 && DrawingQueue::fill == 6 && served_stub::ring * 8 == 168, "the drawn preludes' offsets are written into their code");
 	static const std::vector<uint8_t> code = prelude_code(begin, end);
 	return code;
 }
@@ -1668,6 +1670,7 @@ static const std::vector<uint8_t> *block_prelude(std::string_view module, std::s
 		add({"gdi32.dll"}, {"LineTo"}, drawn_prelude<raven_prelude_drawn_line, raven_prelude_drawn_line_end>);
 		add({"gdi32.dll"}, {"BitBlt"}, drawn_prelude<raven_prelude_drawn_copy, raven_prelude_drawn_copy_end>);
 		add({"gdi32.dll"}, {"PatBlt"}, drawn_prelude<raven_prelude_drawn_paint, raven_prelude_drawn_paint_end>);
+		add({"user32.dll"}, {"FillRect"}, drawn_prelude<raven_prelude_drawn_fill, raven_prelude_drawn_fill_end>);
 		add({"gdi32.dll"}, {"TextOutW"}, drawn_prelude<raven_prelude_drawn_text, raven_prelude_drawn_text_end>);
 		add({"gdi32.dll"}, {"ExtTextOutW"}, drawn_prelude<raven_prelude_drawn_text_extended, raven_prelude_drawn_text_extended_end>);
 		add({"user32.dll"}, {"DestroyIcon"}, destroy_icon_prelude);
@@ -2467,7 +2470,7 @@ static void start_drawing(NativeProcess &process, NativeEnvironment &environment
 		};
 		while (const uint64_t *const record = next()) {
 			// As the calls themselves: a transfer between memory contexts leaves the other threads drawing.
-			if (!whole && (record[0] == DrawingQueue::copy || record[0] == DrawingQueue::paint)) {
+			if (!whole && (record[0] == DrawingQueue::copy || record[0] == DrawingQueue::paint || record[0] == DrawingQueue::fill)) {
 				const DesktopSharedScope shared;
 				DesktopCall shape;
 				shape.contexts = record[0] == DrawingQueue::copy ? 2 : 1;
@@ -2509,7 +2512,7 @@ static void start_drawing(NativeProcess &process, NativeEnvironment &environment
 		return;
 	for (const auto &[key, module] : modules.all()) {
 		const std::string_view name = key.starts_with("system32-") ? std::string_view(key).substr(9) : std::string_view(key);
-		if (!module->runtime_api || name != "gdi32.dll")
+		if (!module->runtime_api || (name != "gdi32.dll" && name != "user32.dll"))
 			continue;
 		for (const auto &symbol : module->exports) {
 			if (!symbol.address || symbol.names.empty() || !symbol.forwarder.empty() || !drawn_api(name, symbol.names.at(0)) ||

@@ -473,6 +473,11 @@ public:
 	TouchedHandles &touched_menus() { return menus_touched; }
 	TouchedHandles &touched_bitmaps() { return bitmaps_touched; }
 	TouchedHandles &touched_dcs() { return dcs_touched; }
+	// The brushes the guest may fill with without waiting (see the drawn FillRect in preludes.S): `shown_brushes` handles, each at its low
+	// eight bits, zero for none. A brush is shown once a fill found it, and hidden when it goes.
+	static constexpr size_t shown_brushes = 256;
+	void set_brush_table(uint64_t *table) { brush_table = table; }
+	void show_brush(uint64_t handle) const { if (brush_table) __atomic_store_n(&brush_table[handle % shown_brushes], handle, __ATOMIC_RELEASE); }
 	TouchedHandles &touched_icons() { return icons_touched; }
 	TouchedHandles &touched_regions() { return regions_touched; }
 	std::vector<uint64_t> menu_handles() const;
@@ -583,6 +588,7 @@ private:
 		static void check_whole();
 	};
 	TouchedHandles windows_touched{}, menus_touched{}, bitmaps_touched{}, dcs_touched{}, icons_touched{}, regions_touched{};
+	uint64_t *brush_table = nullptr;
 	// How many contexts each bitmap is selected into.
 	std::map<uint64_t,uint32_t> selections;
 	// The windows among the objects, in handle order.

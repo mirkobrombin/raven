@@ -144,9 +144,9 @@ public:
 	// At 1024 the accelerator tables: a count, then their handles.
 	void set_system_table(uint8_t *table);
 	// The device context attributes the guest sets and reads itself: a log of the contexts it changed (a count, then up to 64 handles),
-	// then from 4096 a slot of 32 bytes for each context at its handle's low ten bits (handle, text color, background color and mode,
+	// then from 1024 the brushes of DesktopObjects::show_brush and from 4096 a slot of 32 bytes for each context at its handle's low ten bits (handle, text color, background color and mode,
 	// text alignment). The runtime takes the log before it serves a call and writes the contexts it touched before the guest runs again.
-	static constexpr size_t dc_slots=1024, dc_slot=32, dc_slots_at=4096, dc_table_size=dc_slots_at+dc_slots*dc_slot;
+	static constexpr size_t dc_slots=1024, dc_slot=32, dc_slots_at=4096, dc_table_size=dc_slots_at+dc_slots*dc_slot, brushes_at=1024;
 	void set_dc_table(uint8_t *table);
 	void apply_dc_log();
 	// Whether the guest logged a change of a context that the runtime has not taken in yet.
