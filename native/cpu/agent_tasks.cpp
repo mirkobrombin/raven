@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <cstddef>
 #include <cstring>
 #include <ctime>
 #include <linux/futex.h>
@@ -50,9 +51,11 @@ template<typename T> T *on_stack(const Task &task, uint64_t address, size_t size
 	return reinterpret_cast<T *>(task.stack + (address - task.stack_guest));
 }
 
+// The interrupted context up to its signal mask, where what the kernel keeps in a frame ends but for that mask. The C library's ucontext_t
+// has room of its own after it, which reaches past the top of the stack when the frame carries the 512 bytes of FXSAVE alone.
 ucontext_t *frame(const Task &task)
 {
-	return on_stack<ucontext_t>(task, task.block[context]);
+	return on_stack<ucontext_t>(task, task.block[context], offsetof(ucontext_t, uc_sigmask));
 }
 
 // The extended state the kernel saved with the frame: its standard XSAVE layout and size, or the 512 bytes of FXSAVE alone.

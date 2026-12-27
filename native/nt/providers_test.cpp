@@ -188,9 +188,11 @@ static void parallel_served_result(const std::string &bootstrap)
 	other = process.new_thread(stack + 65536, other_teb);
 	const auto original = process.save_thread();
 	const auto mark = [&](raven::NativeContext &value, uint64_t marker) {
-		check(value.xstate.size() >= 576, "thread context lacks XSTATE header");
+		check(value.xstate.size() == 512 || value.xstate.size() >= 576, "thread context is neither an FXSAVE image nor an XSAVE area");
 		value.registers.r12 = marker;
 		std::memcpy(value.xstate.data() + 400, &marker, 8);
+		if (value.xstate.size() == 512)
+			return;
 		uint64_t present = 0;
 		std::memcpy(&present, value.xstate.data() + 512, 8);
 		present |= 2;

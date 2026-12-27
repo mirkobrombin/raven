@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cerrno>
 #include <chrono>
+#include <cstddef>
 #include <csignal>
 #include <iostream>
 #include <cstring>
@@ -20,6 +21,7 @@
 // with the address sanitizer too, where a wait that kept a task the table had freed stops the program.
 // The bell of a host thread asleep for its task: the agent's ring routine, run as a served stub runs it, wakes the wait at once, and a
 // bell that rang before the wait sends the wait back without sleeping.
+// The signal frame of a processor without XSAVE, whose context lies closer to the top of the stack than the C library's ucontext_t is long.
 
 static void check(bool condition, const char *message)
 {
@@ -127,11 +129,69 @@ static void bell_rings(const uint8_t *code)
 	waitpid(child, &status, 0);
 }
 
+// A task stopped with the frame Linux builds on a processor without XSAVE: the 512 bytes of FXSAVE at the top of the alternate stack and
+// the context 960 bytes below it. Its registers are read and written as those of any other.
+static void fxsave_frame()
+{
+	const pid_t child = fork();
+	check(child >= 0, "cannot start a task to stop");
+	if (child == 0) {
+		pause();
+		_exit(0);
+	}
+	std::vector<uint64_t> words(512), stack(raven::agent::stack_size / 8);
+	constexpr uint64_t guest = 0x10000, top = guest + raven::agent::stack_size, instruction = 0x123456789aULL, marker = 0xfedcba9876543210ULL;
+	const auto bytes = reinterpret_cast<uint8_t *>(stack.data());
+	const uint64_t context = top - 960, vectors = top - 512, information = top - 656;
+	const uint64_t selectors = 0x33;
+	std::memcpy(bytes + (context - guest) + offsetof(ucontext_t, uc_mcontext.gregs) + REG_RIP * 8, &instruction, 8);
+	std::memcpy(bytes + (context - guest) + offsetof(ucontext_t, uc_mcontext.gregs) + REG_CSGSFS * 8, &selectors, 8);
+	std::memcpy(bytes + (context - guest) + offsetof(ucontext_t, uc_mcontext.fpregs), &vectors, 8);
+	constexpr size_t xmm15 = offsetof(user_fpregs_struct, xmm_space) + 15 * 16;
+	std::memcpy(bytes + (vectors - guest) + xmm15, &marker, 8);
+	words[raven::agent::state] = raven::agent::posted;
+	words[raven::agent::signal] = SIGTRAP;
+	words[raven::agent::information] = information;
+	words[raven::agent::context] = context;
+	raven::agent::Task task;
+	task.task = child;
+	task.group = child;
+	task.process = child;
+	task.block = words.data();
+	task.stack = bytes;
+	task.stack_guest = guest;
+	task.xstate_size = sizeof(user_fpregs_struct);
+	raven::agent::hold(task);
+	int status = 0;
+	check(raven::agent::wait(child, &status, 0) == child && WIFSTOPPED(status) && WSTOPSIG(status) == SIGTRAP, "the posted stop was not seen");
+	user_regs_struct registers{};
+	check(raven::agent::request(PTRACE_GETREGS, child, nullptr, &registers) == 0 && registers.rip == instruction,
+		"the registers of a frame with the FXSAVE state alone were not read");
+	user_fpregs_struct state{};
+	uint64_t seen = 0;
+	check(raven::agent::request(PTRACE_GETFPREGS, child, nullptr, &state) == 0, "the FXSAVE state of a frame was not read");
+	std::memcpy(&seen, reinterpret_cast<uint8_t *>(&state) + xmm15, 8);
+	check(seen == marker, "the FXSAVE state of a frame lost XMM15");
+	const uint64_t changed = ~marker;
+	std::memcpy(reinterpret_cast<uint8_t *>(&state) + xmm15, &changed, 8);
+	registers.rip = instruction + 1;
+	check(raven::agent::request(PTRACE_SETFPREGS, child, nullptr, &state) == 0 &&
+		raven::agent::request(PTRACE_SETREGS, child, nullptr, &registers) == 0, "a frame with the FXSAVE state alone was not written");
+	uint64_t written = 0;
+	std::memcpy(&seen, bytes + (vectors - guest) + xmm15, 8);
+	std::memcpy(&written, bytes + (context - guest) + offsetof(ucontext_t, uc_mcontext.gregs) + REG_RIP * 8, 8);
+	check(seen == changed && written == instruction + 1, "the frame does not hold what was written to it");
+	raven::agent::release_group(child);
+	kill(child, SIGKILL);
+	waitpid(child, &status, 0);
+}
+
 int main()
 {
 	try {
 		for (int round = 0; round < 20; ++round)
 			forgotten_while_waiting();
+		fxsave_frame();
 		if (raven::agent::bells()) {
 			const auto code = raven::agent::code();
 			void *const page = mmap(nullptr, code.size(), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -147,6 +207,6 @@ int main()
 		std::cerr << failure.what() << '\n';
 		return 1;
 	}
-	std::cout << "the agent's table of tasks outlives forgetting while threads wait\n";
+	std::cout << "the agent's table of tasks outlives forgetting while threads wait, and a frame with the FXSAVE state alone is served\n";
 	return 0;
 }
