@@ -269,7 +269,8 @@ static bool desktop_beside_api(std::string_view name)
 // handler reads or writes it reaches directly, as any call beside the turn (see ApiCall::alone).
 static bool gdi_beside_api(std::string_view name)
 {
-	static constexpr std::array<std::string_view, 24> names{"PatBlt", "BitBlt", "StretchBlt", "FillRect", "FrameRect", "GetPixel", "Rectangle",
+	static constexpr std::array<std::string_view, 33> names{"MoveToEx", "GetCurrentPositionEx", "TextOutW", "ExtTextOutW", "TextOutA",
+		"ExtTextOutA", "GetTextMetricsW", "GetTextExtentPoint32W", "GetTextExtentExPointW", "PatBlt", "BitBlt", "StretchBlt", "FillRect", "FrameRect", "GetPixel", "Rectangle",
 		"Ellipse", "RoundRect", "Polygon", "Polyline", "PolylineTo", "PolyPolyline", "LineTo", "FillRgn", "FrameRgn", "GradientFill", "GdiAlphaBlend",
 		"AlphaBlend", "StretchDIBits", "SetDIBits", "GetDIBits", "SaveDC", "RestoreDC"};
 	return std::find(names.begin(), names.end(), name) != names.end();
