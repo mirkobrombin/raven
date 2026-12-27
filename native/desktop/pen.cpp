@@ -66,10 +66,10 @@ uint8_t combine_raster(uint32_t mode,uint8_t pen,uint8_t destination)
 
 bool NativeDesktop::pen_dispatch(std::string_view name)
 {
-	const bool move=name=="MoveToEx",line=name=="LineTo",position=name=="GetCurrentPositionEx";
+	const bool line=name=="LineTo";
 	const bool extents=name=="GetWindowExtEx" || name=="GetViewportExtEx";
-	if(!move && !line && !position && !extents && name!="CreatePen" && name!="GetGraphicsMode" && name!="GdiFlush")return false;
-	const auto args=process.api_arguments(name=="GdiFlush" ? 0 : name=="CreatePen" || line ? 3 : move ? 4 : name=="GetGraphicsMode" ? 1 : 2);
+	if(!line && !extents && name!="CreatePen" && name!="GetGraphicsMode" && name!="GdiFlush")return false;
+	const auto args=process.api_arguments(name=="GdiFlush" ? 0 : name=="CreatePen" || line ? 3 : name=="GetGraphicsMode" ? 1 : 2);
 	uint64_t result=0;
 	try {
 		if(name=="GdiFlush"){flush_drawn_memory();result=1;}
@@ -84,11 +84,7 @@ bool NativeDesktop::pen_dispatch(std::string_view name)
 			};
 			if(name=="GetGraphicsMode")result=1;
 			else if(extents){point(args[1],1,1);result=1;}
-			else if(position){point(args[1],dc->position_x,dc->position_y);result=1;}
-			else if(move){
-				if(args[3])point(args[3],dc->position_x,dc->position_y);
-				dc->position_x=int32_t(args[1]);dc->position_y=int32_t(args[2]);result=1;
-			}else{
+			else{
 				const auto *pen=objects.pen(dc->pen);if(!pen)throw uint32_t(6);
 				const auto target_x=int32_t(args[1]),target_y=int32_t(args[2]);
 				bool changed=false;

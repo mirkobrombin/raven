@@ -1323,6 +1323,26 @@ void NativeDesktop::register_gdi_api(ApiRegistry &registry)
 			call.ret(1);
 		});
 	});
+	const auto store_position = [](ApiCall &call, uint64_t address, const DesktopDC &dc) {
+		call.store<int32_t>(address, dc.position_x);
+		call.store<int32_t>(address + 4, dc.position_y);
+	};
+	registry.add("GetCurrentPositionEx", 2, [=, this](ApiCall &call) {
+		guarded(call, 0, [&] {
+			store_position(call, call[1], require_dc(call, 0));
+			call.ret(1);
+		});
+	});
+	registry.add("MoveToEx", 4, [=, this](ApiCall &call) {
+		guarded(call, 0, [&] {
+			auto &dc = require_dc(call, 0);
+			if (call[3])
+				store_position(call, call[3], dc);
+			dc.position_x = call.i32(1);
+			dc.position_y = call.i32(2);
+			call.ret(1);
+		});
+	});
 	registry.add("LineTo", 3, [=, this](ApiCall &call) {
 		guarded(call, 0, [&] {
 			auto &dc = require_dc(call, 0);
