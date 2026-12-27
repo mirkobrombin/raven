@@ -3035,6 +3035,40 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 	const std::unique_ptr<NativeRegistry, void (*)(NativeRegistry *)> hive_place(new NativeRegistry(prefix.registry_file()),
 		[](NativeRegistry *place) { if (releasing_memory()) delete place; });
 	NativeRegistry &hive = *hive_place;
+	const bool parallel = std::getenv("RAVEN_PARALLEL") != nullptr;
+	std::map<uint64_t, std::string> served_names;
+	// Every stub by the API it serves, for what RAVEN_CYCLES reports; made only when it reports, as it copies thousands of names.
+	const bool cycles_named = CallCycles::instance().enabled();
+	std::map<uint64_t, std::string> stub_names;
+	// The pointers live in the module images, which outlast this process: they are cleared when it ends so that another process mapping
+	// the same images starts with its stubs trapping.
+	// Outlives the pointers below, one of which is in it.
+	std::shared_ptr<uint8_t> service_view;
+	ServiceQuery service_query;
+	struct ServedPointers {
+		std::vector<uint8_t *> places;
+		std::vector<std::pair<uint8_t *, std::array<uint8_t, 12>>> entries;
+		std::vector<std::pair<uint8_t *, std::array<uint8_t, 7>>> tails;
+		// Has a stub load its thread's block through GS; every completion trap keeps its offset.
+		void take_thread_block(uint8_t *stub)
+		{
+			std::array<uint8_t, 12> previous{};
+			std::copy_n(stub, previous.size(), previous.begin());
+			entries.emplace_back(stub, previous);
+			std::copy(served_stub::local_block().begin(), served_stub::local_block().end(), stub);
+		}
+		~ServedPointers()
+		{
+			for (auto *place : places)
+				std::memset(place, 0, 8);
+			for (const auto &[place, bytes] : entries)
+				std::copy(bytes.begin(), bytes.end(), place);
+			for (const auto &[place, bytes] : tails)
+				std::copy(bytes.begin(), bytes.end(), place);
+		}
+	} served_pointers;
+	std::vector<uint64_t> called_stubs;
+	std::map<uint64_t, std::string> beside_names;
 	// A warm host stops here, before the guest process exists: each start forked from it goes on with images of its own.
 	warm_point([&] {
 		for (const auto &[name, module] : modules.all())
@@ -3752,39 +3786,6 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 		throw std::runtime_error("cannot map the served call block");
 	const uint64_t served_guest = process.map_shared(served_file, 4096);
 	close(served_file);
-	std::map<uint64_t, std::string> served_names;
-	// Every stub by the API it serves, for what RAVEN_CYCLES reports; made only when it reports, as it copies thousands of names.
-	const bool cycles_named = CallCycles::instance().enabled();
-	std::map<uint64_t, std::string> stub_names;
-	// The pointers live in the module images, which outlast this process: they are cleared when it ends so that another process mapping
-	// the same images starts with its stubs trapping.
-	// Outlives the pointers below, one of which is in it.
-	std::shared_ptr<uint8_t> service_view;
-	ServiceQuery service_query;
-	struct ServedPointers {
-		std::vector<uint8_t *> places;
-		std::vector<std::pair<uint8_t *, std::array<uint8_t, 12>>> entries;
-		std::vector<std::pair<uint8_t *, std::array<uint8_t, 7>>> tails;
-		// Has a stub load its thread's block through GS; every completion trap keeps its offset.
-		void take_thread_block(uint8_t *stub)
-		{
-			std::array<uint8_t, 12> previous{};
-			std::copy_n(stub, previous.size(), previous.begin());
-			entries.emplace_back(stub, previous);
-			std::copy(served_stub::local_block().begin(), served_stub::local_block().end(), stub);
-		}
-		~ServedPointers()
-		{
-			for (auto *place : places)
-				std::memset(place, 0, 8);
-			for (const auto &[place, bytes] : entries)
-				std::copy(bytes.begin(), bytes.end(), place);
-			for (const auto &[place, bytes] : tails)
-				std::copy(bytes.begin(), bytes.end(), place);
-		}
-	} served_pointers;
-	std::vector<uint64_t> called_stubs;
-	std::map<uint64_t, std::string> beside_names;
 	for (const auto &[module_key, module] : modules.all()) {
 		if (!module->runtime_api)
 			continue;
