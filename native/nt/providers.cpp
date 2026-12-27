@@ -2483,18 +2483,35 @@ static void start_drawing(NativeProcess &process, NativeEnvironment &environment
 			window_scope.reset();
 			whole.reset();
 		};
+		// What a run of transfers between the same memory contexts holds, taken once for up to 64 of them.
+		std::optional<DesktopSharedScope> shared;
+		std::optional<DesktopStripes> stripes;
+		uint64_t target = 0, origin = 0;
+		unsigned run = 0;
 		while (const uint64_t *const record = next()) {
 			// As the calls themselves: a transfer between memory contexts leaves the other threads drawing.
-			if (!whole && (record[0] == DrawingQueue::copy || record[0] == DrawingQueue::paint || record[0] == DrawingQueue::fill)) {
-				const DesktopSharedScope shared;
+			const bool transfer = record[0] == DrawingQueue::copy || record[0] == DrawingQueue::paint || record[0] == DrawingQueue::fill;
+			const uint64_t source = record[0] == DrawingQueue::copy ? record[6] : 0;
+			if (transfer && stripes && record[1] == target && source == origin && ++run < 64) {
+				desktop.draw_left(record);
+				continue;
+			}
+			stripes.reset();
+			shared.reset();
+			if (!whole && transfer) {
+				shared.emplace();
 				DesktopCall shape;
 				shape.contexts = record[0] == DrawingQueue::copy ? 2 : 1;
-				const uint64_t words[]{record[1], 0, 0, 0, 0, record[6]};
+				const uint64_t words[]{record[1], 0, 0, 0, 0, source};
 				if (const auto handles = drawing_objects(shape, words, std::as_const(objects), windows.published_screen_dc())) {
-					const DesktopStripes stripes(handles->list());
+					stripes.emplace(handles->list());
+					target = record[1];
+					origin = source;
+					run = 0;
 					desktop.draw_left(record);
 					continue;
 				}
+				shared.reset();
 			}
 			if (!whole) {
 				whole.emplace();
