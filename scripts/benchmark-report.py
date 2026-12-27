@@ -78,3 +78,46 @@ def table(results, others):
     return {name: {other: ratio for other in others if (ratio := times_faster(figure, other))} for name, figure in figures.items()}
 
 
+def compare(ratios, history):
+    """The figures where Raven stands clearly worse to a runtime than in the last nights."""
+    worse = []
+    for name, now in ratios.items():
+        for other, ratio in now.items():
+            before = [night["ratios"][name][other] for night in history[-NIGHTS:] if other in night["ratios"].get(name, {})]
+            if len(before) >= 3 and median(before) > ratio * WORSE:
+                worse.append(f"| {name} | {LABELS[other]} | {median(before):.2f}x | {ratio:.2f}x |")
+    print("\n### Against the nights before\n")
+    if len(history) < 3:
+        print(f"{len(history)} earlier nights: the comparison starts after three.")
+    elif worse:
+        print("| Worse tonight | Against | Last nights | Tonight |\n|---|---|---:|---:|\n" + "\n".join(worse))
+    else:
+        print(f"Nothing is more than {WORSE - 1:.0%} worse than in the last {min(len(history), NIGHTS)} nights.")
+
+
+def main():
+    folder, versions, kept = map(Path, sys.argv[1:])
+    versions = json.loads(versions.read_text())
+    history = json.loads(kept.read_text()) if kept.is_file() else []
+    groups = {result["group"]: result for result in (json.loads(path.read_text()) for path in folder.rglob("result-*.json"))}
+    for name, runtime in (item for result in groups.values() for item in result["runtimes"].items()):
+        if name not in versions:
+            versions[name] = runtime["version"]
+    print("## Raven, Wine and Soda\n")
+    for name, version in versions.items():
+        print(f"- {LABELS[name]}: {version}")
+    print("\nMedians, with the lowest and the highest trial. Above 1.00x Raven is ahead: faster, or with less memory. The machines have no graphics "
+          "card: Vulkan runs on the processor, so the frame rates tell what each runtime costs and not what a game reaches.")
+    ratios = {}
+    for group in TITLES:
+        if group in groups:
+            ratios |= table(groups[group], [name for name in groups[group]["runtimes"] if name != "raven"])
+        else:
+            print(f"\n### {TITLES[group]}\n\nNo results.")
+    compare(ratios, history)
+    history.append({"date": date.today().isoformat(), "versions": versions, "ratios": ratios})
+    kept.write_text(json.dumps(history[-KEPT:], separators=(",", ":")) + "\n")
+
+
+if __name__ == "__main__":
+    main()
