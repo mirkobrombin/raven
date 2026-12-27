@@ -208,6 +208,15 @@ bool Painter::plot(int64_t x, int64_t y, uint32_t color, uint32_t rop2)
 	return true;
 }
 
+// A color as a 32-bit surface holds it.
+static uint32_t surface_pixel(uint32_t color)
+{
+	const uint8_t bytes[4] = {uint8_t(color_blue(color)), uint8_t(color_green(color)), uint8_t(color_red(color)), 0};
+	uint32_t pixel;
+	std::memcpy(&pixel, bytes, 4);
+	return pixel;
+}
+
 void Painter::fill(int64_t left, int64_t top, int64_t right, int64_t bottom, const DesktopBrush &brush)
 {
 	if (brush.hollow)
@@ -223,12 +232,9 @@ void Painter::fill(int64_t left, int64_t top, int64_t right, int64_t bottom, con
 			// The common solid copy writes the first row of each visible rectangle and repeats it.
 			const size_t bytes = size_t(area.right - area.left) * 4;
 			auto *first = row_pointer(area.top) + size_t(area.left) * 4;
-			for (size_t i = 0; i < bytes; i += 4) {
-				first[i] = uint8_t(color_blue(brush.color));
-				first[i + 1] = uint8_t(color_green(brush.color));
-				first[i + 2] = uint8_t(color_red(brush.color));
-				first[i + 3] = 0;
-			}
+			const auto pixel = surface_pixel(brush.color);
+			for (size_t i = 0; i < bytes; i += 4)
+				std::memcpy(first + i, &pixel, 4);
 			for (int64_t y = area.top + 1; y < area.bottom; ++y)
 				std::memcpy(row_pointer(y) + size_t(area.left) * 4, first, bytes);
 			mark(area.left, area.top, area.right, area.bottom);

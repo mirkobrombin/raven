@@ -248,6 +248,8 @@ struct DesktopDC {
 		x0=std::max<int64_t>(x0,INT32_MIN); y0=std::max<int64_t>(y0,INT32_MIN);
 		x1=std::min<int64_t>(x1,INT32_MAX); y1=std::min<int64_t>(y1,INT32_MAX);
 		if (x0>=x1 || y0>=y1) return {};
+		if (!clip && !application_clip && !meta_clip && !visible)
+			return {DesktopRect{int32_t(x0+dx),int32_t(y0+dy),int32_t(x1+dx),int32_t(y1+dy)}};
 		DesktopRegion area;
 		area.add({int32_t(x0),int32_t(y0),int32_t(x1),int32_t(y1)});
 		for (const auto *region : {&clip,&application_clip,&meta_clip,&visible})
