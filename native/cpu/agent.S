@@ -294,6 +294,22 @@ raven_agent_kernel:
 	syscall
 	ret
 
+/* A read or a write of a file between a descriptor of the guest's and its own memory, which a guest waiting in its stub makes for the
+ * runtime (see NativeProcess::transfer_beside): the number in RCX, then the descriptor, the address and the size, as the request routine
+ * of the page of gates passes them. RDI and RSI are the caller's to keep, and the routine keeps the others it needs. */
+	.global raven_agent_transfer
+raven_agent_transfer:
+	push rdi
+	push rsi
+	mov rax, rcx
+	mov rdi, rdx
+	mov rsi, r8
+	mov rdx, r9
+	syscall
+	pop rsi
+	pop rdi
+	ret
+
 /* The bell of a host thread that sleeps for its guest (see served_stub.h): a served stub that left a call in the block R10 points to
  * calls here, from inside the range Syscall User Dispatch lets through. The routine takes the bell back to 0 and, when it was up, wakes
  * the host thread with FUTEX_WAKE, shared, for the block is the host's too. It keeps every register but RAX and R11, so a call the host

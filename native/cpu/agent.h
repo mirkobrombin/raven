@@ -7,7 +7,7 @@
 // The code of agent.S, which the runtime copies into a guest, and the offsets within it the runtime and the guest agree on.
 extern "C" const uint8_t raven_agent[], raven_agent_end[], raven_agent_handler[], raven_agent_restorer[], raven_agent_service[],
 	raven_agent_spawn[], raven_agent_spawned[], raven_agent_park[], raven_agent_born[], raven_agent_kernel[],
-	raven_agent_ring[], raven_agent_exit[];
+	raven_agent_ring[], raven_agent_transfer[], raven_agent_exit[];
 
 namespace raven::agent {
 
@@ -43,6 +43,7 @@ inline size_t spawned() { return size_t(raven_agent_spawned - raven_agent); }
 // The breakpoint a traced task is sent to when it is handed to the agent.
 inline size_t park() { return size_t(raven_agent_park - raven_agent); }
 inline size_t kernel() { return size_t(raven_agent_kernel - raven_agent); }
+inline size_t transfer() { return size_t(raven_agent_transfer - raven_agent); }
 // The routine a served stub rings its sleeping host thread's bell with (see served_stub.h).
 inline size_t ring() { return size_t(raven_agent_ring - raven_agent); }
 inline size_t ring_size() { return size_t(raven_agent_park - raven_agent_ring); }

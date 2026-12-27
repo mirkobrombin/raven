@@ -272,13 +272,16 @@ public:
 	using Drawing = std::function<bool(const std::function<const uint64_t *()> &next, bool alone)>;
 	bool set_drawing(Drawing draw);
 	bool draw_left(uint64_t *block, bool alone);
+	// A read or a write the guest thread whose call is served beside the turn makes itself, between a descriptor of its own (see
+	// hand_descriptor) and its memory: the bytes are copied once. What the system call returned, or nothing when that thread cannot.
+	std::optional<int64_t> transfer_beside(bool write, int descriptor, uint64_t address, size_t size);
 	// The same for a system call that stopped a guest in the agent's hands: `alone` gets the address after the instruction, the number,
 	// and the four argument words followed by the stack pointer. The guest goes on at that address with the result in RAX.
 	void set_concurrent_service(std::function<std::optional<uint64_t>(uint64_t, uint64_t, const uint64_t *)> alone);
 	// With RAVEN_CYCLES, where a thread goes on after a system call the runtime answered, to stamp it (see raven_service_landing).
 	void set_service_landing(uint64_t landing);
 	// Answers the call in `block` that way; false when it is not one or needs the runtime.
-	bool serve_alone(uint64_t *block);
+	bool serve_alone(uint64_t *block, bool stopped = false);
 	// A guest held by its thread's suspension (held) is not let go on after its call is answered: the stop is the thread's to go on with.
 	bool serve_stopped_alone(pid_t task, int status, uint64_t *block, const std::function<bool()> &held = {});
 	bool serve_service_alone(pid_t task);

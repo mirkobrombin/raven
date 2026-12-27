@@ -2414,22 +2414,22 @@ bool NativeProcess::callback_in_stub(size_t index) const
 	return state->side().callbacks[index].registers.orig_rax == stub_callback;
 }
 
-// Leaves a request for the guest that waits for `call` in its stub.
-static void leave_request(const WaitingCall &call, uint64_t stub, uint64_t function, std::span<const uint64_t> arguments)
+// Leaves a request for the guest that waits in the stub of its call.
+static void leave_request(uint64_t *block, uint64_t stub, uint64_t function, std::span<const uint64_t> arguments)
 {
-	uint64_t *const slots = call.block + request_slot;
+	uint64_t *const slots = block + request_slot;
 	slots[0] = stub;
 	slots[1] = function;
 	for (size_t index = 0; index < request_arguments; ++index)
 		slots[2 + index] = index < arguments.size() ? arguments[index] : 0;
-	call.block[11] = 3;
+	block[11] = 3;
 }
 
 uint64_t NativeProcess::run_in_stub(uint64_t function, std::span<const uint64_t> arguments)
 {
 	// A routine of the runtime's own, which calls nothing: the guest runs it and waits again, and this thread waits for it meanwhile.
 	const uint64_t stub = waiting.trap - state->served_stub_size;
-	leave_request(waiting, stub, function, arguments);
+	leave_request(waiting.block, stub, function, arguments);
 	__atomic_store_n(&waiting.block[0], uint64_t(0), __ATOMIC_RELEASE);
 	if (waiting.held) {
 		if (agent::request(state->guest_resume(), waiting.task, nullptr, nullptr) == -1)
@@ -2791,7 +2791,42 @@ bool NativeProcess::serve_service_alone(pid_t task)
 	return true;
 }
 
-bool NativeProcess::serve_alone(uint64_t *block)
+// The call this host thread serves beside the turn while its guest runs in the stub, and whether the guest did something for it.
+struct ServedBeside {
+	uint64_t *block = nullptr;
+	uint64_t stub = 0;
+	bool asked = false;
+};
+static thread_local ServedBeside served_beside;
+
+std::optional<int64_t> NativeProcess::transfer_beside(bool write, int descriptor, uint64_t address, size_t size)
+{
+	auto &call = served_beside;
+	if (!call.block || !state->agent_task || state->mode != NativeMode::x64)
+		return std::nullopt;
+	const pid_t task = state->child->pid();
+	const uint64_t arguments[]{uint64_t(write ? SYS_write : SYS_read), uint64_t(descriptor), address, size};
+	leave_request(call.block, call.stub, state->agent_page + agent::transfer(), arguments);
+	call.asked = true;
+	__atomic_store_n(&call.block[0], uint64_t(0), __ATOMIC_RELEASE);
+	for (unsigned looks = 1; __atomic_load_n(&call.block[0], __ATOMIC_ACQUIRE) != call.stub + 1; ++looks) {
+		__builtin_ia32_pause();
+		if (looks % 256)
+			continue;
+		// A stub that had waited too long before the request came stands at its own breakpoint, and goes on from there.
+		int status = 0;
+		if (agent::wait(task, &status, WNOHANG | __WALL) == task) {
+			if (!WIFSTOPPED(status) || WSTOPSIG(status) != SIGTRAP || agent::request(state->guest_resume(), task, nullptr, nullptr) == -1)
+				throw std::runtime_error("a native guest stopped while it read or wrote a file");
+		} else if (looks >= 16384) {
+			// The bytes come from a disk.
+			std::this_thread::sleep_for(std::chrono::microseconds(50));
+		}
+	}
+	return int64_t(call.block[request_slot + 1]);
+}
+
+bool NativeProcess::serve_alone(uint64_t *block, bool stopped)
 {
 	if (!block || !state->concurrent_served)
 		return false;
@@ -2808,9 +2843,15 @@ bool NativeProcess::serve_alone(uint64_t *block)
 	if (block[ServedQueue::enabled] && !drain_queued_alone(block))
 		return false;
 	const uint64_t since = __rdtsc();
+	served_beside = stopped ? ServedBeside{} : ServedBeside{block, stub};
 	const auto result = state->concurrent_served(stub, block + 1);
-	if (!result)
+	const bool asked = std::exchange(served_beside, {}).asked;
+	if (!result) {
+		// The guest is back in its stub after what it did; the call is still to be served.
+		if (asked)
+			__atomic_store_n(&block[0], stub, __ATOMIC_RELEASE);
 		return false;
+	}
 	block[10] = *result;
 	block[11] = 0;
 	auto &cycles = CallCycles::instance();
@@ -2846,7 +2887,7 @@ bool NativeProcess::serve_stopped_alone(pid_t task, int status, uint64_t *block,
 		return true;
 	}
 	if ((stub & 1) || agent::request(PTRACE_GETREGS, task, nullptr, &registers) == -1 || registers.rip != stub + served_stub::wait() + 1 ||
-		!serve_alone(block))
+		!serve_alone(block, true))
 		return false;
 	if (held && held())
 		return false;
@@ -3408,7 +3449,7 @@ NativeResult NativeProcess::callback(uint64_t address, std::span<const uint64_t>
 		origin.registers.orig_rax = stub_callback;
 		state->side().callbacks.push_back(origin);
 		state->side().callback_cleanups.push_back(state->side().pending_cleanup);
-		leave_request(waiting, waiting.trap - state->served_stub_size, address, arguments);
+		leave_request(waiting.block, waiting.trap - state->served_stub_size, address, arguments);
 		while (!outer_calls.empty() && outer_calls.back().depth >= state->side().callbacks.size())
 			outer_calls.pop_back();
 		outer_calls.push_back({waiting, state->side().callbacks.size()});
