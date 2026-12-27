@@ -327,12 +327,7 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 	};
 	// Cumulative advances: the qualified measurement when the font is inside the measured subset, the general one otherwise.
 	const auto plain_advances = [this](std::span<const uint8_t, 92> definition, std::span<const uint16_t> units) {
-		try {
-			return objects.text().advances(definition, units);
-		} catch (const uint32_t &error) {
-			if (std::getenv("RAVEN_TRACE_API")) fprintf(stderr, "logical fallback after %u\n", error);
-			return objects.text().logical_advances(definition, units);
-		}
+		return objects.text().text_advances(definition, units);
 	};
 	const auto has_character = [this](std::span<const uint8_t, 92> definition) -> HasCharacter {
 		return [this, definition](char16_t character) {
@@ -518,22 +513,9 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 		const int32_t margin = 4;
 		const uint32_t box_width = uint32_t(std::min<int64_t>(int64_t(reach) + 2 * margin + 2 * metrics.height, 16384));
 		const uint32_t box_height = uint32_t(metrics.height + 4);
-		std::vector<uint8_t> coverage;
+		std::shared_ptr<const TextRenderer::Run> run;
 		try {
-			// Qualified fonts keep their measured monochrome glyphs; everything else is anti-aliased.
-			if (glyphs)
-				coverage = objects.text().render_glyphs(font.definition, units, box_width, box_height, margin, 2, offsets);
-			else try {
-				std::vector<std::array<int32_t, 2>> positions;
-				for (const auto offset : offsets)
-					positions.push_back({offset, 0});
-				const auto binary = objects.text().mask(font.definition, units, box_width, box_height, margin, 2, positions);
-				coverage.assign(binary.size(), 0);
-				for (size_t i = 0; i < binary.size(); ++i)
-					coverage[i] = binary[i] ? 255 : 0;
-			} catch (const uint32_t &) {
-				coverage = objects.text().render(font.definition, units, box_width, box_height, margin, 2, offsets);
-			}
+			run = objects.text().run(font.definition, units, glyphs, box_width, box_height, margin, 2, offsets);
 		} catch (const uint32_t &) {
 			return advance;
 		}
@@ -552,6 +534,7 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 		};
 		if (escapement) {
 			// The lines go into the coverage first, so they turn with the glyphs.
+			auto coverage = run->coverage;
 			const int32_t thickness = std::max(1, int32_t(std::lround(metrics.height / 16.0)));
 			const auto rule = [&](int32_t line_y) {
 				for (int32_t t = 0; t < thickness; ++t)
@@ -604,14 +587,22 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 				drew(dc);
 			return advance;
 		}
-		for (uint32_t row = 0; row < box_height; ++row)
-			for (uint32_t column = 0; column < box_width; ++column) {
-				const int64_t px = device_x - margin + column, py = device_y - 2 + row;
-				const int64_t logical_x = px - dc.origin_x, logical_y = py - dc.origin_y;
-				if (logical_x < clip.left || logical_x >= clip.right || logical_y < clip.top || logical_y >= clip.bottom)
+		const int64_t box_x = device_x - margin, box_y = device_y - 2;
+		const int64_t ink_left = std::max<int64_t>({box_x + run->left, int64_t(clip.left) + dc.origin_x, 0});
+		const int64_t ink_top = std::max<int64_t>({box_y + run->top, int64_t(clip.top) + dc.origin_y, 0});
+		const int64_t ink_right = std::min<int64_t>({box_x + run->right, int64_t(clip.right) + dc.origin_x, painter.bitmap.width});
+		const int64_t ink_bottom = std::min<int64_t>({box_y + run->bottom, int64_t(clip.bottom) + dc.origin_y, painter.bitmap.height});
+		if (ink_left < ink_right && ink_top < ink_bottom)
+			for (const auto &area : dc.paintable(ink_left, ink_top, ink_right, ink_bottom)) {
+				const auto alphas = [&](int64_t py) { return run->coverage.data() + size_t(py - box_y) * box_width + size_t(area.left - box_x); };
+				if (painter.bitmap.depth == 32) {
+					painter.tint(area, color, alphas);
 					continue;
-				if (const uint8_t alpha = coverage[size_t(row) * box_width + column])
-					blend(px, py, color, alpha);
+				}
+				for (int64_t py = area.top; py < area.bottom; ++py)
+					for (int64_t px = area.left; px < area.right; ++px)
+						if (const uint8_t alpha = alphas(py)[px - area.left])
+							blend(px, py, color, alpha);
 			}
 		const int32_t thickness = std::max(1, int32_t(std::lround(metrics.height / 16.0)));
 		const auto line_across = [&](int32_t line_y) {

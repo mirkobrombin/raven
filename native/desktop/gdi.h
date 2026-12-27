@@ -4,6 +4,7 @@
 
 #include <array>
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <span>
 #include <vector>
@@ -49,10 +50,35 @@ public:
 		dirty = true;
 		dc.touch(left, top, right, bottom);
 	}
+	// Lays a color over an area of a 32-bit surface, all of which may be painted, as strongly as the coverage of each row says.
+	template<typename Coverage>
+	void tint(const DesktopRect &area, uint32_t color, const Coverage &coverage)
+	{
+		const uint32_t ink[3] = {color >> 16 & 255, color >> 8 & 255, color & 255};
+		const uint8_t solid[4] = {uint8_t(ink[0]), uint8_t(ink[1]), uint8_t(ink[2]), 0};
+		for (int64_t y = area.top; y < area.bottom; ++y) {
+			const uint8_t *alphas = coverage(y);
+			uint8_t *pixel = pixel_pointer(area.left, y);
+			for (int64_t left = int64_t(area.right) - area.left; left > 0; --left, pixel += 4) {
+				const uint32_t alpha = *alphas++;
+				if (!alpha)
+					continue;
+				if (alpha >= 250) {
+					std::memcpy(pixel, solid, 4);
+					continue;
+				}
+				for (size_t channel = 0; channel < 3; ++channel)
+					pixel[channel] = uint8_t((ink[channel] * alpha + pixel[channel] * (255 - alpha) + 127) / 255);
+				pixel[3] = 0;
+			}
+		}
+		mark(area.left, area.top, area.right, area.bottom);
+	}
 
 private:
 	uint8_t *row_pointer(int64_t device_y) const;
 	void stamp(int64_t x, int64_t y, const DesktopPen &pen);
+	bool thin_line(int64_t x0, int64_t y0, int64_t x1, int64_t y1, uint32_t color, bool include_end);
 	bool dirty = false;
 };
 
@@ -78,7 +104,6 @@ uint32_t printer_caps(const PrinterDevice &device, int32_t index);
 size_t bitmap_row_bytes(const DesktopBitmap &bitmap);
 uint32_t bitmap_color(const DesktopBitmap &bitmap, const uint8_t *row, int64_t x);
 bool blit(DesktopObjects &objects, DesktopDC &destination, int32_t dx, int32_t dy, int32_t dw, int32_t dh, DesktopDC *source_dc,
-	bool thin_line(int64_t x0, int64_t y0, int64_t x1, int64_t y1, uint32_t color, bool include_end);
 	int32_t sx, int32_t sy, int32_t sw, int32_t sh, uint32_t rop);
 
 // Resolves the brush and pen a DC has selected, including the stock DC brush and DC pen colors.
