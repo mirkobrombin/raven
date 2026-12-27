@@ -135,18 +135,24 @@ std::vector<PEDelayImport> PEImage::delay_imports() const
 	return std::move(context.result);
 }
 
-std::vector<PEExport> PEImage::exports() const
+std::vector<PEExport> PEImage::exports(std::vector<std::pair<std::string_view, uint32_t>> *named_exports) const
 {
 	struct Context : Collector {
 		std::vector<PEExport> result;
+		std::vector<std::pair<std::string_view, uint32_t>> *index = nullptr;
 	} context;
+	context.index = named_exports;
 	const auto each = [](void *data, const raven_pe_export *found) {
 		auto &self = *static_cast<Context *>(data);
 		return self.run([&] { self.result.push_back({found->ordinal, found->address, {}, std::string(view(found->forwarder))}); });
 	};
 	const auto named = [](void *data, uint32_t index, raven_pe_text name) {
 		auto &self = *static_cast<Context *>(data);
-		return self.run([&] { self.result.at(index).names.emplace_back(view(name)); });
+		return self.run([&] { 
+			self.result.at(index).names.add(view(name));
+			if (self.index)
+				self.index->emplace_back(view(name), index);
+		});
 	};
 	context.finish(raven_pe_exports(bytes.data(), bytes.size(), &parsed, &context, each, named));
 	return std::move(context.result);

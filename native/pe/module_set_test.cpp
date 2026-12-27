@@ -128,7 +128,7 @@ int main()
 			exports(target, is_64, "");
 			const auto decoded = raven::PEImage(facade).exports();
 			check(decoded.size() == 3 && decoded[0].ordinal == 7 && decoded[0].address == 0x1000 &&
-				decoded[0].names == std::vector<std::string>{"Alias", "Function"} &&
+				std::ranges::equal(decoded[0].names, std::vector<std::string>{"Alias", "Function"}) &&
 				decoded[1].address == 0 && decoded[2].forwarder == "TARGET.#7", "export table identities differ");
 			raven::ModuleSet modules;
 			auto &main = modules.add("program.exe", root, root_base);
