@@ -27,6 +27,8 @@
 #include <cstdlib>
 #include <ctime>
 #include <map>
+#include <memory>
+#include <mutex>
 #include <poll.h>
 #include <signal.h>
 #include <stdexcept>
@@ -146,6 +148,12 @@ struct WaylandPresentation::State {
 		}
 	};
 	wl_display *display=nullptr;
+	// The connection as the thread that watches it sees it (see DesktopPresentation::unread), which may outlive this state.
+	struct Watched {
+		std::mutex lock;
+		wl_display *display=nullptr;
+	};
+	std::shared_ptr<Watched> watched=std::make_shared<Watched>();
 	wl_registry *registry=nullptr;
 	wl_compositor *compositor=nullptr;
 	wl_subcompositor *subcompositor=nullptr;
@@ -307,6 +315,7 @@ struct WaylandPresentation::State {
 		if (subcompositor) wl_subcompositor_destroy(subcompositor);
 		if (compositor) wl_compositor_destroy(compositor);
 		if (registry) wl_registry_destroy(registry);
+		{ const std::lock_guard turn(watched->lock); watched->display=nullptr; }
 		if (display) { wl_display_flush(display); wl_display_disconnect(display); }
 	}
 
@@ -878,6 +887,7 @@ struct WaylandPresentation::State {
 		}
 		display=wl_display_connect(nullptr);
 		if (!display) throw std::runtime_error("cannot connect native Wayland presentation");
+		{ const std::lock_guard turn(watched->lock); watched->display=display; }
 		registry=wl_display_get_registry(display);
 		static const wl_registry_listener listener{global,[](void *data,wl_registry *,uint32_t name) { static_cast<State *>(data)->outputs.erase(name); }};
 		wl_registry_add_listener(registry,&listener,this);
@@ -1553,6 +1563,14 @@ DesktopPresentation WaylandPresentation::callbacks()
 	result.full_screen=[this](uint64_t handle,bool wanted) { state->full_screen(handle,wanted); };
 	result.screen_mode=[this](std::optional<std::pair<int32_t,int32_t>> mode) { state->mode=mode; };
 	result.quiet=[this] { return state->quiet(); };
+	result.unread=[watched=state->watched] {
+		const std::lock_guard turn(watched->lock);
+		if (!watched->display) return true;
+		// A read can be prepared only once the events of the runtime's own queue are dispatched.
+		if (wl_display_prepare_read(watched->display)!=0) return true;
+		wl_display_cancel_read(watched->display);
+		return false;
+	};
 	result.text_input=[this](const std::optional<TextPlace> &place,bool restart) {
 		state->text_input->place(place ? std::optional(place->area) : std::nullopt,restart);
 		if (state->display) wl_display_flush(state->display);

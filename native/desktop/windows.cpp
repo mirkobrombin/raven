@@ -805,12 +805,19 @@ void NativeWindows::watch_input()
 	if (descriptor<0) return;
 	input_watched=true;
 	uint8_t *table=quiet_table;
-	std::thread([table,descriptor] {
+	std::thread([table,descriptor,unread=presentation.unread] {
 		for (;;) {
 			pollfd entry{descriptor,POLLIN,0};
-			const int ready=::poll(&entry,1,-1);
+			// What a driver read for the program leaves the connection silent.
+			const int ready=unread && unread() ? 1 : ::poll(&entry,1,-1);
 			if (ready<0 && errno==EINTR) continue;
 			if (ready<0 || (entry.revents & (POLLERR|POLLHUP|POLLNVAL))) return;
+			// A driver that waits for the display reads what came for it at once, several times a frame. What is still there a moment
+			// later, or was read with it for the program, is news to the program.
+			if (unread) {
+				std::this_thread::sleep_for(std::chrono::microseconds(300));
+				if (::poll(&entry,1,0)==0 && !unread()) continue;
+			}
 			for (size_t slot=0;slot<quiet_slots;++slot)
 				__atomic_store_n(reinterpret_cast<uint64_t *>(table+slot*quiet_slot+8),uint64_t(0),__ATOMIC_RELEASE);
 			// The events stay unread until a thread of the program asks for its messages: look again a moment later, not at once.

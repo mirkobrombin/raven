@@ -140,6 +140,10 @@ struct DesktopPresentation {
 	// from the connection, nothing left to send. Peeks beside the turn ask it under the shared desktop lock, several at once; absent,
 	// every peek polls itself.
 	std::function<bool()> quiet;
+	// Whether events the connection has read wait for the program, asked by any thread and without the desktop lock: a graphics driver
+	// presenting reads the same connection, and most of what arrives is for it. It may be asked after the presentation is gone. Absent,
+	// whatever arrives is taken to be the program's.
+	std::function<bool()> unread;
 	// Requests or leaves full screen for a top-level window, as Windows shows one whose rectangle covers the screen unless it is
 	// maximized with its caption. Said before the window's frame.
 	std::function<void(uint64_t,bool)> full_screen;
