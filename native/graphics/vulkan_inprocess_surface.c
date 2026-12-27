@@ -18,9 +18,13 @@ struct win32_surface_info {
 	uint64_t instance, window;
 };
 
+// The formats with red first are there where the window's screen takes them: a program that draws in one, as most Direct3D ones do, then
+// presents without its pixels being converted.
 static const VkSurfaceFormatKHR formats[] = {
 	{VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR},
 	{VK_FORMAT_B8G8R8A8_SRGB, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR},
+	{VK_FORMAT_R8G8B8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR},
+	{VK_FORMAT_R8G8B8A8_SRGB, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR},
 };
 static const VkPresentModeKHR modes[] = {VK_PRESENT_MODE_FIFO_KHR, VK_PRESENT_MODE_IMMEDIATE_KHR};
 
@@ -35,6 +39,12 @@ static uint64_t extent_of(uint64_t window)
 uint64_t surface_window(VkSurfaceKHR handle)
 {
 	return ((const struct surface *)(uintptr_t)handle)->window;
+}
+
+static uint32_t format_count(VkSurfaceKHR handle)
+{
+	return handle && ((WINAPI uint64_t (*)(uint64_t))(uintptr_t)vulkan_doors[RAVEN_VULKAN_DOOR_RGBA])(surface_window(handle)) ?
+		COUNT(formats) : 2;
 }
 
 static WINAPI VkResult create_win32_surface(VkInstance instance, const struct win32_surface_info *info, const VkAllocationCallbacks *allocator,
@@ -115,20 +125,20 @@ WINAPI VkResult hand_vkGetPhysicalDeviceSurfaceFormatsKHR(VkPhysicalDevice devic
 	VkSurfaceFormatKHR *result)
 {
 	(void)device;
-	(void)surface;
-	for (uint32_t index = 0; result && index < *count && index < COUNT(formats); ++index)
+	const uint32_t offered = format_count(surface);
+	for (uint32_t index = 0; result && index < *count && index < offered; ++index)
 		result[index] = formats[index];
-	return listing(COUNT(formats), count, result != 0);
+	return listing(offered, count, result != 0);
 }
 
 WINAPI VkResult hand_vkGetPhysicalDeviceSurfaceFormats2KHR(VkPhysicalDevice device, const VkPhysicalDeviceSurfaceInfo2KHR *info,
 	uint32_t *count, VkSurfaceFormat2KHR *result)
 {
 	(void)device;
-	(void)info;
-	for (uint32_t index = 0; result && index < *count && index < COUNT(formats); ++index)
+	const uint32_t offered = format_count(info->surface);
+	for (uint32_t index = 0; result && index < *count && index < offered; ++index)
 		result[index].surfaceFormat = formats[index];
-	return listing(COUNT(formats), count, result != 0);
+	return listing(offered, count, result != 0);
 }
 
 WINAPI VkResult hand_vkGetPhysicalDeviceSurfacePresentModesKHR(VkPhysicalDevice device, VkSurfaceKHR surface, uint32_t *count,

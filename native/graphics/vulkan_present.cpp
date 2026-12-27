@@ -709,6 +709,12 @@ bool VulkanPresenter::dispatch(std::string_view name)
 		process.return_api(size ? uint64_t(size->first) | uint64_t(size->second) << 32 : ~uint64_t(0));
 		return true;
 	}
+	// Whether the window's screen takes pixels with red first as they are: Wayland compositors do, and X11 visuals and the pixels another
+	// process shows have blue first.
+	if (is(RAVEN_VULKAN_DOOR_RGBA)) {
+		process.return_api(windows.platform == HostPlatform::wayland && windows.size && windows.size(a[0]));
+		return true;
+	}
 	if (is(RAVEN_VULKAN_DOOR_SHOWN)) {
 		process.return_api(!windows.shown || windows.shown(a[0]));
 		return true;
