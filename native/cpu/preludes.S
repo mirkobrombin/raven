@@ -4360,10 +4360,10 @@ raven_prelude_event_\name\()_end:
 	guest_event reset, 0x80044e89
 
 /* ReleaseSemaphore of a semaphore the runtime lets the guest work, in the same table and window as the events: NTSYNC_IOC_SEM_RELEASE,
- * _IOWR('N', 0x81, __u32), adds the count the caller's home space holds and gives back the previous one there. A release that asks
- * for the previous count, or of no count at all, goes to the runtime, as does one the kernel refuses for another reason than the
- * maximum, with the caller's registers: the count is kept in the home space before `restart`, where a thread the runtime moves back to resumes, since
- * RDX and R8 hold other words in the window. */
+ * _IOWR('N', 0x81, __u32), adds the count the caller's home space holds and gives back the previous one there, for the caller's word
+ * when that is on the thread's own stack: storing there does not fault. A release of no count goes to the runtime, as does one the
+ * kernel refuses for another reason than the maximum, with the caller's registers: the count and the word's address are in the home space
+ * before `restart`, where a thread the runtime moves back to resumes, since RDX and R8 hold other words in the window. */
 	.global raven_prelude_semaphore_release, raven_prelude_semaphore_release_restart, raven_prelude_semaphore_release_opened
 	.global raven_prelude_semaphore_release_saved, raven_prelude_semaphore_release_called, raven_prelude_semaphore_release_returned
 	.global raven_prelude_semaphore_release_closed, raven_prelude_semaphore_release_left, raven_prelude_semaphore_release_end
@@ -4371,11 +4371,17 @@ raven_prelude_semaphore_release:
 	mov r10, qword ptr [rip + 0]
 	test r10, r10
 	je 9f
-	test r8, r8
-	jne 9f
 	test edx, edx
 	jle 9f
-	mov dword ptr [rsp + 8], edx
+	test r8, r8
+	je 1f
+	cmp r8, qword ptr gs:[0x10]
+	jb 9f
+	lea r11, [r8 + 4]
+	cmp r11, qword ptr gs:[8]
+	ja 9f
+1:	mov dword ptr [rsp + 8], edx
+	mov qword ptr [rsp + 32], r8
 raven_prelude_semaphore_release_restart:
 	mov eax, ecx
 	shr eax, 2
@@ -4410,7 +4416,12 @@ raven_prelude_semaphore_release_closed:
 	test rax, rax
 	jne 7f
 	lock inc qword ptr [r10 + 8]
-	mov eax, 1
+	mov rdx, qword ptr [rsp + 32]
+	test rdx, rdx
+	je 2f
+	mov eax, dword ptr [rsp + 8]
+	mov dword ptr [rdx], eax
+2:	mov eax, 1
 	ret
 /* -EOVERFLOW: a release past the semaphore's maximum changes nothing and fails with ERROR_TOO_MANY_POSTS, as the runtime answers it. */
 7:	cmp rax, -75
@@ -4421,7 +4432,7 @@ raven_prelude_semaphore_release_closed:
 raven_prelude_semaphore_release_left:
 	lock dec dword ptr [r8 + 12]
 8:	mov edx, dword ptr [rsp + 8]
-	xor r8d, r8d
+	mov r8, qword ptr [rsp + 32]
 9:	.byte 0xe9
 	.long 0
 raven_prelude_semaphore_release_end:

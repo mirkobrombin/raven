@@ -143,6 +143,11 @@ int raven_entry(void)
 	if (!joined(thread)) return 15;
 	if (!questions()) return 16;
 	if (!several()) return 17;
+	HANDLE counted = CreateSemaphoreW(0, 1, 300, 0);
+	for (LONG round = 0, previous = -1; round < 100; ++round)
+		if (!ReleaseSemaphore(counted, 2, &previous) || previous != 1 + round * 2) return 18;
+	LONG kept = 7;
+	if (ReleaseSemaphore(counted, 200, &kept) || GetLastError() != ERROR_TOO_MANY_POSTS || kept != 7 || !CloseHandle(counted)) return 19;
 
 	return 0;
 }
