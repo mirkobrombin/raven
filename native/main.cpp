@@ -103,18 +103,23 @@ static raven::ModuleBytes map_module(const std::filesystem::path &path)
 	return std::move(*bytes);
 }
 
-// A program the command line names: read whole when it is small enough to be a .NET image built for any CPU, which may be widened to the
-// form a 64-bit process loads, and mapped otherwise, as such images never come that large.
+// A program the command line names: mapped, and copied only when it is a .NET image built for any CPU, whose header is widened to the form
+// a 64-bit process loads.
 static raven::ModuleBytes read_program(const char *path, bool widen)
 {
-	std::error_code error;
-	const auto size = std::filesystem::file_size(path, error);
-	if (!error && size > 256 * 1024 * 1024)
-		return map_module(path);
-	auto bytes = read_file(path);
-	if (widen)
-		raven::widen_il_only_image(bytes);
-	return bytes;
+	auto bytes = map_module(path);
+	if (!widen)
+		return bytes;
+	const std::span<const uint8_t> view = bytes;
+	try {
+		if (const raven::PEImage image(view); image.is_64 || !image.il_only())
+			return bytes;
+	} catch (const std::runtime_error &) {
+		// Whoever loads the image says what is wrong with it.
+		return bytes;
+	}
+	std::vector<uint8_t> copy(view.begin(), view.end());
+	return raven::widen_il_only_image(copy) ? raven::ModuleBytes(std::move(copy)) : std::move(bytes);
 }
 #ifdef RAVEN_NATIVE_CPU
 static raven::ModuleBytes read_module(const std::filesystem::path &path)
