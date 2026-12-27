@@ -2841,7 +2841,7 @@ uint64_t NativeWindows::create(std::span<const uint64_t> args)
 	if (!handle) throw uint32_t(8);
 	uint64_t scratch=0;
 	try {
-		scratch=process.map_memory(4096,PROT_READ | PROT_WRITE);
+		scratch=process.lend_memory(4096);
 		// CREATESTRUCTW followed by the 16-byte window rectangle used for WM_NCCALCSIZE.
 		const bool narrow=process.mode()==NativeMode::x86;
 		const size_t rect_at=narrow ? 48 : 80;
@@ -2869,15 +2869,15 @@ uint64_t NativeWindows::create(std::span<const uint64_t> args)
 			process.write_memory(at,cbt);
 			if (call_hooks(5,3,handle,at) || !std::as_const(objects).window(handle)) {
 				if (std::as_const(objects).window(handle)) { release_surface(handle); erase_window(handle); }
-				process.unmap_memory(scratch); return 0;
+				process.return_memory(scratch); return 0;
 			}
 		}
 		const auto accepted=send(handle,0x81,0,scratch);
-		if (!std::as_const(objects).window(handle)) { process.unmap_memory(scratch); return 0; }
+		if (!std::as_const(objects).window(handle)) { process.return_memory(scratch); return 0; }
 		if (!accepted) {
 			send(handle,0x82,0,0);
 			release_surface(handle);
-			erase_window(handle); process.unmap_memory(scratch); return 0;
+			erase_window(handle); process.return_memory(scratch); return 0;
 		}
 		objects.window(handle)->linked=true;
 		// A new child sits below its siblings, so controls created first stay on top of those created later.
@@ -2890,7 +2890,7 @@ uint64_t NativeWindows::create(std::span<const uint64_t> args)
 			process.write_memory(scratch+rect_at,std::span<const uint8_t>(bytes.data()+rect_at,16));
 		}
 		send(handle,0x83,0,scratch+rect_at);
-		if (!std::as_const(objects).window(handle)) { process.unmap_memory(scratch); return 0; }
+		if (!std::as_const(objects).window(handle)) { process.return_memory(scratch); return 0; }
 		const auto client=process.read_memory(scratch+rect_at,16);
 		const auto left=int32_t(uint32_t(read(client,0,4))),top=int32_t(uint32_t(read(client,4,4)));
 		// A window smaller than its frame has an empty client area, not a negative one.
@@ -2910,7 +2910,7 @@ uint64_t NativeWindows::create(std::span<const uint64_t> args)
 		geometry->width=int32_t(right-uint32_t(left)); geometry->height=int32_t(bottom-uint32_t(top));
 		objects.update_window_dcs(handle);geometry->client_ready=true;
 		const auto created=send(handle,1,0,scratch);
-		process.unmap_memory(scratch); scratch=0;
+		process.return_memory(scratch); scratch=0;
 		if (!std::as_const(objects).window(handle)) return 0;
 		if (created==UINT64_MAX) { reject_tree(handle);return 0; }
 		auto *window=objects.window(handle);
@@ -2958,7 +2958,7 @@ uint64_t NativeWindows::create(std::span<const uint64_t> args)
 		return handle;
 	} catch (...) {
 		discard_tree(handle);
-		if (scratch) process.unmap_memory(scratch);
+		if (scratch) process.return_memory(scratch);
 		throw;
 	}
 }

@@ -817,6 +817,8 @@ struct NativeProcess::State {
 	uint64_t mapping_changes = 0;
 	std::vector<std::pair<uint64_t, uint64_t>> allocations;
 	std::vector<std::pair<uint64_t, uint64_t>> image_allocations;
+	// The blocks lend_memory gives again, by address and size: they are in `allocations` as well.
+	std::vector<std::pair<uint64_t, uint64_t>> unlent;
 	// The API breakpoints (see ApiTrap).
 	std::map<uint64_t, ApiTrap> api_traps;
 	// Where add_api_trap put the last one: traps come by the thousand in rising order, and the next goes right after it.
@@ -2145,6 +2147,35 @@ void NativeProcess::unmap_memory(uint64_t address)
 	state->api_traps.erase(state->api_traps.lower_bound(address), state->api_traps.lower_bound(end));
 	state->last_trap = state->api_traps.end();
 	state->allocations.erase(owned);
+}
+
+uint64_t NativeProcess::lend_memory(size_t size)
+{
+	{
+		std::lock_guard memory(state->memory_lock);
+		const auto free = std::find_if(state->unlent.rbegin(), state->unlent.rend(), [size](const auto &block) { return block.second == size; });
+		if (free != state->unlent.rend()) {
+			const uint64_t address = free->first;
+			state->unlent.erase(std::next(free).base());
+			return address;
+		}
+	}
+	return map_memory(size, PROT_READ | PROT_WRITE);
+}
+
+void NativeProcess::return_memory(uint64_t address)
+{
+	{
+		std::lock_guard memory(state->memory_lock);
+		const auto owned = std::find_if(state->allocations.begin(), state->allocations.end(), [&](const auto &allocation) {
+			return allocation.first == address;
+		});
+		if (owned != state->allocations.end() && state->unlent.size() < 16) {
+			state->unlent.push_back(*owned);
+			return;
+		}
+	}
+	unmap_memory(address);
 }
 
 bool NativeProcess::memory_available(uint64_t address, size_t size) const

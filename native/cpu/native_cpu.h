@@ -127,6 +127,10 @@ public:
 	// The same for pages of a mapped program image, which the program may protect although it did not allocate them.
 	void protect_image(uint64_t address, size_t size, int protection);
 	void unmap_memory(uint64_t address);
+	// Readable and writable memory for what one call shows the guest, such as a message's structure: given back it stays mapped for the
+	// next call that wants the same size, up to 16 such blocks, so its contents are whatever the last one left. It may be unmapped too.
+	uint64_t lend_memory(size_t size);
+	void return_memory(uint64_t address);
 	// The agent (see agent.h): its code copied into the guest and its service thread started there, untraced, in the thread group of
 	// the task that started it. The guest's own threads stay traced until they move to the agent.
 	void start_agent();

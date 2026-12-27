@@ -109,7 +109,7 @@ void NativeWindows::recalculate_client(uint64_t handle,int32_t previous_width,in
 	if (!window)
 		throw uint32_t(1400);
 	const auto laid_out = origin ? *origin : std::pair<int32_t,int32_t>{window->x, window->y};
-	const auto scratch = process.map_memory(4096, PROT_READ | PROT_WRITE);
+	const auto scratch = process.lend_memory(4096);
 	DesktopRect client{};
 	bool resized = false;
 	int32_t old_width = previous_width >= 0 ? previous_width : window->width, old_height = previous_height >= 0 ? previous_height : window->height;
@@ -144,10 +144,10 @@ void NativeWindows::recalculate_client(uint64_t handle,int32_t previous_width,in
 		client = {int32_t(read_le(answer, 0, 4)), int32_t(read_le(answer, 4, 4)), int32_t(read_le(answer, 8, 4)), int32_t(read_le(answer, 12, 4))};
 		if (std::getenv("RAVEN_TRACE_NC")) fprintf(stderr, "nc %llx outer %d,%d,%d,%d -> %d,%d,%d,%d\n", (unsigned long long)handle, values[0], values[1], values[2], values[3], client.left, client.top, client.right, client.bottom);
 	} catch (...) {
-		process.unmap_memory(scratch);
+		process.return_memory(scratch);
 		throw;
 	}
-	process.unmap_memory(scratch);
+	process.return_memory(scratch);
 	// A window too small for its frame has an empty client area, never a negative one.
 	client.right = std::max(client.right, client.left);
 	client.bottom = std::max(client.bottom, client.top);

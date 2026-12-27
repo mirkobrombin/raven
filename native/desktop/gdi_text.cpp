@@ -1441,7 +1441,7 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 			}
 			uint64_t result = 1;
 			const auto scratch_size = uint64_t(4096);
-			const auto scratch = process.map_memory(scratch_size, PROT_READ | PROT_WRITE);
+			const auto scratch = process.lend_memory(scratch_size);
 			try {
 				for (const auto &family : enumerable_families(wanted)) {
 					for (const auto &script : enumerated_scripts(family, charset, call[4] == once_marker)) {
@@ -1471,10 +1471,10 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 						break;
 				}
 			} catch (...) {
-				process.unmap_memory(scratch);
+				process.return_memory(scratch);
 				throw;
 			}
-			process.unmap_memory(scratch);
+			process.return_memory(scratch);
 			call.ret(uint32_t(result));
 		});
 	});
@@ -1532,7 +1532,7 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 				return;
 			}
 			uint64_t result = 1;
-			const auto scratch = process.map_memory(4096, PROT_READ | PROT_WRITE);
+			const auto scratch = process.lend_memory(4096);
 			try {
 				for (const auto &family : enumerable_families(from_ansi(wanted, system_ansi_page()))) {
 					const auto name = to_ansi(family.name, system_ansi_page());
@@ -1559,10 +1559,10 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 						break;
 				}
 			} catch (...) {
-				process.unmap_memory(scratch);
+				process.return_memory(scratch);
 				throw;
 			}
-			process.unmap_memory(scratch);
+			process.return_memory(scratch);
 			call.ret(uint32_t(result));
 		});
 	});

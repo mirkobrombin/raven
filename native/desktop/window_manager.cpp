@@ -268,7 +268,7 @@ void NativeWindows::place_window(uint64_t handle, DesktopRect outer, uint64_t in
 	uint32_t effective = flags;
 	uint64_t after = insert_after;
 	if (!(flags & swp_nosendchanging) && !foreign) {
-		const auto scratch = process.map_memory(4096, PROT_READ | PROT_WRITE);
+		const auto scratch = process.lend_memory(4096);
 		try {
 			std::vector<uint8_t> bytes(layout.size);
 			const auto store = [&](size_t at, uint64_t value, size_t width) { std::memcpy(bytes.data() + at, &value, width); };
@@ -282,7 +282,7 @@ void NativeWindows::place_window(uint64_t handle, DesktopRect outer, uint64_t in
 			process.write_memory(scratch, bytes);
 			send(handle, 0x46, 0, scratch);
 			if (!std::as_const(objects).window(handle)) {
-				process.unmap_memory(scratch);
+				process.return_memory(scratch);
 				return;
 			}
 			const auto changed = process.read_memory(scratch, layout.size);
@@ -293,10 +293,10 @@ void NativeWindows::place_window(uint64_t handle, DesktopRect outer, uint64_t in
 			effective = uint32_t(load(layout.flags, 4));
 			requested = {x, y, x + width, y + height};
 		} catch (...) {
-			process.unmap_memory(scratch);
+			process.return_memory(scratch);
 			throw;
 		}
-		process.unmap_memory(scratch);
+		process.return_memory(scratch);
 		window = objects.window(handle);
 		if (!window)
 			return;
@@ -432,7 +432,7 @@ void NativeWindows::place_window(uint64_t handle, DesktopRect outer, uint64_t in
 		(new_client[2] == old_client[2] && new_client[3] == old_client[3] ? 0x1000U : 0U);
 	placing.erase(handle);
 	placing_guard.added = false;
-	const auto scratch = process.map_memory(4096, PROT_READ | PROT_WRITE);
+	const auto scratch = process.lend_memory(4096);
 	try {
 		window = objects.window(handle);
 		const auto rel = relative(window->outer);
@@ -453,10 +453,10 @@ void NativeWindows::place_window(uint64_t handle, DesktopRect outer, uint64_t in
 		}
 		send(handle, 0x47, 0, scratch);
 	} catch (...) {
-		process.unmap_memory(scratch);
+		process.return_memory(scratch);
 		throw;
 	}
-	process.unmap_memory(scratch);
+	process.return_memory(scratch);
 }
 
 uint64_t NativeWindows::foreign_top_level(const std::u16string &class_name, bool titled, const std::u16string &title) const
@@ -1401,7 +1401,7 @@ void NativeWindows::register_manager_api(ApiRegistry &registry)
 	});
 	registry.add("EnumDisplayMonitors", 4, [this](ApiCall &call) {
 		const auto &metrics = objects.nonclient_metrics();
-		const auto rect = process.map_memory(4096, PROT_READ | PROT_WRITE);
+		const auto rect = process.lend_memory(4096);
 		try {
 			std::vector<uint8_t> bytes(16);
 			const int32_t values[4] = {0, 0, metrics.screen_x, metrics.screen_y};
@@ -1412,10 +1412,10 @@ void NativeWindows::register_manager_api(ApiRegistry &registry)
 			if (result.stop != NativeStop::returned)
 				throw result;
 		} catch (...) {
-			process.unmap_memory(rect);
+			process.return_memory(rect);
 			throw;
 		}
-		process.unmap_memory(rect);
+		process.return_memory(rect);
 		call.ret(1);
 	});
 	// MONITORINFO, or MONITORINFOEX with the device name in the caller's character width.

@@ -833,7 +833,7 @@ void NativeWindows::register_theme_api(ApiRegistry &registry)
 			call.ret(e_fail);
 			return;
 		}
-		const auto scratch = process.map_memory(65536, PROT_READ | PROT_WRITE);
+		const auto scratch = process.lend_memory(65536);
 		try {
 			const auto measure = [&](const std::u16string &line) {
 				call.put_wide(scratch, line, line.size() + 1);
@@ -874,10 +874,10 @@ void NativeWindows::register_theme_api(ApiRegistry &registry)
 				again->background_mode = saved_mode;
 			}
 		} catch (...) {
-			process.unmap_memory(scratch);
+			process.return_memory(scratch);
 			throw;
 		}
-		process.unmap_memory(scratch);
+		process.return_memory(scratch);
 		call.ret(s_ok);
 	};
 	registry.add("DrawThemeText", 9, [draw_text](ApiCall &call) { draw_text(call, false); });
@@ -893,7 +893,7 @@ void NativeWindows::register_theme_api(ApiRegistry &registry)
 		auto text = count < 0 ? call.wide(call[4], 4096) : call.wide(call[4], size_t(std::min(count, 4096)));
 		if (count >= 0 && text.size() > size_t(count))
 			text.resize(size_t(count));
-		const auto scratch = process.map_memory(65536, PROT_READ | PROT_WRITE);
+		const auto scratch = process.lend_memory(65536);
 		int32_t size[2]{0, 0};
 		try {
 			call.put_wide(scratch, text, text.size() + 1);
@@ -903,10 +903,10 @@ void NativeWindows::register_theme_api(ApiRegistry &registry)
 			const auto bytes = call.read(scratch + 32768, 8);
 			std::memcpy(size, bytes.data(), 8);
 		} catch (...) {
-			process.unmap_memory(scratch);
+			process.return_memory(scratch);
 			throw;
 		}
-		process.unmap_memory(scratch);
+		process.return_memory(scratch);
 		int32_t left = 0, top = 0;
 		if (call[7]) {
 			const auto bytes = call.read(call[7], 8);
