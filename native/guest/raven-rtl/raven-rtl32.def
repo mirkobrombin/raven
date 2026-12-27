@@ -31,9 +31,9 @@ EXPORTS
  _aullshr=raven_aullshr
  _chkstk=raven_chkstk
  _alloca_probe=raven_chkstk
- EnterCriticalSection=raven_enter_section@4
+ EnterCriticalSection=RavenEnterCriticalSection@4
  TryEnterCriticalSection=raven_try_section@4
- LeaveCriticalSection=raven_leave_section@4
+ LeaveCriticalSection=RavenLeaveCriticalSection@4
  GetLastError=raven_last_error@0
  SetLastError=raven_set_last_error@4
  GetCurrentThreadId=raven_thread_id@0
@@ -45,6 +45,28 @@ EXPORTS
  MultiByteToWideChar=raven_to_wide@24
  WideCharToMultiByte=raven_to_bytes@32
  LCMapStringW=raven_map_text@24
+ InitializeSRWLock=RavenInitializeSRWLock@4
+ RtlInitializeSRWLock=RavenInitializeSRWLock@4
+ AcquireSRWLockExclusive=RavenAcquireSRWLockExclusive@4
+ RtlAcquireSRWLockExclusive=RavenAcquireSRWLockExclusive@4
+ TryAcquireSRWLockExclusive=RavenTryAcquireSRWLockExclusive@4
+ RtlTryAcquireSRWLockExclusive=RavenTryAcquireSRWLockExclusive@4
+ ReleaseSRWLockExclusive=RavenReleaseSRWLockExclusive@4
+ RtlReleaseSRWLockExclusive=RavenReleaseSRWLockExclusive@4
+ AcquireSRWLockShared=RavenAcquireSRWLockShared@4
+ RtlAcquireSRWLockShared=RavenAcquireSRWLockShared@4
+ TryAcquireSRWLockShared=RavenTryAcquireSRWLockShared@4
+ RtlTryAcquireSRWLockShared=RavenTryAcquireSRWLockShared@4
+ ReleaseSRWLockShared=RavenReleaseSRWLockShared@4
+ RtlReleaseSRWLockShared=RavenReleaseSRWLockShared@4
+ InitializeConditionVariable=RavenInitializeConditionVariable@4
+ RtlInitializeConditionVariable=RavenInitializeConditionVariable@4
+ WakeConditionVariable=RavenWakeConditionVariable@4
+ RtlWakeConditionVariable=RavenWakeConditionVariable@4
+ WakeAllConditionVariable=RavenWakeAllConditionVariable@4
+ RtlWakeAllConditionVariable=RavenWakeAllConditionVariable@4
+ SleepConditionVariableSRW=RavenSleepConditionVariableSRW@16
+ SleepConditionVariableCS=RavenSleepConditionVariableCS@12
  memset
  memcpy
  memmove

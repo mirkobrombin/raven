@@ -2,7 +2,7 @@
  * Copyright (c) 2026 Mirko Brombin
  * See LICENSES/MIT.txt.
  */
-#include <windows.h>
+#include "raven_rtl.h"
 
 /* The kernel32 functions a 32-bit program calls most often, run in the guest as Windows runs them in user mode. The runtime forwards
  * kernel32's exports of these names here; what needs the runtime goes on to its own functions, which kernelbase exports under the same
@@ -30,7 +30,7 @@ static BOOL section_taken(PRTL_CRITICAL_SECTION section, HANDLE self)
 	return TRUE;
 }
 
-VOID WINAPI raven_enter_section(PRTL_CRITICAL_SECTION section)
+VOID WINAPI RavenEnterCriticalSection(PRTL_CRITICAL_SECTION section)
 {
 	if (!section_taken(section, (HANDLE)TEB32(0x24)))
 		EnterCriticalSection(section);
@@ -42,7 +42,7 @@ BOOL WINAPI raven_try_section(PRTL_CRITICAL_SECTION section)
 	return section_taken(section, (HANDLE)TEB32(0x24)) || (section->LockCount >= 0 && TryEnterCriticalSection(section));
 }
 
-VOID WINAPI raven_leave_section(PRTL_CRITICAL_SECTION section)
+VOID WINAPI RavenLeaveCriticalSection(PRTL_CRITICAL_SECTION section)
 {
 	if (section->RecursionCount > 1) {
 		section->RecursionCount--;
@@ -53,6 +53,16 @@ VOID WINAPI raven_leave_section(PRTL_CRITICAL_SECTION section)
 	if (InterlockedCompareExchange(&section->LockCount, SECTION_FREE, SECTION_HELD) != SECTION_HELD)
 		LeaveCriticalSection(section);
 }
+
+/* ---- the waits and wakes of kernel.c's locks: for ever, or for a time counted from now ---- */
+NTSTATUS NTAPI RavenRtlWaitOnAddress(volatile VOID *address, PVOID compare, SIZE_T size, PLARGE_INTEGER timeout)
+{
+	const DWORD milliseconds = timeout ? (DWORD)(-timeout->QuadPart / 10000) : INFINITE;
+	return WaitOnAddress(address, compare, size, milliseconds) ? STATUS_SUCCESS : STATUS_TIMEOUT;
+}
+
+VOID NTAPI RavenRtlWakeAddressSingle(PVOID address) { WakeByAddressSingle(address); }
+VOID NTAPI RavenRtlWakeAddressAll(PVOID address) { WakeByAddressAll(address); }
 
 /* ---- the thread's own block ---- */
 DWORD WINAPI raven_last_error(VOID) { return TEB32(LAST_ERROR); }

@@ -7,4 +7,7 @@ EXPORTS
  TlsGetValue@4
  TlsSetValue@8
  TryEnterCriticalSection@4
+ WaitOnAddress@16
+ WakeByAddressAll@4
+ WakeByAddressSingle@4
  WideCharToMultiByte@32

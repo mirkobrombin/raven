@@ -35,6 +35,8 @@ NTSYSAPI VOID NTAPI RtlRaiseStatus(NTSTATUS status);
 NTSTATUS NTAPI RavenRtlWaitOnAddress(volatile VOID *address, PVOID compare, SIZE_T size, PLARGE_INTEGER timeout);
 VOID NTAPI RavenRtlWakeAddressSingle(PVOID address);
 VOID NTAPI RavenRtlWakeAddressAll(PVOID address);
+VOID WINAPI RavenEnterCriticalSection(PRTL_CRITICAL_SECTION section);
+VOID WINAPI RavenLeaveCriticalSection(PRTL_CRITICAL_SECTION section);
 VOID WINAPI RavenAcquireSRWLockExclusive(PRTL_SRWLOCK lock);
 VOID WINAPI RavenReleaseSRWLockExclusive(PRTL_SRWLOCK lock);
 

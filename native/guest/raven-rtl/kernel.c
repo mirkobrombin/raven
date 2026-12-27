@@ -9,6 +9,10 @@
  * function call costs. A thread waits for a held lock or a condition variable on its word, and the release or wake that changes the word
  * wakes it (address.c). */
 
+/* 32-bit programs share the SRW locks and condition variables; their other functions are in x86_kernel.c. */
+#ifndef _WIN64
+#define LAST_ERROR (*(volatile ULONG *)((PUCHAR)NtCurrentTeb() + 0x34))
+#else
 #define LAST_ERROR (*(volatile ULONG *)((PUCHAR)NtCurrentTeb() + 0x68))
 #define THREAD_ID ((ULONG)(ULONG_PTR)TEB_THREAD_ID)
 
@@ -318,6 +322,8 @@ BOOL WINAPI RavenTryEnterCriticalSection(PRTL_CRITICAL_SECTION section)
 	return TRUE;
 }
 
+#endif
+
 /* ---- SRW locks: one word, 1 when held exclusively, shared holders counting in steps of 2, and its top bit set while a thread waits
    for it. A thread that finds the lock busy sets that bit and waits on the word; the release that frees the lock clears the word and
    wakes every waiter, which then tries again, as a futex-based lock does ---- */
@@ -407,18 +413,24 @@ VOID WINAPI RavenReleaseSRWLockShared(PRTL_SRWLOCK lock)
    the word only if somebody sleeps. As both change the word with one interlocked operation, a wake either sees the sleeper counted or
    changes the value the sleeper then waits on, so no wake is lost. A sleeper may wake without a wake, which waits on a condition
    variable allow. ---- */
-#define CV_SLEEPER ((LONG64)1 << 32)
+#define CV_HALF (sizeof(ULONG_PTR) * 4)
+#define CV_SLEEPER ((ULONG_PTR)1 << CV_HALF)
+#ifdef _WIN64
+typedef ULONG cv_wakes;
+#else
+typedef USHORT cv_wakes;
+#endif
 
 VOID WINAPI RavenInitializeConditionVariable(PRTL_CONDITION_VARIABLE variable) { variable->Ptr = NULL; }
 
 static void cv_wake(PRTL_CONDITION_VARIABLE variable, BOOL all)
 {
-	LONG64 value, next;
+	ULONG_PTR value, next;
 	do {
-		value = *(volatile LONG64 *)&variable->Ptr;
-		next = (value & ~(LONG64)0xffffffff) | (ULONG)(value + 1);
-	} while (InterlockedCompareExchange64((volatile LONG64 *)&variable->Ptr, next, value) != value);
-	if (!(next >> 32))
+		value = *(volatile ULONG_PTR *)&variable->Ptr;
+		next = (value & ~(CV_SLEEPER - 1)) | (cv_wakes)(value + 1);
+	} while (InterlockedCompareExchangePointer(&variable->Ptr, (PVOID)next, (PVOID)value) != (PVOID)value);
+	if (!(next >> CV_HALF))
 		return;
 	if (all)
 		RavenRtlWakeAddressAll(&variable->Ptr);
@@ -433,7 +445,7 @@ VOID WINAPI RavenWakeAllConditionVariable(PRTL_CONDITION_VARIABLE variable) { cv
 static NTSTATUS cv_sleep(PRTL_CONDITION_VARIABLE variable, PRTL_SRWLOCK lock, PRTL_CRITICAL_SECTION section, BOOL shared,
 	const LARGE_INTEGER *timeout)
 {
-	ULONG wakes = (ULONG)InterlockedAdd64((volatile LONG64 *)&variable->Ptr, CV_SLEEPER);
+	cv_wakes wakes = (cv_wakes)__atomic_add_fetch((ULONG_PTR *)&variable->Ptr, CV_SLEEPER, __ATOMIC_SEQ_CST);
 	LARGE_INTEGER limit;
 	NTSTATUS status;
 	if (section)
@@ -445,7 +457,7 @@ static NTSTATUS cv_sleep(PRTL_CONDITION_VARIABLE variable, PRTL_SRWLOCK lock, PR
 	if (timeout)
 		limit = *timeout;
 	status = RavenRtlWaitOnAddress(&variable->Ptr, &wakes, sizeof(wakes), timeout ? &limit : NULL);
-	InterlockedAdd64((volatile LONG64 *)&variable->Ptr, -CV_SLEEPER);
+	__atomic_sub_fetch((ULONG_PTR *)&variable->Ptr, CV_SLEEPER, __ATOMIC_SEQ_CST);
 	if (section)
 		RavenEnterCriticalSection(section);
 	else if (shared)
@@ -485,6 +497,7 @@ BOOL WINAPI RavenSleepConditionVariableCS(PRTL_CONDITION_VARIABLE variable, PRTL
 	return cv_answer(cv_sleep(variable, NULL, section, FALSE, cv_timeout(milliseconds, &timeout)));
 }
 
+#ifdef _WIN64
 NTSTATUS NTAPI RavenRtlSleepConditionVariableSRW(PRTL_CONDITION_VARIABLE variable, PRTL_SRWLOCK lock, const LARGE_INTEGER *timeout,
 	ULONG flags)
 {
@@ -780,3 +793,4 @@ DWORD WINAPI RavenThreadpoolWorker(struct thread_pool_queue *pool)
 		InterlockedDecrement(&work->pending);
 	}
 }
+#endif
