@@ -733,17 +733,16 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 			}
 			if (std::find(data.begin(), data.end(), exported) != data.end())
 				continue;
-			const auto stable = std::find(merged.begin(), merged.end(), exported);
-			if (stable == merged.end())
+			const auto stable = std::lower_bound(merged.begin(), merged.end(), exported);
+			if (stable == merged.end() || *stable != exported)
 				throw std::runtime_error("native x86 provider export is not in its list: " + std::string(dll) + "!" + exported);
 			// Resolve the user-mode Zw alias once, before any dispatcher, with the original export's argument count.
 			std::string_view name = *stable;
 			if (std::string_view(dll) == "ntdll.dll" && name.starts_with("Zw")) {
 				const auto names = system_export_names(dll);
-				const auto native = std::find_if(names.begin(), names.end(), [&](std::string_view item) {
-					return item.starts_with("Nt") && item.substr(2) == name.substr(2);
-				});
-				if (native != names.end())
+				const std::string wanted = "Nt" + std::string(name.substr(2));
+				const auto native = std::lower_bound(names.begin(), names.end(), wanted);
+				if (native != names.end() && *native == wanted)
 					name = *native;
 			}
 			traps.emplace(provider.loaded.base() + symbol.address, std::pair{name, words_of(dll, exported, count(exported)) * 4});
