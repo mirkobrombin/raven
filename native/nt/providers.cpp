@@ -3059,6 +3059,9 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 		}
 		~ServedPointers()
 		{
+			// Images that end with this process serve no other, and writing to them would first copy what a warm host lent.
+			if (ends_with_process)
+				return;
 			for (auto *place : places)
 				std::memset(place, 0, 8);
 			for (const auto &[place, bytes] : entries)
