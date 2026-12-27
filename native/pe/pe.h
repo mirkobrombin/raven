@@ -5,6 +5,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <iterator>
 #include <span>
 #include <stdexcept>
@@ -60,6 +61,12 @@ public:
 		const ExportNames *names = nullptr;
 		size_t index = 0;
 	};
+	ExportNames() = default;
+	ExportNames(std::initializer_list<std::string_view> names)
+	{
+		for (const auto name : names)
+			add(name);
+	}
 	void add(std::string_view name)
 	{
 		if (count++)
