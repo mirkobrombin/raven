@@ -26,5 +26,7 @@ int raven_entry(void)
 	DWORD old=0;
 	if (!VirtualProtect(memory,4096,PAGE_READONLY,&old) || old!=PAGE_READWRITE || memory[0]!=0x5a) return 9;
 	if (!VirtualFree(memory,0,MEM_RELEASE)) return 10;
+	if (MulDiv(7,3,2)!=11 || MulDiv(-7,3,2)!=-11 || MulDiv(5,-1,-2)!=3 || MulDiv(1,1,3)!=0) return 11;
+	if (MulDiv(1,1,0)!=-1 || MulDiv(0x7fffffff,2,1)!=-1 || MulDiv(0x7fffffff,0x7fffffff,0x7fffffff)!=0x7fffffff) return 12;
 	return 0;
 }

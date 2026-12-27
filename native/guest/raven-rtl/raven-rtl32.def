@@ -45,6 +45,7 @@ EXPORTS
  MultiByteToWideChar=raven_to_wide@24
  WideCharToMultiByte=raven_to_bytes@32
  LCMapStringW=raven_map_text@24
+ MulDiv=raven_mul_div@12
  InitializeSRWLock=RavenInitializeSRWLock@4
  RtlInitializeSRWLock=RavenInitializeSRWLock@4
  AcquireSRWLockExclusive=RavenAcquireSRWLockExclusive@4

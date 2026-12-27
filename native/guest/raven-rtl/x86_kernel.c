@@ -87,6 +87,17 @@ BOOL WINAPI raven_set_tls_value(DWORD index, PVOID value)
 	return TRUE;
 }
 
+/* number * numerator / denominator, rounded to the nearest, halves away from zero; -1 for what no int holds. */
+int WINAPI raven_mul_div(int number, int numerator, int denominator)
+{
+	const LONGLONG product = (LONGLONG)number * numerator, divisor = denominator < 0 ? -(LONGLONG)denominator : denominator;
+	if (!divisor)
+		return -1;
+	const LONGLONG quotient = ((product < 0 ? -product : product) + divisor / 2) / divisor;
+	const LONGLONG value = (product < 0) != (denominator < 0) ? -quotient : quotient;
+	return value == (int)value ? (int)value : -1;
+}
+
 /* ---- text ---- */
 int WINAPI raven_length_w(LPCWSTR text)
 {
