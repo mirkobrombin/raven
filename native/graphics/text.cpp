@@ -12,6 +12,8 @@
 #include "include/core/SkStream.h"
 #include "include/ports/SkFontMgr_empty.h"
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <cmath>
 #include <map>
 #include <string>
@@ -221,6 +223,10 @@ struct TextRenderer::State {
 		size_t family=0;
 		uint32_t refusal=0;
 		TextMetrics metrics;
+		// The width of each character below 256, asked of the face at its first use, as text_advances adds them up: the measured
+		// face's and the logical one's; less than zero until then.
+		struct Widths : std::array<std::atomic<float>,256> { Widths() { for (auto &width : *this) width.store(-1,std::memory_order_relaxed); } };
+		mutable Widths measured_widths,logical_widths;
 	};
 	std::mutex prepared_lock;
 	std::map<std::array<uint8_t,92>,std::shared_ptr<const Prepared>> kept_fonts;
@@ -519,13 +525,6 @@ std::vector<int32_t> TextRenderer::advances(std::span<const uint8_t,92> definiti
 	std::vector<int32_t> result;result.reserve(widths.size());float total=0;
 	for(const auto width:widths){total+=width;result.push_back(int32_t(std::lround(total)));}
 	return result;
-}
-
-std::vector<int32_t> TextRenderer::text_advances(std::span<const uint8_t,92> definition,std::span<const uint16_t> text)
-{
-	if (state->prepared(definition)->measured && measured_text(text))
-		try { return advances(definition,text); } catch (const uint32_t &) {}
-	return logical_advances(definition,text);
 }
 
 std::shared_ptr<const TextRenderer::Run> TextRenderer::run(std::span<const uint8_t,92> definition,std::span<const uint16_t> text,bool are_glyphs,
@@ -832,6 +831,37 @@ std::vector<int32_t> TextRenderer::logical_advances(std::span<const uint8_t,92> 
 		result.push_back(int32_t(std::lround(total)));
 	}
 	return result;
+}
+
+std::vector<int32_t> TextRenderer::text_advances(std::span<const uint8_t,92> definition,std::span<const uint16_t> text)
+{
+	const auto known=state->prepared(definition);
+	const bool plain=!is_marlett(definition) && std::all_of(text.begin(),text.end(),[](uint16_t unit) { return unit>=32 && unit<256; });
+	const auto summed=[&](auto &kept,const auto &width_of) {
+		std::vector<int32_t> result;result.reserve(text.size());float total=0;
+		for (const auto unit : text) {
+			auto width=kept[unit].load(std::memory_order_relaxed);
+			if (width<0) { width=width_of(unit); if (width>=0) kept[unit].store(width,std::memory_order_relaxed); }
+			total+=width;
+			result.push_back(int32_t(std::lround(total)));
+		}
+		return result;
+	};
+	if (known->measured && measured_text(text))
+		try {
+			if (!plain) return advances(definition,text);
+			std::optional<SkFont> face;
+			return summed(known->measured_widths,[&](uint16_t unit) {
+				if (!face) face=state->font(definition).first;
+				const auto ids=glyphs(*face,{&unit,1});SkScalar width=0;face->getWidths(ids,{&width,1});
+				return width;
+			});
+		} catch (const uint32_t &) {}
+	if (!plain) return logical_advances(definition,text);
+	return summed(known->logical_widths,[&](uint16_t unit) {
+		const auto ids=logical_glyphs(known->logical,{&unit,1},state->fallbacks);
+		return resolved_widths(known->logical,ids,[&](size_t index) { return state->linked(known->logical,definition,index); }).front();
+	});
 }
 
 std::vector<uint8_t> TextRenderer::render(std::span<const uint8_t,92> definition,std::span<const uint16_t> text,
