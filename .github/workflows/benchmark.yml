@@ -9,8 +9,12 @@ on:
       repeats:
         description: Trials of each workload
         default: "5"
+      run:
+        description: CI run to take Raven from (the nightly when empty)
+        default: ""
 
 permissions:
+  actions: read # Raven's build and the figures of the nights before come from other runs.
   contents: read
 
 concurrency:
@@ -40,14 +44,28 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SODA: bottlesdevs/wine
+          RUN: ${{ inputs.run }}
+          COMPONENTS: /opt/ci/components
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p /opt/ci/raven /opt/ci/soda /opt/ci/download
+          if [ -n "${RUN}" ]; then
+            gh run download "${RUN}" --repo "${GITHUB_REPOSITORY}" --name build --dir /opt/ci/download
+            zstd -d -q -c /opt/ci/download/build.tar.zst | tar -C /opt/ci -xf -
+            for part in graphics text; do
+              gh run download "${RUN}" --repo "${GITHUB_REPOSITORY}" --name "component-${part}" --dir /opt/ci/archives
+            done
+            .github/scripts/components.sh unpack
+            python3 scripts/package-native.py copy --source "${PWD}" --build /opt/ci/build --output /opt/ci/raven
+            raven=$(gh run view "${RUN}" --repo "${GITHUB_REPOSITORY}" --json headSha,createdAt --jq '"\(.headSha[:7]), \(.createdAt[:10])"')
+          fi
           cd /opt/ci/download
-          gh release download nightly --repo "${GITHUB_REPOSITORY}" --pattern raven-nightly-linux-x86_64.tar.gz
-          tar -xzf raven-nightly-linux-x86_64.tar.gz -C /opt/ci/raven
-          raven=$(gh release view nightly --repo "${GITHUB_REPOSITORY}" --json name,publishedAt --jq '"\(.name), \(.publishedAt[:10])"')
+          if [ -z "${RUN}" ]; then
+            gh release download nightly --repo "${GITHUB_REPOSITORY}" --pattern raven-nightly-linux-x86_64.tar.gz
+            tar -xzf raven-nightly-linux-x86_64.tar.gz -C /opt/ci/raven
+            raven=$(gh release view nightly --repo "${GITHUB_REPOSITORY}" --json name,publishedAt --jq '"\(.name), \(.publishedAt[:10])"')
+          fi
           tag=$(gh release list --repo "${SODA}" --exclude-drafts --limit 30 --json tagName --jq '[.[].tagName | select(startswith("soda-"))][0]')
           gh release download "${tag}" --repo "${SODA}" --pattern "${tag}-x86_64.tar.xz" --pattern SHA256SUMS
           sha256sum --check --ignore-missing SHA256SUMS
