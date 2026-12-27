@@ -708,6 +708,17 @@ void register_system_api(ApiRegistry &registry, KernelContext &context)
 	const auto policy_value = [](ApiCall &call) { call.ret(call[0] ? 0xc004f012U : 0x80070057U); };
 	registry.add("SLGetWindowsInformation", 4, policy_value);
 	registry.add("SLGetWindowsInformationDWORD", 2, policy_value);
+	// Whether an application, most often Windows itself, is genuine: no license here says so of any, which is the state of one without a
+	// valid license. The options for the dialog Windows would then show are left alone.
+	registry.add("SLIsGenuineLocal", 3, [](ApiCall &call) {
+		constexpr uint32_t invalid_license_state = 1;
+		if (!call[0] || !call[1]) {
+			call.ret(0x80070057U);
+			return;
+		}
+		call.store<uint32_t>(call[1], invalid_license_state);
+		call.ret(0);
+	});
 	// The Software Protection Platform keeps the licenses programs install and lists and reads them back. It holds no product keys, no
 	// policies and no key to sign an answer to a program's authentication challenge, so rights are not granted and the challenge cannot
 	// be verified. A session handle names nothing beyond itself.

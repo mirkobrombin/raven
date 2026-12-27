@@ -1159,6 +1159,7 @@
 {"SHGetSpecialFolderPathW", 4},
 {"SLGetWindowsInformation", 4},
 {"SLGetWindowsInformationDWORD", 2},
+{"SLIsGenuineLocal", 3},
 {"SaveDC", 1},
 {"ScriptApplyDigitSubstitution", 3},
 {"ScriptBreak", 4},

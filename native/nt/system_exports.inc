@@ -2520,6 +2520,9 @@ static constexpr std::string_view normaliz_exports[]{
 static constexpr std::string_view slc_exports[]{
 	"SLGetWindowsInformation","SLGetWindowsInformationDWORD",
 };
+static constexpr std::string_view slwga_exports[]{
+	"SLIsGenuineLocal",
+};
 static constexpr std::string_view sppc_exports[]{
 	"SLClose","SLConsumeRight","SLDepositMigrationBlob","SLDepositOfflineConfirmationId","SLGenerateOfflineInstallationId","SLGetApplicationInformation",
 	"SLGetApplicationPolicy","SLGetAuthenticationResult","SLGetInstalledProductKeyIds","SLGetLicense","SLGetLicenseFileId","SLGetLicenseInformation",
@@ -2770,6 +2773,7 @@ static constexpr std::pair<std::string_view, std::span<const std::string_view>> 
 	{"oledlg.dll", oledlg_exports},
 	{"normaliz.dll", normaliz_exports},
 	{"slc.dll", slc_exports},
+	{"slwga.dll", slwga_exports},
 	{"sppc.dll", sppc_exports},
 	{"rstrtmgr.dll", rstrtmgr_exports},
 	{"wintypes.dll", wintypes_exports},
