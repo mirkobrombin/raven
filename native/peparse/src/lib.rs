@@ -38,6 +38,10 @@ fn read32(bytes: &[u8], offset: u64) -> Result<u32, Error> {
     Ok(read_le(bytes, offset, 4)? as u32)
 }
 
+fn text(data: &[u8]) -> Result<&[u8], Error> {
+    CStr::from_bytes_until_nul(data).map(CStr::to_bytes).map_err(|_| c"unterminated PE string")
+}
+
 fn subslice(bytes: &[u8], offset: u64, size: u64) -> Result<&[u8], Error> {
     range(offset, size, bytes.len() as u64)?;
     Ok(&bytes[offset as usize..(offset + size) as usize])
@@ -370,17 +374,20 @@ impl<'a> Image<'a> {
         Err(c"PE RVA has no file-backed data")
     }
 
-    /// The zero-terminated string at `rva`, without its terminator.
-    pub fn text_at(&self, rva: u32) -> Result<&'a [u8], Error> {
+    /// The bytes from `rva` to the end of what the file holds of its section, or of the headers.
+    fn rest_at(&self, rva: u32) -> Result<&'a [u8], Error> {
         let mut remaining = if rva < self.headers_size { u64::from(self.headers_size - rva) } else { 0 };
         for section in self.sections() {
             if rva >= section.address && u64::from(rva) < u64::from(section.address) + u64::from(section.file_size) {
                 remaining = u64::from(section.file_size - (rva - section.address));
             }
         }
-        let data = self.file_span(rva, remaining)?;
-        let end = data.iter().position(|&byte| byte == 0).ok_or(c"unterminated PE string")?;
-        Ok(&data[..end])
+        self.file_span(rva, remaining)
+    }
+
+    /// The zero-terminated string at `rva`, without its terminator.
+    pub fn text_at(&self, rva: u32) -> Result<&'a [u8], Error> {
+        text(self.rest_at(rva)?)
     }
 
     /// Whether this is a .NET image with no native code (COMIMAGE_FLAGS_ILONLY).
@@ -651,12 +658,18 @@ impl<'a> Image<'a> {
             }
         }
         let mut previous: &[u8] = &[];
+        // The names mostly follow one another, so each is looked for past the one before until a name lies elsewhere.
+        let mut near: (u32, &'a [u8]) = (0, &[]);
         for index in 0..name_count {
             let ordinal = read16(ordinals, u64::from(index) * 2)?;
             if u32::from(ordinal) >= count {
                 return Err(c"PE export name ordinal exceeds address table");
             }
-            let name = self.text_at(read32(names, u64::from(index) * 4)?)?;
+            let at = read32(names, u64::from(index) * 4)?;
+            if at < near.0 || (at - near.0) as usize >= near.1.len() {
+                near = (at, self.rest_at(at)?);
+            }
+            let name = text(&near.1[(at - near.0) as usize..])?;
             // Tools that fill the table after linking leave placeholder slots with no name, which no lookup can reach; they sort first.
             if name.is_empty() {
                 continue;
