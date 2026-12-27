@@ -2390,6 +2390,12 @@ bool releasing_memory()
 	return releasing.load(std::memory_order_relaxed);
 }
 
+ProcessEnding::~ProcessEnding()
+{
+	if (ends_with_process)
+		releasing.store(false, std::memory_order_relaxed);
+}
+
 // The guest's number of a descriptor of the runtime's, which it gives up, or -1.
 static int32_t guest_descriptor(NativeProcess &process, int descriptor)
 {
@@ -5270,13 +5276,7 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 	// Only now, as a start forked ahead may have waited through a suspension for its request.
 	calibration->publish(served_block, clock_sample());
 	// Declared last, so the first thing done when the process ends.
-	struct Ending {
-		~Ending()
-		{
-			if (ends_with_process)
-				releasing.store(false, std::memory_order_relaxed);
-		}
-	} ending;
+	const ProcessEnding ending;
 	try {
 		windows.set_call(invoke);
 		desktop.set_call(invoke);

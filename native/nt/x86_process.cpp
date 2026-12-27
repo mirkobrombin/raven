@@ -991,7 +991,10 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 	NativeObjectAPI object_api(process, environment, kernel_objects, deadline);
 	const auto prefix = NativePrefix::from_environment();
 	prefix.place_runtime_components(std::filesystem::path(bootstrap).parent_path());
-	NativeRegistry registry(prefix.registry_file());
+	// As in a 64-bit process, it stays when the process ends with the program.
+	const std::unique_ptr<NativeRegistry, void (*)(NativeRegistry *)> hive_place(new NativeRegistry(prefix.registry_file()),
+		[](NativeRegistry *place) { if (releasing_memory()) delete place; });
+	NativeRegistry &registry = *hive_place;
 	apply_registry_settings(registry);
 	NativeProfile profile(process, environment, prefix);
 	NativeCRT crt(process, environment);
@@ -1944,6 +1947,7 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 		windows.shutdown();
 		return NativeResult{NativeStop::exited, request.code, request.instruction, 0};
 	};
+	const ProcessEnding ending;
 	try {
 		wait_suspended_process(launch->suspended_fd, kernel_objects);
 		// Images of the startup graph with thread local storage get their blocks, and their callbacks hear about the process starting.

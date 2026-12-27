@@ -45,5 +45,9 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 // shares with the host. releasing_memory() tells the runtime's operator delete whether to free.
 void end_with_process();
 bool releasing_memory();
+// Declared last by what runs a guest process, it is the first thing done as that ends: from then on nothing is freed.
+struct ProcessEnding {
+	~ProcessEnding();
+};
 
 }
