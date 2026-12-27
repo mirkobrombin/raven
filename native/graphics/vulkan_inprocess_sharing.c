@@ -246,3 +246,77 @@ WINAPI VkResult win32_memory_handle(VkDevice device, const void *info, uint64_t 
 		*handle = share.handle;
 	return record.result;
 }
+
+// Semaphores are not exchanged as Windows handles yet. Translation layers ask for the handles of every shared resource whether or not the
+// extensions were enabled, so they get a clean failure.
+WINAPI VkResult win32_semaphore_handle(VkDevice device, const void *info, uint64_t *handle)
+{
+	(void)device;
+	(void)info;
+	(void)handle;
+	return VK_ERROR_OUT_OF_HOST_MEMORY;
+}
+
+WINAPI VkResult win32_import_semaphore(VkDevice device, const void *info)
+{
+	(void)device;
+	(void)info;
+	return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+}
+
+// The commands that only describe external memory: `chain` holds the handle types asked about, `answers` what the driver says of them.
+struct query_record {
+	const char *name;
+	uint64_t handle;
+	const void *info, *chain;
+	void *answer;
+	VkResult result;
+};
+
+static uint64_t linux_create_buffer(void *record)
+{
+	struct query_record *const r = record;
+	struct handle_change changed[RAVEN_HANDLE_CHANGES];
+	const size_t count = host_handle_types(r->chain, changed);
+	r->result = ((PFN_vkCreateBuffer)driver_command("vkCreateBuffer"))((VkDevice)(uintptr_t)r->handle, r->info, 0, r->answer);
+	windows_handle_types(changed, count);
+	return 0;
+}
+
+WINAPI VkResult hand_vkCreateBuffer(VkDevice device, const VkBufferCreateInfo *info, const VkAllocationCallbacks *allocator, VkBuffer *made)
+{
+	(void)allocator;
+	struct query_record record = {0, (uintptr_t)device, info, info->pNext, made, VK_SUCCESS};
+	linux_call(linux_create_buffer, &record);
+	return record.result;
+}
+
+static uint64_t linux_image_format(void *record)
+{
+	struct query_record *const r = record;
+	struct handle_change changed[RAVEN_HANDLE_CHANGES];
+	const size_t count = host_handle_types(r->chain, changed);
+	r->result = ((PFN_vkGetPhysicalDeviceImageFormatProperties2)driver_command(r->name))((VkPhysicalDevice)(uintptr_t)r->handle, r->info,
+		r->answer);
+	windows_handle_types(changed, count);
+	for (VkBaseOutStructure *link = count ? r->answer : 0; link; link = link->pNext)
+		if (link->sType == VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES)
+			answer_types(&((VkExternalImageFormatProperties *)link)->externalMemoryProperties);
+	return 0;
+}
+
+WINAPI VkResult hand_vkGetPhysicalDeviceImageFormatProperties2(VkPhysicalDevice device, const VkPhysicalDeviceImageFormatInfo2 *info,
+	VkImageFormatProperties2 *properties)
+{
+	struct query_record record = {"vkGetPhysicalDeviceImageFormatProperties2", (uintptr_t)device, info, info->pNext, properties, VK_SUCCESS};
+	linux_call(linux_image_format, &record);
+	return record.result;
+}
+
+WINAPI VkResult hand_vkGetPhysicalDeviceImageFormatProperties2KHR(VkPhysicalDevice device, const VkPhysicalDeviceImageFormatInfo2 *info,
+	VkImageFormatProperties2 *properties)
+{
+	struct query_record record = {"vkGetPhysicalDeviceImageFormatProperties2KHR", (uintptr_t)device, info, info->pNext, properties, VK_SUCCESS};
+	linux_call(linux_image_format, &record);
+	return record.result;
+}
