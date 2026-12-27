@@ -2048,6 +2048,11 @@ static uint64_t low_place(pid_t pid, uint64_t size, uint64_t limit)
 
 uint64_t NativeProcess::map_memory(size_t size, int protection, uint64_t address)
 {
+	return map_pages(size, protection, address, std::nullopt);
+}
+
+uint64_t NativeProcess::map_pages(size_t size, int protection, uint64_t address, std::optional<uint64_t> stored)
+{
 	std::lock_guard memory(state->memory_lock);
 	state->trap_page.clear();
 	state->require_memory();
@@ -2055,7 +2060,8 @@ uint64_t NativeProcess::map_memory(size_t size, int protection, uint64_t address
 	state->allocations.reserve(state->allocations.size() + 1);
 	const auto hint = address ? address : state->mode == NativeMode::x86 ? low_place(state->memory_reader(), size, state->limit()) : 0;
 	const auto mapped = memory_syscall(SYS_mmap, hint, size, static_cast<uint64_t>(protection),
-		MAP_PRIVATE | MAP_ANONYMOUS | (protection == PROT_NONE ? MAP_NORESERVE : 0) | (hint ? MAP_FIXED_NOREPLACE : 0), uint64_t(-1));
+		(stored ? MAP_SHARED : MAP_PRIVATE | MAP_ANONYMOUS | (protection == PROT_NONE ? MAP_NORESERVE : 0)) | (hint ? MAP_FIXED_NOREPLACE : 0),
+		stored ? state->guest_store : uint64_t(-1), stored.value_or(0));
 	if ((address && mapped != address) || mapped >= state->limit() || size > state->limit() - mapped) {
 		state->child->stop();
 		throw std::runtime_error("host returned an invalid native allocation address");
@@ -2411,10 +2417,14 @@ void NativeProcess::share_memory(uint64_t address, size_t size)
 
 uint64_t NativeProcess::map_shared_memory(size_t size, int protection)
 {
-	const auto address = map_memory(size, PROT_NONE);
+	std::lock_guard memory(state->memory_lock);
+	state->require_memory();
+	memory_range(0, size, protection, state->limit());
+	open_store();
+	auto view = state->store_view(size);
+	const auto address = map_pages(size, protection, 0, uint64_t(view->offset));
 	try {
-		share_memory(address, size);
-		protect_memory(address, size, protection);
+		state->shared_views.emplace(address, std::move(view));
 	} catch (...) {
 		unmap_memory(address);
 		throw;
@@ -4223,29 +4233,17 @@ void NativeProcess::place_served_block(uint64_t teb, uint64_t guest)
 void NativeProcess::make_served_block(uint64_t teb, uint64_t &guest, uint64_t *&host)
 {
 	std::lock_guard memory(state->memory_lock);
-	const int descriptor = memfd_create("raven-thread-calls", MFD_CLOEXEC);
-	if (descriptor < 0)
-		throw std::runtime_error("cannot create thread call block");
-	try {
-		const size_t size = state->mode == NativeMode::x64 ? DrawingQueue::block_size : 4096;
-		if (ftruncate(descriptor, off_t(size)) != 0)
-			throw std::runtime_error("cannot size thread call block");
-		guest = map_descriptor(descriptor, size);
-		place_served_block(teb, guest);
-		host = static_cast<uint64_t *>(state->shared_views.at(guest)->host);
-		state->served_owners.emplace(host, teb);
-		host[request_routine] = state->request_gate;
-		if (state->drawing)
-			host[DrawingQueue::present] = host[DrawingQueue::enabled] = 1;
-		if (state->mode == NativeMode::x64 && std::getenv("RAVEN_QUEUED_GRAPHICS")) {
-			host[ServedQueue::enabled] = 1;
-			state->queued_blocks.emplace_back(guest, host);
-		}
-	} catch (...) {
-		close(descriptor);
-		throw;
+	guest = map_shared_memory(state->mode == NativeMode::x64 ? DrawingQueue::block_size : 4096, PROT_READ | PROT_WRITE);
+	place_served_block(teb, guest);
+	host = static_cast<uint64_t *>(state->shared_views.at(guest)->host);
+	state->served_owners.emplace(host, teb);
+	host[request_routine] = state->request_gate;
+	if (state->drawing)
+		host[DrawingQueue::present] = host[DrawingQueue::enabled] = 1;
+	if (state->mode == NativeMode::x64 && std::getenv("RAVEN_QUEUED_GRAPHICS")) {
+		host[ServedQueue::enabled] = 1;
+		state->queued_blocks.emplace_back(guest, host);
 	}
-	close(descriptor);
 }
 
 uint64_t NativeProcess::serving_teb() const
