@@ -274,8 +274,7 @@ void Painter::stamp(int64_t x, int64_t y, const DesktopPen &pen)
 bool Painter::thin_line(int64_t x0, int64_t y0, int64_t x1, int64_t y1, uint32_t color, bool include_end)
 {
 	const int64_t dx = std::llabs(x1 - x0), dy = std::llabs(y1 - y0), sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1;
-	int64_t x = x0 + dc.origin_x, y = y0 + dc.origin_y, error = dx - dy, count = std::max(dx, dy) + include_end;
-	const int64_t end_x = x1 + dc.origin_x, end_y = y1 + dc.origin_y;
+	const int64_t x = x0 + dc.origin_x, y = y0 + dc.origin_y, end_x = x1 + dc.origin_x, end_y = y1 + dc.origin_y;
 	const int64_t left = std::max<int64_t>(std::min(x, end_x), 0), top = std::max<int64_t>(std::min(y, end_y), 0);
 	const int64_t right = std::min<int64_t>(std::max(x, end_x) + 1, bitmap.width), bottom = std::min<int64_t>(std::max(y, end_y) + 1, bitmap.height);
 	if (left >= right || top >= bottom)
@@ -286,36 +285,53 @@ bool Painter::thin_line(int64_t x0, int64_t y0, int64_t x1, int64_t y1, uint32_t
 	if (areas.empty())
 		return true;
 	const auto area = areas.front();
+	// The line takes a step along its longer axis for each pixel. How many it has taken along the other by pixel k is the whole part of
+	// (2 * k * minor + major - tie) / (2 * major): a point halfway between two pixels goes to the one line would choose.
+	const bool wide = dx >= dy;
+	const int64_t major = wide ? dx : dy, minor = wide ? dy : dx, tie = (wide ? sy : sx) > 0;
+	struct Axis {
+		int64_t start, sign, low, high;
+		// The steps after which the line is inside the area on this axis: from the first to the one before the second.
+		std::pair<int64_t, int64_t> inside() const
+		{
+			return sign > 0 ? std::pair{low - start, high - start} : std::pair{start - high + 1, start - low + 1};
+		}
+	};
+	const Axis across{x, sx, area.left, area.right}, down{y, sy, area.top, area.bottom};
+	const Axis &along = wide ? across : down, &aside = wide ? down : across;
+	auto [first, last] = along.inside();
+	first = std::max<int64_t>(first, 0);
+	last = std::min(last, major + include_end);
+	const auto [least, most] = aside.inside();
+	// The first pixel that has taken that many steps along the shorter axis.
+	const auto reaches = [&](int64_t steps) -> int64_t {
+		if (steps <= 0)
+			return 0;
+		return minor ? (2 * major * steps - major + tie + 2 * minor - 1) / (2 * minor) : INT64_MAX;
+	};
+	first = std::max(first, reaches(least));
+	last = most <= 0 ? 0 : std::min(last, reaches(most));
+	if (first >= last)
+		return true;
+	// The fraction has 42 bits: rounded up, it is right for every pixel of the longest line line draws, of 2^20.
+	constexpr unsigned fraction = 42;
+	const uint64_t slope = major ? ((uint64_t(minor) << fraction) + uint64_t(major) - 1) / uint64_t(major) : 0;
+	uint64_t taken = (major ? ((uint64_t(major - tie) << fraction) + 2 * uint64_t(major) - 1) / (2 * uint64_t(major)) : 0) + uint64_t(first) * slope;
+	const auto point = [&](int64_t step, uint64_t beside) {
+		const int64_t other = int64_t(beside >> fraction);
+		return wide ? std::pair{x + step * sx, y + other * sy} : std::pair{x + other * sx, y + step * sy};
+	};
+	const auto [first_x, first_y] = point(first, taken);
+	const auto [last_x, last_y] = point(last - 1, taken + uint64_t(last - 1 - first) * slope);
 	const auto pixel = surface_pixel(color);
-	const ptrdiff_t down = sy * ptrdiff_t(row_bytes(bitmap)) * (bitmap.top_down ? 1 : -1);
-	// Only a point inside the area names a pixel, so the place is kept as a number and becomes a pointer there.
-	uint8_t *const base = row_pointer(area.top) + size_t(area.left) * 4;
-	ptrdiff_t place = (y - area.top) * sy * down + (x - area.left) * 4;
-	int64_t first_x = 0, first_y = 0, last_x = 0, last_y = 0;
-	bool any = false;
-	for (; count > 0; --count) {
-		if (x >= area.left && x < area.right && y >= area.top && y < area.bottom) {
-			std::memcpy(base + place, &pixel, 4);
-			if (!any)
-				first_x = x, first_y = y;
-			any = true;
-			last_x = x, last_y = y;
-		} else if (any)
-			break;
-		const int64_t twice = 2 * error;
-		if (twice > -dy || (twice == -dy && sx < 0)) {
-			error -= dy;
-			x += sx;
-			place += sx * 4;
-		}
-		if (twice < dx || (twice == dx && sy < 0)) {
-			error += dx;
-			y += sy;
-			place += down;
-		}
-	}
-	if (any)
-		mark(std::min(first_x, last_x), std::min(first_y, last_y), std::max(first_x, last_x) + 1, std::max(first_y, last_y) + 1);
+	const ptrdiff_t row = sy * ptrdiff_t(row_bytes(bitmap)) * (bitmap.top_down ? 1 : -1), column = sx * 4;
+	const ptrdiff_t ahead = wide ? column : row, beside = wide ? row : column;
+	const int64_t before = int64_t(taken >> fraction);
+	uint8_t *place = pixel_pointer(first_x, first_y);
+	// The place along the longer axis is a pointer to a pixel of the line only with the steps beside it, so it stays a number.
+	for (ptrdiff_t reached = 0, count = last - first; count > 0; --count, reached += ahead, taken += slope)
+		std::memcpy(place + (reached + (int64_t(taken >> fraction) - before) * beside), &pixel, 4);
+	mark(std::min(first_x, last_x), std::min(first_y, last_y), std::max(first_x, last_x) + 1, std::max(first_y, last_y) + 1);
 	return true;
 }
 
