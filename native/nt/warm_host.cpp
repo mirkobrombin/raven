@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <csignal>
 #include <cstdint>
 #include <cstdio>
@@ -14,6 +15,7 @@
 #include <iostream>
 #include <map>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 #include <dirent.h>
@@ -379,13 +381,15 @@ void warm_point(const std::function<void()> &detach)
 	std::map<pid_t, Serving> serving;
 	// The next start is forked before its request comes: it makes its guest process and waits at warm_ready for the request's standard
 	// streams, so a request finds a start already made. It runs while the host waits, with the host's quiet streams. Once starts follow
-	// one another two are kept, as the next request can come before the start behind the last one is made.
+	// one another two are kept, as the next request can come before the start behind the last one is made, and more, up to one for each
+	// of four processors, while they come faster than a start is made.
 	struct Spare {
 		pid_t process = -1;
 		int channel = -1;
 	};
 	std::deque<Spare> spares;
 	size_t wanted = 1;
+	std::chrono::steady_clock::time_point asked{};
 	bool stale = false;
 	// The request being given out, which a start forked meanwhile must not keep.
 	int streams[handed_count]{-1, -1, -1, -1}, pending = -1;
@@ -541,7 +545,9 @@ void warm_point(const std::function<void()> &detach)
 		if (spares.empty() && prepare_spare())
 			return;
 		dispatch(connection);
-		wanted = 2;
+		const auto now = std::chrono::steady_clock::now();
+		const size_t most = std::clamp<size_t>(std::thread::hardware_concurrency(), 2, 4);
+		wanted = now - std::exchange(asked, now) < std::chrono::milliseconds(30) ? std::min(std::max<size_t>(wanted, 2) + 1, most) : 2;
 		if (prepare_spares())
 			return;
 	}
