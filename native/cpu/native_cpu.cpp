@@ -163,6 +163,8 @@ public:
 	uint64_t linux_side = 0;
 	// `served` is polled while the guest runs: calls the guest makes without stopping are answered there.
 	int wait(const std::function<bool()> *served = nullptr);
+	// Set to 1 while the wait sleeps, for the stubs of a 32-bit guest (see raven_served_calls32).
+	uint64_t *bell = nullptr;
 	uint64_t syscall(uint64_t number, uint64_t a1 = 0, uint64_t a2 = 0, uint64_t a3 = 0,
 		uint64_t a4 = 0, uint64_t a5 = 0, uint64_t a6 = 0);
 	// Runs the runtime's own 64-bit code from `entry` with RAX and the argument registers of a system call set, until it stops on its
@@ -654,7 +656,11 @@ int NativeChild::wait(const std::function<bool()> *served)
 			alarm.it_value.tv_nsec = left % 1000000000;
 			const timer_t timer = wait_timer();
 			timer_settime(timer, 0, &alarm, nullptr);
+			if (served && bell)
+				__atomic_store_n(bell, 1, __ATOMIC_SEQ_CST);
 			result = agent::wait(pid(), &status, 0);
+			if (served && bell)
+				__atomic_store_n(bell, 0, __ATOMIC_SEQ_CST);
 			const itimerspec off{};
 			timer_settime(timer, 0, &off, nullptr);
 		}
@@ -863,6 +869,8 @@ struct NativeProcess::State {
 	// Walked at every synchronous served call, so it is kept flat.
 	std::vector<std::pair<uint64_t, uint64_t *>> queued_blocks;
 	std::map<uint64_t *, uint64_t> served_owners;
+	// Where the code the served exports of 32-bit providers share stands.
+	std::vector<uint64_t> served_shared32;
 	std::vector<uint64_t> served_yield_traps;
 	size_t served_stub_size = 0;
 	// The breakpoint a stub reaches when it has waited too long for its answer.
@@ -4020,6 +4028,17 @@ void NativeProcess::set_served_calls(uint64_t *block, std::vector<uint64_t> stub
 	};
 }
 
+void NativeProcess::set_served_calls32(uint64_t *block, std::vector<uint64_t> stubs, std::vector<uint64_t> shared,
+	std::function<void(uint64_t)> handler)
+{
+	if (state->mode != NativeMode::x86)
+		throw std::runtime_error("32-bit served calls need a 32-bit process");
+	std::sort(shared.begin(), shared.end());
+	state->served_shared32 = std::move(shared);
+	state->child->bell = block + served_stub::bell;
+	set_served_calls(block, std::move(stubs), served_stub::size32, served_stub::size32, {}, std::move(handler));
+}
+
 void NativeProcess::set_call_stubs(std::vector<uint64_t> stubs)
 {
 	std::sort(stubs.begin(), stubs.end());
@@ -4033,6 +4052,8 @@ std::array<uint64_t, 3> NativeProcess::call_counts() const
 
 bool NativeProcess::served_wait_trap(uint64_t address) const
 {
+	if (state->mode == NativeMode::x86)
+		return std::binary_search(state->served_shared32.begin(), state->served_shared32.end(), address - served_stub::calls32_wait());
 	const auto after = std::upper_bound(state->served_stubs.begin(), state->served_stubs.end(), address);
 	return after != state->served_stubs.begin() && address - *(after - 1) == state->served_wait_offset;
 }
@@ -4045,6 +4066,9 @@ bool NativeProcess::inside_served_stub() const
 	trace(PTRACE_GETREGS, state->child->pid(), &registers);
 	if (std::binary_search(state->served_yield_traps.begin(), state->served_yield_traps.end(), registers.rip - 1))
 		return false;
+	const auto shared = std::upper_bound(state->served_shared32.begin(), state->served_shared32.end(), registers.rip);
+	if (shared != state->served_shared32.begin() && registers.rip - *(shared - 1) < served_stub::calls32().size())
+		return true;
 	const auto after = std::upper_bound(state->served_stubs.begin(), state->served_stubs.end(), registers.rip);
 	return after != state->served_stubs.begin() && registers.rip - *(after - 1) < state->served_stub_size;
 }
@@ -4212,7 +4236,13 @@ bool NativeProcess::serve_pending()
 	if (stub) {
 		drain_queued_calls(true);
 		state->served_declined = false;
-		block[10] = serve_call(stub, {block[1], block[2], block[3], block[4]}, {block[6], block[7], block[8], block[9]}, block[5] + 40);
+		if (state->mode == NativeMode::x86) {
+			std::array<uint32_t, served_stub::arguments32> words;
+			std::memcpy(words.data(), &block[1], sizeof words);
+			block[10] = serve_call(stub, {words.begin(), words.end()}, {}, 0);
+		} else {
+			block[10] = serve_call(stub, {block[1], block[2], block[3], block[4]}, {block[6], block[7], block[8], block[9]}, block[5] + 40);
+		}
 		declined = std::exchange(state->served_declined, false);
 	}
 	if (state->resume_hook)

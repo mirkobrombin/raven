@@ -344,6 +344,9 @@ public:
 	// yield traps follow the last shared-block read, so their saved registers can survive another thread using the block.
 	void set_served_calls(uint64_t *block, std::vector<uint64_t> stubs, size_t stub_size, size_t wait_offset,
 		std::vector<uint64_t> yield_traps, std::function<void(uint64_t stub)> handler, std::vector<uint64_t> queued_stubs = {});
+	// The same for a 32-bit program, whose threads take turns on one task: `stubs` are the served exports and `shared` the places of the
+	// code they share (see served_stub.h). The handler has the arguments as words, eight at the most.
+	void set_served_calls32(uint64_t *block, std::vector<uint64_t> stubs, std::vector<uint64_t> shared, std::function<void(uint64_t stub)> handler);
 	// Host-recorded TEB of a served call, zero outside that path.
 	uint64_t serving_teb() const;
 	bool serving() const;
