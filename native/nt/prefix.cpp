@@ -5,6 +5,9 @@
 
 #include <cctype>
 #include <cstdlib>
+#include <fstream>
+#include <iterator>
+#include <sys/stat.h>
 #include <system_error>
 #include <tuple>
 #include <vector>
@@ -46,11 +49,34 @@ NativePrefix::NativePrefix(std::filesystem::path root) : directory(std::move(roo
 	}
 }
 
+// What the folders place_runtime_components copies between looked like: a file added, removed or replaced in one changes its time, and the
+// runtime's own file stands for a build that writes in place.
+static std::string component_stamp(const std::filesystem::path &runtime, const std::filesystem::path &prefix)
+{
+	const auto windows = prefix / "drive_c" / "windows";
+	std::string stamp = runtime.string();
+	for (const auto &path : {runtime, runtime / "x86", runtime / "WinMetadata", runtime / "winrt-classes", std::filesystem::path("/proc/self/exe"),
+			windows / "system32", windows / "syswow64", windows / "system32" / "WinMetadata", windows / "syswow64" / "WinMetadata", prefix / "winrt-classes"}) {
+		struct stat status{};
+		if (::stat(path.c_str(), &status))
+			status = {};
+		stamp += '\n' + std::to_string(status.st_ino) + ' ' + std::to_string(status.st_mtim.tv_sec) + '.' + std::to_string(status.st_mtim.tv_nsec);
+	}
+	return stamp + '\n';
+}
+
 void NativePrefix::place_runtime_components(const std::filesystem::path &runtime) const
 {
 	// The loader takes these libraries from beside the runtime whatever the prefix holds: the copies only answer programs that search for,
 	// read or hash them. A newer runtime refreshes them.
 	const auto windows = directory / "drive_c" / "windows";
+	// Nothing to do when neither side changed since the last time: every start of a program would look at each file otherwise.
+	const auto record = directory / "components.stamp";
+	{
+		std::ifstream input(record, std::ios::binary);
+		if (const std::string kept{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()}; !kept.empty() && kept == component_stamp(runtime, directory))
+			return;
+	}
 	for (const auto &[source, folder] : {std::pair{runtime, "system32"}, std::pair{runtime / "x86", "syswow64"}})
 		for (const auto name : runtime_components) {
 			std::error_code error;
@@ -96,6 +122,7 @@ void NativePrefix::place_runtime_components(const std::filesystem::path &runtime
 		if (!std::filesystem::exists(std::filesystem::symlink_status(link, error)))
 			std::filesystem::create_directory_symlink(target, link, error);
 	}
+	std::ofstream(record, std::ios::binary) << component_stamp(runtime, directory);
 }
 
 NativePrefix NativePrefix::from_environment()
