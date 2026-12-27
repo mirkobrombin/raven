@@ -5,6 +5,7 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <emmintrin.h>
 #include <functional>
 #include <span>
 #include <vector>
@@ -59,7 +60,10 @@ public:
 		for (int64_t y = area.top; y < area.bottom; ++y) {
 			const uint8_t *alphas = coverage(y);
 			uint8_t *pixel = pixel_pointer(area.left, y);
-			for (int64_t left = int64_t(area.right) - area.left; left > 0; --left, pixel += 4) {
+			int64_t left = int64_t(area.right) - area.left;
+			for (; left >= 4; left -= 4, pixel += 16, alphas += 4)
+				tint_four(pixel, alphas, solid);
+			for (; left > 0; --left, pixel += 4) {
 				const uint32_t alpha = *alphas++;
 				if (!alpha)
 					continue;
@@ -76,6 +80,31 @@ public:
 	}
 
 private:
+	// What tint does to a pixel, for four of them at once.
+	static void tint_four(uint8_t *pixels, const uint8_t *alphas, const uint8_t (&solid)[4])
+	{
+		uint32_t four, ink;
+		std::memcpy(&four, alphas, 4);
+		if (!four)
+			return;
+		std::memcpy(&ink, solid, 4);
+		const __m128i zero = _mm_setzero_si128(), full = _mm_set1_epi16(255), half = _mm_set1_epi16(127), inverse = _mm_set1_epi16(int16_t(0x8081));
+		__m128i alpha = _mm_cvtsi32_si128(int32_t(four));
+		alpha = _mm_unpacklo_epi8(alpha, alpha);
+		alpha = _mm_unpacklo_epi16(alpha, alpha);
+		const __m128i none = _mm_cmpeq_epi8(alpha, zero);
+		alpha = _mm_or_si128(alpha, _mm_cmpeq_epi8(_mm_max_epu8(alpha, _mm_set1_epi8(int8_t(250))), alpha));
+		const __m128i below = _mm_loadu_si128(reinterpret_cast<const __m128i *>(pixels)), color = _mm_unpacklo_epi8(_mm_set1_epi32(int32_t(ink)), zero);
+		// Division by 255 of a number of 16 bits, as the product with 0x8081 shifted right by 23.
+		const auto mixed = [&](__m128i strength, __m128i under) {
+			const __m128i sum = _mm_add_epi16(_mm_mullo_epi16(color, strength), _mm_mullo_epi16(under, _mm_sub_epi16(full, strength)));
+			return _mm_srli_epi16(_mm_mulhi_epu16(_mm_add_epi16(sum, half), inverse), 7);
+		};
+		const __m128i low = mixed(_mm_unpacklo_epi8(alpha, zero), _mm_unpacklo_epi8(below, zero));
+		const __m128i high = mixed(_mm_unpackhi_epi8(alpha, zero), _mm_unpackhi_epi8(below, zero));
+		const __m128i result = _mm_and_si128(_mm_packus_epi16(low, high), _mm_set1_epi32(0xffffff));
+		_mm_storeu_si128(reinterpret_cast<__m128i *>(pixels), _mm_or_si128(_mm_and_si128(none, below), _mm_andnot_si128(none, result)));
+	}
 	uint8_t *row_pointer(int64_t device_y) const;
 	void stamp(int64_t x, int64_t y, const DesktopPen &pen);
 	bool thin_line(int64_t x0, int64_t y0, int64_t x1, int64_t y1, uint32_t color, bool include_end);
