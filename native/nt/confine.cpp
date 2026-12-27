@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <dirent.h>
 #include <fcntl.h>
 #include <fstream>
 #include <linux/landlock.h>
@@ -521,6 +522,24 @@ bool replaceable(const std::filesystem::path &path, const std::vector<std::files
 	return false;
 }
 
+// Leaves a forked process none of its parent's files but one. Each number stays taken, by /dev/null: the runtime remembers some of them, as
+// the watch of the prefix's folders that a fork closes and makes again, and one closed here could come back as a channel it then closes.
+void let_go(int kept)
+{
+	const int null = ::open("/dev/null", O_RDWR | O_CLOEXEC);
+	DIR *const folder = null >= 0 ? ::opendir("/proc/self/fd") : nullptr;
+	if (!folder)
+		::_exit(0);
+	std::vector<int> open;
+	while (const dirent *entry = ::readdir(folder))
+		if (const int number = std::atoi(entry->d_name); entry->d_name[0] != '.' && number != ::dirfd(folder) && number != null && number != kept)
+			open.push_back(number);
+	::closedir(folder);
+	for (const int number : open)
+		::dup3(null, number, number > 2 ? O_CLOEXEC : 0);
+	::close(null);
+}
+
 // Waits for what the runtimes forked from the host ask, and forks each one's broker with its first request still unread. It ends with
 // the last of them, once the host is gone.
 [[noreturn]] void keep(int channel)
@@ -559,8 +578,7 @@ bool replaceable(const std::filesystem::path &path, const std::vector<std::files
 				if (broker < 0)
 					continue;
 				if (broker == 0) {
-					::close_range(3, unsigned(entry.fd) - 1, 0);
-					::close_range(unsigned(entry.fd) + 1, ~0u, 0);
+					let_go(entry.fd);
 					serve(entry.fd, false);
 				}
 			}
@@ -580,12 +598,8 @@ void keep_brokers(const std::filesystem::path &prefix)
 	const pid_t keeper = ::fork();
 	if (keeper == 0) {
 		// It holds nothing of the start the host was made for.
-		const int channel = ::fcntl(pair[1], F_DUPFD_CLOEXEC, 3), null = ::open("/dev/null", O_RDWR | O_CLOEXEC);
-		for (int stream = 0; stream <= 2 && null >= 0; ++stream)
-			::dup2(null, stream);
-		if (channel > 3)
-			::close_range(3, unsigned(channel) - 1, 0);
-		::close_range(unsigned(channel) + 1, ~0u, 0);
+		const int channel = ::fcntl(pair[1], F_DUPFD_CLOEXEC, 3);
+		let_go(channel);
 		broker_prefix = prefix;
 		keep(channel);
 	}
