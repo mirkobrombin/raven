@@ -24,6 +24,8 @@ constexpr size_t entered = 12, last_stub = 13, answered = 14, resumed = 15;
 // thread leaves beside the bell while it sleeps and 0 otherwise: a stub that leaves a call runs the routine, which takes the bell back to 0
 // and wakes the host thread, so the call need not wait for the stub's spin to end (see gates.S and agent.S).
 constexpr size_t bell = 20, ring = 21;
+// Where the guest finds the file listings it shares with the runtime, zero until the thread asked for a search's next entry.
+constexpr size_t listings = 24;
 // The words the guest stamps a system call the agent takes in, with RAVEN_CYCLES (see raven_service_timed in preludes.S): as it asks for
 // the service and as it goes on after the answer; where the runtime leaves the address the guest goes on at, and the call it answered.
 constexpr size_t service_asked = 496, service_resumed = 497, service_landing_target = 498, service_last = 499;

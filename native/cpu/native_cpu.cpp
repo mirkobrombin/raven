@@ -4122,6 +4122,12 @@ bool NativeProcess::serving_queued() const
 	return state->side().serving && state->side().serving_queued;
 }
 
+void NativeProcess::set_thread_listings(uint64_t table)
+{
+	if (parallel() && state->side().served_block)
+		__atomic_store_n(&state->side().served_block[served_stub::listings], table, __ATOMIC_RELEASE);
+}
+
 void NativeProcess::set_queued_gl_elements(bool available)
 {
 	if (parallel() && state->side().served_block)

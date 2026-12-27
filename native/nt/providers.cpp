@@ -938,6 +938,13 @@ static const std::vector<uint8_t> &counter_frequency_prelude()
 	return code;
 }
 
+static const std::vector<uint8_t> &next_file_prelude()
+{
+	static_assert(served_stub::listings * 8 == 0xc0, "the offset is written into the prelude's code");
+	static const std::vector<uint8_t> code = prelude_code(raven_prelude_next_file, raven_prelude_next_file_end);
+	return code;
+}
+
 static const std::vector<uint8_t> &intersect_rect_prelude()
 {
 	static const std::vector<uint8_t> code = prelude_code(raven_prelude_intersect_rect, raven_prelude_intersect_rect_end);
@@ -1645,6 +1652,7 @@ static const std::vector<uint8_t> *block_prelude(std::string_view module, std::s
 		add({"user32.dll"}, {"OffsetRect"}, offset_rect_prelude);
 		add({"user32.dll"}, {"SetRect"}, set_rect_prelude);
 		add({"kernel32.dll", "kernelbase.dll"}, {"QueryPerformanceFrequency"}, counter_frequency_prelude);
+		add({"kernel32.dll", "kernelbase.dll"}, {"FindNextFileW"}, next_file_prelude);
 		add({"user32.dll"}, {"IntersectRect"}, intersect_rect_prelude);
 		add({"gdi32.dll"}, {"SetTextColor"}, dc_text_color_prelude);
 		add({"gdi32.dll"}, {"SetBkColor"}, dc_background_color_prelude);

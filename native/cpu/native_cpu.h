@@ -363,6 +363,8 @@ public:
 	void decline_served();
 	bool serving_queued() const;
 	void set_queued_gl_elements(bool available);
+	// Leaves the guest address of the shared file listings in the calling thread's block (see guest_listings.h).
+	void set_thread_listings(uint64_t table);
 	// Runs before the guest runs again: before every resumption and before a served call is answered.
 	void set_resume_hook(std::function<void()> hook);
 	// Diagnostics: interrupts a guest that runs without stopping every `period` and reports where it was.

@@ -1220,6 +1220,47 @@ raven_prelude_counter_frequency:
 	.long 0
 raven_prelude_counter_frequency_end:
 
+/* FindNextFileW from the entries the runtime laid out for the search (guest_listings.h): the thread's block holds the table's address, the
+ * handle picks a row, and a locked addition to the row's state takes an entry, unless they are used up. WIN32_FIND_DATAW is 592 bytes. */
+	.global raven_prelude_next_file, raven_prelude_next_file_end
+raven_prelude_next_file:
+	mov r10, qword ptr [rip + 0]
+	mov r11, qword ptr gs:[0x1ff0]
+	test r11, r11
+	je .Lnext_file_slow
+	mov r11, qword ptr [r11 + 0xc0]
+	test r11, r11
+	je .Lnext_file_slow
+	mov eax, ecx
+	shr eax, 2
+	and eax, 63
+	shl eax, 5
+	add r11, rax
+	cmp qword ptr [r11], rcx
+	jne .Lnext_file_slow
+	mov eax, 1
+	lock xadd qword ptr [r11 + 0x10], rax
+	mov r8, rax
+	shr r8, 32
+	cmp eax, r8d
+	jae .Lnext_file_slow
+	mov eax, eax
+	imul rax, rax, 592
+	add rax, qword ptr [r11 + 0x8]
+	mov ecx, 576
+.Lnext_file_copy:
+	movups xmm0, xmmword ptr [rax + rcx]
+	movups xmmword ptr [rdx + rcx], xmm0
+	sub ecx, 16
+	jns .Lnext_file_copy
+	lock inc qword ptr [r11 + 0x18]
+	mov eax, 1
+	ret
+.Lnext_file_slow:
+	.byte 0xe9
+	.long 0
+raven_prelude_next_file_end:
+
 	.global raven_prelude_intersect_rect, raven_prelude_intersect_rect_end
 raven_prelude_intersect_rect:
 	mov r10, qword ptr [rip + 0]

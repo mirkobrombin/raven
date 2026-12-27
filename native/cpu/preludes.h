@@ -33,7 +33,7 @@ extern "C" const uint8_t raven_nt_syscall[], raven_nt_syscall_service[], raven_n
 	raven_prelude_menu_submenu_end[], raven_prelude_menu_id[], raven_prelude_menu_id_end[], raven_prelude_menu_state[],
 	raven_prelude_menu_state_end[], raven_prelude_menu_string[], raven_prelude_menu_string_end[], raven_prelude_bitmap_object[],
 	raven_prelude_bitmap_object_end[], raven_prelude_muldiv[], raven_prelude_muldiv_end[], raven_prelude_offset_rect[],
-	raven_prelude_counter_frequency[], raven_prelude_counter_frequency_end[],
+	raven_prelude_counter_frequency[], raven_prelude_counter_frequency_end[], raven_prelude_next_file[], raven_prelude_next_file_end[],
 	raven_prelude_offset_rect_end[], raven_prelude_set_rect[], raven_prelude_set_rect_end[], raven_prelude_intersect_rect[],
 	raven_prelude_intersect_rect_end[], raven_prelude_window_theme[], raven_prelude_window_theme_end[], raven_prelude_file_name[],
 	raven_prelude_file_name_end[], raven_prelude_call_procedure[], raven_prelude_call_procedure_end[], raven_prelude_own_thread_send[],
