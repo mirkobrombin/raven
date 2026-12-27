@@ -3950,6 +3950,18 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_test(NAME native_device_tree_x${width} COMMAND raven --run-process --execution=native ${device_tree_client})
                     set_tests_properties(native_device_tree_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                         ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/device-tree-prefix${width})
+                    # The same devices for a graphical program that loads the setup API while it runs. Its name must not look like an installer's, which gets it
+                    # from the start.
+                    set(late_devices_client ${CMAKE_CURRENT_BINARY_DIR}/late-devices${width}.exe)
+                    add_custom_command(OUTPUT ${late_devices_client}
+                        COMMAND ${remote_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector
+                            -Wl,--entry,${remote_entry},--no-insert-timestamp
+                            -o ${late_devices_client} ${PROJECT_SOURCE_DIR}/testdata/native_loader/late_devices_client.c -luser32 -lkernel32 -lgcc
+                        DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/late_devices_client.c VERBATIM)
+                    add_custom_target(late_devices_fixture_x${width} ALL DEPENDS ${late_devices_client})
+                    add_test(NAME native_late_devices_x${width} COMMAND raven --run-process --execution=native ${late_devices_client})
+                    set_tests_properties(native_late_devices_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                        ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/late-devices-prefix${width})
                     set(ole_classes_client ${CMAKE_CURRENT_BINARY_DIR}/ole-classes${width}.exe)
                     add_custom_command(OUTPUT ${ole_classes_client}
                         COMMAND ${remote_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector

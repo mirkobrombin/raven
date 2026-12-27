@@ -1010,10 +1010,11 @@ int main(int argc, char **argv)
 					const auto shell_libraries = {"comdlg32.dll", "ole32.dll", "oleaut32.dll", "shell32.dll", "shlwapi.dll", "user32.dll",
 						"combase.dll", "runtimeobject.dll", "api-ms-win-core-winrt-*"};
 					load_component("raven-shell.dll", shell_libraries);
-					// The setup API component: setup information files, file queues and cabinets, for the programs that import it and for
-					// installers, whose engines and the advpack they load import it later.
+					// The setup API component: setup information files, file queues, cabinets and the lists of devices, for the programs that
+					// import it, for graphical ones, whose libraries import it later, such as Qt's window plugin, which asks it about the
+					// monitors, and for installers, whose engines and the advpack they load do.
 					if (const auto setup = component_directory / "raven-setupapi.dll"; !modules.all().contains("raven-setupapi.dll") &&
-						std::filesystem::exists(setup) && (imports_any({"setupapi.dll", "advpack.dll"}) ||
+						std::filesystem::exists(setup) && (imports_any({"setupapi.dll", "advpack.dll"}) || imports_any(shell_libraries) ||
 						raven::installer_like(entry->image, std::filesystem::path(argv[first_file]).filename().string())))
 						modules.add("raven-setupapi.dll", read_file(setup.c_str()));
 					// Structured storage, the compound files installer packages are made of, and the memory streams of COM, which programs that
