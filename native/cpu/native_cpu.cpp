@@ -2877,6 +2877,13 @@ std::optional<int64_t> NativeProcess::transfer_beside(bool write, int descriptor
 	leave_request(call.block, call.stub, state->agent_page + agent::transfer(), arguments);
 	call.asked = true;
 	__atomic_store_n(&call.block[0], uint64_t(0), __ATOMIC_RELEASE);
+	// No system writes 16 bytes in a nanosecond, so a long write leaves this thread nothing to look at for at least that time, and the
+	// processor's other half to the guest. A sleep as short as that needs a timer that is not rounded up.
+	if (constexpr size_t longest_spun = 512 << 10; write && size >= longest_spun) {
+		static thread_local const int exact = ::prctl(PR_SET_TIMERSLACK, 1UL);
+		if (!exact)
+			std::this_thread::sleep_for(std::chrono::nanoseconds(std::min<size_t>(size / 16, 1000000)));
+	}
 	for (unsigned looks = 1; __atomic_load_n(&call.block[0], __ATOMIC_ACQUIRE) != call.stub + 1; ++looks) {
 		__builtin_ia32_pause();
 		if (looks % 256)
