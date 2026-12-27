@@ -96,10 +96,9 @@ bool NativeX86System::dispatch(std::string_view name)
 			tls_used[index] = false;
 			for (auto &[thread, values] : tls_values)
 				values.erase(index);
-			if (index < 64) {
-				const uint32_t zero = 0;
-				process.write_memory(environment.teb() + 0xe10 + index * 4, std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(&zero), 4));
-			}
+			if (index < 64)
+				for (const auto block : threads.thread_blocks())
+					write32(block + 0xe10 + index * 4, 0);
 			process.return_api(1);
 		}
 	} else if (name == "TlsGetValue") {
@@ -108,6 +107,10 @@ bool NativeX86System::dispatch(std::string_view name)
 			fail(87);
 		} else {
 			environment.set_last_error(0);
+			if (index < 64) {
+				process.return_api(read32(environment.teb() + 0xe10 + index * 4));
+				return true;
+			}
 			const auto &values = tls_values[threads.current_id()];
 			const auto found = values.find(index);
 			process.return_api(found == values.end() ? 0 : found->second);
@@ -117,14 +120,12 @@ bool NativeX86System::dispatch(std::string_view name)
 		if (index >= tls_used.size() || !tls_used[index]) {
 			fail(87);
 		} else {
-			tls_values[threads.current_id()][index] = uint32_t(args[1]);
-			// The first 64 slots also live in the thread's TEB, TlsSlots at 0xe10, where code that reads its slot through fs: finds them, as
-			// the .NET runtime's thread lookups do.
-			if (index < 64) {
-				const auto value = uint32_t(args[1]);
-				process.write_memory(environment.teb() + 0xe10 + index * 4,
-					std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(&value), 4));
-			}
+			// The first 64 slots live in the thread's TEB, TlsSlots at 0xe10, where the guest's own functions and code that reads its slot
+			// through fs: find them, as the .NET runtime's thread lookups do.
+			if (index < 64)
+				write32(environment.teb() + 0xe10 + index * 4, uint32_t(args[1]));
+			else
+				tls_values[threads.current_id()][index] = uint32_t(args[1]);
 			process.return_api(1);
 		}
 	} else if (name == "GetCurrentThread") {
