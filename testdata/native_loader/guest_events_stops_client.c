@@ -21,6 +21,38 @@ static DWORD WINAPI flickerer(void *parameter)
 	return 0;
 }
 
+static HANDLE several[3];
+
+static DWORD WINAPI several_waiter(void *parameter)
+{
+	(void)parameter;
+	while (!stop_flicker)
+		if (WaitForMultipleObjects(3, several, FALSE, 1) == WAIT_FAILED)
+			return 1;
+	return 0;
+}
+
+/* The same for a thread that waits for several events, whose handles are made and closed meanwhile. */
+static int stops_several(void)
+{
+	stop_flicker = 0;
+	for (int index = 0; index < 3; ++index)
+		if (!(several[index] = CreateEventW(0, FALSE, FALSE, 0)) || !SetEvent(several[index]) || !ResetEvent(several[index])) return 0;
+	for (unsigned round = 0; round < 40; ++round) {
+		HANDLE thread = CreateThread(0, 0, several_waiter, 0, 0, 0), other = CreateEventW(0, TRUE, FALSE, 0);
+		for (unsigned step = 0; step < 20; ++step) {
+			SetEvent(several[step % 3]);
+			if (SuspendThread(thread) == (DWORD)-1 || !SetEvent(other) || !ResetEvent(several[(step + 1) % 3]) || ResumeThread(thread) == (DWORD)-1)
+				return 0;
+		}
+		if (!TerminateThread(thread, 0) || WaitForSingleObject(thread, 5000) != WAIT_OBJECT_0 || !CloseHandle(thread) || !CloseHandle(other))
+			return 0;
+	}
+	for (int index = 0; index < 3; ++index)
+		if (!CloseHandle(several[index])) return 0;
+	return 1;
+}
+
 /* A thread the runtime stops or ends in the middle of the sets and resets it makes itself (native/nt/guest_events.h) leaves the event
  * usable: waits the runtime looks at by itself hold the event back from the guest, which waits for no thread stopped there. */
 int raven_entry(void)
@@ -57,6 +89,7 @@ int raven_entry(void)
 	}
 	say("stops: terminated\n");
 	if (!SetEvent(flicker) || WaitForSingleObject(flicker, 0) != WAIT_OBJECT_0) return 9;
+	if (!stops_several()) return 10;
 	say("stops: done\n");
 	return 0;
 }

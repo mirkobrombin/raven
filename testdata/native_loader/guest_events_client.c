@@ -23,6 +23,44 @@ static DWORD WINAPI mixed_waiter(void *parameter)
 	return 0;
 }
 
+static HANDLE many[64], turn_back;
+
+static DWORD WINAPI many_waiter(void *parameter)
+{
+	const BOOL all = parameter != NULL;
+	for (unsigned round = 0; round < 640; ++round) {
+		const DWORD got = WaitForMultipleObjects(all ? 5 : 64, many, all, 5000);
+		if (got != (all ? 0 : round % 64) || !SetEvent(turn_back))
+			return 1;
+	}
+	return 0;
+}
+
+/* Waits for several: any of 64 says which, all of five take each of them, what is not there runs out of time, and a handle that is
+ * closed is refused. */
+static int several(void)
+{
+	turn_back = CreateEventW(0, FALSE, FALSE, 0);
+	for (int index = 0; index < 64; ++index)
+		if (!(many[index] = CreateEventW(0, FALSE, FALSE, 0)) || !SetEvent(many[index]) || !ResetEvent(many[index])) return 0;
+	for (int all = 0; all < 2; ++all) {
+		HANDLE thread = CreateThread(0, 0, many_waiter, all ? (void *)1 : NULL, 0, 0);
+		if (!thread) return 0;
+		for (unsigned round = 0; round < 640; ++round) {
+			for (int index = 0; index < (all ? 5 : 1); ++index)
+				if (!SetEvent(many[all ? index : round % 64])) return 0;
+			if (WaitForSingleObject(turn_back, 5000) != WAIT_OBJECT_0) return 0;
+		}
+		DWORD code = 1;
+		if (WaitForSingleObject(thread, 10000) != WAIT_OBJECT_0 || !GetExitCodeThread(thread, &code) || code || !CloseHandle(thread)) return 0;
+	}
+	if (WaitForMultipleObjects(5, many, FALSE, 0) != WAIT_TIMEOUT || WaitForMultipleObjects(5, many, FALSE, 20) != WAIT_TIMEOUT) return 0;
+	if (!SetEvent(many[3]) || WaitForMultipleObjects(5, many, TRUE, 10) != WAIT_TIMEOUT) return 0;
+	if (WaitForMultipleObjects(5, many, FALSE, 10) != WAIT_OBJECT_0 + 3) return 0;
+	if (!CloseHandle(many[4]) || WaitForMultipleObjects(5, many, FALSE, 10) != WAIT_FAILED || GetLastError() != ERROR_INVALID_HANDLE) return 0;
+	return 1;
+}
+
 typedef LONG(WINAPI *query_event)(HANDLE, int, void *, ULONG, ULONG *);
 
 /* What NtQueryEvent says of an event: its type (0 manual, 1 automatic), its state and the length, when asked for. */
@@ -104,6 +142,7 @@ int raven_entry(void)
 		if (!SetEvent(mixed) || WaitForSingleObject(ack, 5000) != WAIT_OBJECT_0) return 14;
 	if (!joined(thread)) return 15;
 	if (!questions()) return 16;
+	if (!several()) return 17;
 
 	return 0;
 }
