@@ -4,7 +4,6 @@
 #include "device_tree.h"
 
 #include <csignal>
-#include <cstdlib>
 #include <fcntl.h>
 #include <sys/file.h>
 #include <sys/stat.h>
@@ -18,6 +17,7 @@
 #include <fstream>
 #include <initializer_list>
 #include <iterator>
+#include <memory>
 #include <stdexcept>
 #include <system_error>
 #include <thread>
@@ -1413,9 +1413,14 @@ void NativeRegistry::read_ahead(std::filesystem::path file)
 		reading->reader = std::thread([reading] {
 			try {
 				reading->stamp = reading->hive.current_stamp();
-				// The C library grows the memory of a thread other than the first by a page at a time, with a call of the system for each:
-				// a block given back at once leaves room for the keys, which take several times what their records do.
-				std::free(std::malloc(size_t(std::clamp(reading->stamp.size * 8, 0LL, 4LL << 20))));
+				// The C library opens the memory of a thread other than the first by a page at a time, with a call of the system for each.
+				// Blocks taken and given back at once leave it open for the keys, which take several times what their records do; each is
+				// smaller than those that get a mapping of their own.
+				constexpr long long block = 96 * 1024;
+				std::vector<std::unique_ptr<char[]>> room;
+				for (long long size = std::min(reading->stamp.size * 8, 4LL << 20); size > 0; size -= block)
+					room.push_back(std::make_unique_for_overwrite<char[]>(size_t(block)));
+				room.clear();
 				reading->read = reading->stamp.size > 0 && reading->hive.replay(0) > 0;
 			} catch (const std::exception &) {
 				// The registry reads the file itself and reports what is wrong with it.
