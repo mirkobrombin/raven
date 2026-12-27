@@ -105,6 +105,16 @@ DibImage decode_dib(const ApiCall &call, uint64_t info, uint64_t bits, uint32_t 
 	for (uint32_t stored = 0; stored < take; ++stored) {
 		const uint32_t row = top_down ? first_row + stored : rows - 1 - first_row - stored;
 		const uint8_t *line = payload.data() + size_t(stored) * stride;
+		if (bit_count == 32) {
+			// The bytes are already in the order the image keeps them.
+			uint32_t *const pixels = &image.pixels[size_t(row) * width];
+			std::memcpy(pixels, line, stride);
+			uint32_t any = 0;
+			for (int32_t x = 0; x < width; ++x)
+				any |= pixels[x];
+			image.has_alpha |= any >> 24 != 0;
+			continue;
+		}
 		for (int32_t x = 0; x < width; ++x) {
 			uint32_t value = 0;
 			switch (bit_count) {
@@ -117,11 +127,7 @@ DibImage decode_dib(const ApiCall &call, uint64_t info, uint64_t bits, uint32_t 
 				value = color_red(color) << 16 | color_green(color) << 8 | color_blue(color);
 				break;
 			}
-			case 24: value = line[x * 3 + 2] << 16 | line[x * 3 + 1] << 8 | line[x * 3]; break;
-			default:
-				value = uint32_t(line[x * 4 + 2]) << 16 | uint32_t(line[x * 4 + 1]) << 8 | line[x * 4] | uint32_t(line[x * 4 + 3]) << 24;
-				if (line[x * 4 + 3])
-					image.has_alpha = true;
+			default: value = line[x * 3 + 2] << 16 | line[x * 3 + 1] << 8 | line[x * 3];
 			}
 			image.pixels[size_t(row) * width + x] = value;
 		}
