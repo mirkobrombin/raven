@@ -40,12 +40,13 @@ static LOGFONTW font_of(const CHARFORMAT2W *format, INT dpi, const re_editor *ed
 	return description;
 }
 
-// A font the text was measured with.
+// A font the text was measured with, and how wide the characters met so far are in it: -1 for the others.
 typedef struct
 {
 	LOGFONTW description;
 	HFONT handle;
 	TEXTMETRICW metrics;
+	SHORT widths[256];
 } measured_font;
 
 // The text as measured or painted: the password character hides it all, and tabs do not go to the font.
@@ -93,6 +94,7 @@ static void measure_font(measure *state, INT run)
 		}
 		font->description = description;
 		font->handle = CreateFontIndirectW(&description);
+		memset(font->widths, 0xff, sizeof(font->widths));
 	}
 	HFONT old = SelectObject(state->dc, font->handle);
 	if (!state->previous)
@@ -102,6 +104,20 @@ static void measure_font(measure *state, INT run)
 	if (!known)
 		GetTextMetricsW(state->dc, &font->metrics);
 	state->font = font;
+}
+
+// How wide characters of the font in use are. Laying out asks for one at a time.
+static INT text_width(measure *state, const WCHAR *text, INT count)
+{
+	SIZE size;
+	SHORT *known = count == 1 && *text < ARRAYSIZE(state->font->widths) ? &state->font->widths[*text] : NULL;
+	if (known && *known >= 0)
+		return *known;
+	if (!GetTextExtentPoint32W(state->dc, text, count, &size))
+		return 0;
+	if (known && size.cx <= SHRT_MAX)
+		*known = (SHORT)size.cx;
+	return size.cx;
 }
 
 static void measure_end(measure *state)
@@ -166,15 +182,10 @@ static INT stretch_width(measure *state, INT start, INT count, const PARAFORMAT2
 				j++;
 			if (j == i)
 				j = i + 1;
-			SIZE size;
-			if (state->editor->password) {
-				WCHAR hidden = state->editor->password;
-				GetTextExtentPoint32W(state->dc, &hidden, 1, &size);
-				size.cx *= j - i;
-			} else {
-				GetTextExtentPoint32W(state->dc, doc->text + start + i, j - i, &size);
-			}
-			x += size.cx;
+			if (state->editor->password)
+				x += text_width(state, &state->editor->password, 1) * (j - i);
+			else
+				x += text_width(state, doc->text + start + i, j - i);
 			i = j;
 		}
 		start += take;
