@@ -234,10 +234,26 @@ struct TextRenderer::State {
 
 	std::shared_ptr<const Prepared> prepared(std::span<const uint8_t,92> definition)
 	{
+		// The calls that draw one text ask for the same font several times over: each thread keeps the last one it was given. The number of
+		// the renderer tells it from another that lay at the same address.
+		struct Last { uint64_t renderer=0; uint32_t state=0; std::array<uint8_t,92> key{}; std::weak_ptr<const Prepared> font{}; };
+		static thread_local Last last;
+		const auto now=fonts.state ? fonts.state() : 0;
+		if (last.renderer==number && last.state==now && std::equal(definition.begin(),definition.end(),last.key.begin()))
+			if (auto known=last.font.lock()) return known;
 		std::array<uint8_t,92> key;
 		std::copy(definition.begin(),definition.end(),key.begin());
+		auto known=prepared(key,now);
+		last={number,now,key,known};
+		return known;
+	}
+	const uint64_t number=[] { static std::atomic<uint64_t> given{0}; return ++given; }();
+
+	std::shared_ptr<const Prepared> prepared(const std::array<uint8_t,92> &key,uint32_t now)
+	{
+		const std::span<const uint8_t,92> definition(key);
 		std::lock_guard guard(prepared_lock);
-		if (const auto now=fonts.state ? fonts.state() : 0; now!=kept_state) { kept_fonts.clear(); kept_state=now; }
+		if (now!=kept_state) { kept_fonts.clear(); kept_state=now; }
 		if (const auto found=kept_fonts.find(key); found!=kept_fonts.end()) return found->second;
 		auto result=std::make_shared<Prepared>();
 		result->logical=find_logical(definition);
@@ -530,7 +546,9 @@ std::vector<int32_t> TextRenderer::advances(std::span<const uint8_t,92> definiti
 std::shared_ptr<const TextRenderer::Run> TextRenderer::run(std::span<const uint8_t,92> definition,std::span<const uint16_t> text,bool are_glyphs,
 	uint32_t width,uint32_t height,int32_t origin_x,int32_t origin_y,std::span<const int32_t> offsets)
 {
-	std::string key(reinterpret_cast<const char *>(definition.data()),definition.size());
+	std::string key;
+	key.reserve(definition.size()+24+text.size_bytes()+offsets.size_bytes());
+	key.append(reinterpret_cast<const char *>(definition.data()),definition.size());
 	const std::array<uint32_t,6> place{are_glyphs,width,height,uint32_t(origin_x),uint32_t(origin_y),uint32_t(text.size())};
 	key.append(reinterpret_cast<const char *>(place.data()),sizeof place);
 	key.append(reinterpret_cast<const char *>(text.data()),text.size_bytes());
