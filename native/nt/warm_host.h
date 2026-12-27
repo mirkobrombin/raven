@@ -33,6 +33,8 @@ void warm_when_ready(std::function<void()> work);
 // Work each start must do in its own process, as confining it: done at once in an ordinary start, and in a process that prepares a host,
 // in each start forked from it at the warm point.
 void warm_defer(std::function<void()> work);
+// Work done once in a prepared host, for all the starts forked from it; an ordinary start leaves it out.
+void warm_once(std::function<void()> work);
 // A start that makes its guest process without stopping at the warm point (a 32-bit one) leaves no host behind, and does the deferred work
 // itself before the process exists.
 void warm_settle();

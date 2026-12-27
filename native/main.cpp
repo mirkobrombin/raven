@@ -715,9 +715,12 @@ int main(int argc, char **argv)
 					// The runtime is confined, with the programs it starts, before the guest process exists: a program started from the host,
 					// unless it is one of the runtime's trusted programs, which see the whole host. A host kept warm for the next start is not:
 					// each start forked from it confines itself, with a broker of its own.
-					if (started_alone && !raven::sandbox().trusted() && !std::getenv("RAVEN_PREFIX_SETUP"))
-						raven::warm_defer([root = std::filesystem::absolute(prefix.root()).lexically_normal(),
+					if (started_alone && !raven::sandbox().trusted() && !std::getenv("RAVEN_PREFIX_SETUP")) {
+						const auto root = std::filesystem::absolute(prefix.root()).lexically_normal();
+						raven::warm_once([root] { raven::keep_brokers(root); });
+						raven::warm_defer([root,
 							abstract = x11 || (!std::getenv("WAYLAND_DISPLAY") && std::getenv("DISPLAY"))] { raven::confine(root, abstract); });
+					}
 					// The libraries installed for every program, in the system directory of the program's width.
 					const auto system_directory = prefix.root() / "drive_c" / "windows" / (entry->image.is_64 ? "system32" : "syswow64");
 					// The program's own manifest names the side-by-side assemblies its libraries come from; it is read from the file, as the

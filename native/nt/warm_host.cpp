@@ -49,6 +49,8 @@ pid_t told_process = -1;
 std::vector<std::function<void()>> when_ready;
 // What waits for the process of the start itself.
 std::vector<std::function<void()>> deferred;
+// What a prepared host does once, before it forks the first start.
+std::vector<std::function<void()>> once;
 
 void run_deferred()
 {
@@ -373,6 +375,8 @@ void warm_point(const std::function<void()> &detach)
 	}
 	::close(listener_channel);
 	listener_channel = -1;
+	for (const auto &step : std::exchange(once, {}))
+		step();
 	sigset_t children, previous;
 	sigemptyset(&children);
 	sigaddset(&children, SIGCHLD);
@@ -591,6 +595,12 @@ void warm_defer(std::function<void()> work)
 		deferred.push_back(std::move(work));
 	else
 		work();
+}
+
+void warm_once(std::function<void()> work)
+{
+	if (preparing)
+		once.push_back(std::move(work));
 }
 
 void warm_settle()
