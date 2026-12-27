@@ -44,6 +44,8 @@ struct VulkanPresenter::Shown {
 	std::vector<VkSemaphore> drawn;
 	VkExtent2D target_extent{};
 	VkFilter filter = VK_FILTER_NEAREST;
+	// Whether the host's images are of the guest's format and size, which a copy fills: a blit draws them, dear on a software device.
+	bool same = false;
 	// A window another process owns: the buffer each image is read back into, and the pixels that process shows.
 	bool foreign = false;
 	VkBuffer readback = VK_NULL_HANDLE;
@@ -343,6 +345,7 @@ bool VulkanPresenter::open_target(Shown &item)
 	VkCompositeAlphaFlagBitsKHR alpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
 	while (!(capabilities.supportedCompositeAlpha & alpha) && alpha < VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR)
 		alpha = VkCompositeAlphaFlagBitsKHR(alpha << 1);
+	item.same = format.format == item.format && item.target_extent.width == item.extent.width && item.target_extent.height == item.extent.height;
 	const VkSwapchainCreateInfoKHR info{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR, nullptr, 0, item.surface, images, format.format,
 		format.colorSpace, item.target_extent, 1, VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_SHARING_MODE_EXCLUSIVE, 0, nullptr,
 		capabilities.currentTransform, alpha, mode, VK_TRUE, VK_NULL_HANDLE};
@@ -409,8 +412,8 @@ static void barrier(VkCommandBuffer command, VkImage image, VkImageLayout from, 
 		&change);
 }
 
-// Takes the image from the external queue family once the guest's work is done, scales it into the host swap chain's image and hands it
-// back. The door returns once the blit is queued and the blit of the present before the previous one is done: the guest takes the images
+// Takes the image from the external queue family once the guest's work is done, copies or scales it into the host swap chain's image and
+// hands it back. The door returns once the blit is queued and the blit of the present before the previous one is done: the guest takes the images
 // of its last two presents again only after two more presents, or a settle. Out of date once the window's client area is not the images'
 // extent.
 VkResult VulkanPresenter::present(Shown &item, uint32_t image, int sync)
@@ -460,10 +463,17 @@ VkResult VulkanPresenter::present(Shown &item, uint32_t image, int sync)
 		family);
 	barrier(command, item.targets[target], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_QUEUE_FAMILY_IGNORED,
 		VK_QUEUE_FAMILY_IGNORED);
-	const VkImageBlit region{{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {int32_t(item.extent.width), int32_t(item.extent.height), 1}},
-		{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {int32_t(item.target_extent.width), int32_t(item.target_extent.height), 1}}};
-	vkCmdBlitImage(command, item.images[image], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, item.targets[target], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-		1, &region, item.filter);
+	constexpr VkImageSubresourceLayers whole{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+	if (item.same) {
+		const VkImageCopy region{whole, {0, 0, 0}, whole, {0, 0, 0}, {item.extent.width, item.extent.height, 1}};
+		vkCmdCopyImage(command, item.images[image], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, item.targets[target], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+			1, &region);
+	} else {
+		const VkImageBlit region{whole, {{0, 0, 0}, {int32_t(item.extent.width), int32_t(item.extent.height), 1}},
+			whole, {{0, 0, 0}, {int32_t(item.target_extent.width), int32_t(item.target_extent.height), 1}}};
+		vkCmdBlitImage(command, item.images[image], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, item.targets[target], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+			1, &region, item.filter);
+	}
 	barrier(command, item.targets[target], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_QUEUE_FAMILY_IGNORED,
 		VK_QUEUE_FAMILY_IGNORED);
 	barrier(command, item.images[image], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, family,
