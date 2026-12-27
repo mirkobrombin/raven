@@ -2381,6 +2381,9 @@ static constexpr std::pair<std::string_view, uint8_t> normaliz_words[]{
 static constexpr std::pair<std::string_view, uint8_t> slc_words[]{
 	{"SLGetWindowsInformation",4},{"SLGetWindowsInformationDWORD",2},
 };
+static constexpr std::pair<std::string_view, uint8_t> slwga_words[]{
+	{"SLIsGenuineLocal",3},
+};
 static constexpr std::pair<std::string_view, uint8_t> sppc_words[]{
 	{"SLClose",1},{"SLConsumeRight",5},{"SLDepositOfflineConfirmationId",4},{"SLGenerateOfflineInstallationId",3},{"SLGetApplicationInformation",6},{"SLGetApplicationPolicy",5},
 	{"SLGetAuthenticationResult",3},{"SLGetInstalledProductKeyIds",4},{"SLGetLicense",4},{"SLGetLicenseFileId",4},{"SLGetLicenseInformation",6},{"SLGetLicensingStatusInformation",6},
@@ -2623,6 +2626,7 @@ static constexpr std::pair<std::string_view, std::span<const std::pair<std::stri
 	{"oledlg.dll", oledlg_words},
 	{"normaliz.dll", normaliz_words},
 	{"slc.dll", slc_words},
+	{"slwga.dll", slwga_words},
 	{"sppc.dll", sppc_words},
 	{"rstrtmgr.dll", rstrtmgr_words},
 	{"wintypes.dll", wintypes_words},

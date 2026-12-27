@@ -32,7 +32,7 @@ void load_initial_dependencies(ModuleSet &modules,
 
 // The copies of system libraries that a program ships beside its executable and that load instead of the runtime's (program_may_replace).
 // Only the names asked about are looked for: the folder is listed once, on the first such name, and only a file that answers a name is
-// read, to see that it is a DLL of the program's width.
+// read, to see that it is a DLL of the program's width. A program in a system directory ships none: the files there are the system's own.
 class ProgramLibraries {
 public:
 	ProgramLibraries() = default;

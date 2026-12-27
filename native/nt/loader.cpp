@@ -17,6 +17,11 @@ ProgramLibraries::ProgramLibraries(std::u16string_view image_path, bool is_64) :
 	const NativePaths paths(prefix);
 	if (const auto program = paths.resolve(image_path); program && program->exists)
 		folder = program->host.parent_path();
+	for (const char *system : {"system32", "syswow64"}) {
+		std::error_code error;
+		if (std::filesystem::equivalent(folder, prefix.root() / "drive_c" / "windows" / system, error))
+			folder.clear();
+	}
 }
 
 bool ProgramLibraries::contains(std::string_view dll)

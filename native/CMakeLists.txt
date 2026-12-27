@@ -3950,6 +3950,18 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_test(NAME native_device_tree_x${width} COMMAND raven --run-process --execution=native ${device_tree_client})
                     set_tests_properties(native_device_tree_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                         ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/device-tree-prefix${width})
+                    # The same devices for a graphical program that loads the setup API while it runs. Its name must not look like an installer's, which gets it
+                    # from the start.
+                    set(late_devices_client ${CMAKE_CURRENT_BINARY_DIR}/late-devices${width}.exe)
+                    add_custom_command(OUTPUT ${late_devices_client}
+                        COMMAND ${remote_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector
+                            -Wl,--entry,${remote_entry},--no-insert-timestamp
+                            -o ${late_devices_client} ${PROJECT_SOURCE_DIR}/testdata/native_loader/late_devices_client.c -luser32 -lkernel32 -lgcc
+                        DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/late_devices_client.c VERBATIM)
+                    add_custom_target(late_devices_fixture_x${width} ALL DEPENDS ${late_devices_client})
+                    add_test(NAME native_late_devices_x${width} COMMAND raven --run-process --execution=native ${late_devices_client})
+                    set_tests_properties(native_late_devices_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                        ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/late-devices-prefix${width})
                     set(ole_classes_client ${CMAKE_CURRENT_BINARY_DIR}/ole-classes${width}.exe)
                     add_custom_command(OUTPUT ${ole_classes_client}
                         COMMAND ${remote_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector
@@ -4010,6 +4022,28 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_test(NAME native_native_pipe_x${width} COMMAND raven --run-process --execution=native ${native_pipe_client})
                     set_tests_properties(native_native_pipe_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                         ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/native-pipe-prefix${width})
+                    # Whether Windows is genuine, asked of a library the program imports.
+                    set(genuine_client ${CMAKE_CURRENT_BINARY_DIR}/genuine${width}.exe)
+                    add_custom_command(OUTPUT ${genuine_client}
+                        COMMAND ${remote_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector
+                            -Wl,--entry,${remote_entry},--no-insert-timestamp
+                            -o ${genuine_client} ${PROJECT_SOURCE_DIR}/testdata/native_loader/genuine_client.c -lslwga -lkernel32 -lgcc
+                        DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/genuine_client.c VERBATIM)
+                    add_custom_target(genuine_fixture_x${width} ALL DEPENDS ${genuine_client})
+                    add_test(NAME native_genuine_x${width} COMMAND raven --run-process --execution=native ${genuine_client})
+                    set_tests_properties(native_genuine_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                        ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/genuine-prefix${width})
+                    # The name of a pipe asked of its handle, as Crashpad's crash handler asks for the one it inherits.
+                    set(pipe_handle_name_client ${CMAKE_CURRENT_BINARY_DIR}/pipe-handle-name${width}.exe)
+                    add_custom_command(OUTPUT ${pipe_handle_name_client}
+                        COMMAND ${remote_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector
+                            -Wl,--entry,${remote_entry},--no-insert-timestamp
+                            -o ${pipe_handle_name_client} ${PROJECT_SOURCE_DIR}/testdata/native_loader/pipe_handle_name_client.c -lkernel32 -lgcc
+                        DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/pipe_handle_name_client.c VERBATIM)
+                    add_custom_target(pipe_handle_name_fixture_x${width} ALL DEPENDS ${pipe_handle_name_client})
+                    add_test(NAME native_pipe_handle_name_x${width} COMMAND raven --run-process --execution=native --timeout-ms=45000 ${pipe_handle_name_client})
+                    set_tests_properties(native_pipe_handle_name_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                        ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/pipe-handle-name-prefix${width})
                     set(kernel_names_client ${CMAKE_CURRENT_BINARY_DIR}/kernel-names${width}.exe)
                     add_custom_command(OUTPUT ${kernel_names_client}
                         COMMAND ${remote_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector
@@ -11477,6 +11511,13 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                             SKIP_REGULAR_EXPRESSION "no OpenCL on this host"
                             ENVIRONMENT "RAVEN_AUDIO=null;RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/${client}-prefix${width}")
                     endforeach()
+                    # A program of the system directory, beside the files that stand there for the system's libraries: it gets the libraries
+                    # themselves. The first run makes the prefix.
+                    set(system_folder $<IF:$<EQUAL:${width},32>,syswow64,system32>)
+                    add_test(NAME native_system_folder_program_x${width} COMMAND sh -c "set -e; raven=$1; client=$2; program=$RAVEN_PREFIX/drive_c/windows/$3/system-files.exe; start() { \"$raven\" --run-process --execution=native --stdio=inherit --timeout-ms=30000 \"$1\"; }; start \"$client\" > /dev/null; cp \"$client\" \"$program\"; start \"$program\""
+                        sh $<TARGET_FILE:raven> ${CMAKE_CURRENT_BINARY_DIR}/system_files-client${width}.exe ${system_folder})
+                    set_tests_properties(native_system_folder_program_x${width} PROPERTIES TIMEOUT 90 PASS_REGULAR_EXPRESSION "[0-9]+ checks passed" FAIL_REGULAR_EXPRESSION "FAIL"
+                        ENVIRONMENT "RAVEN_AUDIO=null;RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/system-folder-prefix${width}")
                 endforeach()
                 # The helper libraries of Direct3D and its effects, on a device of the Direct3D the tests of graphics use.
                 set(d3dx9_test_source d3dx9_client.c)

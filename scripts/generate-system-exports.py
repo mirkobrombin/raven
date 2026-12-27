@@ -18,7 +18,7 @@ import sys
 LIBRARIES = """advapi32 bcrypt comctl32 comdlg32 crypt32 dwmapi gdi32 imm32 kernel32 ole32 oleaut32 psapi
 sensapi setupapi shell32 shlwapi user32 uxtheme version winmm wintrust ws2_32 wsock32
 bcryptprimitives cfgmgr32 dnsapi iphlpapi ntdll ktmw32 msimg32 mswsock netapi32 opengl32 glu32 pdh runtimeobject winspool ravenhost secur32 shcore userenv wevtapi winhttp
-atlthunk usp10 sfc dsound combase wer uiautomationcore loadperf mpr shfolder oledlg normaliz slc sppc rstrtmgr wintypes
+atlthunk usp10 sfc dsound combase wer uiautomationcore loadperf mpr shfolder oledlg normaliz slc slwga sppc rstrtmgr wintypes
 security sspicli ntdsapi activeds httpapi msacm32 mscms rasapi32 xinput1_1 xinput1_2 xinput1_3 xinput1_4 xinput9_1_0 xinputuap win32u opencl""".split()
 # Real exports whose names begin with an underscore, which the generic filter drops.
 # The interlocked functions are compiler intrinsics in the import libraries, yet kernel32 exports them and programs import them by name.
