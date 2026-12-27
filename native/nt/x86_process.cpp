@@ -1274,6 +1274,51 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 		return true;
 	};
 	// Runs one guest call, answering every API trap until the call returns or stops for another reason.
+	// Who answers a call, asked in this order. A served call remembers in `known` who answered it, and asks that one first the next time.
+	const std::vector<std::function<bool(std::string_view)>> dispatchers{
+		[&](std::string_view api) { return environment.dispatch(api); },
+		[&](std::string_view api) { return thread_api.dispatch(api); },
+		[&](std::string_view api) { return system_api.dispatch(api); },
+		[&](std::string_view api) { return compat.dispatch(api); },
+		[&](std::string_view api) { return direct3d9.dispatch(api); },
+		[&](std::string_view api) { return directsound.dispatch(api); },
+		malloc_dispatch,
+#ifdef RAVEN_VULKAN_THUNK32
+		[&](std::string_view api) { return vulkan32.dispatch(api); },
+#endif
+#ifdef RAVEN_OPENGL
+		opengl_dispatch,
+#endif
+		[&](std::string_view api) { return object_api.dispatch(api); },
+		[&](std::string_view api) { return module_api.dispatch(api); },
+		[&](std::string_view api) { return resources.dispatch(api); },
+		[&](std::string_view api) { return memory.dispatch(api); },
+		[&](std::string_view api) { return kernel_string_api(process, environment, entry, *launch, api); },
+		[&](std::string_view api) { return shared_api.dispatch(process, environment, api, true); },
+		desktop_dispatch,
+		[&](std::string_view api) { return profile.dispatch(api); },
+		[&](std::string_view api) { return crt.dispatch(api); },
+		[&](std::string_view api) { return unsupported_library(process, environment, api); }};
+	const auto answer = [&](std::string_view api, size_t *known) {
+		try {
+			if (known && *known < dispatchers.size() && dispatchers[*known](api))
+				return true;
+			for (size_t index = 0; index < dispatchers.size(); ++index)
+				if (dispatchers[index](api)) {
+					if (known)
+						*known = index;
+					return true;
+				}
+			return false;
+		} catch (const std::exception &failure) {
+			const auto error = call_failure(failure, api);
+			if (!error)
+				throw;
+			environment.set_last_error(*error);
+			process.return_api(0);
+			return true;
+		}
+	};
 	const auto invoke = [&](uint64_t address, std::span<const uint64_t> arguments) {
 		auto budget = remaining();
 		if (budget.count() <= 0)
@@ -1569,30 +1614,7 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 				process.abandon_call();
 				throw ProcessExit{code, result.instruction};
 			}
-			const auto answered = [&] {
-				try {
-					return environment.dispatch(api) || thread_api.dispatch(api) || system_api.dispatch(api) || compat.dispatch(api) || direct3d9.dispatch(api) || directsound.dispatch(api) ||
-						malloc_dispatch(api) ||
-#ifdef RAVEN_VULKAN_THUNK32
-						vulkan32.dispatch(api) ||
-#endif
-#ifdef RAVEN_OPENGL
-						opengl_dispatch(api) ||
-#endif
-						object_api.dispatch(api) || module_api.dispatch(api) || resources.dispatch(api) ||
-						memory.dispatch(api) || kernel_string_api(process, environment, entry, *launch, api) ||
-						shared_api.dispatch(process, environment, api, true) || desktop_dispatch(api) || profile.dispatch(api) ||
-						crt.dispatch(api) || unsupported_library(process, environment, api);
-				} catch (const std::exception &failure) {
-					const auto error = call_failure(failure, api);
-					if (!error)
-						throw;
-					environment.set_last_error(*error);
-					process.return_api(0);
-					return true;
-				}
-			};
-			if (!answered()) {
+			if (!answer(api, nullptr)) {
 				std::cerr << "raven: unimplemented native x86 API " << api << '\n';
 				if (api.starts_with("InitCommonControls") || api.starts_with("ImageList_"))
 					std::cerr << "raven: 32-bit programs take the common controls from the component built by scripts/provision-controls.py --arch x86;"
