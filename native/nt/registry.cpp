@@ -844,16 +844,15 @@ bool NativeRegistry::resolve(uint64_t parent, std::u16string_view path, std::u16
 	}
 	// The same keys under their other names: the classes of the machine and of the user are the classes root, and the user's own
 	// hive under HKEY_USERS is the current user.
-	static const std::pair<std::u16string_view, std::u16string_view> aliases[] = {
-		{u"hkey_local_machine\\software\\classes", u"HKEY_CLASSES_ROOT"},
-		{u"hkey_current_user\\software\\classes", u"HKEY_CLASSES_ROOT"},
-		{u"hkey_users\\s-1-5-21-1000-1000-1000-1000_classes", u"HKEY_CLASSES_ROOT"},
-		{u"hkey_users\\s-1-5-21-1000-1000-1000-1000", u"HKEY_CURRENT_USER"}};
-	for (const auto &[spelling, target] : aliases) {
-		const auto alias = fold(spelling);
+	static const std::pair<std::u16string, std::u16string> aliases[] = {
+		{fold(u"hkey_local_machine\\software\\classes"), u"HKEY_CLASSES_ROOT"},
+		{fold(u"hkey_current_user\\software\\classes"), u"HKEY_CLASSES_ROOT"},
+		{fold(u"hkey_users\\s-1-5-21-1000-1000-1000-1000_classes"), u"HKEY_CLASSES_ROOT"},
+		{fold(u"hkey_users\\s-1-5-21-1000-1000-1000-1000"), u"HKEY_CURRENT_USER"}};
+	for (const auto &[alias, target] : aliases) {
 		if (folded.starts_with(alias) && (folded.size() == alias.size() || folded[alias.size()] == u'\\')) {
-			folded = fold(std::u16string(target)) + folded.substr(alias.size());
-			display = std::u16string(target) + display.substr(alias.size());
+			folded = fold(target) + folded.substr(alias.size());
+			display = target + display.substr(alias.size());
 			break;
 		}
 	}
