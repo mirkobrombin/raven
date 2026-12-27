@@ -1996,7 +1996,8 @@ std::optional<uint32_t> served_words32(std::string_view module, std::string_view
 			{"GetWindowLongA", 2}, {"GetWindowLongW", 2}, {"GetWindowRect", 2}, {"IsWindow", 1}, {"IsWindowVisible", 1}, {"ScreenToClient", 2}}},
 		{"gdi32.dll", {{"GetDeviceCaps", 2}, {"GetTextExtentPoint32W", 4}, {"GetTextMetricsW", 2}, {"SelectObject", 2}, {"SetBkColor", 2},
 			{"SetBkMode", 2}, {"SetTextColor", 2}}}};
-	const auto library = served.find(module);
+	// kernelbase's are what the guest's own kernel32 functions end in (see raven-rtl/x86_kernel.c).
+	const auto library = served.find(module == "kernelbase.dll" ? "kernel32.dll" : module);
 	if (library == served.end())
 		return std::nullopt;
 	const auto found = library->second.find(name);
