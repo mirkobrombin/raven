@@ -1011,12 +1011,12 @@ static const std::vector<uint8_t> &own_thread_send_prelude()
 
 // The preludes that check the count of changes themselves and so run while other threads run, without an answer wrapper.
 // SetEvent and ResetEvent, which the guest makes itself for an event the runtime lets it work (guest_events.h), ReleaseSemaphore for
-// such a semaphore and WaitForSingleObject for either. Their pointer, the guest events table, is the fifth of the module's pointers,
+// such a semaphore and WaitForSingleObject and WaitForMultipleObjects for either. Their pointer, the guest events table, is the fifth of the module's pointers,
 // which stays zero where the guest works no event.
 static bool guest_event_api(std::string_view module, std::string_view name)
 {
 	return (module == "kernel32.dll" || module == "kernelbase.dll") &&
-		(name == "SetEvent" || name == "ResetEvent" || name == "ReleaseSemaphore" || name == "WaitForSingleObject");
+		(name == "SetEvent" || name == "ResetEvent" || name == "ReleaseSemaphore" || name == "WaitForSingleObject" || name == "WaitForMultipleObjects");
 }
 
 static const std::vector<uint8_t> &event_set_prelude()
@@ -1043,6 +1043,12 @@ static const std::vector<uint8_t> &wait_single_prelude()
 	return code;
 }
 
+static const std::vector<uint8_t> &wait_several_prelude()
+{
+	static const std::vector<uint8_t> code = prelude_code(raven_prelude_wait_several, raven_prelude_wait_several_end);
+	return code;
+}
+
 // Where NtQueryEvent's prelude is in the page of services, and the runtime's view of the word it reads the guest events table from.
 struct ServiceQuery {
 	uint64_t start = 0;
@@ -1052,6 +1058,13 @@ struct ServiceQuery {
 // The window of an event or semaphore prelude placed at `start` (see NativeProcess::GuestWindow), from the labels of its code.
 static NativeProcess::GuestWindow event_window(uint64_t start, std::string_view name)
 {
+	if (name == "WaitForMultipleObjects") {
+		const auto at = [](const uint8_t *label) { return uint32_t(label - raven_prelude_wait_several); };
+		return {start, at(raven_prelude_wait_several_opened), at(raven_prelude_wait_several_saved), at(raven_prelude_wait_several_called),
+			at(raven_prelude_wait_several_returned), at(raven_prelude_wait_several_closed), at(raven_prelude_wait_several_left),
+			at(raven_prelude_wait_several_restart), at(raven_prelude_wait_several_noted), at(raven_prelude_wait_several_letting),
+			at(raven_prelude_wait_several_giving), at(raven_prelude_wait_several_gave)};
+	}
 	if (name == "WaitForSingleObject") {
 		const auto at = [](const uint8_t *label) { return uint32_t(label - raven_prelude_wait_single); };
 		return {start, at(raven_prelude_wait_single_opened), at(raven_prelude_wait_single_saved), at(raven_prelude_wait_single_called),
@@ -1640,6 +1653,7 @@ static const std::vector<uint8_t> *block_prelude(std::string_view module, std::s
 		add({"kernel32.dll", "kernelbase.dll"}, {"ResetEvent"}, event_reset_prelude);
 		add({"kernel32.dll", "kernelbase.dll"}, {"ReleaseSemaphore"}, semaphore_release_prelude);
 		add({"kernel32.dll", "kernelbase.dll"}, {"WaitForSingleObject"}, wait_single_prelude);
+		add({"kernel32.dll", "kernelbase.dll"}, {"WaitForMultipleObjects"}, wait_several_prelude);
 		add({"shlwapi.dll", "kernelbase.dll"}, {"PathFindFileNameW"}, file_name_prelude);
 		add({"user32.dll"}, {"TranslateMessage"}, translate_message_prelude);
 		add({"user32.dll"}, {"CallMsgFilterW"}, message_filter_prelude);
