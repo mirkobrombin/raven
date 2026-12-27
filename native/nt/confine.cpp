@@ -29,6 +29,8 @@ namespace raven {
 namespace {
 
 int broker_socket = -1;
+// Where a runtime hands its end to the process that keeps the brokers (see keep_brokers).
+int keeper_socket = -1;
 // The channel to the broker of the outermost confined runtime, handed by the runtime that started this one (see host_broker_channel).
 int outer_socket = -1;
 bool is_confined = false;
@@ -519,6 +521,79 @@ bool replaceable(const std::filesystem::path &path, const std::vector<std::files
 	return false;
 }
 
+// Waits for what the runtimes forked from the host ask, and forks each one's broker with its first request still unread. It ends with
+// the last of them, once the host is gone.
+[[noreturn]] void keep(int channel)
+{
+	std::vector<int> runtimes;
+	for (;;) {
+		std::vector<pollfd> waiting;
+		if (channel >= 0)
+			waiting.push_back({channel, POLLIN, 0});
+		for (const int runtime : runtimes)
+			waiting.push_back({runtime, POLLIN, 0});
+		if (waiting.empty())
+			::_exit(0);
+		const int ready = ::poll(waiting.data(), waiting.size(), 1000);
+		while (::waitpid(-1, nullptr, WNOHANG) > 0) {}
+		if (ready <= 0)
+			continue;
+		for (const auto &entry : waiting) {
+			if (!entry.revents)
+				continue;
+			if (entry.fd == channel) {
+				std::string bytes;
+				std::vector<int> handed;
+				if (receive_message(channel, bytes, handed))
+					runtimes.insert(runtimes.end(), handed.begin(), handed.end());
+				else {
+					::close(channel);
+					channel = -1;
+				}
+				continue;
+			}
+			// A runtime that ended leaves nothing to read.
+			char first;
+			if (::recv(entry.fd, &first, 1, MSG_PEEK | MSG_DONTWAIT) > 0) {
+				const pid_t broker = ::fork();
+				if (broker < 0)
+					continue;
+				if (broker == 0) {
+					::close_range(3, unsigned(entry.fd) - 1, 0);
+					::close_range(unsigned(entry.fd) + 1, ~0u, 0);
+					serve(entry.fd, false);
+				}
+			}
+			std::erase(runtimes, entry.fd);
+			::close(entry.fd);
+		}
+	}
+}
+
+}
+
+void keep_brokers(const std::filesystem::path &prefix)
+{
+	int pair[2];
+	if (::socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair))
+		return;
+	const pid_t keeper = ::fork();
+	if (keeper == 0) {
+		// It holds nothing of the start the host was made for.
+		const int channel = ::fcntl(pair[1], F_DUPFD_CLOEXEC, 3), null = ::open("/dev/null", O_RDWR | O_CLOEXEC);
+		for (int stream = 0; stream <= 2 && null >= 0; ++stream)
+			::dup2(null, stream);
+		if (channel > 3)
+			::close_range(3, unsigned(channel) - 1, 0);
+		::close_range(unsigned(channel) + 1, ~0u, 0);
+		broker_prefix = prefix;
+		keep(channel);
+	}
+	::close(pair[1]);
+	if (keeper < 0)
+		::close(pair[0]);
+	else
+		keeper_socket = pair[0];
 }
 
 bool trusted_image(const std::filesystem::path &image)
@@ -633,8 +708,11 @@ bool confine(const std::filesystem::path &prefix, bool abstract_sockets)
 		::close(ruleset);
 		return false;
 	}
-	const pid_t broker = ::fork();
-	if (broker == 0) {
+	const bool kept = keeper_socket >= 0 && send_message(keeper_socket, "r", {pair[1]});
+	if (keeper_socket >= 0)
+		::close(std::exchange(keeper_socket, -1));
+	const pid_t broker = kept ? 0 : ::fork();
+	if (!kept && broker == 0) {
 		::close(pair[0]);
 		::close(ruleset);
 		::prctl(PR_SET_PDEATHSIG, SIGKILL);

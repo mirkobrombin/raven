@@ -20,6 +20,9 @@ namespace raven {
 // which the X library reaches through one.
 bool confine(const std::filesystem::path &prefix, bool abstract_sockets = false);
 bool confined();
+// Has a process of its own fork the brokers of the runtimes forked from this one, each at the first thing its runtime asks: a runtime
+// that asks for nothing, as most do, then starts without a broker. Called before the forks and outside the confinement.
+void keep_brokers(const std::filesystem::path &prefix);
 
 // A host path the confinement keeps out but the sandbox grants, opened by the broker; -1 with errno set when the broker refuses it.
 int brokered_open(const std::filesystem::path &host, int flags, mode_t mode);

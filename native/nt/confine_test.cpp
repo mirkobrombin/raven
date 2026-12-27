@@ -148,10 +148,12 @@ int main(int count, char **arguments)
 	}
 	// Beside the runtime's folder, which the confinement leaves readable, not inside it; and in the home when the build itself is under a
 	// system folder the confinement leaves readable too.
-	auto root = std::filesystem::absolute("..").lexically_normal() / "confine-test-tree";
+	// With --kept the broker comes from the process that keeps them for a warm host's starts.
+	const bool kept = count > 1 && std::string_view(arguments[1]) == "--kept";
+	auto root = std::filesystem::absolute("..").lexically_normal() / (kept ? "confine-test-kept" : "confine-test-tree");
 	for (const char *system : {"/usr/", "/opt/", "/etc/", "/run/", "/tmp/", "/var/cache/"})
 		if (root.string().starts_with(system) && std::getenv("HOME"))
-			root = std::filesystem::path(std::getenv("HOME")) / ".raven-confine-test";
+			root = std::filesystem::path(std::getenv("HOME")) / (kept ? ".raven-confine-kept" : ".raven-confine-test");
 	std::filesystem::remove_all(root);
 	for (const auto *folder : {"prefix", "granted", "later", "drafts", "home/.ssh", "home/.gnupg", "dxvk", "vkd3d"})
 		std::filesystem::create_directories(root / folder);
@@ -277,6 +279,8 @@ int main(int count, char **arguments)
 	// XDG_CACHE_HOME holds the caches without HOME too.
 	const std::string home = std::getenv("HOME") ? std::getenv("HOME") : "";
 	::unsetenv("HOME");
+	if (kept)
+		raven::keep_brokers(root / "prefix");
 	check(raven::confine(root / "prefix"), "the runtime is not confined");
 	if (!home.empty())
 		::setenv("HOME", home.c_str(), 1);
