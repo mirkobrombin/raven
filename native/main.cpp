@@ -10,6 +10,7 @@
 #include "nt/launch.h"
 #include "nt/actctx.h"
 #include "nt/elevation.h"
+#include "nt/registry.h"
 #include "nt/restart.h"
 #include "nt/snapshot.h"
 #include "nt/apps.h"
@@ -727,6 +728,8 @@ int main(int argc, char **argv)
 						raven::warm_defer([root,
 							abstract = x11 || (!std::getenv("WAYLAND_DISPLAY") && std::getenv("DISPLAY"))] { raven::confine(root, abstract); });
 					}
+					// The registry takes as long to read as the libraries do, so it is read beside them.
+					raven::NativeRegistry::read_ahead(prefix.registry_file());
 					// The libraries installed for every program, in the system directory of the program's width.
 					const auto system_directory = prefix.root() / "drive_c" / "windows" / (entry->image.is_64 ? "system32" : "syswow64");
 					// The program's own manifest names the side-by-side assemblies its libraries come from; it is read from the file, as the

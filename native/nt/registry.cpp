@@ -3,6 +3,7 @@
 #include "apps.h"
 #include "device_tree.h"
 
+#include <csignal>
 #include <fcntl.h>
 #include <sys/file.h>
 #include <sys/stat.h>
@@ -17,6 +18,8 @@
 #include <initializer_list>
 #include <iterator>
 #include <stdexcept>
+#include <system_error>
+#include <thread>
 #include <tuple>
 #include <utility>
 
@@ -1384,11 +1387,62 @@ std::map<std::u16string, std::string> NativeRegistry::digest(const std::filesyst
 	return result;
 }
 
+// A hive being read ahead. It is never freed: a process that ends without the registry leaves the thread to the system.
+struct NativeRegistry::Ahead {
+	NativeRegistry hive;
+	Stamp stamp;
+	pid_t owner = ::getpid();
+	bool read = false;
+	std::thread reader;
+};
+
+NativeRegistry::Ahead *NativeRegistry::ahead = nullptr;
+
+void NativeRegistry::read_ahead(std::filesystem::path file)
+{
+	if (ahead)
+		return;
+	auto *const reading = new Ahead;
+	reading->hive.file = std::move(file);
+	// The runtime's signals are for the threads that expect them.
+	sigset_t all, before;
+	::sigfillset(&all);
+	::pthread_sigmask(SIG_SETMASK, &all, &before);
+	try {
+		reading->reader = std::thread([reading] {
+			try {
+				reading->stamp = reading->hive.current_stamp();
+				reading->read = reading->stamp.size > 0 && reading->hive.replay(0) > 0;
+			} catch (const std::exception &) {
+				// The registry reads the file itself and reports what is wrong with it.
+			}
+		});
+		ahead = reading;
+	} catch (const std::system_error &) {
+		delete reading;
+	}
+	::pthread_sigmask(SIG_SETMASK, &before, nullptr);
+}
+
+bool NativeRegistry::take_ahead()
+{
+	// A process forked since has no such thread.
+	if (!ahead || ahead->owner != ::getpid() || ahead->hive.file != file || !ahead->reader.joinable())
+		return false;
+	ahead->reader.join();
+	const auto now = current_stamp();
+	if (!ahead->read || now.inode != ahead->stamp.inode || now.size < ahead->hive.loaded)
+		return false;
+	keys = std::move(ahead->hive.keys);
+	loaded = ahead->hive.loaded;
+	return true;
+}
+
 void NativeRegistry::load()
 {
 	if (file.empty() || !std::filesystem::exists(file))
 		return;
-	loaded = compacted = replay(0);
+	loaded = compacted = replay(take_ahead() ? loaded : 0);
 }
 
 long long NativeRegistry::replay(long long from)

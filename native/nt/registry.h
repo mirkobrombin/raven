@@ -21,6 +21,9 @@ public:
 	// Loads the hive file when present. Each change is appended to it as a record, which every process of the prefix reads after what it
 	// read before; the file is written again whole, atomically, once the records outgrow the hive they change.
 	explicit NativeRegistry(std::filesystem::path file);
+	// Reads a hive on a thread of its own while the start goes on; the registry made for the same file in this process takes what was read
+	// and waits for the thread, which has ended once the registry is there.
+	static void read_ahead(std::filesystem::path file);
 	uint32_t create(uint64_t parent, std::u16string_view path, uint64_t &key, uint32_t &disposition);
 	uint32_t open(uint64_t parent, std::u16string_view path, uint64_t &key);
 	uint32_t close(uint64_t key);
@@ -135,6 +138,10 @@ private:
 	mutable Children listed;
 	void save() const;
 	void load();
+	struct Ahead;
+	static Ahead *ahead;
+	// Takes the keys read ahead, if they are this file's.
+	bool take_ahead();
 	// The hive file's records from `from` on: each applies to the keys in the order the file holds them. The size read is returned.
 	long long replay(long long from);
 	void apply(std::string_view record);

@@ -349,6 +349,9 @@ void warm_point(const std::function<void()> &detach)
 	if (!preparing)
 		return;
 	preparing = false;
+	// A thread that was joined may still be on its way out of the kernel.
+	for (int looks = 0; looks < 50 && threads() != 1; ++looks)
+		::usleep(100);
 	// Only a process of one thread can be forked whole; one that started others goes on as an ordinary start, and the process that
 	// waited for it answers its client when it ends.
 	if (threads() != 1) {
