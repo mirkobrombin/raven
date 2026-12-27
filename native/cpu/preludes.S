@@ -4074,6 +4074,7 @@ raven_prelude_event_\name:
 	lock inc dword ptr [r8 + 12]
 raven_prelude_event_\name\()_opened:
 	mov r11, qword ptr [r8]
+	btr r11, 61
 	btr r11, 62
 	cmp rcx, r11
 	jne raven_prelude_event_\name\()_left
@@ -4137,6 +4138,7 @@ raven_prelude_semaphore_release_restart:
 	lock inc dword ptr [r8 + 12]
 raven_prelude_semaphore_release_opened:
 	mov r11, qword ptr [r8]
+	btr r11, 61
 	btr r11, 62
 	cmp rcx, r11
 	jne raven_prelude_semaphore_release_left
@@ -4170,6 +4172,90 @@ raven_prelude_semaphore_release_left:
 9:	.byte 0xe9
 	.long 0
 raven_prelude_semaphore_release_end:
+
+/* NtQueryEvent of an event the runtime lets the guest work and whose handle may ask for its state (bit 61), in the same table and window:
+ * NTSYNC_IOC_EVENT_READ, _IOR('N', 0x8d, struct ntsync_event_args), fills the caller's EVENT_BASIC_INFORMATION, whose first word is 0 for
+ * the manual event the kernel calls 1. The service's entry leads here (see map_service_page), so the way to the runtime is an address the
+ * code ends with. Only EventBasicInformation is asked here, and the length goes back only to the thread's own stack: the kernel says of
+ * the information, and the stack's bounds of the length, that writing them does not fault. The information's address is in the home space
+ * before `restart`, and what the other registers held is known. */
+	.global raven_prelude_event_query, raven_prelude_event_query_restart, raven_prelude_event_query_opened
+	.global raven_prelude_event_query_saved, raven_prelude_event_query_called, raven_prelude_event_query_returned
+	.global raven_prelude_event_query_closed, raven_prelude_event_query_left, raven_prelude_event_query_end
+raven_prelude_event_query:
+	mov r10, qword ptr [rip + 0]
+	test r10, r10
+	je 9f
+	test edx, edx
+	jne 9f
+	cmp r9d, 8
+	jne 9f
+	test r8, r8
+	je 9f
+	test r8b, 3
+	jne 9f
+	mov rax, qword ptr [rsp + 40]
+	test rax, rax
+	je 1f
+	cmp rax, qword ptr gs:[0x10]
+	jb 9f
+	lea r11, [rax + 4]
+	cmp r11, qword ptr gs:[8]
+	ja 9f
+1:	mov qword ptr [rsp + 32], r8
+raven_prelude_event_query_restart:
+	mov eax, ecx
+	shr eax, 2
+	and eax, 0xfff
+	shl eax, 4
+	lea r8, [r10 + rax + 0x40]
+	lock inc dword ptr [r8 + 12]
+raven_prelude_event_query_opened:
+	mov r11, qword ptr [r8]
+	btr r11, 62
+	btr r11, 61
+	jnc raven_prelude_event_query_left
+	cmp rcx, r11
+	jne raven_prelude_event_query_left
+	cmp qword ptr [r10], 0
+	jne raven_prelude_event_query_left
+	mov qword ptr [rsp + 16], rdi
+	mov qword ptr [rsp + 24], rsi
+raven_prelude_event_query_saved:
+	mov r9, rcx
+	mov edi, dword ptr [r8 + 8]
+	mov esi, 0x80084e8d
+	mov rdx, qword ptr [rsp + 32]
+	mov eax, 16
+raven_prelude_event_query_called:
+	call qword ptr [r10 + 16]
+raven_prelude_event_query_returned:
+	mov rdi, qword ptr [rsp + 16]
+	mov rsi, qword ptr [rsp + 24]
+	lock dec dword ptr [r8 + 12]
+raven_prelude_event_query_closed:
+	mov rcx, r9
+	test rax, rax
+	jne 8f
+	lock inc qword ptr [r10 + 8]
+	mov r8, qword ptr [rsp + 32]
+	xor dword ptr [r8], 1
+	mov rdx, qword ptr [rsp + 40]
+	test rdx, rdx
+	je 2f
+	mov dword ptr [rdx], 8
+2:	xor eax, eax
+	ret
+raven_prelude_event_query_left:
+	lock dec dword ptr [r8 + 12]
+8:	mov r8, qword ptr [rsp + 32]
+	xor edx, edx
+	mov r9d, 8
+9:	mov r10, rcx
+	.byte 0xff, 0x25		/* jmp qword ptr [rip + 0] */
+	.long 0
+	.quad 0
+raven_prelude_event_query_end:
 
 /* WaitForSingleObject of an event or semaphore the runtime lets the guest work, in the same table and window: NTSYNC_IOC_WAIT_ANY,
  * _IOWR('N', 0x82, struct ntsync_wait_args), on the table's device for the object and the table's alert, for a handle its slot marks
@@ -4223,9 +4309,11 @@ raven_prelude_wait_single_restart:
 	lea r8, [r10 + rax + 0x40]
 	lock inc dword ptr [r8 + 12]
 raven_prelude_wait_single_opened:
-	mov r11, rcx
-	bts r11, 62
-	cmp r11, qword ptr [r8]
+	mov r11, qword ptr [r8]
+	btr r11, 61
+	btr r11, 62
+	jnc raven_prelude_wait_single_left
+	cmp rcx, r11
 	jne raven_prelude_wait_single_left
 	cmp qword ptr [r10], 0
 	jne raven_prelude_wait_single_left
