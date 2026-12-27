@@ -899,23 +899,24 @@ int main(int argc, char **argv)
 						if (std::filesystem::exists(component))
 							modules.add("raven-rtl.dll", read_file(component.c_str()));
 					}
-					// The libraries the program and the DLLs shipped beside it import, at once or lazily, by lowercase file name.
-					const auto imported_libraries = [&] {
-						std::set<std::string> names;
-						std::vector<std::string> pending;
-						const auto lower = [](std::string name) {
-							for (auto &character : name)
-								if (character >= 'A' && character <= 'Z')
-									character = static_cast<char>(character + ('a' - 'A'));
-							if (name.find('.') == name.npos)
-								name += ".dll";
-							return name;
-						};
-						const auto visit = [&](const std::vector<raven::PEImport> &imports) {
-							for (const auto &symbol : imports)
-								if (names.insert(lower(symbol.module)).second)
-									pending.push_back(lower(symbol.module));
-						};
+					// The libraries the program and the DLLs shipped beside it import, at once or lazily, by lowercase file name. They are read
+					// only as far as a question about them needs, as each is a file to open.
+					std::set<std::string> imported_libraries;
+					std::vector<std::string> pending;
+					const auto lower = [](std::string name) {
+						for (auto &character : name)
+							if (character >= 'A' && character <= 'Z')
+								character = static_cast<char>(character + ('a' - 'A'));
+						if (name.find('.') == name.npos)
+							name += ".dll";
+						return name;
+					};
+					const auto visit = [&](const std::vector<raven::PEImport> &imports) {
+						for (const auto &symbol : imports)
+							if (imported_libraries.insert(lower(symbol.module)).second)
+								pending.push_back(lower(symbol.module));
+					};
+					const auto visit_program = [&] {
 						for (const auto &item : modules.all()) {
 							visit(item.second->imports);
 							for (const auto &descriptor : item.second->image.delay_imports())
@@ -926,7 +927,7 @@ int main(int argc, char **argv)
 						// every component, so only one that does not looks at the libraries beside it; so does a .NET program, whose
 						// assemblies fill its folder.
 						const bool assembly = entry->image.directories[14].address && entry->image.directories[14].size;
-						if (!names.contains("user32.dll") && !assembly) {
+						if (!imported_libraries.contains("user32.dll") && !assembly) {
 							std::error_code error;
 							size_t seen = 0;
 							for (const auto &item : std::filesystem::directory_iterator(std::filesystem::absolute(argv[first_file]).parent_path(), error)) {
@@ -946,37 +947,43 @@ int main(int argc, char **argv)
 								}
 							}
 						}
-						// A file under an imported name that is not an image adds no names here; the loader reports it if the program
-						// loads it.
-						while (!pending.empty()) {
-							const auto name = pending.back();
-							pending.pop_back();
-							try {
-								if (const auto bytes = source(name)) {
-									const raven::PEImage image(*bytes);
-									visit(image.imports());
-									// A library the program loads lazily still needs its components in place.
-									for (const auto &descriptor : image.delay_imports())
-										visit(descriptor.imports);
-								}
-							} catch (const std::runtime_error &) {
+					};
+					const auto visit_next = [&] {
+						const auto name = pending.back();
+						pending.pop_back();
+						// A file under an imported name that is not an image adds no names here; the loader reports it if the program loads it.
+						try {
+							if (const auto bytes = source(name)) {
+								const raven::PEImage image(*bytes);
+								visit(image.imports());
+								// A library the program loads lazily still needs its components in place.
+								for (const auto &descriptor : image.delay_imports())
+									visit(descriptor.imports);
 							}
+						} catch (const std::runtime_error &) {
 						}
-						return names;
-					}();
+					};
 					// A .NET program reaches every system library through its runtime, which loads them as it needs them, and rundll32 and regsvr32 run a
 					// library they know nothing about: they get every component.
 					const bool managed = (entry->image.directories[14].address && entry->image.directories[14].size) ||
 						std::filesystem::path(argv[first_file]).filename() == "rundll32.exe" || std::filesystem::path(argv[first_file]).filename() == "regsvr32.exe";
 					const auto imports_any = [&](std::initializer_list<const char *> libraries) {
-						return managed || std::any_of(libraries.begin(), libraries.end(), [&](const char *library) {
+						const auto imported = [&](const char *library) {
 							const std::string_view wanted(library);
 							// A trailing '*' names a family of API set libraries.
 							if (wanted.ends_with('*'))
 								return std::any_of(imported_libraries.begin(), imported_libraries.end(), [&](const auto &name) { return name.starts_with(wanted.substr(0, wanted.size() - 1)); });
 							return imported_libraries.contains(std::string(wanted));
-						});
+						};
+						while (!managed && std::none_of(libraries.begin(), libraries.end(), imported)) {
+							if (pending.empty())
+								return false;
+							visit_next();
+						}
+						return true;
 					};
+					if (!managed)
+						visit_program();
 					if (imports_any({"opengl32.dll", "glu32.dll"})
 #ifdef RAVEN_OPENGL
 						&& !raven::OpenGLBridge::enabled()
@@ -1018,8 +1025,8 @@ int main(int argc, char **argv)
 					// The setup API component: setup information files, file queues and cabinets, for the programs that import it and for
 					// installers, whose engines and the advpack they load import it later.
 					if (const auto setup = component_directory / "raven-setupapi.dll"; !modules.all().contains("raven-setupapi.dll") &&
-						std::filesystem::exists(setup) && (imports_any({"setupapi.dll", "advpack.dll"}) ||
-						raven::installer_like(entry->image, std::filesystem::path(argv[first_file]).filename().string())))
+						std::filesystem::exists(setup) && (raven::installer_like(entry->image, std::filesystem::path(argv[first_file]).filename().string()) ||
+						imports_any({"setupapi.dll", "advpack.dll"})))
 						modules.add("raven-setupapi.dll", read_file(setup.c_str()));
 					// Structured storage, the compound files installer packages are made of, and the memory streams of COM, which programs that
 					// import automation use too. It goes with the shell component, which imports ole32 itself: ole32 is then in the process from
