@@ -3,10 +3,13 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
+#include <fcntl.h>
 #include <stdexcept>
+#include <string>
 #include <system_error>
 #include <sys/mman.h>
 #include <unistd.h>
+#include <utility>
 
 namespace raven {
 
@@ -161,7 +164,8 @@ LoadedImage::~LoadedImage()
 }
 
 LoadedImage::LoadedImage(LoadedImage &&other) noexcept
-	: fd(other.fd), storage(other.storage), size(other.size), address(other.address),
+	: fd(other.fd), lending(std::exchange(other.lending, -1)), lent_pages(std::move(other.lent_pages)), storage(other.storage),
+	size(other.size), address(other.address),
 	relocated(other.relocated), protections(std::move(other.protections))
 {
 	other.fd = -1;
@@ -176,6 +180,8 @@ LoadedImage &LoadedImage::operator=(LoadedImage &&other) noexcept
 	if (this != &other) {
 		release();
 		fd = other.fd;
+		lending = std::exchange(other.lending, -1);
+		lent_pages = std::move(other.lent_pages);
 		storage = other.storage;
 		size = other.size;
 		address = other.address;
@@ -194,10 +200,11 @@ void LoadedImage::release()
 {
 	if (storage)
 		munmap(storage, size);
-	if (fd >= 0)
-		close(fd);
+	for (const int descriptor : {fd, lending})
+		if (descriptor >= 0)
+			close(descriptor);
 	storage = nullptr;
-	fd = -1;
+	fd = lending = -1;
 }
 
 std::span<uint8_t> LoadedImage::data()
@@ -224,10 +231,31 @@ std::vector<ImageMapping> LoadedImage::mappings() const
 	return result;
 }
 
-void LoadedImage::detach()
+const std::vector<ImageMapping> &LoadedImage::lent() const { return lent_pages; }
+int LoadedImage::lender() const { return lending; }
+
+void LoadedImage::detach(bool lends, std::span<uint8_t *const> shared)
 {
 	if (fd < 0)
 		return;
+	if (lends) {
+		std::vector<bool> kept(protections.size());
+		for (size_t page = 0; page < kept.size(); ++page)
+			kept[page] = (protections[page] & PROT_WRITE) != 0;
+		for (const auto *place : shared)
+			if (place >= storage && place < storage + size)
+				kept[size_t(place - storage) / page_size] = true;
+		for (size_t page = 0; page < kept.size(); ++page)
+			if (!kept[page] && !lent_pages.empty() && lent_pages.back().file_offset + lent_pages.back().size == page * page_size)
+				lent_pages.back().size += page_size;
+			else if (!kept[page])
+				lent_pages.push_back({address + page * page_size, page_size, page * page_size, 0});
+		// The guest gets a descriptor it cannot write through.
+		lending = open(("/proc/self/fd/" + std::to_string(fd)).c_str(), O_RDONLY | O_CLOEXEC);
+		if (lending < 0)
+			lent_pages.clear();
+	}
+	auto pages = lent_pages.begin();
 	const int copy = memfd_create("raven-image", MFD_CLOEXEC);
 	if (copy < 0)
 		throw std::system_error(errno, std::generic_category(), "create PE backing file");
@@ -239,7 +267,14 @@ void LoadedImage::detach()
 			const off_t data = lseek(fd, at, SEEK_DATA);
 			if (data < 0)
 				break;
-			const off_t hole = std::min<off_t>(lseek(fd, data, SEEK_HOLE), off_t(size));
+			while (pages != lent_pages.end() && off_t(pages->file_offset + pages->size) <= data)
+				++pages;
+			if (pages != lent_pages.end() && off_t(pages->file_offset) <= data) {
+				at = off_t(pages->file_offset + pages->size);
+				continue;
+			}
+			const off_t end = pages != lent_pages.end() ? std::min(off_t(pages->file_offset), off_t(size)) : off_t(size);
+			const off_t hole = std::min<off_t>(lseek(fd, data, SEEK_HOLE), end);
 			// The kernel copies file to file without the pages being faulted into this process; a kernel that cannot copies through it.
 			for (off_t done = data; done < hole;) {
 				loff_t from = done, to = done;
@@ -256,6 +291,10 @@ void LoadedImage::detach()
 		}
 		if (mmap(storage, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, copy, 0) == MAP_FAILED)
 			throw std::system_error(errno, std::generic_category(), "map PE backing file");
+		for (const auto &range : lent_pages)
+			if (mmap(storage + range.file_offset, range.size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_FIXED, lending,
+				off_t(range.file_offset)) == MAP_FAILED)
+				throw std::system_error(errno, std::generic_category(), "map lent PE pages");
 	} catch (...) {
 		close(copy);
 		throw;

@@ -213,6 +213,21 @@ static void loaded_image_contracts()
 		errno = 0;
 		check(fcntl(retired_fd, F_GETFD) == -1 && errno == EBADF,
 			"shared image descriptor leaked after destruction");
+		// A start of a warm host copies the pages it writes to and borrows the others, which stay as they are for the next one.
+		raven::LoadedImage lending(fixed, old_base);
+		const int host = dup(lending.descriptor());
+		uint8_t *const headers[] = {lending.data().data() + 0x10};
+		lending.detach(true, headers);
+		check(lending.lent().size() == 1 && lending.lent()[0].file_offset == 0x1000 && lending.lent()[0].size == 0x1000 &&
+			lending.lent()[0].address == old_base + 0x1000 && lending.lender() >= 0, "the wrong pages of a detached image were lent");
+		check(lending.data()[0] == 'M' && lending.data()[0x1000] == 0xc3, "a detached image lost its contents");
+		lending.data()[0x10] = 0x52;
+		lending.data()[0x1000] = 0x90;
+		uint8_t own = 0, header = 0, code = 0;
+		const bool read = pread(lending.descriptor(), &own, 1, 0x10) == 1 && pread(host, &header, 1, 0x10) == 1 &&
+			pread(host, &code, 1, 0x1000) == 1;
+		close(host);
+		check(read && own == 0x52 && header != 0x52 && code == 0xc3, "writing to a detached image reached the one it came from");
 		if (!is_64)
 			rejected([&] { raven::LoadedImage invalid(fixed, 0x100000000ULL); });
 	}
