@@ -1702,6 +1702,15 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
             add_custom_target(stretch_world_fixture ALL DEPENDS ${STRETCH_WORLD_FIXTURE})
             add_test(NAME native_stretch_dibits_world COMMAND raven --run-process --execution=native ${STRETCH_WORLD_FIXTURE})
             set_tests_properties(native_stretch_dibits_world PROPERTIES TIMEOUT 15 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+            set(PLACED_DIBITS_FIXTURE ${CMAKE_CURRENT_BINARY_DIR}/placed-dibits.exe)
+            add_custom_command(OUTPUT ${PLACED_DIBITS_FIXTURE}
+                COMMAND ${RAVEN_MINGW64} -O2 -nostdlib -fno-stack-protector
+                    -Wl,--entry,raven_entry,--image-base,0x1a4000000,--no-insert-timestamp
+                    -o ${PLACED_DIBITS_FIXTURE} ${PROJECT_SOURCE_DIR}/testdata/native_loader/placed_dibits_client.c -lkernel32 -lgdi32
+                DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/placed_dibits_client.c VERBATIM)
+            add_custom_target(placed_dibits_fixture ALL DEPENDS ${PLACED_DIBITS_FIXTURE})
+            add_test(NAME native_placed_dibits COMMAND raven --run-process --execution=native ${PLACED_DIBITS_FIXTURE})
+            set_tests_properties(native_placed_dibits PROPERTIES TIMEOUT 15 PASS_REGULAR_EXPRESSION "Native (entry returned|process exited with status) 0")
             set(MAXIMIZED_EDGES_FIXTURE ${CMAKE_CURRENT_BINARY_DIR}/maximized-edges.exe)
             add_custom_command(OUTPUT ${MAXIMIZED_EDGES_FIXTURE}
                 COMMAND ${RAVEN_MINGW64} -O2 -nostdlib -fno-stack-protector
