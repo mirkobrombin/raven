@@ -4664,4 +4664,92 @@ raven_prelude_\name\()_noted:
 	jmp 4b
 	.endm
 
+/* WaitForMultipleObjects of up to 64 such objects: NTSYNC_IOC_WAIT_ANY and, one further, NTSYNC_IOC_WAIT_ALL. The handles are read before
+ * the first slot is opened, where a fault leaves nothing behind. The time, the count and the kind of wait, and the handles' address are in
+ * the home space from before `restart` on. The index the kernel gives is the count for the alert. */
+	.global raven_prelude_wait_several, raven_prelude_wait_several_restart, raven_prelude_wait_several_opened, raven_prelude_wait_several_noted
+	.global raven_prelude_wait_several_saved, raven_prelude_wait_several_called, raven_prelude_wait_several_returned
+	.global raven_prelude_wait_several_letting, raven_prelude_wait_several_closed, raven_prelude_wait_several_left
+	.global raven_prelude_wait_several_giving, raven_prelude_wait_several_gave, raven_prelude_wait_several_end
+raven_prelude_wait_several:
+	mov r10, qword ptr [rip + 0]
+	test r10, r10
+	je 9f
+	cmp dword ptr [r10 + 24], 0
+	jl 9f
+	lea eax, [rcx - 1]
+	cmp eax, 63
+	ja 9f
+	test rdx, rdx
+	je 9f
+	xor eax, eax
+	test r8d, r8d
+	setne ah
+	or eax, ecx
+	mov dword ptr [rsp + 8], r9d
+	mov dword ptr [rsp + 12], eax
+	mov qword ptr [rsp + 32], rdx
+	wait_deadline 8f
+	mov dword ptr [r11 + 0x640], 0
+raven_prelude_wait_several_restart:
+	mov r11, qword ptr gs:0x30
+	mov rdx, qword ptr [rsp + 32]
+	movzx ecx, byte ptr [rsp + 12]
+	xor eax, eax
+2:	mov r8, qword ptr [rdx + rax * 8]
+	mov qword ptr [r11 + rax * 8 + 0x440], r8
+	inc eax
+	cmp eax, ecx
+	jb 2b
+	open_slots wait_several
+	cmp qword ptr [r10], 0
+	jne raven_prelude_wait_several_left
+	mov qword ptr [rsp + 16], rdi
+	mov qword ptr [rsp + 24], rsi
+raven_prelude_wait_several_saved:
+	lea rax, [r11 + 0x340]
+	mov qword ptr [r11 + 0x318], rax
+	mov qword ptr [r11 + 0x320], rcx
+	mov eax, dword ptr gs:0x48
+	shl rax, 32
+	mov qword ptr [r11 + 0x328], rax
+	mov eax, dword ptr [r10 + 28]
+	mov qword ptr [r11 + 0x330], rax
+	mov edi, dword ptr [r10 + 24]
+	movzx esi, byte ptr [rsp + 13]
+	add esi, 0xc0284e82
+	lea rdx, [r11 + 0x310]
+	mov eax, 16
+raven_prelude_wait_several_called:
+	call qword ptr [r10 + 16]
+raven_prelude_wait_several_returned:
+	mov rdi, qword ptr [rsp + 16]
+	mov rsi, qword ptr [rsp + 24]
+	mov r11, qword ptr gs:0x30
+	leave_slots raven_prelude_wait_several_letting, raven_prelude_wait_several_closed
+raven_prelude_wait_several_closed:
+	cmp rax, -110
+	je 5f
+	test rax, rax
+	jne 8f
+	mov r11, qword ptr gs:0x30
+	mov eax, dword ptr [r11 + 0x324]
+	movzx ecx, byte ptr [rsp + 12]
+	cmp eax, ecx
+	jae 8f
+	lock inc qword ptr [r10 + 8]
+	ret
+5:	mov eax, 0x102
+	ret
+raven_prelude_wait_several_left:
+	leave_slots raven_prelude_wait_several_giving, raven_prelude_wait_several_gave
+raven_prelude_wait_several_gave:
+8:	movzx ecx, byte ptr [rsp + 12]
+	mov rdx, qword ptr [rsp + 32]
+	movzx r8d, byte ptr [rsp + 13]
+	mov r9d, dword ptr [rsp + 8]
+9:	.byte 0xe9
+	.long 0
+raven_prelude_wait_several_end:
+
 	.section .note.GNU-stack, "", @progbits

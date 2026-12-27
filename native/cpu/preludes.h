@@ -99,6 +99,10 @@ extern "C" const uint8_t raven_prelude_event_query[], raven_prelude_event_query_
 extern "C" const uint8_t raven_prelude_wait_single[], raven_prelude_wait_single_restart[], raven_prelude_wait_single_opened[],
 	raven_prelude_wait_single_saved[], raven_prelude_wait_single_called[], raven_prelude_wait_single_returned[],
 	raven_prelude_wait_single_closed[], raven_prelude_wait_single_left[], raven_prelude_wait_single_end[];
+extern "C" const uint8_t raven_prelude_wait_several[], raven_prelude_wait_several_restart[], raven_prelude_wait_several_opened[],
+	raven_prelude_wait_several_noted[], raven_prelude_wait_several_saved[], raven_prelude_wait_several_called[],
+	raven_prelude_wait_several_returned[], raven_prelude_wait_several_letting[], raven_prelude_wait_several_closed[],
+	raven_prelude_wait_several_left[], raven_prelude_wait_several_giving[], raven_prelude_wait_several_gave[], raven_prelude_wait_several_end[];
 
 namespace raven {
 
