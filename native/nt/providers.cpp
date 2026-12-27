@@ -367,6 +367,30 @@ static std::optional<WindowCall> window_call(DesktopCall::Window kind, std::span
 	return index == -21 || index >= 0 ? std::optional(WindowCall{words[0]}) : std::nullopt;
 }
 
+// What a stub answered beside the turn stands for, worked out once: the handlers are found when the last one is registered.
+struct BesideCall {
+	enum class Kind { sleep, memory, query, event, graphics, registry };
+	std::string name;
+	Kind kind = Kind::registry;
+	const ApiRegistry::Entry *entry = nullptr;
+	// A call of the desktop's, one that peeks at the queue, and what it is to the shared lock.
+	bool desktop = false, peeks = false;
+	DesktopCall shape{};
+};
+
+static BesideCall beside_call_of(const std::string &name)
+{
+	using Kind = BesideCall::Kind;
+	BesideCall call{name};
+	call.kind = name == "Sleep" || name == "SleepEx" || name == "SwitchToThread" ? Kind::sleep :
+		name == "VirtualAlloc" || name == "VirtualFree" || name == "VirtualProtect" ? Kind::memory : name == "VirtualQuery" ? Kind::query :
+		name == "NtQueryEvent" ? Kind::event : name.starts_with("vk") ? Kind::graphics : Kind::registry;
+	call.desktop = desktop_beside_api(name) || gdi_beside_api(name);
+	call.peeks = name == "PeekMessageW";
+	call.shape = desktop_call_of(name);
+	return call;
+}
+
 static bool beside_api(std::string_view module, std::string_view name)
 {
 	// The state of an event is under the object's own lock.
@@ -3782,6 +3806,9 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 	std::function<std::optional<uint64_t>(std::string_view, const GeneratedCommand *, const uint64_t *)> graphics_beside;
 	// The Vulkan calls the generated commands answer, found once for each stub rather than by name for each call.
 	std::unordered_map<uint64_t, const GeneratedCommand *> vulkan_routes;
+	std::unordered_map<uint64_t, BesideCall> beside_calls;
+	for (const auto &[stub, name] : beside_names)
+		beside_calls.emplace(stub, beside_call_of(name));
 #ifdef RAVEN_VULKAN
 	for (const auto &[stub, name] : beside_names)
 		if (const auto *route = name.starts_with("vk") ? VulkanBridge::beside_route(name) : nullptr)
@@ -3818,21 +3845,23 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 	if (process.parallel() && (!event_stubs.empty() || !address_stubs.empty() || !address_wait_stubs.empty() || !semaphore_stubs.empty() ||
 		!mutex_stubs.empty() || !beside_names.empty()))
 		process.set_concurrent_served([&process, &environment, &api_registry, &threads, &kernel_objects, &kernel, &memory, event_stubs, address_stubs,
-			address_wait_stubs, semaphore_stubs, mutex_stubs, multiple_stubs, beside_names, &windows, &desktop_objects, &desktop_api, graphics_beside,
+			address_wait_stubs, semaphore_stubs, mutex_stubs, multiple_stubs, &beside_calls, &windows, &desktop_objects, &desktop_api, graphics_beside,
 			sleep_beside, vulkan_routes](uint64_t stub,
 			const uint64_t *arguments) -> std::optional<uint64_t> {
 			if (const auto routed = vulkan_routes.find(stub); routed != vulkan_routes.end())
 				return graphics_beside(std::string_view(), routed->second, arguments);
 			// A call of a subsystem with a lock of its own runs its usual handler here; the arguments past the four in registers are on the
 			// guest's stack above their home space.
-			if (const auto named = beside_names.find(stub); named != beside_names.end()) {
-				if (named->second == "Sleep" || named->second == "SleepEx" || named->second == "SwitchToThread")
-					return sleep_beside(named->second, arguments);
+			if (const auto named = beside_calls.find(stub); named != beside_calls.end()) {
+				const BesideCall &beside = named->second;
+				using Kind = BesideCall::Kind;
+				if (beside.kind == Kind::sleep)
+					return sleep_beside(beside.name, arguments);
 				// The page record of an address, written where the guest asked; any other case (a short buffer, an address the accounting
 				// does not answer for, a buffer it cannot write) goes the usual way, which reports the error.
-				if (named->second == "VirtualAlloc" || named->second == "VirtualFree" || named->second == "VirtualProtect")
-					return memory.serve_alone(named->second, arguments);
-				if (named->second == "VirtualQuery") {
+				if (beside.kind == Kind::memory)
+					return memory.serve_alone(beside.name, arguments);
+				if (beside.kind == Kind::query) {
 					if (arguments[2] < 48)
 						return std::nullopt;
 					try {
@@ -3844,26 +3873,26 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 					}
 					return 48;
 				}
-				if (named->second == "NtQueryEvent")
+				if (beside.kind == Kind::event)
 					return NativeObjectAPI::query_alone(process, kernel_objects, arguments);
-				if (named->second.starts_with("vk"))
-					return graphics_beside ? graphics_beside(named->second, nullptr, arguments) : std::nullopt;
+				if (beside.kind == Kind::graphics)
+					return graphics_beside ? graphics_beside(beside.name, nullptr, arguments) : std::nullopt;
 				// The window manager's handlers are the desktop's registry; the others are the runtime's.
-				const bool desktop_call = desktop_beside_api(named->second) || gdi_beside_api(named->second);
-				const auto entry = (desktop_call ? desktop_api : api_registry).find(named->second);
+				const bool desktop_call = beside.desktop;
+				const auto *const entry = beside.entry;
 				if (!entry)
 					return std::nullopt;
-				const uint32_t count = entry->first;
-				std::vector<uint64_t> words(arguments, arguments + 4);
+				const uint32_t count = entry->arguments;
+				std::vector<uint64_t> words(std::max<uint32_t>(count, 4));
+				std::copy_n(arguments, 4, words.begin());
 				if (count > 4) {
-					words.resize(count);
 					if (!process.read_alone(arguments[4] + 40, words.data() + 4, (count - 4) * sizeof(uint64_t)))
 						return std::nullopt;
 				}
 				words.resize(count);
 				// A change of the desktop's state holds its lock, and what it changed is published as the call ends, for the guest's
 				// own answers to read.
-				if (desktop_call && named->second.starts_with("SetWindowLong")) {
+				if (beside.shape.window == DesktopCall::Window::longs) {
 					const int32_t index = int32_t(uint32_t(words[1]));
 					if (index < 0 && index != -21 && index != -12)
 						return std::nullopt;
@@ -3875,7 +3904,7 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 					const bool logged = windows.dc_logged() || windows.drawing_logged();
 					// A peek that needs nothing of the whole desktop leaves the other threads' calls running (see
 					// NativeWindows::peek_shared).
-					if (named->second == "PeekMessageW" && !logged) {
+					if (beside.peeks && !logged) {
 						ApiCall call(process, environment, std::vector<uint64_t>(words));
 						call.alone = true;
 						try {
@@ -3887,10 +3916,9 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 							return std::nullopt;
 						}
 					}
-					const auto shape = desktop_call_of(named->second);
 					auto handles = logged ? std::nullopt :
-						drawing_objects(shape, words, std::as_const(desktop_objects), windows.published_screen_dc());
-					const auto window = logged || handles ? std::nullopt : window_call(shape.window, words, std::as_const(desktop_objects));
+						drawing_objects(beside.shape, words, std::as_const(desktop_objects), windows.published_screen_dc());
+					const auto window = logged || handles ? std::nullopt : window_call(beside.shape.window, words, std::as_const(desktop_objects));
 					if (window) {
 						handles.emplace();
 						handles->add(window->window);
@@ -3901,7 +3929,7 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 						ApiCall call(process, environment, std::move(words));
 						call.alone = true;
 						try {
-							entry->second(call);
+							entry->handler(call);
 						} catch (...) {
 							return std::nullopt;
 						}
@@ -3923,13 +3951,13 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 					// The contexts' state the guest changed by itself comes in first, as in the turn; deferred releases wait for a stop
 					// of the guest, as for a call answered through its stub.
 					windows.apply_dc_log();
-					windows.screen_dc_use(named->second, words.empty() ? 0 : words[0]);
+					windows.screen_dc_use(beside.name, words.empty() ? 0 : words[0]);
 					window_scope.emplace(windows);
 				}
 				ApiCall call(process, environment, std::move(words));
 				call.alone = true;
 				try {
-					entry->second(call);
+					entry->handler(call);
 				} catch (...) {
 					return std::nullopt;
 				}
@@ -4338,6 +4366,8 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 	register_ansi_adapters(desktop_api);
 	register_ansi_files(api_registry);
 	register_legacy_file_api(api_registry);
+	for (auto &[stub, call] : beside_calls)
+		call.entry = (call.desktop ? desktop_api : api_registry).entry(call.name);
 	std::vector<const PEModule *> attached;
 	attached.reserve(order.size());
 	const auto notify_tls = [&](const PEModule &module, uint64_t reason) {
