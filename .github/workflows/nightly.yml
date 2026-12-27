@@ -207,10 +207,17 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          gh release delete nightly --yes --cleanup-tag 2>/dev/null || true
           notes="Built from main at ${SHA} on $(date -u +%Y-%m-%d)."
-          gh release create nightly /opt/ci/dist/* --prerelease --latest=false --target "${SHA}" \
-            --title "Nightly ${SHA:0:7}" --notes "${notes}"
+          # The token may not tag a commit whose workflows differ from those of main, so the tag moves first: a refusal leaves
+          # the nightly that is published as it is.
+          if gh release view nightly > /dev/null 2>&1; then
+            gh api -X PATCH "repos/${GH_REPO}/git/refs/tags/nightly" -f sha="${SHA}" -F force=true > /dev/null
+            gh release upload nightly /opt/ci/dist/* --clobber
+            gh release edit nightly --prerelease --latest=false --title "Nightly ${SHA:0:7}" --notes "${notes}"
+          else
+            gh release create nightly /opt/ci/dist/* --prerelease --latest=false --target "${SHA}" \
+              --title "Nightly ${SHA:0:7}" --notes "${notes}"
+          fi
 
   benchmark:
     name: Benchmark
