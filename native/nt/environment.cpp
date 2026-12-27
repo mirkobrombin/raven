@@ -49,6 +49,11 @@ void store_system_time(uint8_t *page, size_t at, uint64_t value)
 {
 	const auto word = [&](size_t offset) { return std::atomic_ref<uint32_t>(*reinterpret_cast<uint32_t *>(page + at + offset)); };
 	word(8).store(uint32_t(value >> 32), std::memory_order_release);
+	// The low word and the first high copy at once, where they can be: the guest's own GetTickCount reads them so.
+	if (at % 8 == 0) {
+		std::atomic_ref<uint64_t>(*reinterpret_cast<uint64_t *>(page + at)).store(value, std::memory_order_release);
+		return;
+	}
 	word(0).store(uint32_t(value), std::memory_order_release);
 	word(4).store(uint32_t(value >> 32), std::memory_order_release);
 }

@@ -16,12 +16,8 @@
 	.global raven_prelude_tick, raven_prelude_tick_end
 raven_prelude_tick:
 	lea r10, [rip + 0]
-1:	mov edx, dword ptr ds:0x7ffe0324
-	mov eax, dword ptr ds:0x7ffe0320
-	cmp edx, dword ptr ds:0x7ffe0328
-	jne 1b
-	shl rdx, 0x20
-	or rax, rdx
+	/* The runtime writes the low word and the high one next to it at once (store_system_time). */
+	mov rax, qword ptr ds:0x7ffe0320
 	ret
 .Ltick_slow:
 	.byte 0xe9
