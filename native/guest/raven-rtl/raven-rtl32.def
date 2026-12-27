@@ -31,6 +31,13 @@ EXPORTS
  _aullshr=raven_aullshr
  _chkstk=raven_chkstk
  _alloca_probe=raven_chkstk
+ EnterCriticalSection=raven_enter_section@4
+ TryEnterCriticalSection=raven_try_section@4
+ LeaveCriticalSection=raven_leave_section@4
+ GetLastError=raven_last_error@0
+ SetLastError=raven_set_last_error@4
+ GetCurrentThreadId=raven_thread_id@0
+ GetCurrentProcessId=raven_process_id@0
  memset
  memcpy
  memmove

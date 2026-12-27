@@ -574,7 +574,7 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 		{"ole32.dll", "raven-storage.dll", "raven-storage."}, {"combase.dll", "raven-shell.dll", "raven-shell."}, {"combase.dll", "raven-storage.dll", "raven-storage."}, {"runtimeobject.dll", "raven-shell.dll", "raven-shell."},
 		{"api-ms-win-core-winrt-l1-1-0.dll", "raven-shell.dll", "raven-shell."}, {"winmm.dll", "raven-winmm.dll", "raven-winmm."},
 		{"msacm32.dll", "raven-msacm32.dll", "raven-msacm32."}, {"crypt32.dll", "raven-crypt32.dll", "raven-crypt32."}, {"wintrust.dll", "raven-crypt32.dll", "raven-crypt32."},
-		{"ntdll.dll", "raven-rtl32.dll", "raven-rtl32.", true},
+		{"ntdll.dll", "raven-rtl32.dll", "raven-rtl32.", true}, {"kernel32.dll", "raven-rtl32.dll", "raven-rtl32."},
 		{"ntdll.dll", "raven-ntdll.dll", "raven-ntdll.", true}, {"kernel32.dll", "raven-ntdll.dll", "raven-ntdll."},
 		{"kernelbase.dll", "raven-ntdll.dll", "raven-ntdll."}, {"advapi32.dll", "raven-ntdll.dll", "raven-ntdll."}};
 	// Whether anything knows a name the graph imports from a library. The binder gives the import of any other a function that raises the

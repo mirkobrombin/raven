@@ -1,0 +1,5 @@
+LIBRARY kernelbase.dll
+EXPORTS
+ EnterCriticalSection@4
+ LeaveCriticalSection@4
+ TryEnterCriticalSection@4
