@@ -567,7 +567,7 @@ std::optional<NativePaths::Resolved> NativePaths::resolve_direct(const std::u16s
 			sandbox().refuse(result.host, "open");
 			return Resolved{std::filesystem::path("/proc/raven-denied") / result.host.filename(), false, false, true, false};
 		}
-		result.writable = access == Sandbox::Access::write && changeable(result.host);
+		result.writable = access == Sandbox::Access::write && !in_package_store(result.host);
 	}
 	return result;
 }
@@ -580,15 +580,21 @@ bool NativePaths::listed(const std::filesystem::path &host) const
 	return in_prefix(host) || sandbox().access(host) != Sandbox::Access::none;
 }
 
-bool NativePaths::changeable(const std::filesystem::path &host) const
+bool NativePaths::in_package_store(const std::filesystem::path &host) const
 {
 	const std::string_view path = host.native(), root = prefix.root().native();
 	if (path.size() > root.size() && path.starts_with(root) && path[root.size()] == '/') {
 		const auto relative = path.substr(root.size() + 1);
 		const auto first = relative.substr(0, relative.find('/'));
-		if (first == "msix-packages" || first == "msix-trusted-publishers")
-			return false;
+		return first == "msix-packages" || first == "msix-trusted-publishers";
 	}
+	return false;
+}
+
+bool NativePaths::changeable(const std::filesystem::path &host) const
+{
+	if (in_package_store(host))
+		return false;
 	return in_prefix(host) || sandbox().access(host) == Sandbox::Access::write;
 }
 

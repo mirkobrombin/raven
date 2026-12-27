@@ -61,6 +61,8 @@ public:
 	bool listed(const std::filesystem::path &host) const;
 	// Whether a host file or folder may be changed: everything in the prefix's drives, only what the sandbox grants for writing on Z:.
 	bool changeable(const std::filesystem::path &host) const;
+	// Whether the path is in a folder of the prefix that holds the packages, which no program changes.
+	bool in_package_store(const std::filesystem::path &host) const;
 	// A folder of the prefix, or of the program's layer, where the host really finds it with the links on its way followed, spelled from
 	// the root it lies in; none when it lies in neither. The host resolves a relative link from there.
 	std::optional<std::filesystem::path> real_folder(const std::filesystem::path &folder) const;
