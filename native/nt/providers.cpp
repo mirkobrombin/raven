@@ -3230,7 +3230,10 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 				"SetRectRgn", "OffsetRgn", "CombineRgn", "ActivateActCtx", "DeactivateActCtx", "FindAtomW", "AddAtomW", "DeleteAtom",
 				"GetActiveWindow", "GetKeyState", "GetAsyncKeyState", "GetCapture", "GetFocus", "GetCursorPos", "ReleaseMutex",
 				"EventProviderEnabled", "GetSystemTimeAsFileTime", "GetSystemTimePreciseAsFileTime", "GetProcAddress", "FindResourceW",
-				"GetCurrentInputMessageSource", "GetWindowThreadProcessId", "GetClassNameW", "GetClassLongPtrW", "GetClassLongW"};
+				"GetCurrentInputMessageSource", "GetWindowThreadProcessId", "GetClassNameW", "GetClassLongPtrW", "GetClassLongW",
+				"SetEvent", "ResetEvent", "ReleaseSemaphore", "Sleep", "SleepEx", "NtDelayExecution", "SwitchToThread", "WriteFile", "ReadFile",
+				"GetEnvironmentVariableA", "GetEnvironmentVariableW", "QueryPerformanceCounter", "QueryPerformanceFrequency",
+				"WaitOnAddress", "WakeByAddressSingle", "WakeByAddressAll"};
 			// A waiting thread's condition is looked at again after any call but those that end no wait, which say so here: they ask for
 			// state, draw, or work on memory, and they are most of what a program calls.
 			static const std::unordered_set<std::string_view> inert{"GetWindowThreadProcessId", "GetKeyState", "GetAsyncKeyState", "LPtoDP",
