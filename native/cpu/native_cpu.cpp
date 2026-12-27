@@ -2370,6 +2370,19 @@ void NativeProcess::share_memory(uint64_t address, size_t size)
 	}
 }
 
+uint64_t NativeProcess::map_shared_memory(size_t size, int protection)
+{
+	const auto address = map_memory(size, PROT_NONE);
+	try {
+		share_memory(address, size);
+		protect_memory(address, size, protection);
+	} catch (...) {
+		unmap_memory(address);
+		throw;
+	}
+	return address;
+}
+
 void NativeProcess::map_image(LoadedImage &image)
 {
 	std::lock_guard memory(state->memory_lock);

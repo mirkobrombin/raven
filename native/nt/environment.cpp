@@ -181,15 +181,7 @@ static void map_shared_user_data(NativeProcess &process)
 // The host maps a thread block as well: most calls leave the last error there, and that takes no call into the kernel.
 static uint64_t map_thread_block(NativeProcess &process)
 {
-	const auto block = process.map_memory(8192, PROT_NONE);
-	try {
-		process.share_memory(block, 8192);
-		process.protect_memory(block, 8192, PROT_READ | PROT_WRITE);
-	} catch (...) {
-		process.unmap_memory(block);
-		throw;
-	}
-	return block;
+	return process.map_shared_memory(8192, PROT_READ | PROT_WRITE);
 }
 
 NativeEnvironment::NativeEnvironment(NativeProcess &process, uint64_t image_base,

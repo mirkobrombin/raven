@@ -201,7 +201,8 @@ uint64_t NativeX86Compat::heap_alloc(uint32_t size, bool zero, bool executable)
 		return address;
 	}
 	if (arena.region_left < payload + header) {
-		arena.region = process.map_memory(heap_region, protection);
+		// The texts and structures a program hands to an API are mostly blocks of its heap, which the host then reads and writes by itself.
+		arena.region = executable ? process.map_memory(heap_region, protection) : process.map_shared_memory(heap_region, protection);
 		arena.region_left = heap_region;
 		if (guest_pages && !executable) {
 			// One bit per page: mark exactly the region's pages, since a region need not start on a 32 KiB boundary and whole bytes
