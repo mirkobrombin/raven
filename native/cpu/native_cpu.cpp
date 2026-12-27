@@ -1965,7 +1965,7 @@ uint64_t NativeProcess::agent_syscall(uint64_t number, uint64_t a1, uint64_t a2,
 	// Most calls take a few microseconds, less than going to sleep for them does. A start prepared ahead of its request is in no hurry. An
 	// operation of several calls waits for the slower ones as well: a sleep takes ten times as long as they do.
 	static const bool alone = std::thread::hardware_concurrency() < 2;
-	const unsigned most = __atomic_load_n(reinterpret_cast<const uint32_t *>(&service[word::held]), __ATOMIC_RELAXED) ? 1000 : 200;
+	const unsigned most = __atomic_load_n(reinterpret_cast<const uint32_t *>(&service[word::held]), __ATOMIC_RELAXED) ? 1000 : 400;
 	for (unsigned looks = alone || warm_waiting() ? 0 : spin::rounds(most); looks && __atomic_load_n(progress, __ATOMIC_ACQUIRE) != word::done; --looks)
 		__builtin_ia32_pause();
 	const timespec slice{0, 100'000'000};

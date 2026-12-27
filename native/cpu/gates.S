@@ -15,8 +15,8 @@
 
 /* A served stub. It takes the block from the provider's own pointer, which stays zero until the runtime maps the block (the runtime
  * replaces the first twelve bytes to take the thread's block through GS instead), leaves its arguments there with the time it came in,
- * publishes its own address and spins until the runtime clears it. After a thousand rounds it stops at a breakpoint instead, which gives
- * the processor to the runtime when the two compete for it. RDX goes back to what the caller left before anything can stop: a declined
+ * publishes its own address and spins until the runtime clears it. After two thousand rounds, longer
+ * than most calls take, it stops at a breakpoint instead, which gives the processor to the runtime when the two compete for it. RDX goes back to what the caller left before anything can stop: a declined
  * call stops with the argument registers as they were. */
 	.global raven_served_stub, raven_served_stub_end, raven_served_stub_store, raven_served_stub_spin, raven_served_stub_wait
 	.global raven_served_stub_tail, raven_served_stub_yield, raven_served_stub_trap
@@ -53,7 +53,7 @@ raven_served_stub_spin:
 	test rax, rax
 	jz short 0f
 	call rax
-0:	mov r11d, 1000
+0:	mov r11d, 2000
 raven_served_stub_rounds:
 1:	pause
 2:	cmp qword ptr [r10], 0
@@ -284,7 +284,7 @@ raven_served_calls32:
 	xchg dword ptr [ebx], ecx
 	cmp dword ptr [ebx + 160], 0
 	jne short raven_served_calls32_wait
-3:	mov ecx, 1000
+3:	mov ecx, 2000
 raven_served_calls32_rounds:
 4:	cmp dword ptr [ebx], 0
 	je short 5f
