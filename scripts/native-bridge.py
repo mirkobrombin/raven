@@ -193,7 +193,8 @@ if fixture:
 		if launcher.stdout.readline() != "READY\n":
 			fail("the program of a warm start did not start")
 		if before and input_of(launcher.pid) not in map(input_of, before):
-			fail("no start that waited took the run")
+			now = {process: input_of(process) for process in processes()}
+			fail(f"no start that waited took the run: its input is {input_of(launcher.pid)}, {before} waited, the prefix now has {now}")
 		output, errors = launcher.communicate("go\n", timeout=60)
 		if launcher.returncode or output != expected:
 			fail(f"warm start: {output!r}, status {launcher.returncode}\n{errors}")
