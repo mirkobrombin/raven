@@ -106,7 +106,7 @@ static VkExtensionProperties *driver_extensions(struct enumerate_record *r, uint
 	return all;
 }
 
-// The driver's extensions but the dropped ones, then the library's own: the count alone, or as many as fit, VK_INCOMPLETE when some
+// The driver's extensions but the dropped and the unknown ones, then the library's own: the count alone, or as many as fit, VK_INCOMPLETE when some
 // did not. A layer's list is the driver's as it is.
 static void answer(struct enumerate_record *r, int (*dropped)(const char *), const VkExtensionProperties *own, uint32_t own_count)
 {
@@ -122,7 +122,7 @@ static void answer(struct enumerate_record *r, int (*dropped)(const char *), con
 		if (!strcmp(all[index].extensionName, VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME))
 			// Windows programs share memory by handles (vulkan_inprocess_sharing.c).
 			all[total++] = (VkExtensionProperties){WIN32_MEMORY, 1};
-		else if (!dropped(all[index].extensionName))
+		else if (!dropped(all[index].extensionName) && listed(known_extensions, known_extension_count, all[index].extensionName))
 			all[total++] = all[index];
 	memcpy(all + total, own, own_count * sizeof *own);
 	total += own_count;

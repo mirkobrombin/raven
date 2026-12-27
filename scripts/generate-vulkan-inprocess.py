@@ -13,6 +13,7 @@ import re
 import sys
 
 PROTOTYPE = re.compile(r"VKAPI_ATTR\s+(.+?)\s+VKAPI_CALL\s+(vk\w+)\s*\((.*?)\);", re.S)
+EXTENSION = re.compile(r'^#define\s+VK_\w+_EXTENSION_NAME\s+"(VK_\w+)"', re.M)
 # Written by hand in the library (graphics/vulkan_inprocess*.c): what they answer differs from what the driver would.
 HAND = {
     "vkGetInstanceProcAddr", "vkGetDeviceProcAddr",
@@ -57,6 +58,11 @@ def main():
     out.append(f"#define RAVEN_VK_COMMANDS {len(names)}")
     out.append("const char *const command_names[RAVEN_VK_COMMANDS] = {")
     out += [f'\t"{name}",' for name in names]
+    out.append("};")
+    extensions = sorted(set(EXTENSION.findall(header)))
+    out.append(f"const size_t known_extension_count = {len(extensions)};")
+    out.append("const char *const known_extensions[] = {")
+    out += [f'\t"{name}",' for name in extensions]
     out.append("};")
     out.append("void *driver[RAVEN_VK_COMMANDS];")
     out.append("unsigned char exported[RAVEN_VK_COMMANDS];")

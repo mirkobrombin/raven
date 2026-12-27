@@ -10,6 +10,9 @@
 #define WINAPI __attribute__((ms_abi))
 
 extern const char *const command_names[];
+// The extensions of the header the tables come from: a newer one can have commands the library has no entry for.
+extern const char *const known_extensions[];
+extern const size_t known_extension_count;
 extern void *driver[];
 extern unsigned char exported[];
 extern void *const entries[];
