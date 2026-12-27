@@ -720,6 +720,8 @@ int main(int argc, char **argv)
 							abstract = x11 || (!std::getenv("WAYLAND_DISPLAY") && std::getenv("DISPLAY"))] { raven::confine(root, abstract); });
 					// The libraries installed for every program, in the system directory of the program's width.
 					const auto system_directory = prefix.root() / "drive_c" / "windows" / (entry->image.is_64 ? "system32" : "syswow64");
+					std::error_code no_directory;
+					const bool in_system_directory = std::filesystem::equivalent(directory, system_directory, no_directory);
 					// The program's own manifest names the side-by-side assemblies its libraries come from; it is read from the file, as the
 					// first libraries are found before the process exists.
 					{
@@ -834,7 +836,10 @@ int main(int argc, char **argv)
 						for (const auto &folder : package_graph)
 							if (!selected)
 								selected = find_file(folder, name);
-						if (!selected)
+						// Beside a program of the system directory lie the system's own libraries, which are the runtime's.
+						const auto system_names = raven::system_library_names();
+						const bool system_library = std::find(system_names.begin(), system_names.end(), name) != system_names.end();
+						if (!selected && !(system_library && in_system_directory))
 							selected = find_file(directory, name);
 						if (!selected && (name == "opengl32.dll" || name == "glu32.dll" || name == "libgallium_wgl.dll" || name == "libglapi.dll"))
 							if (const char *graphics = std::getenv("RAVEN_OPENGL_DIRECTORY"))
@@ -861,8 +866,7 @@ int main(int argc, char **argv)
 								return read_module(component->c_str());
 						// Then the system directory, where installers put the libraries programs share. The system's own libraries are the
 						// runtime's whatever files there carry their names.
-						const auto system_names = raven::system_library_names();
-						if (!selected && std::find(system_names.begin(), system_names.end(), name) == system_names.end()) {
+						if (!selected && !system_library) {
 							selected = find_file(system_directory, name);
 							for (const auto &folder : later_folders)
 								if (!selected)

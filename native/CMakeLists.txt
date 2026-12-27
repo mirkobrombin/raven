@@ -11499,6 +11499,13 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                             SKIP_REGULAR_EXPRESSION "no OpenCL on this host"
                             ENVIRONMENT "RAVEN_AUDIO=null;RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/${client}-prefix${width}")
                     endforeach()
+                    # A program of the system directory, beside the files that stand there for the system's libraries: it gets the libraries
+                    # themselves. The first run makes the prefix.
+                    set(system_folder $<IF:$<EQUAL:${width},32>,syswow64,system32>)
+                    add_test(NAME native_system_folder_program_x${width} COMMAND sh -c "set -e; raven=$1; client=$2; program=$RAVEN_PREFIX/drive_c/windows/$3/system-files.exe; start() { \"$raven\" --run-process --execution=native --stdio=inherit --timeout-ms=30000 \"$1\"; }; start \"$client\" > /dev/null; cp \"$client\" \"$program\"; start \"$program\""
+                        sh $<TARGET_FILE:raven> ${CMAKE_CURRENT_BINARY_DIR}/system_files-client${width}.exe ${system_folder})
+                    set_tests_properties(native_system_folder_program_x${width} PROPERTIES TIMEOUT 90 PASS_REGULAR_EXPRESSION "[0-9]+ checks passed" FAIL_REGULAR_EXPRESSION "FAIL"
+                        ENVIRONMENT "RAVEN_AUDIO=null;RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/system-folder-prefix${width}")
                 endforeach()
                 # The helper libraries of Direct3D and its effects, on a device of the Direct3D the tests of graphics use.
                 set(d3dx9_test_source d3dx9_client.c)
