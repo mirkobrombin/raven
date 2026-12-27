@@ -652,7 +652,10 @@ static uint64_t linux_create_image(void *record)
 		VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT};
 	if (over && ((const VkImageSwapchainCreateInfoKHR *)over)->swapchain)
 		info.pNext = &external;
+	struct handle_change changed[RAVEN_HANDLE_CHANGES];
+	const size_t count = host_handle_types(info.pNext, changed);
 	r->result = DRIVER(vkCreateImage)(r->device, &info, 0, r->made);
+	windows_handle_types(changed, count);
 	if (over)
 		previous->pNext = over;
 	return 0;

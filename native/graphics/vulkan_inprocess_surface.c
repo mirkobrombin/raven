@@ -160,8 +160,10 @@ WINAPI VkResult hand_vkGetDeviceGroupSurfacePresentModesKHR(VkDevice device, VkS
 	return VK_SUCCESS;
 }
 
-const char *const win32_names[RAVEN_VK_WIN32_COMMANDS] = {"vkCreateWin32SurfaceKHR", "vkGetPhysicalDeviceWin32PresentationSupportKHR"};
-void *const win32_entries[RAVEN_VK_WIN32_COMMANDS] = {(void *)create_win32_surface, (void *)win32_presentation_support};
+const char *const win32_names[RAVEN_VK_WIN32_COMMANDS] = {"vkCreateWin32SurfaceKHR", "vkGetPhysicalDeviceWin32PresentationSupportKHR",
+	"vkGetMemoryWin32HandleKHR", "vkGetSemaphoreWin32HandleKHR", "vkImportSemaphoreWin32HandleKHR"};
+void *const win32_entries[RAVEN_VK_WIN32_COMMANDS] = {(void *)create_win32_surface, (void *)win32_presentation_support,
+	(void *)win32_memory_handle, (void *)win32_semaphore_handle, (void *)win32_import_semaphore};
 
 // Their names in vulkan_core.h, whose entries the generated tables hold.
 static const char *const owned[] = {

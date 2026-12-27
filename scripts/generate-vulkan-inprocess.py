@@ -25,6 +25,11 @@ HAND = {
     "vkQueuePresentKHR", "vkGetDeviceGroupPresentCapabilitiesKHR",
     "vkGetPhysicalDeviceProperties2", "vkGetPhysicalDeviceProperties2KHR",
     "vkCreateImage", "vkBindImageMemory2", "vkBindImageMemory2KHR",
+    "vkAllocateMemory", "vkFreeMemory", "vkCreateBuffer",
+    "vkGetPhysicalDeviceImageFormatProperties2", "vkGetPhysicalDeviceImageFormatProperties2KHR",
+    "vkGetPhysicalDeviceExternalBufferProperties", "vkGetPhysicalDeviceExternalBufferPropertiesKHR",
+    "vkGetDeviceImageMemoryRequirements", "vkGetDeviceImageMemoryRequirementsKHR",
+    "vkGetDeviceBufferMemoryRequirements", "vkGetDeviceBufferMemoryRequirementsKHR",
 }
 
 
