@@ -76,6 +76,29 @@ static void mappings(const std::string &bootstrap, raven::NativeMode mode)
 			rejected([&] { process.read_memory(address, 4); });
 			munmap(host, 8192);
 		}
+		// Memory of the process's own that the host maps too: each view is zero at first and after what lay before it is gone, and apart
+		// from the others.
+		const auto beside = process.map_shared_memory(4096, PROT_READ | PROT_WRITE);
+		const std::array<uint8_t, 4> kept{9, 8, 7, 6}, zero{};
+		process.write_memory(beside, kept);
+		for (uint32_t iteration = 0; iteration < 8; ++iteration) {
+			const auto address = iteration % 2 ? process.map_memory(8192, PROT_NONE) : process.map_shared_memory(8192, PROT_READ | PROT_WRITE);
+			if (iteration % 2) {
+				process.share_memory(address, 8192);
+				rejected([&] { process.share_memory(address, 8192); });
+				process.protect_memory(address, 8192, PROT_READ | PROT_WRITE);
+			}
+			const std::array<uint64_t, 1> arguments{address + 4096};
+			for (uint64_t call = 1; call < 3; ++call)
+				check(process.call(code, arguments, std::chrono::seconds(2)).value == call, "a new view does not begin as zero or loses a write");
+			process.discard_memory(address, 8192);
+			check(process.read_memory(address + 4096, 4) == std::vector<uint8_t>(zero.begin(), zero.end()), "a discarded view kept its bytes");
+			process.write_memory(address, kept);
+			process.unmap_memory(address);
+			rejected([&] { process.read_memory(address, 4); });
+		}
+		check(process.read_memory(beside, 4) == std::vector<uint8_t>(kept.begin(), kept.end()), "another view's end changed this one");
+		process.unmap_memory(beside);
 		process.unmap_memory(code);
 	}
 	check(descriptors() == before, "native descriptor channel leaked a host file");
