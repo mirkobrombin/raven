@@ -263,6 +263,16 @@ int main()
 			bytes = fixture(is_64);
 			put(bytes, is_64 ? 0x104 : 0xf4, 17);
 			rejected([&] { raven::PEImage invalid(bytes); });
+			// A size that ends inside a page takes the whole page; one too small for its sections or past 4 GiB is refused.
+			bytes = fixture(is_64);
+			put(bytes, 0xd0, 0x1a00);
+			const raven::PEImage partial(bytes);
+			check(partial.image_size == 0x2000 && raven::LoadedImage(partial, partial.image_base).data().size() == 0x2000,
+				"an image that ends inside a page was not mapped to the end of it");
+			for (const uint32_t size : {0U, 0x1000U, 0xfffff001U}) {
+				put(bytes, 0xd0, size);
+				rejected([&] { raven::PEImage invalid(bytes); });
+			}
 			bytes = fixture(is_64);
 			const size_t directory = is_64 ? 0x110 : 0x100;
 			const size_t width = is_64 ? 8 : 4;

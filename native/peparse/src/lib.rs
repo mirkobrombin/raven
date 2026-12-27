@@ -73,6 +73,8 @@ impl Section {
     }
 }
 
+const PAGE_SIZE: u32 = 4096;
+
 /// The most sections a file may have.
 pub const MAX_SECTIONS: usize = 96;
 
@@ -89,6 +91,7 @@ pub struct Headers {
     pub subsystem: u16,
     pub heap_reserve: u64,
     pub heap_commit: u64,
+    /// What the image takes in memory: the file's SizeOfImage up to the end of its last page.
     pub image_size: u32,
     pub headers_size: u32,
     pub entry: u32,
@@ -230,6 +233,11 @@ impl<'a> Image<'a> {
             return Err(c"truncated PE optional header");
         }
         let wide = if is_64 { 8 } else { 4 };
+        // Windows maps an image in whole pages, and loads one whose size ends inside a page: some programs' sizes end with the data
+        // of their last section.
+        let Some(image_size) = read32(bytes, optional + 56)?.checked_next_multiple_of(PAGE_SIZE) else {
+            return Err(c"invalid PE image dimensions");
+        };
         let mut image = Headers {
             is_64,
             machine,
@@ -242,7 +250,7 @@ impl<'a> Image<'a> {
             heap_commit: read_le(bytes, optional + if is_64 { 96 } else { 84 }, wide)?,
             section_alignment: read32(bytes, optional + 32)?,
             file_alignment: read32(bytes, optional + 36)?,
-            image_size: read32(bytes, optional + 56)?,
+            image_size,
             headers_size: read32(bytes, optional + 60)?,
             directories: [Directory::default(); 16],
             section_count: 0,
@@ -258,7 +266,6 @@ impl<'a> Image<'a> {
             return Err(c"invalid PE alignment");
         }
         if image.image_size == 0
-            || image.image_size % section_alignment != 0
             || image.headers_size > image.image_size
             || image.headers_size % file_alignment != 0
             || (image.entry != 0 && image.entry >= image.image_size)
