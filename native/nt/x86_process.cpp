@@ -597,24 +597,26 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 	};
 	// A library's own list of names together with the ones the graph imports from it.
 	const auto with_imports = [&](const std::string &library, std::span<const std::string_view> own) {
-		std::vector<std::string_view> merged(own.begin(), own.end());
-		// A library loaded later, such as an installer plug-in, imports names the initial graph never named: every public name binds.
-		const auto published = system_export_names(library == "kernelbase.dll" ? "kernel32.dll" : library);
-		merged.insert(merged.end(), published.begin(), published.end());
+		std::vector<std::string_view> added(own.begin(), own.end());
 		if (library == "kernelbase.dll" && modules.all().contains("raven-ntdll.dll"))
-			merged.insert(merged.end(), std::begin(kernelbase_only), std::end(kernelbase_only));
+			added.insert(added.end(), std::begin(kernelbase_only), std::end(kernelbase_only));
 		if (const auto found = imported_names.find(library); found != imported_names.end())
 			for (const auto &name : found->second)
 				if (is_known(library, name))
-					merged.push_back(name);
+					added.push_back(name);
 		// So does every name the guest component that serves it alone has, such as the helpers only the 32-bit ntdll exports.
 		for (const auto &rule : rules)
 			if (rule.names && library == rule.library)
 				if (const auto component = modules.all().find(rule.component); component != modules.all().end() && !component->second->runtime_api)
 					for (const auto &symbol : component->second->exports)
 						if (!symbol.names.empty() && native_api_name(symbol.names.front()))
-							merged.push_back(symbol.names.front());
-		std::sort(merged.begin(), merged.end());
+							added.push_back(symbol.names.front());
+		std::sort(added.begin(), added.end());
+		// A library loaded later, such as an installer plug-in, imports names the initial graph never named: every public name binds.
+		// The public names are listed in order already.
+		const auto published = system_export_names(library == "kernelbase.dll" ? "kernel32.dll" : library);
+		std::vector<std::string_view> merged(added.size() + published.size());
+		std::merge(added.begin(), added.end(), published.begin(), published.end(), merged.begin());
 		merged.erase(std::unique(merged.begin(), merged.end()), merged.end());
 		return merged;
 	};
