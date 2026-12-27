@@ -31,6 +31,48 @@ void put_block(std::string &out, std::string_view block)
 	out.append(block);
 }
 
+bool take(std::string_view &in, void *data, size_t size)
+{
+	if (in.size() < size)
+		return false;
+	std::memcpy(data, in.data(), size);
+	in.remove_prefix(size);
+	return true;
+}
+
+std::optional<std::string_view> take_block(std::string_view &in)
+{
+	uint64_t size = 0;
+	if (!take(in, &size, sizeof size) || in.size() < size)
+		return std::nullopt;
+	const auto block = in.substr(0, size_t(size));
+	in.remove_prefix(size_t(size));
+	return block;
+}
+
+}
+
+std::optional<std::vector<uint8_t>> FontIndex::load(const std::filesystem::path &file, std::string_view about)
+{
+	std::ifstream input(file, std::ios::binary);
+	const std::string text{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+	std::string_view in = text;
+	if (!in.starts_with(mark))
+		return std::nullopt;
+	in.remove_prefix(mark.size());
+	uint64_t count = 0;
+	if (take_block(in) != about || !take(in, &count, sizeof count))
+		return std::nullopt;
+	for (; count; --count) {
+		const auto path = take_block(in);
+		Stand known;
+		if (!path || !take(in, &known, sizeof known) || stand_of(std::string(*path).c_str()) != known)
+			return std::nullopt;
+	}
+	const auto facts = take_block(in);
+	if (!facts || !in.empty())
+		return std::nullopt;
+	return std::vector<uint8_t>(facts->begin(), facts->end());
 }
 
 void FontIndex::saw(const std::filesystem::path &path)

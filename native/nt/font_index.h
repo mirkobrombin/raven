@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -13,6 +14,8 @@ namespace raven {
 // takes a program long, and asking whether any of them changed does not.
 class FontIndex {
 public:
+	// The facts in the file, while each place is as it was when they were found and `about`, what the look depended on, is the same.
+	static std::optional<std::vector<uint8_t>> load(const std::filesystem::path &file, std::string_view about);
 	// A folder or a file the look depends on, there or not.
 	void saw(const std::filesystem::path &path);
 	void save(const std::filesystem::path &file, std::string_view about, std::span<const uint8_t> facts) const;
