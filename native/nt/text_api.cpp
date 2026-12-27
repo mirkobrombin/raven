@@ -311,12 +311,12 @@ std::optional<std::u16string> module_message(KernelContext &context, uint64_t ba
 	const auto directory = image->image.directories[2];
 	if (!directory.address || !directory.size || directory.size > image->image.image_size)
 		return std::nullopt;
-	const auto resources = read_resources(directory, context.process.read_memory(image->loaded.base() + directory.address, directory.size),
+	const auto resources = read_resources_of(11, directory, context.process.read_memory(image->loaded.base() + directory.address, directory.size),
 		image->image.image_size);
 	const auto wanted = language ? std::vector{language} : interface_order(context.environment.thread_id(), context.environment.thread_locale());
 	const PEResource *table = nullptr;
 	for (const auto &resource : resources)
-		if (resource.type == ResourceKey(uint32_t(11)) && resource.name == ResourceKey(uint32_t(1)) &&
+		if (resource.name == ResourceKey(uint32_t(1)) &&
 			(!table || language_rank(resource.language, wanted) < language_rank(table->language, wanted)))
 			table = &resource;
 	if (!table || table->size < 4)

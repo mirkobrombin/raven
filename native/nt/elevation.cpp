@@ -19,8 +19,8 @@ bool child_elevation_requested = false;
 
 std::string program_manifest(const PEImage &image)
 {
-	for (const auto &resource : image.resources())
-		if (resource.type == ResourceKey{uint32_t(24)} && resource.size) {
+	for (const auto &resource : image.resources(24))
+		if (resource.size) {
 			const auto bytes = image.file_span(resource.data_address, resource.size);
 			return std::string(reinterpret_cast<const char *>(bytes.data()), bytes.size());
 		}
@@ -29,8 +29,8 @@ std::string program_manifest(const PEImage &image)
 
 bool manifest_requests_elevation(const PEImage &image, std::string_view file_name)
 {
-	for (const auto &resource : image.resources()) {
-		if (resource.type != ResourceKey{uint32_t(24)} || !resource.size)
+	for (const auto &resource : image.resources(24)) {
+		if (!resource.size)
 			continue;
 		const auto bytes = image.file_span(resource.data_address, resource.size);
 		const std::string_view text(reinterpret_cast<const char *>(bytes.data()), bytes.size());
@@ -96,8 +96,8 @@ bool installer_like(const PEImage &image, std::string_view file_name)
 	// A WiX bundle keeps its manifest in a section of its own; an IExpress package keeps its cabinet as a resource.
 	if (std::any_of(image.sections.begin(), image.sections.end(), [](const auto &section) { return section.name == ".wixburn"; }))
 		return true;
-	for (const auto &resource : image.resources())
-		if (resource.type == ResourceKey{uint32_t(10)} && resource.name == ResourceKey{std::u16string(u"CABINET")})
+	for (const auto &resource : image.resources(10))
+		if (resource.name == ResourceKey{std::u16string(u"CABINET")})
 			return true;
 	return false;
 }

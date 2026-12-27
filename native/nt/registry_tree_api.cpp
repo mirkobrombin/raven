@@ -83,9 +83,9 @@ uint32_t library_text(const std::filesystem::path &path, uint32_t number, std::u
 	const auto bytes = file_bytes(path);
 	try {
 		const PEImage image(bytes);
-		for (const auto &resource : image.resources()) {
-			const auto *type = std::get_if<uint32_t>(&resource.type), *name = std::get_if<uint32_t>(&resource.name);
-			if (!type || !name || *type != 6 || *name != (number >> 4) + 1)
+		for (const auto &resource : image.resources(6)) {
+			const auto *name = std::get_if<uint32_t>(&resource.name);
+			if (!name || *name != (number >> 4) + 1)
 				continue;
 			const auto table = image.file_span(resource.data_address, resource.size);
 			size_t at = 0;

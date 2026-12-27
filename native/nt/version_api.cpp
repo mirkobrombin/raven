@@ -103,12 +103,9 @@ std::optional<std::vector<uint8_t>> version_resource(std::span<const uint8_t> by
 {
 	try {
 		const PEImage image(bytes);
-		for (const auto &resource : image.resources()) {
-			const auto *type = std::get_if<uint32_t>(&resource.type);
-			if (type && *type == rt_version) {
-				const auto data = image.file_span(resource.data_address, resource.size);
-				return std::vector<uint8_t>(data.begin(), data.end());
-			}
+		if (const auto versions = image.resources(rt_version); !versions.empty()) {
+			const auto data = image.file_span(versions.front().data_address, versions.front().size);
+			return std::vector<uint8_t>(data.begin(), data.end());
 		}
 		error = 1813;
 	} catch (const std::runtime_error &) {

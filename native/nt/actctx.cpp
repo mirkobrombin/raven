@@ -108,11 +108,10 @@ void ActivationContexts::attach(KernelContext &context)
 	if (!directory.address || !directory.size || directory.size > image.image.image_size)
 		return;
 	try {
-		const auto resources = read_resources(directory, context.process.read_memory(image.loaded.base() + directory.address, directory.size),
-			image.image.image_size);
-		for (const auto &resource : resources)
-			if (resource.type == ResourceKey(uint32_t(24)) && resource.name == ResourceKey(uint32_t(1)) && resource.size < 1024 * 1024) {
-				const auto bytes = context.process.read_memory(image.loaded.base() + resource.data_address, resource.size);
+		// The guest has not run yet: what its file holds is what its memory holds.
+		for (const auto &resource : image.image.resources(24))
+			if (resource.name == ResourceKey(uint32_t(1)) && resource.size < 1024 * 1024) {
+				const auto bytes = image.image.file_span(resource.data_address, resource.size);
 				if (auto parsed = parse(std::string_view(reinterpret_cast<const char *>(bytes.data()), bytes.size()), false))
 					process_default = create(Context{std::move(*parsed), context.launch.image_path});
 				break;
@@ -394,8 +393,8 @@ std::optional<ActivationContexts::Assembly> ActivationContexts::module_manifest(
 	if (!directory.address || !directory.size || directory.size > image.image_size)
 		return std::nullopt;
 	try {
-		for (const auto &resource : read_resources(directory, image.file_span(directory.address, directory.size), image.image_size))
-			if (resource.type == ResourceKey(uint32_t(24)) && resource.name == ResourceKey(uint32_t(2)) && resource.size < 1024 * 1024) {
+		for (const auto &resource : image.resources(24))
+			if (resource.name == ResourceKey(uint32_t(2)) && resource.size < 1024 * 1024) {
 				const auto bytes = image.file_span(resource.data_address, resource.size);
 				return parse(std::string_view(reinterpret_cast<const char *>(bytes.data()), bytes.size()), false);
 			}
@@ -736,10 +735,8 @@ void register_actctx_api(ApiRegistry &registry, KernelContext &context)
 			}
 			if (image && image->image.directories[2].address) {
 				const auto directory = image->image.directories[2];
-				const auto resources = read_resources(directory, call.read(image->loaded.base() + directory.address, directory.size), image->image.image_size);
+				const auto resources = read_resources_of(24, directory, call.read(image->loaded.base() + directory.address, directory.size), image->image.image_size);
 				for (const auto &resource : resources) {
-					if (resource.type != ResourceKey(uint32_t(24)))
-						continue;
 					if ((flags & 0x8) && resource_name <= 0xffff && resource.name != ResourceKey(uint32_t(resource_name)))
 						continue;
 					const auto data = call.read(image->loaded.base() + resource.data_address, resource.size);
