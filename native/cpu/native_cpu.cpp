@@ -822,13 +822,32 @@ struct NativeProcess::State {
 		bool private_pages = false;
 		// The mapping belongs to someone else, such as the image a module was loaded from, which outlives the view.
 		bool borrowed = false;
-		~SharedView() { if (host != MAP_FAILED && !borrowed) munmap(host, size); }
+		// The part of the process's store its pages are in, which they go back to the system from (see share_memory).
+		int store = -1;
+		off_t offset = 0;
+		~SharedView()
+		{
+			if (host == MAP_FAILED || borrowed)
+				return;
+			munmap(host, size);
+			if (store >= 0)
+				fallocate(store, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, offset, off_t(size));
+		}
 	};
 	struct SharedFile {
 		int descriptor = -1;
 		~SharedFile() { if (descriptor >= 0) close(descriptor); }
 	};
 	static std::unique_ptr<SharedView> private_view(size_t size, SharedFile &file);
+	// The file share_memory and map_shared_memory take their pages from, its descriptor in the guest and where the next view begins. The
+	// guest holds the file too, and every view has a part of its own that is never used again: a view then takes the guest one system
+	// call, where a file apiece takes five, and a thread has three. The file is as long as it may ever get, and holds only the pages that
+	// were written. It outlives the views.
+	static constexpr off_t longest_store = off_t(1) << 60;
+	SharedFile store;
+	uint64_t guest_store = UINT64_MAX;
+	off_t store_end = 0;
+	std::unique_ptr<SharedView> store_view(size_t size);
 	std::map<uint64_t, std::unique_ptr<SharedView>> shared_views;
 	void share_image(LoadedImage &image);
 	// Guards what records the guest's memory (the mappings and allocations, the shared views and the served blocks among them, and the
@@ -978,6 +997,23 @@ std::unique_ptr<NativeProcess::State::SharedView> NativeProcess::State::private_
 	view->host = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, file.descriptor, 0);
 	if (view->host == MAP_FAILED)
 		throw std::runtime_error("cannot map native private memory in host");
+	return view;
+}
+
+std::unique_ptr<NativeProcess::State::SharedView> NativeProcess::State::store_view(size_t size)
+{
+	const off_t length = off_t((size + 4095) & ~size_t(4095));
+	if (length > longest_store - store_end)
+		throw std::runtime_error("native private memory is used up");
+	auto view = std::make_unique<SharedView>();
+	view->size = size_t(length);
+	view->private_pages = true;
+	view->offset = store_end;
+	view->host = mmap(nullptr, view->size, PROT_READ | PROT_WRITE, MAP_SHARED, store.descriptor, view->offset);
+	if (view->host == MAP_FAILED)
+		throw std::runtime_error("cannot map native private memory in host");
+	view->store = store.descriptor;
+	store_end += length;
 	return view;
 }
 
@@ -1220,6 +1256,9 @@ NativeProcess::~NativeProcess()
 	std::erase_if(outer_calls, [this](const OuterCall &outer) { return outer.call.process == this; });
 	held_in_stub = false;
 	forget_registers();
+	// The store goes as a whole.
+	for (const auto &[address, view] : state->shared_views)
+		view->store = -1;
 	if (state->traps_left)
 		static_cast<void>(new std::map<uint64_t, ApiTrap>(std::move(state->api_traps)));
 }
@@ -2338,6 +2377,20 @@ void NativeProcess::discard_memory(uint64_t address, size_t size)
 		throw std::runtime_error("cannot discard native shared memory");
 }
 
+void NativeProcess::open_store()
+{
+	if (state->store.descriptor >= 0)
+		return;
+	State::SharedFile made;
+	made.descriptor = memfd_create("raven-private-store", MFD_CLOEXEC);
+	if (made.descriptor < 0 || ftruncate(made.descriptor, State::longest_store) != 0)
+		throw std::runtime_error("cannot create native private memory");
+	const auto scratch = map_memory(4096, PROT_READ | PROT_WRITE);
+	state->guest_store = receive_descriptor(made.descriptor, scratch);
+	unmap_memory(scratch);
+	std::swap(state->store.descriptor, made.descriptor);
+}
+
 void NativeProcess::share_memory(uint64_t address, size_t size)
 {
 	std::lock_guard memory(state->memory_lock);
@@ -2347,30 +2400,13 @@ void NativeProcess::share_memory(uint64_t address, size_t size)
 	const auto owned = std::find(state->allocations.begin(), state->allocations.end(), std::pair<uint64_t, uint64_t>(address, size));
 	if (owned == state->allocations.end() || state->shared_views.contains(address) || !has_protection(address, size, PROT_NONE))
 		throw std::runtime_error("native shared memory requires an untouched reservation");
-	State::SharedFile file;
-	auto view = State::private_view(size, file);
-	const auto scratch = map_memory(4096, PROT_READ | PROT_WRITE);
-	uint64_t guest_file = uint64_t(-1);
-	try {
-		guest_file = receive_descriptor(file.descriptor, scratch);
-		if (memory_syscall(SYS_mmap, address, size, PROT_NONE, MAP_SHARED | MAP_FIXED, guest_file, 0) != address) {
-			state->child->stop();
-			throw std::runtime_error("host returned an invalid shared memory address");
-		}
-		state->shared_views.emplace(address, std::move(view));
-		memory_syscall(SYS_close, guest_file, 0);
-		guest_file = uint64_t(-1);
-		unmap_memory(scratch);
-	} catch (...) {
-		try {
-			if (guest_file != uint64_t(-1))
-				memory_syscall(SYS_close, guest_file, 0);
-			unmap_memory(scratch);
-		} catch (...) {
-			state->child->stop();
-		}
-		throw;
+	open_store();
+	auto view = state->store_view(size);
+	if (memory_syscall(SYS_mmap, address, size, PROT_NONE, MAP_SHARED | MAP_FIXED, state->guest_store, uint64_t(view->offset)) != address) {
+		state->child->stop();
+		throw std::runtime_error("host returned an invalid shared memory address");
 	}
+	state->shared_views.emplace(address, std::move(view));
 }
 
 uint64_t NativeProcess::map_shared_memory(size_t size, int protection)

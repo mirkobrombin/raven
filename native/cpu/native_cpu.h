@@ -384,6 +384,7 @@ private:
 	void place_served_block(uint64_t teb, uint64_t guest);
 	uint64_t map_file(int descriptor, size_t size, uint64_t offset, bool transfer, uint64_t address = 0);
 	uint64_t receive_descriptor(int descriptor, uint64_t scratch);
+	void open_store();
 	void install_seccomp();
 	bool serve_pending();
 	bool queued_pending() const;
