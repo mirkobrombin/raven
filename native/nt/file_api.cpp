@@ -277,9 +277,9 @@ void put64(std::span<uint8_t> bytes, size_t at, uint64_t value)
 }
 
 // WIN32_FIND_DATAW is 592 bytes: attributes, three times, size, two reserved words, a 260-character name and a short name.
-std::vector<uint8_t> find_data(const FindObject::Entry &entry)
+void put_find_data(std::span<uint8_t, GuestListing::entry_size> bytes, const FindObject::Entry &entry)
 {
-	std::vector<uint8_t> bytes(592);
+	std::memset(bytes.data(), 0, bytes.size());
 	put32(bytes, 0, entry.attributes);
 	put64(bytes, 4, entry.creation);
 	put64(bytes, 12, entry.access);
@@ -291,7 +291,6 @@ std::vector<uint8_t> find_data(const FindObject::Entry &entry)
 		put32(bytes, 36, 0xa000000cU);
 	const auto name = entry.name.substr(0, 259);
 	std::memcpy(bytes.data() + 44, name.data(), name.size() * 2);
-	return bytes;
 }
 
 std::vector<uint8_t> attribute_data(const FindObject::Entry &entry)
@@ -3369,7 +3368,9 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 			call.set_last_error(wild ? 2 : (paths.resolve(path) && paths.resolve(path)->parent_exists ? 2 : 3));
 			return;
 		}
-		call.write(call[data_argument], find_data(found->entries[0]));
+		std::array<uint8_t, GuestListing::entry_size> first;
+		put_find_data(first, found->entries[0]);
+		call.write(call[data_argument], first);
 		found->next = 1;
 		// Search handles take no security attributes; the fourth argument of FindFirstFileExW is the search operation.
 		const auto made = objects.add_object(found);
@@ -3393,13 +3394,32 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 			return;
 		}
 		std::lock_guard taking(found->taking);
+		// The entries the guest took itself since the last call come first.
+		const bool more = bool(found->lent);
+		if (uint32_t count = 0; found->lent) {
+			const bool whole = found->lent->taken(count);
+			found->next += count;
+			if (!whole)
+				found->lent.reset();
+		}
 		if (found->next >= found->entries.size()) {
 			call.fail(18);
 			return;
 		}
-		call.write(call[1], find_data(found->entries[found->next]));
+		std::array<uint8_t, GuestListing::entry_size> entry;
+		put_find_data(entry, found->entries[found->next]);
+		call.write(call[1], entry);
 		++found->next;
 		call.ret(1);
+		// The next ones are laid out for the guest: a few for a program that may stop at one of the first, then as many as fit.
+		const size_t left = std::min(found->entries.size() - found->next, more ? GuestListing::capacity : size_t(16));
+		if (!left || (!more && !(found->lent = GuestListing::open(call.process, call[0]))) || !found->lent)
+			return;
+		for (size_t at = 0; at < left; ++at)
+			put_find_data(std::span<uint8_t, GuestListing::entry_size>(found->lent->entries() + at * GuestListing::entry_size,
+				GuestListing::entry_size), found->entries[found->next + at]);
+		found->lent->offer(uint32_t(left));
+		GuestListing::join(call.process);
 	});
 	registry.add("FindClose", 1, [&, resolve, missing, file_of, copy_file, find_first](ApiCall &call) {
 		if (!objects.object_as<FindObject>(call[0]) && !is_name_search(objects, call[0])) {

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "guest_listings.h"
 #include "objects.h"
 
 #include <filesystem>
@@ -117,6 +118,8 @@ public:
 	};
 	std::vector<Entry> entries;
 	size_t next = 0;
+	// The entries from `next` on the guest takes itself, once it asked for more than the first.
+	std::unique_ptr<GuestListing> lent;
 	// Held while an entry is taken, which calls served beside the turn do at once.
 	std::mutex taking;
 };
