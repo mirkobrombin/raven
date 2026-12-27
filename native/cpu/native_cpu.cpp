@@ -629,7 +629,9 @@ int NativeChild::wait(const std::function<bool()> *served)
 	// asleep, which leaves the processor to it. Waiting asleep at once costs a wake-up on every stop, which a program that stops thousands
 	// of times a second, as a game's graphics threads do, pays in frames. On a loaded machine a sleeping tracer is also woken late, so a
 	// window that handles one input in a few hundred stops took seconds with a short poll; two thousand tries keep it within its frame.
-	// A served call made meanwhile ends in a trap, which wakes the wait.
+	// A served call made meanwhile ends in a trap, which wakes the wait. A start prepared ahead of its request is in no hurry: it leaves
+	// the processor to the starts that run.
+	const unsigned patience = warm_waiting() ? 20 : 2000;
 	unsigned polls = 0;
 	for (;;) {
 		// A guest that is being served keeps running, so it is as busy as one that just started; it never stops for its calls, so its
@@ -648,7 +650,7 @@ int NativeChild::wait(const std::function<bool()> *served)
 				return -2;
 			if (now >= deadline)
 				return -1;
-			if (++polls < 2000)
+			if (++polls < patience)
 				continue;
 			const auto until = slice_end ? std::min(*slice_end, deadline) : deadline;
 			const auto left = std::chrono::duration_cast<std::chrono::nanoseconds>(until - now).count();
@@ -1598,6 +1600,14 @@ void NativeProcess::start_agent()
 	state->agent_page = page;
 	state->agent_service = static_cast<uint64_t *>([&] { std::lock_guard memory(state->memory_lock); return state->shared_views.at(block)->host; }());
 	state->agent_task = pid_t(task);
+	if (!warm_waiting())
+		return;
+	state->agent_service[agent::service_block::calm] = 1;
+	warm_when_ready([&held = *state] {
+		__atomic_store_n(&held.agent_service[agent::service_block::calm], uint64_t(0), __ATOMIC_RELAXED);
+		for (const auto &slot : held.agent_slots)
+			__atomic_store_n(&slot.room.block[agent::calm], uint64_t(0), __ATOMIC_RELAXED);
+	});
 }
 
 NativeProcess::AgentRoom NativeProcess::agent_room()
@@ -1646,6 +1656,7 @@ NativeProcess::AgentRoom NativeProcess::agent_room()
 	room.slot = slot;
 	uint64_t *const block = room.block;
 	std::memset(block, 0, 4096);
+	block[agent::calm] = warm_waiting();
 	// The handler finds the block from its stack pointer: the stack lies on a boundary of its size and names the block first.
 	if (room.stack_guest % agent::stack_size)
 		throw std::runtime_error("the agent's signal stack is not aligned to its size");
@@ -2950,7 +2961,7 @@ int NativeProcess::wait_task(pid_t task, std::chrono::steady_clock::time_point d
 	static std::atomic<unsigned> polling{0};
 	static const unsigned pollers = std::max(1u, std::thread::hardware_concurrency() / 2);
 	struct Poller {
-		const bool polls = polling.fetch_add(1, std::memory_order_relaxed) < pollers;
+		const bool polls = polling.fetch_add(1, std::memory_order_relaxed) < pollers && !warm_waiting();
 		~Poller() { polling.fetch_sub(1, std::memory_order_relaxed); }
 	} poller;
 	// A thread whose guest went on by itself the last times polls less before it sleeps, down to a few looks, and one whose guest

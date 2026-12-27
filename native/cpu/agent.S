@@ -14,7 +14,8 @@
  * segment registers the runtime asks for with its answer, which a signal frame does not carry (bit 0 the FS base, bit 1 the GS base,
  * bits 2 to 5 the FS, GS, DS and ES selectors), 405 the FS base and 406 the GS base asked for, 408 to 411 the FS, GS, DS and ES
  * selectors asked for. Selectors are loaded before bases: loading one sets its base from the descriptor. Words 412 and 415 are the
- * time stamp counter as the handler took the signal and as it let the thread go on; 413 and 414 are the runtime's (see CallCycles). */
+ * time stamp counter as the handler took the signal and as it let the thread go on; 413 and 414 are the runtime's (see CallCycles).
+ * Word 417 is set while nobody waits for the guest: the handler then hardly spins, and leaves the processor to others. */
 
 	.intel_syntax noprefix
 	.section .rodata, "a"
@@ -74,6 +75,9 @@ raven_agent_handler:
 	mov eax, SYS_FUTEX
 	syscall
 1:	mov ecx, 2000
+	mov eax, 20
+	cmp dword ptr [rbx + 417 * 8], 0
+	cmovne ecx, eax
 2:	cmp dword ptr [rbx + AGENT_STATE], 1
 	jne short 3f
 	pause
@@ -137,8 +141,8 @@ raven_agent_exit:
 
 /* The service thread: the guest's own thread that makes system calls for the runtime, so the runtime never needs a guest thread
  * stopped to map, protect or release memory, start threads and the like. RDI is its block, in words: 0 the state (0 nothing, 1 a call
- * waits, 2 it is done; the runtime sleeps and wakes on its low half), 1 the call's number, 2 to 7 its arguments, 8 its result. It
- * never returns.
+ * waits, 2 it is done; the runtime sleeps and wakes on its low half), 1 the call's number, 2 to 7 its arguments, 8 its result, 9 as
+ * word 417 of a thread's block. It never returns.
  *
  * Number 1000 is the agent's own: it starts a guest thread already in the agent's hands, with argument 2 the top of the thread's
  * stack and argument 3 its block. The thread is a child of the runtime's (CLONE_PARENT from this thread, whose process the runtime
@@ -155,6 +159,9 @@ raven_agent_exit:
 raven_agent_service:
 	mov rbx, rdi
 1:	mov ecx, 2000
+	mov eax, 20
+	cmp dword ptr [rbx + 72], 0
+	cmovne ecx, eax
 2:	cmp dword ptr [rbx], 1
 	je short 3f
 	pause

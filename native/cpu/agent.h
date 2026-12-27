@@ -23,6 +23,8 @@ constexpr uint64_t set_fs = 1, set_gs = 2, load_fs = 4, load_gs = 8, load_ds = 1
 // The FS base the thread had as it stopped, which a signal frame does not carry: code that loads a thread block of its own into FS (the
 // Linux side, see linux_side.h) changes it.
 constexpr size_t stop_fs_base = 416;
+// Set while the guest is prepared ahead of the request it serves: its waits for the runtime sleep almost at once.
+constexpr size_t calm = 417;
 // Where the words RAVEN_CYCLES times a stop by lie in the same order as in a served stub's block (see served_stub.h): 412 to 415.
 constexpr size_t cycle_stamps = 400;
 // A thread the service thread starts reads its alternate stack (a stack_t), the range Syscall User Dispatch lets through and the
@@ -52,7 +54,7 @@ inline size_t born() { return size_t(raven_agent_born - raven_agent); }
 
 // The words of the service thread's block (see agent.S): the state, the call's number, its six arguments and its result.
 namespace service_block {
-constexpr size_t state = 0, number = 1, arguments = 2, result = 8;
+constexpr size_t state = 0, number = 1, arguments = 2, result = 8, calm = 9;
 // The agent's own call that starts a guest thread (see agent.S): the top of its stack and its block.
 constexpr uint64_t start_thread = 1000;
 // The agent's own call that starts the guest's warden (see agent.S), which ends the guest's process group once the runtime's process,
