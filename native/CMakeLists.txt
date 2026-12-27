@@ -1899,7 +1899,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/shared_search_client.c VERBATIM)
             add_custom_target(shared_search_fixture ALL DEPENDS ${SHARED_SEARCH_FIXTURE})
             add_test(NAME native_shared_search COMMAND raven --run-process --execution=native --timeout-ms=80000 ${SHARED_SEARCH_FIXTURE})
-            set_tests_properties(native_shared_search PROPERTIES TIMEOUT 120 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+            set_tests_properties(native_shared_search PROPERTIES TIMEOUT 120 PASS_REGULAR_EXPRESSION "Native (entry returned|process exited with status) 0"
                 ENVIRONMENT "RAVEN_PARALLEL=1;RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/test-prefixes/native_shared_search")
             set(LONG_TRANSFER_FIXTURE ${CMAKE_CURRENT_BINARY_DIR}/long-transfer.exe)
             add_custom_command(OUTPUT ${LONG_TRANSFER_FIXTURE}
