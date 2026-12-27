@@ -1223,6 +1223,26 @@ void NativeRegistry::save() const
 	loaded = compacted = stamp.size;
 }
 
+bool NativeRegistry::Log::opened(long long inode) const { return descriptor >= 0 && owner == ::getpid() && inode && file == inode; }
+
+int NativeRegistry::Log::open(const std::filesystem::path &path, long long inode)
+{
+	if (opened(inode))
+		return descriptor;
+	close();
+	descriptor = ::open(path.c_str(), O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0644);
+	owner = ::getpid();
+	file = stamp_of(descriptor).inode;
+	return descriptor;
+}
+
+void NativeRegistry::Log::close()
+{
+	if (descriptor >= 0)
+		::close(descriptor);
+	descriptor = -1;
+}
+
 void NativeRegistry::journal(const std::string &records, std::u16string_view folded)
 {
 	if (file.empty() || seeding)
@@ -1230,8 +1250,9 @@ void NativeRegistry::journal(const std::string &records, std::u16string_view fol
 	if (!layer_file.empty() && !layer_owns(folded)) {
 		// The layer is the program's own; it is read again whole once another process of the program appended to it. Without that the keys
 		// here say what it holds already.
-		std::filesystem::create_directories(layer_file.parent_path());
-		const int descriptor = ::open(layer_file.c_str(), O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0644);
+		if (!layer_log.opened(layer_stamp.inode))
+			std::filesystem::create_directories(layer_file.parent_path());
+		const int descriptor = layer_log.open(layer_file, layer_stamp.inode);
 		if (descriptor < 0)
 			throw std::runtime_error("cannot write the registry layer");
 		::flock(descriptor, LOCK_EX);
@@ -1247,7 +1268,6 @@ void NativeRegistry::journal(const std::string &records, std::u16string_view fol
 		if (known && written == records.size())
 			layer_stamp = stamp_of(descriptor);
 		::flock(descriptor, LOCK_UN);
-		::close(descriptor);
 		if (written != records.size())
 			throw std::runtime_error("cannot write the registry layer");
 		return;
@@ -1256,7 +1276,7 @@ void NativeRegistry::journal(const std::string &records, std::u16string_view fol
 	int descriptor = -1;
 	struct stat opened{};
 	for (;;) {
-		descriptor = ::open(file.c_str(), O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0644);
+		descriptor = log.open(file, stamp.inode);
 		if (descriptor < 0)
 			throw std::runtime_error("cannot write the registry hive");
 		::flock(descriptor, LOCK_EX);
@@ -1264,7 +1284,7 @@ void NativeRegistry::journal(const std::string &records, std::u16string_view fol
 		if (!::fstat(descriptor, &opened) && !::stat(file.c_str(), &named) && opened.st_ino == named.st_ino)
 			break;
 		::flock(descriptor, LOCK_UN);
-		::close(descriptor);
+		log.close();
 	}
 	// A hive compacted since it was last read holds every change in a new order, so it is read again from its start.
 	if (stamp.inode && static_cast<long long>(opened.st_ino) != stamp.inode) {
@@ -1293,7 +1313,6 @@ void NativeRegistry::journal(const std::string &records, std::u16string_view fol
 	if (written == records.size() && layer_file.empty() && stamp.size > 4 * 1024 * 1024 && stamp.size > 3 * compacted)
 		save();
 	::flock(descriptor, LOCK_UN);
-	::close(descriptor);
 	if (written != records.size())
 		throw std::runtime_error("cannot write the registry hive");
 }

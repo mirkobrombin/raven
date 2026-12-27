@@ -1,5 +1,6 @@
 #pragma once
 
+#include <sys/types.h>
 #include <functional>
 #include <cstdint>
 #include <filesystem>
@@ -73,6 +74,21 @@ private:
 	static Stamp stamp_of(const std::filesystem::path &path);
 	static Stamp stamp_of(int descriptor);
 	Stamp current_stamp() const { return stamp_of(file); }
+	// A file changes are appended to, kept open from one change to the next while the path still names it. A child the runtime forks
+	// opens its own, as a lock on the parent's would be the parent's too.
+	struct Log {
+		int descriptor = -1;
+		pid_t owner = 0;
+		long long file = 0;
+		Log() = default;
+		Log(const Log &) = delete;
+		Log &operator=(const Log &) = delete;
+		~Log() { close(); }
+		bool opened(long long inode) const;
+		int open(const std::filesystem::path &path, long long inode);
+		void close();
+	};
+	Log log, layer_log;
 	void replay_layer();
 	void refresh() const;
 	// The keys by folded path, with a count of the times one was added or removed, which says whether what was found among them still holds.
