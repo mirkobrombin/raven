@@ -12,10 +12,16 @@ static BOOL is_single(const void *pointer)
 	return !((ULONG_PTR)pointer >> 16);
 }
 
+/* ASCII characters change here: the runtime maps them alike for every language. */
 static DWORD change_case(LPWSTR text, DWORD length, DWORD map)
 {
-	if (length)
-		LCMapStringW(LOCALE_USER_DEFAULT, map | LCMAP_LINGUISTIC_CASING, text, (int)length, text, (int)length);
+	const WCHAR first = map == LCMAP_UPPERCASE ? 'a' : 'A';
+	DWORD plain = 0;
+	for (; plain < length && text[plain] < 0x80; ++plain)
+		if ((WCHAR)(text[plain] - first) < 26)
+			text[plain] ^= 0x20;
+	if (plain < length)
+		LCMapStringW(LOCALE_USER_DEFAULT, map | LCMAP_LINGUISTIC_CASING, text + plain, (int)(length - plain), text + plain, (int)(length - plain));
 	return length;
 }
 
