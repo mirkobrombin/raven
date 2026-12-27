@@ -143,6 +143,7 @@ constexpr std::string_view shared_allowed[] = {
 	"TryAcquireSRWLockExclusive", "RtlTryAcquireSRWLockExclusive", "TryAcquireSRWLockShared", "RtlTryAcquireSRWLockShared",
 	"InitializeConditionVariable", "RtlInitializeConditionVariable", "WakeConditionVariable", "RtlWakeConditionVariable",
 	"WakeAllConditionVariable", "RtlWakeAllConditionVariable", "SleepConditionVariableSRW", "SleepConditionVariableCS",
+	"WaitOnAddress", "WakeByAddressSingle", "WakeByAddressAll",
 	// The reparse point buffers contain offsets and fixed-width fields.
 	"DeviceIoControl",
 	// The console: its records and structures have no pointers, and a COORD argument is one word. Control handlers are left out, as they
@@ -575,6 +576,7 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 		{"api-ms-win-core-winrt-l1-1-0.dll", "raven-shell.dll", "raven-shell."}, {"winmm.dll", "raven-winmm.dll", "raven-winmm."},
 		{"msacm32.dll", "raven-msacm32.dll", "raven-msacm32."}, {"crypt32.dll", "raven-crypt32.dll", "raven-crypt32."}, {"wintrust.dll", "raven-crypt32.dll", "raven-crypt32."},
 		{"ntdll.dll", "raven-rtl32.dll", "raven-rtl32.", true}, {"kernel32.dll", "raven-rtl32.dll", "raven-rtl32."},
+		{"kernelbase.dll", "raven-rtl32.dll", "raven-rtl32."},
 		{"ntdll.dll", "raven-ntdll.dll", "raven-ntdll.", true}, {"kernel32.dll", "raven-ntdll.dll", "raven-ntdll."},
 		{"kernelbase.dll", "raven-ntdll.dll", "raven-ntdll."}, {"advapi32.dll", "raven-ntdll.dll", "raven-ntdll."}};
 	// Whether anything knows a name the graph imports from a library. The binder gives the import of any other a function that raises the
@@ -633,7 +635,11 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 				continue;
 			// The startup and exception entry points of msvcrt.dll stay with the runtime, which knows the process.
 			const auto host_crt = std::string_view(rule.library) == "msvcrt.dll" ? NativeCRT::exports() : std::span<const std::string_view>{};
-			std::unordered_set<std::string_view> served;
+			std::unordered_set<std::string_view> served, passed_on;
+			// What a component takes from the library itself goes on to the runtime there.
+			for (const auto &import : component->second->imports)
+				if (import.module == library)
+					passed_on.insert(import.name);
 			for (const auto &candidate : component->second->exports) {
 				// A name the component passes on is taken too, unless it passes it back to the library it serves.
 				const auto target = candidate.forwarder.substr(0, candidate.forwarder.find('.'));
@@ -647,6 +653,8 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 				if (symbol.names.empty() || std::find(host_crt.begin(), host_crt.end(), symbol.names.front()) != host_crt.end())
 					continue;
 				const auto wanted = service_name(library, symbol.names.front());
+				if (passed_on.contains(wanted))
+					continue;
 				// What msvcrt.dll answers unlike the Universal CRT has a function of its own in the component.
 				const auto own = library == "msvcrt.dll" ? "raven_msvcrt_" + wanted : std::string();
 				if (!own.empty() && served.contains(own))
