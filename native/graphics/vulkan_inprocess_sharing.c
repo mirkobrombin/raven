@@ -159,3 +159,90 @@ WINAPI VkResult hand_vkAllocateMemory(VkDevice device, const VkMemoryAllocateInf
 		door(RAVEN_VULKAN_DOOR_FORGET, (void *)(uintptr_t)record.number);
 	return record.result;
 }
+
+// Takes one resource of the memory off the list, or frees the memory once it has none: another thread can get the same handle for new
+// memory as soon as the driver freed it.
+static uint64_t linux_free_memory(void *record)
+{
+	struct memory_record *const r = record;
+	r->number = 0;
+	pthread_mutex_lock(&shared_lock);
+	for (struct shared_memory **at = &shared; *at; at = &(*at)->next)
+		if ((*at)->memory == r->memory) {
+			struct shared_memory *const item = *at;
+			r->number = item->number;
+			*at = item->next;
+			free(item);
+			break;
+		}
+	pthread_mutex_unlock(&shared_lock);
+	if (!r->number)
+		((PFN_vkFreeMemory)driver_command("vkFreeMemory"))(r->device, r->memory, 0);
+	return 0;
+}
+
+WINAPI void hand_vkFreeMemory(VkDevice device, VkDeviceMemory memory, const VkAllocationCallbacks *allocator)
+{
+	(void)allocator;
+	if (memory == VK_NULL_HANDLE)
+		return;
+	struct memory_record record = {device, 0, memory, VK_SUCCESS, 0, -1};
+	do {
+		linux_call(linux_free_memory, &record);
+		if (record.number)
+			door(RAVEN_VULKAN_DOOR_FORGET, (void *)(uintptr_t)record.number);
+	} while (record.number);
+}
+
+// The number of the memory's resource when it has one, or a new descriptor of the memory from the driver.
+static uint64_t linux_export_memory(void *record)
+{
+	struct memory_record *const r = record;
+	pthread_mutex_lock(&shared_lock);
+	for (const struct shared_memory *at = shared; at && !r->number; at = at->next)
+		if (at->memory == r->memory)
+			r->number = at->number;
+	pthread_mutex_unlock(&shared_lock);
+	if (r->number)
+		return 0;
+	const PFN_vkGetMemoryFdKHR memory_fd = (PFN_vkGetMemoryFdKHR)((PFN_vkGetDeviceProcAddr)driver_command("vkGetDeviceProcAddr"))(r->device,
+		"vkGetMemoryFdKHR");
+	const VkMemoryGetFdInfoKHR get = {VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR, 0, r->memory, HOST_HANDLES};
+	r->result = memory_fd ? memory_fd(r->device, &get, &r->fd) : VK_ERROR_EXTENSION_NOT_PRESENT;
+	return 0;
+}
+
+static uint64_t linux_exported_memory(void *record)
+{
+	const struct memory_record *const r = record;
+	close(r->fd);
+	if (r->result == VK_SUCCESS)
+		keep(r->memory, r->number);
+	return 0;
+}
+
+static uint64_t linux_process(void *record)
+{
+	*(int32_t *)record = getpid();
+	return 0;
+}
+
+WINAPI VkResult win32_memory_handle(VkDevice device, const void *info, uint64_t *handle)
+{
+	const struct win32_get *const get = info;
+	if (!(get->type & WINDOWS_HANDLES))
+		return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+	struct memory_record record = {device, 0, get->memory, VK_SUCCESS, 0, -1};
+	linux_call(linux_export_memory, &record);
+	if (record.result != VK_SUCCESS)
+		return record.result;
+	struct raven_vulkan_share share = {0, record.fd, get->type, record.number, 0};
+	linux_call(linux_process, &share.process);
+	record.result = (VkResult)(int32_t)door(RAVEN_VULKAN_DOOR_SHARE, &share);
+	record.number = share.number;
+	if (record.fd >= 0)
+		linux_call(linux_exported_memory, &record);
+	if (record.result == VK_SUCCESS)
+		*handle = share.handle;
+	return record.result;
+}
