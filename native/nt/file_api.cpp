@@ -210,7 +210,7 @@ uint32_t status_from_error(uint32_t error)
 	}
 }
 
-FindObject::Entry entry_of(const std::filesystem::path &path, const std::u16string &name, bool *there = nullptr)
+FindObject::Entry entry_of(const std::filesystem::path &path, const std::u16string &name)
 {
 	FindObject::Entry entry{name, attribute_normal, 0, 0, 0, 0};
 	struct stat metadata{};
@@ -218,8 +218,6 @@ FindObject::Entry entry_of(const std::filesystem::path &path, const std::u16stri
 		metadata = {};
 		return entry;
 	}
-	if (there)
-		*there = true;
 	struct stat target{};
 	const bool link = S_ISLNK(metadata.st_mode);
 	if (link && !::stat(path.c_str(), &target))
@@ -1259,30 +1257,13 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 				if (!stream) { ::close(descriptor); finish(0xc000009aU); return; }
 				struct CloseDirectory { DIR *stream; ~CloseDirectory() { ::closedir(stream); } } close{stream};
 				auto scan = std::make_shared<FindObject>();
-				for (;;) {
-					errno = 0;
-					const auto *item = ::readdir(stream);
-					if (!item) {
-						if (errno) { finish(0xc0000001U); return; }
-						break;
-					}
-					const auto name = from_utf8(item->d_name);
-					if (!wildcard(pattern, name) || !paths.listed(file->path / item->d_name)) continue;
+				const auto found = paths.entries(file->path, stream, [&](std::u16string_view name) { return wildcard(pattern, name); });
+				if (!found) { finish(0xc0000001U); return; }
+				for (const auto &[name, host] : *found) {
 					struct stat metadata{};
-					// A file an installed program changed is listed as its layer's copy.
-					const auto shown = paths.preferred(file->path / item->d_name);
-					if (shown != file->path / item->d_name ? ::stat(shown.c_str(), &metadata) : ::fstatat(file->descriptor, item->d_name, &metadata, 0)) continue;
-					scan->entries.push_back({name, attributes_of(metadata, shown), filetime(metadata.st_ctim),
-						filetime(metadata.st_atim), filetime(metadata.st_mtim), S_ISDIR(metadata.st_mode) ? 0 : uint64_t(metadata.st_size),
-						uint64_t(metadata.st_blocks) * 512, uint64_t(metadata.st_ino)});
-				}
-				// What the folder holds only in the program's layer, or only in the prefix for a layer's folder.
-				for (const auto &other : paths.other_entries(file->path)) {
-					const auto name = from_utf8(other.filename().string());
-					struct stat metadata{};
-					if (!wildcard(pattern, name) || ::stat(other.c_str(), &metadata))
+					if (::stat(host.c_str(), &metadata))
 						continue;
-					scan->entries.push_back({name, attributes_of(metadata, other), filetime(metadata.st_ctim),
+					scan->entries.push_back({name, attributes_of(metadata, host), filetime(metadata.st_ctim),
 						filetime(metadata.st_atim), filetime(metadata.st_mtim), S_ISDIR(metadata.st_mode) ? 0 : uint64_t(metadata.st_size),
 						uint64_t(metadata.st_blocks) * 512, uint64_t(metadata.st_ino)});
 				}
@@ -3263,7 +3244,7 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 		}
 		auto found = std::make_shared<FindObject>();
 		const bool wild = pattern.find_first_of(u"*?<>") != pattern.npos;
-		std::vector<std::u16string> names;
+		std::vector<NativePaths::Entry> names;
 		if (wild) {
 			const int listed = open_host(resolved->host, O_RDONLY | O_DIRECTORY);
 			DIR *handle = listed < 0 ? nullptr : ::fdopendir(listed);
@@ -3273,33 +3254,21 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 				call.set_last_error(error_of(errno));
 				return;
 			}
-			while (const auto *item = ::readdir(handle)) {
-				const auto name = from_utf8(item->d_name);
-				if (directory.size() <= 3 && (name == u"." || name == u".."))
-					continue;
-				if (wildcard(pattern, name) && paths.listed(resolved->host / item->d_name))
-					names.push_back(name);
-			}
+			auto listed_names = paths.entries(resolved->host, handle, [&](std::u16string_view name) {
+				return (directory.size() > 3 || (name != u"." && name != u"..")) && wildcard(pattern, name);
+			});
 			::closedir(handle);
-			for (const auto &other : paths.other_entries(resolved->host))
-				if (wildcard(pattern, from_utf8(other.filename().string())))
-					names.push_back(from_utf8(other.filename().string()));
+			if (listed_names)
+				names = std::move(*listed_names);
 		} else {
 			const auto target = paths.resolve(path);
 			if (target && target->exists)
-				names.push_back(from_utf8(target->host.filename().string()));
+				names.push_back({from_utf8(target->host.filename().string()), target->host});
 		}
-		std::sort(names.begin(), names.end(), [](const auto &a, const auto &b) { return compare_fold(a, b) < 0; });
-		for (const auto &name : names) {
-			// A name only the other side of the program's layer holds is read there.
-			const auto host = paths.preferred(resolved->host / to_utf8(name));
-			bool there = false;
-			auto entry = entry_of(host, name, &there);
-			if (!there)
-				if (const auto other = paths.resolve(directory + u"\\" + name))
-					entry = entry_of(other->host, name);
-			found->entries.push_back(std::move(entry));
-		}
+		std::sort(names.begin(), names.end(), [](const auto &a, const auto &b) { return compare_fold(a.name, b.name) < 0; });
+		found->entries.reserve(names.size());
+		for (const auto &[name, host] : names)
+			found->entries.push_back(entry_of(host, name));
 		if (found->entries.empty()) {
 			call.set_last_error(wild ? 2 : (paths.resolve(path) && paths.resolve(path)->parent_exists ? 2 : 3));
 			return;

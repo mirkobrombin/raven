@@ -73,9 +73,6 @@ public:
 	bool shared(const std::filesystem::path &host) const;
 	// The layer of an installed program (apps.h): the host path that holds a prefix file or folder for it, its layer's copy when there is one.
 	std::filesystem::path preferred(const std::filesystem::path &host) const;
-	// What a folder holds only on the other side of the layer: in the layer for a prefix folder, in the prefix for a layer folder, less
-	// what the program deleted, by host path. A listing adds them to the folder's own.
-	std::vector<std::filesystem::path> other_entries(const std::filesystem::path &directory) const;
 	// What a program finds in a folder: the wanted names, each with the host path that holds it for the program. A name on both sides of
 	// the program's layer is the layer's; one it deleted is not there. Nothing, with errno, when `listing`, the open folder, cannot be read.
 	struct Entry {

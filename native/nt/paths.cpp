@@ -709,34 +709,6 @@ std::filesystem::path NativePaths::preferred(const std::filesystem::path &host) 
 	return std::filesystem::exists(std::filesystem::symlink_status(copy, error)) ? copy : host;
 }
 
-std::vector<std::filesystem::path> NativePaths::other_entries(const std::filesystem::path &directory) const
-{
-	std::vector<std::filesystem::path> names;
-	bool in_layer = false;
-	auto relative = layer_relative(directory, in_layer);
-	if (relative.empty())
-		return names;
-	// Through a link of the prefix, the layer's entries are those of the folder it points to.
-	if (!in_layer)
-		if (const auto real = through_links(directory, true); real != directory)
-			if (auto followed = layer_relative(real, in_layer); !followed.empty())
-				relative = std::move(followed);
-	const auto other = in_layer ? prefix.root() / relative : layer_root() / relative;
-	const auto here = in_layer ? layer_root() / relative : prefix.root() / relative;
-	std::error_code error;
-	for (const auto &entry : std::filesystem::directory_iterator(other, error)) {
-		const auto name = entry.path().filename().string();
-		std::error_code missing;
-		if (std::filesystem::exists(std::filesystem::symlink_status(here / name, missing)))
-			continue;
-		// A prefix entry the program deleted stays hidden; a layer entry always shows.
-		if (in_layer && app_layer().deleted(relative + "/" + name))
-			continue;
-		names.push_back(entry.path());
-	}
-	return names;
-}
-
 std::optional<std::vector<NativePaths::Entry>> NativePaths::entries(const std::filesystem::path &directory, DIR *listing,
 	const std::function<bool(std::u16string_view)> &wanted) const
 {
