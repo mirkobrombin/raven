@@ -266,7 +266,6 @@ void re_scroll_to_caret(re_editor *editor);
 void re_update_scrollbars(re_editor *editor);
 void re_scroll_to(re_editor *editor, INT x, INT y);
 INT re_zoomed(const re_editor *editor, INT value);
-HFONT re_create_font(const CHARFORMAT2W *format, HDC dc, const re_editor *editor);
 LRESULT re_format_range(re_editor *editor, FORMATRANGE *range, BOOL render);
 void re_invalidate(re_editor *editor);
 
