@@ -248,6 +248,34 @@ void NativeChild::end()
 	ended.store(true, std::memory_order_release);
 }
 
+// Starts the program `path` in a process group of its own, traced, with the descriptors it is handed. The new process borrows this one's
+// memory until it has become the program: copying the map of a runtime that holds a whole registry takes longer than the rest of its birth.
+// Signals wait meanwhile, as a handler that ran in it would change what it borrows.
+[[gnu::noinline]] static pid_t start_guest(const char *path, int host_channel, int guest_channel, std::span<const int> image_fds)
+{
+	sigset_t every, previous;
+	sigfillset(&every);
+	pthread_sigmask(SIG_SETMASK, &every, &previous);
+	const pid_t child = vfork();
+	if (child != 0) {
+		pthread_sigmask(SIG_SETMASK, &previous, nullptr);
+		return child;
+	}
+	if (setpgid(0, 0) == -1)
+		_exit(126);
+	close(host_channel);
+	if (fcntl(guest_channel, F_SETFD, 0) == -1)
+		_exit(126);
+	for (const int fd : image_fds)
+		if (fcntl(fd, F_SETFD, 0) == -1)
+			_exit(126);
+	if (ptrace(PTRACE_TRACEME, 0, nullptr, nullptr) == -1)
+		_exit(126);
+	pthread_sigmask(SIG_SETMASK, &previous, nullptr);
+	execl(path, path, static_cast<char *>(nullptr));
+	_exit(127);
+}
+
 NativeChild::NativeChild(std::span<const int> image_fds, const std::string &bootstrap, std::chrono::milliseconds timeout)
 	: deadline(std::chrono::steady_clock::now() + timeout)
 {
@@ -257,26 +285,11 @@ NativeChild::NativeChild(std::span<const int> image_fds, const std::string &boot
 		throw std::runtime_error("cannot create native descriptor channel");
 	host_channel = channel[0];
 	guest_channel = channel[1];
-	set_pid(fork());
+	set_pid(start_guest(path, host_channel, guest_channel, image_fds));
 	if (pid() == -1) {
 		close(guest_channel);
 		stop();
 		throw std::runtime_error("cannot fork native guest");
-	}
-	if (pid() == 0) {
-		if (setpgid(0, 0) == -1)
-			_exit(126);
-		close(host_channel);
-		if (fcntl(guest_channel, F_SETFD, 0) == -1)
-			_exit(126);
-		for (int fd : image_fds) {
-			if (fcntl(fd, F_SETFD, 0) == -1)
-				_exit(126);
-		}
-		if (ptrace(PTRACE_TRACEME, 0, nullptr, nullptr) == -1)
-			_exit(126);
-		execl(path, path, static_cast<char *>(nullptr));
-		_exit(127);
 	}
 	close(guest_channel);
 	group = pid();
