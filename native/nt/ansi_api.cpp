@@ -83,7 +83,6 @@ const Adapter adapters[] = {
 	{"FindFirstFileA", {0}, -1, -1, -1, 1},
 	{"FindNextFileA", {}, -1, -1, -1, 1},
 	{"GetModuleFileNameA", {}, 1, 2},
-	{"GetEnvironmentVariableA", {0}, 1, 2},
 	{"SetEnvironmentVariableA", {0, 1}},
 	{"GetCurrentDirectoryA", {}, 1, 0},
 	{"SetCurrentDirectoryA", {0}},
@@ -216,16 +215,36 @@ const Adapter adapters[] = {
 class Scratch {
 public:
 	explicit Scratch(NativeProcess &process) : process(process) {}
-	~Scratch() { for (const auto address : blocks) process.unmap_memory(address); }
+	~Scratch()
+	{
+		for (const auto address : blocks)
+			process.unmap_memory(address);
+		if (piece)
+			process.return_memory(piece);
+	}
+	// Cleared memory of the guest's. What fits comes from a piece the process keeps for these calls: mapping pages for each call and
+	// taking them away again costs more than the call.
 	uint64_t block(size_t bytes)
 	{
+		const size_t room = (bytes + 15) & ~size_t(15);
+		if (room <= piece_size - used) {
+			if (!piece)
+				piece = process.lend_memory(piece_size);
+			const auto address = piece + used;
+			used += room;
+			process.write_memory(address, std::vector<uint8_t>(room));
+			return address;
+		}
 		const auto address = process.map_memory((bytes + 4095) & ~size_t(4095), PROT_READ | PROT_WRITE);
 		blocks.push_back(address);
 		return address;
 	}
 private:
+	static constexpr size_t piece_size = 64 << 10;
 	NativeProcess &process;
 	std::vector<uint64_t> blocks;
+	uint64_t piece = 0;
+	size_t used = 0;
 };
 
 }

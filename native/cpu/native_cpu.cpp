@@ -2175,7 +2175,12 @@ uint64_t NativeProcess::lend_memory(size_t size)
 			return address;
 		}
 	}
-	return map_memory(size, PROT_READ | PROT_WRITE);
+	// The runtime reads and writes these pages through a view of its own.
+	const int descriptor = memfd_create("raven-lent", MFD_CLOEXEC);
+	const struct Close { int descriptor; ~Close() { ::close(descriptor); } } close_after{descriptor};
+	if (descriptor < 0 || ftruncate(descriptor, off_t(size)) != 0)
+		return map_memory(size, PROT_READ | PROT_WRITE);
+	return map_descriptor(descriptor, size);
 }
 
 void NativeProcess::return_memory(uint64_t address)
