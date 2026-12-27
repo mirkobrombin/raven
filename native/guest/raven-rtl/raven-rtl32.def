@@ -38,6 +38,12 @@ EXPORTS
  SetLastError=raven_set_last_error@4
  GetCurrentThreadId=raven_thread_id@0
  GetCurrentProcessId=raven_process_id@0
+ TlsGetValue=raven_tls_value@4
+ TlsSetValue=raven_set_tls_value@8
+ lstrlenW=raven_length_w@4
+ lstrlenA=raven_length_a@4
+ MultiByteToWideChar=raven_to_wide@24
+ WideCharToMultiByte=raven_to_bytes@32
  memset
  memcpy
  memmove

@@ -2,4 +2,8 @@ LIBRARY kernelbase.dll
 EXPORTS
  EnterCriticalSection@4
  LeaveCriticalSection@4
+ MultiByteToWideChar@24
+ TlsGetValue@4
+ TlsSetValue@8
  TryEnterCriticalSection@4
+ WideCharToMultiByte@32
