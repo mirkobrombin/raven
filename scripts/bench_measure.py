@@ -63,3 +63,60 @@ def measured(spec):
     return {"wall": wall, "cpu": used.ru_utime + used.ru_stime, "code": code, "said": said[-4000:], "left": sorted(left_behind)}
 
 
+def run(runtime, prefix, command, *, cwd, timeout=180, direct3d=False, codes=(0,)):
+    """Runs `command` to its end; its seconds, processor seconds and output. Raises Failure when it does not end well."""
+    spec = {"command": command, "env": runtime.environment(prefix, direct3d), "cwd": str(cwd), "timeout": timeout,
+            "ending": runtime.ending()}
+    result = subprocess.run([sys.executable, __file__], input=json.dumps(spec), capture_output=True, text=True, timeout=timeout + 120, check=False)
+    if result.returncode:
+        raise RuntimeError(result.stderr)
+    data = json.loads(result.stdout)
+    if data["left"]:
+        print("  still running two seconds later:", *data["left"], flush=True)
+    if data["code"] not in codes:
+        reason = "did not end in time" if data["code"] is None else f"exit {data['code']}"
+        raise Failure(f"{reason}: {data['said'][-300:].strip()}")
+    return data
+
+
+def titles():
+    listed = subprocess.run(["wlrctl", "toplevel", "list"], env=labwc_session.environment(False), capture_output=True, text=True, timeout=10, check=False)
+    return [line.split(": ", 1)[-1] for line in listed.stdout.splitlines()]
+
+
+def usage(pids):
+    """Processor seconds, and MiB of memory with each shared page divided among the processes that share it."""
+    cpu, memory = 0.0, 0.0
+    for pid in pids:
+        try:
+            fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+            cpu += sum(int(value) for value in fields[11:15]) / TICKS
+            memory += int(re.search(r"^Pss:\s+(\d+)", Path(f"/proc/{pid}/smaps_rollup").read_text(), re.M)[1]) / 1024
+        except (OSError, TypeError):
+            continue
+    return cpu, memory
+
+
+def window(runtime, prefix, command, title, *, cwd, timeout=90):
+    """Starts `command` and waits for a window whose title matches; the seconds until then, and what its processes use at that moment."""
+    with tempfile.TemporaryFile() as output:
+        start = time.perf_counter()
+        process = subprocess.Popen(command, env=runtime.environment(prefix), cwd=cwd, stdin=subprocess.DEVNULL, stdout=output, stderr=output)
+        try:
+            while time.perf_counter() - start < timeout:
+                if any(re.search(title, shown) for shown in titles()):
+                    shown = time.perf_counter() - start
+                    cpu, memory = usage(processes_with(runtime.marker))
+                    return {"window": shown, "cpu": cpu, "memory": memory}
+                if process.poll() is not None and not processes_with(runtime.marker):
+                    break
+                time.sleep(0.02)
+            output.seek(0)
+            raise Failure("no window: " + output.read().decode(errors="replace")[-300:].strip())
+        finally:
+            runtime.finish(prefix)
+            process.wait(30)
+
+
+if __name__ == "__main__":
+    print(json.dumps(measured(json.load(sys.stdin))))
