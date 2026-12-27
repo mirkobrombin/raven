@@ -7362,6 +7362,14 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_custom_target(listview_selection_fixture${width} ALL DEPENDS ${listview_selection_client})
                     add_test(NAME native_listview_selection_x${width} COMMAND raven --run-process --execution=native --timeout-ms=20000 ${listview_selection_client})
                     set_tests_properties(native_listview_selection_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                    set(listview_log_client ${CMAKE_CURRENT_BINARY_DIR}/listview-log${width}.exe)
+                    add_custom_command(OUTPUT ${listview_log_client}
+                        COMMAND ${webservices_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${webservices_entry},--no-insert-timestamp
+                            -o ${listview_log_client} ${LOADER_SOURCES}/listview_log_client.c -lcomctl32 -luser32 -lgdi32 -lkernel32
+                        DEPENDS ${LOADER_SOURCES}/listview_log_client.c VERBATIM)
+                    add_custom_target(listview_log_fixture${width} ALL DEPENDS ${listview_log_client})
+                    add_test(NAME native_listview_log_x${width} COMMAND raven --run-process --execution=native --timeout-ms=20000 ${listview_log_client})
+                    set_tests_properties(native_listview_log_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                     set(draw_text_client ${CMAKE_CURRENT_BINARY_DIR}/draw-text${width}.exe)
                     add_custom_command(OUTPUT ${draw_text_client}
                         COMMAND ${webservices_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${webservices_entry},--no-insert-timestamp
