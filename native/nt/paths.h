@@ -2,6 +2,7 @@
 
 #include "prefix.h"
 
+#include <dirent.h>
 #include <sys/stat.h>
 
 #include <array>
@@ -75,6 +76,14 @@ public:
 	// What a folder holds only on the other side of the layer: in the layer for a prefix folder, in the prefix for a layer folder, less
 	// what the program deleted, by host path. A listing adds them to the folder's own.
 	std::vector<std::filesystem::path> other_entries(const std::filesystem::path &directory) const;
+	// What a program finds in a folder: the wanted names, each with the host path that holds it for the program. A name on both sides of
+	// the program's layer is the layer's; one it deleted is not there. Nothing, with errno, when `listing`, the open folder, cannot be read.
+	struct Entry {
+		std::u16string name;
+		std::filesystem::path host;
+	};
+	std::optional<std::vector<Entry>> entries(const std::filesystem::path &directory, DIR *listing,
+		const std::function<bool(std::u16string_view)> &wanted) const;
 	// Readies a path for a change: a prefix file or folder the program does not own is copied to its layer first, when `copy` asks for
 	// its content, and the path names the copy from then on; a new one is made in the layer. A folder is copied with what it holds only
 	// for a move (`tree`). False when the copy fails.

@@ -16,6 +16,7 @@
 #include <cstdlib>
 #include <dirent.h>
 #include <fstream>
+#include <memory>
 #include <mutex>
 #include <pthread.h>
 #include <sys/inotify.h>
@@ -734,6 +735,54 @@ std::vector<std::filesystem::path> NativePaths::other_entries(const std::filesys
 		names.push_back(entry.path());
 	}
 	return names;
+}
+
+std::optional<std::vector<NativePaths::Entry>> NativePaths::entries(const std::filesystem::path &directory, DIR *listing,
+	const std::function<bool(std::u16string_view)> &wanted) const
+{
+	bool in_layer = false;
+	auto relative = layer_relative(directory, in_layer);
+	// Through a link of the prefix, the layer's entries are those of the folder it points to.
+	if (!relative.empty() && !in_layer)
+		if (const auto real = through_links(directory, true); real != directory)
+			if (auto followed = layer_relative(real, in_layer); !followed.empty())
+				relative = std::move(followed);
+	// The other side is read once, whole: looking there for each name costs more than the names do.
+	std::unordered_set<std::string> others;
+	const auto other = relative.empty() ? std::filesystem::path() : in_layer ? prefix.root() / relative : layer_root() / relative;
+	if (!other.empty()) {
+		const std::unique_ptr<DIR, int (*)(DIR *)> stream(::opendir(other.c_str()), ::closedir);
+		while (const auto *item = stream ? ::readdir(stream.get()) : nullptr)
+			if (const std::string_view name = item->d_name; name != "." && name != "..")
+				others.emplace(name);
+	}
+	// Everything in a folder of the layer shows, and all of the prefix to a program without one.
+	const bool all = in_layer || (!app_layer().active() && in_prefix(directory / "."));
+	std::vector<Entry> found;
+	for (;;) {
+		errno = 0;
+		const auto *item = ::readdir(listing);
+		if (!item) {
+			if (errno)
+				return std::nullopt;
+			break;
+		}
+		const bool both = !others.empty() && others.erase(item->d_name);
+		auto name = from_utf8(item->d_name);
+		if (!wanted(name))
+			continue;
+		auto host = directory / item->d_name;
+		if (all || listed(host))
+			found.push_back({std::move(name), both && !in_layer ? other / item->d_name : std::move(host)});
+	}
+	for (const auto &left : others) {
+		// A prefix entry the program deleted stays hidden; a layer entry always shows.
+		if (in_layer && app_layer().deleted(relative + "/" + left))
+			continue;
+		if (auto name = from_utf8(left); wanted(name))
+			found.push_back({std::move(name), other / left});
+	}
+	return found;
 }
 
 bool NativePaths::prepare_change(Resolved &resolved, bool copy, bool tree) const
