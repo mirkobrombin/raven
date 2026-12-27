@@ -23,6 +23,40 @@ static DWORD WINAPI mixed_waiter(void *parameter)
 	return 0;
 }
 
+typedef LONG(WINAPI *query_event)(HANDLE, int, void *, ULONG, ULONG *);
+
+/* What NtQueryEvent says of an event: its type (0 manual, 1 automatic), its state and the length, when asked for. */
+static int says(query_event query, HANDLE event, LONG type, LONG state)
+{
+	LONG information[2] = {-1, -1};
+	ULONG returned = 0;
+	if (query(event, 0, information, sizeof information, &returned) || information[0] != type || information[1] != state || returned != 8)
+		return 0;
+	information[0] = information[1] = -1;
+	return !query(event, 0, information, sizeof information, NULL) && information[0] == type && information[1] == state;
+}
+
+/* The questions the guest may answer itself, and those that stay the runtime's: refused ones say why, and change nothing. */
+static int questions(void)
+{
+	static ULONG elsewhere;
+	const query_event query = (query_event)(void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryEvent");
+	HANDLE manual = CreateEventW(0, TRUE, FALSE, 0), automatic = CreateEventW(0, FALSE, TRUE, 0), modify = 0;
+	LONG information[2] = {7, 7};
+	if (!query || !manual || !automatic) return 0;
+	for (unsigned round = 0; round < 100; ++round) {
+		if (!says(query, manual, 0, 0) || !says(query, automatic, 1, 1) || !SetEvent(manual) || !ResetEvent(automatic)) return 0;
+		if (!says(query, manual, 0, 1) || !says(query, automatic, 1, 0) || !ResetEvent(manual) || !SetEvent(automatic)) return 0;
+	}
+	if (query(manual, 0, information, 4, NULL) != (LONG)0xc0000004 || information[0] != 7 || query(manual, 0, NULL, 8, NULL) != (LONG)0xc0000005)
+		return 0;
+	if (query(manual, 0, information, 8, &elsewhere) || elsewhere != 8 || information[0]) return 0;
+	if (!DuplicateHandle(GetCurrentProcess(), manual, GetCurrentProcess(), &modify, EVENT_MODIFY_STATE, FALSE, 0)) return 0;
+	if (!SetEvent(modify) || !SetEvent(modify) || query(modify, 0, information, 8, NULL) != (LONG)0xc0000022) return 0;
+	if (!says(query, manual, 0, 1) || !CloseHandle(modify) || !CloseHandle(manual)) return 0;
+	return query(manual, 0, information, 8, NULL) == (LONG)0xc0000008 && CloseHandle(automatic);
+}
+
 static int joined(HANDLE thread)
 {
 	DWORD code = 1;
@@ -69,6 +103,7 @@ int raven_entry(void)
 	for (unsigned round = 0; round < 200; ++round)
 		if (!SetEvent(mixed) || WaitForSingleObject(ack, 5000) != WAIT_OBJECT_0) return 14;
 	if (!joined(thread)) return 15;
+	if (!questions()) return 16;
 
 	return 0;
 }
