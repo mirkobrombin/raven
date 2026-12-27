@@ -23,12 +23,15 @@ def main():
     limit, binaries = version(sys.argv[1]), sys.argv[2:]
     problems = []
     for binary in binaries:
+        headers = subprocess.run(["objdump", "-p", binary], capture_output=True, text=True, check=True).stdout
+        # A binary linked statically takes nothing from the system.
+        if "Dynamic Section" not in headers:
+            continue
         symbols = subprocess.run(["objdump", "-T", binary], capture_output=True, text=True, check=True).stdout
         needed = set(re.findall(r"\(GLIBC_([0-9.]+)\)\s+(\S+)", symbols))
         for wanted, name in sorted(needed):
             if version(wanted) > limit:
                 problems.append(f"{binary}: {name} needs GLIBC_{wanted}")
-        headers = subprocess.run(["objdump", "-p", binary], capture_output=True, text=True, check=True).stdout
         for library in re.findall(r"NEEDED\s+(\S+)", headers):
             if UNAVAILABLE.match(library):
                 problems.append(f"{binary}: needs {library}")
