@@ -173,7 +173,8 @@ raven_agent_exit:
  * tells when the runtime's process ends rather than the thread that started the guest. It uses no stack and takes no signal. The
  * result is the warden's id, or the error of opening the pidfd. Words 10 to 11 of the block are its own.
  *
- * Word 12 is as word 418 of a thread's block. */
+ * Word 12 is as word 418 of a thread's block. Word 13 counts the runtime's operations that make several calls (see hold_agent): while
+ * there is one, the thread does not sleep between them. */
 	.global raven_agent_service
 raven_agent_service:
 	mov rbx, rdi
@@ -193,6 +194,8 @@ raven_agent_service_rounds:
 	pause
 	dec ecx
 	jnz short 2b
+	cmp dword ptr [rbx + 104], 0
+	jne short 1b
 	mov rdi, rbx
 	mov esi, FUTEX_WAIT
 	xor r10d, r10d

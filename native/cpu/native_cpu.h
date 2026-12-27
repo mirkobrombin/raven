@@ -158,6 +158,18 @@ public:
 	pid_t agent_task() const;
 	// How many of the runtime's system calls the service thread made in place of a stopped task.
 	uint64_t agent_calls() const;
+	// Keeps the service thread awake while it lives, for an operation that makes several system calls in the guest: one made while the
+	// thread sleeps takes ten times as long.
+	class AgentHold {
+	public:
+		explicit AgentHold(uint32_t *count = nullptr) : count(count) {}
+		AgentHold(AgentHold &&other) noexcept : count(std::exchange(other.count, nullptr)) {}
+		AgentHold &operator=(AgentHold &&) = delete;
+		~AgentHold() { if (count) __atomic_sub_fetch(count, 1, __ATOMIC_RELEASE); }
+	private:
+		uint32_t *count;
+	};
+	[[nodiscard]] AgentHold hold_agent();
 	// A system call the service thread makes inside the guest, without stopping any task; an error number in the result throws.
 	uint64_t agent_syscall(uint64_t number, uint64_t a1 = 0, uint64_t a2 = 0, uint64_t a3 = 0, uint64_t a4 = 0, uint64_t a5 = 0,
 		uint64_t a6 = 0);

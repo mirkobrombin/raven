@@ -1923,6 +1923,18 @@ uint64_t NativeProcess::agent_calls() const
 	return state->agent_calls;
 }
 
+NativeProcess::AgentHold NativeProcess::hold_agent()
+{
+	// On one processor the thread would only keep the runtime from running, and a start prepared ahead of its request is in no hurry.
+	static const bool alone = std::thread::hardware_concurrency() < 2;
+	if (!state->agent_task || alone || warm_waiting())
+		return AgentHold();
+	auto *const count = reinterpret_cast<uint32_t *>(&state->agent_service[agent::service_block::held]);
+	if (!__atomic_fetch_add(count, 1, __ATOMIC_ACQ_REL))
+		::syscall(SYS_futex, &state->agent_service[agent::service_block::state], FUTEX_WAKE, 1, nullptr, nullptr, 0);
+	return AgentHold(count);
+}
+
 uint64_t NativeProcess::agent_syscall(uint64_t number, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6)
 {
 	namespace word = agent::service_block;
@@ -1936,9 +1948,11 @@ uint64_t NativeProcess::agent_syscall(uint64_t number, uint64_t a1, uint64_t a2,
 	std::memcpy(&service[word::arguments], arguments, sizeof arguments);
 	__atomic_store_n(progress, word::waiting, __ATOMIC_RELEASE);
 	::syscall(SYS_futex, progress, FUTEX_WAKE, 1, nullptr, nullptr, 0);
-	// Most calls take a few microseconds, less than going to sleep for them does. A start prepared ahead of its request is in no hurry.
+	// Most calls take a few microseconds, less than going to sleep for them does. A start prepared ahead of its request is in no hurry. An
+	// operation of several calls waits for the slower ones as well: a sleep takes ten times as long as they do.
 	static const bool alone = std::thread::hardware_concurrency() < 2;
-	for (unsigned looks = alone || warm_waiting() ? 0 : spin::rounds(200); looks && __atomic_load_n(progress, __ATOMIC_ACQUIRE) != word::done; --looks)
+	const unsigned most = __atomic_load_n(reinterpret_cast<const uint32_t *>(&service[word::held]), __ATOMIC_RELAXED) ? 1000 : 200;
+	for (unsigned looks = alone || warm_waiting() ? 0 : spin::rounds(most); looks && __atomic_load_n(progress, __ATOMIC_ACQUIRE) != word::done; --looks)
 		__builtin_ia32_pause();
 	const timespec slice{0, 100'000'000};
 	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
@@ -2144,6 +2158,7 @@ uint64_t NativeProcess::map_file(int descriptor, size_t size, uint64_t offset, b
 	state->require_memory();
 	memory_range(0, size, PROT_READ | PROT_WRITE, state->limit());
 	state->allocations.reserve(state->allocations.size() + 1);
+	const auto awake = hold_agent();
 	const auto path = "/proc/" + std::to_string(getpid()) + "/fd/" + std::to_string(descriptor);
 	std::vector<uint8_t> name(path.begin(), path.end());
 	name.push_back(0);
@@ -2441,6 +2456,7 @@ void NativeProcess::map_image(LoadedImage &image)
 	memory_range(base, size, PROT_NONE, state->limit());
 	const auto mappings = image.mappings();
 	state->image_allocations.reserve(state->image_allocations.size() + 1);
+	const auto awake = hold_agent();
 	const auto path = "/proc/" + std::to_string(getpid()) + "/fd/" + std::to_string(image.descriptor());
 	std::vector<uint8_t> name(path.begin(), path.end());
 	name.push_back(0);

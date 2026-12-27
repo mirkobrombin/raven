@@ -220,6 +220,7 @@ std::shared_ptr<GuestThread> NativeThreads::create(uint64_t start, uint64_t para
 	// Windows sets no small limit: the .NET thread pool parks a few hundred idle workers at once. The cap only stops a runaway loop.
 	if (live() >= 8192)
 		throw std::runtime_error("native guest thread limit reached");
+	const auto awake = process.hold_agent();
 	auto thread = std::make_shared<GuestThread>();
 	const uint64_t size = std::clamp<uint64_t>((stack_size + 0xffff) & ~uint64_t(0xffff), 256 * 1024, 64 * 1024 * 1024);
 	// The stack is reserved, as Windows reserves a thread's stack, and only its top is committed: Windows commits more as the thread
@@ -524,6 +525,7 @@ void NativeThreads::release_resources(GuestThread &thread)
 {
 	if (thread.main || !thread.teb)
 		return;
+	const auto awake = process.hold_agent();
 	process.stop_thread(thread.snapshot);
 	if (thread.snapshot.served_guest) {
 		process.unmap_memory(thread.snapshot.served_guest);

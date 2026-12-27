@@ -57,7 +57,7 @@ inline size_t born() { return size_t(raven_agent_born - raven_agent); }
 
 // The words of the service thread's block (see agent.S): the state, the call's number, its six arguments and its result.
 namespace service_block {
-constexpr size_t state = 0, number = 1, arguments = 2, result = 8, calm = 9;
+constexpr size_t state = 0, number = 1, arguments = 2, result = 8, calm = 9, held = 13;
 // The agent's own call that starts a guest thread (see agent.S): the top of its stack and its block.
 constexpr uint64_t start_thread = 1000;
 // The agent's own call that starts the guest's warden (see agent.S), which ends the guest's process group once the runtime's process,
