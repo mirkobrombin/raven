@@ -8,9 +8,9 @@
 namespace raven {
 
 // How the rows of an area are copied best. The rows of a surface lie a whole line apart, so every one starts in memory the processor
-// does not expect: on Intel's processors the place of the next row is asked for while this one is copied. Doing so line by line takes up
-// to an eighth less time than the library's copy on the newest; two older ones gain more, up to a fifth, from asking for the whole next
-// row first and leaving the copy to the library. AMD's copy a blit's rows fastest with the library alone.
+// does not expect: the place of the next row is asked for while this one is copied. Doing so line by line takes up to an eighth less
+// time than the library's copy on Intel's newest and a little less on AMD's; two older ones of Intel's gain more, up to a fifth, from
+// asking for the whole next row first and leaving the copy to the library.
 enum class RowCopy { plain, lines, whole };
 
 inline RowCopy row_copy()
@@ -19,7 +19,7 @@ inline RowCopy row_copy()
 		__builtin_cpu_init();
 		if (__builtin_cpu_is("icelake-server") || __builtin_cpu_is("sapphirerapids"))
 			return RowCopy::whole;
-		return __builtin_cpu_is("intel") && __builtin_cpu_supports("avx2") ? RowCopy::lines : RowCopy::plain;
+		return __builtin_cpu_supports("avx2") ? RowCopy::lines : RowCopy::plain;
 	}();
 	return way;
 }
