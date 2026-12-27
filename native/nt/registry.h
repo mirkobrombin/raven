@@ -71,6 +71,7 @@ private:
 	};
 	mutable Stamp stamp, layer_stamp;
 	static Stamp stamp_of(const std::filesystem::path &path);
+	static Stamp stamp_of(int descriptor);
 	Stamp current_stamp() const { return stamp_of(file); }
 	void replay_layer();
 	void refresh() const;

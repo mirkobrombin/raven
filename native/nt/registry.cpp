@@ -1164,6 +1164,14 @@ NativeRegistry::Stamp NativeRegistry::stamp_of(const std::filesystem::path &path
 	return {status.st_mtim.tv_sec, status.st_mtim.tv_nsec, status.st_size, static_cast<long long>(status.st_ino)};
 }
 
+NativeRegistry::Stamp NativeRegistry::stamp_of(int descriptor)
+{
+	struct stat status{};
+	if (::fstat(descriptor, &status))
+		return {};
+	return {status.st_mtim.tv_sec, status.st_mtim.tv_nsec, status.st_size, static_cast<long long>(status.st_ino)};
+}
+
 // Several processes of a prefix share the hive file: a change made by another one is read before this one looks at or changes the hive.
 void NativeRegistry::refresh() const
 {
@@ -1220,12 +1228,15 @@ void NativeRegistry::journal(const std::string &records, std::u16string_view fol
 	if (file.empty() || seeding)
 		return;
 	if (!layer_file.empty() && !layer_owns(folded)) {
-		// The layer is the program's own; it is read again whole, with whatever another process of the program appended to it.
+		// The layer is the program's own; it is read again whole once another process of the program appended to it. Without that the keys
+		// here say what it holds already.
 		std::filesystem::create_directories(layer_file.parent_path());
 		const int descriptor = ::open(layer_file.c_str(), O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0644);
 		if (descriptor < 0)
 			throw std::runtime_error("cannot write the registry layer");
 		::flock(descriptor, LOCK_EX);
+		const auto before = stamp_of(descriptor);
+		const bool known = before == layer_stamp || (layer_stamp == Stamp{} && !before.size);
 		size_t written = 0;
 		while (written < records.size()) {
 			const auto done = ::write(descriptor, records.data() + written, records.size() - written);
@@ -1233,6 +1244,8 @@ void NativeRegistry::journal(const std::string &records, std::u16string_view fol
 				break;
 			written += size_t(done);
 		}
+		if (known && written == records.size())
+			layer_stamp = stamp_of(descriptor);
 		::flock(descriptor, LOCK_UN);
 		::close(descriptor);
 		if (written != records.size())
@@ -1259,7 +1272,8 @@ void NativeRegistry::journal(const std::string &records, std::u16string_view fol
 		loaded = 0;
 	}
 	// What the other processes appended comes first in the file and this change after it: reading their records and then these again
-	// leaves the keys as every process that reads the file sees them.
+	// leaves the keys as every process that reads the file sees them. Without any, the keys here are that already.
+	const bool known = loaded && opened.st_size == loaded;
 	size_t written = 0;
 	while (written < records.size()) {
 		const auto done = ::write(descriptor, records.data() + written, records.size() - written);
@@ -1267,11 +1281,15 @@ void NativeRegistry::journal(const std::string &records, std::u16string_view fol
 			break;
 		written += size_t(done);
 	}
-	const bool whole = !loaded;
-	replay(loaded);
-	if (whole && zones_shown)
-		add_time_zones();
-	stamp = current_stamp();
+	if (known && written == records.size())
+		loaded += (long long)written;
+	else {
+		const bool whole = !loaded;
+		replay(loaded);
+		if (whole && zones_shown)
+			add_time_zones();
+	}
+	stamp = stamp_of(descriptor);
 	if (written == records.size() && layer_file.empty() && stamp.size > 4 * 1024 * 1024 && stamp.size > 3 * compacted)
 		save();
 	::flock(descriptor, LOCK_UN);
