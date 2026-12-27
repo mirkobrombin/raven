@@ -10,6 +10,7 @@
 #include <stdexcept>
 #include <thread>
 #include <sys/inotify.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -88,6 +89,21 @@ int main()
 		raven::publish_window(window,4,2);
 		raven::publish_window_traits(window,{});
 		check(raven::foreign_frames_stamp()==before,"a window of the program's own unsettled the stamp");
+		// The same traits again leave the file as it is; others replace it.
+		const auto file=[&] {
+			struct stat status{};
+			for (const auto &entry : std::filesystem::recursive_directory_iterator(pattern))
+				if (entry.path().extension()==".traits") check(::stat(entry.path().c_str(),&status)==0,"cannot look at the traits");
+			return status.st_ino;
+		};
+		const auto first_file=file();
+		check(first_file!=0,"the traits were not written");
+		raven::publish_window_traits(window,{});
+		check(file()==first_file,"unchanged traits were written again");
+		raven::ForeignWindowTraits titled;
+		titled.title="another title";
+		raven::publish_window_traits(window,titled);
+		check(file()!=first_file,"changed traits were not written");
 		raven::withdraw_window(window);
 		check(raven::foreign_frames_stamp()==before && settled_stamp()==before,"a window of the program's own moved the stamp");
 		// A message posted to a window is.

@@ -14,6 +14,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <sstream>
 #include <vector>
 #include <mutex>
@@ -135,6 +136,11 @@ struct LockedWrites {
 	}
 };
 LockedWrites locked_writes;
+
+// The traits files as this process last wrote them, by window: a window is given the same ones again and again while it is made and shown.
+std::mutex written_lock;
+// Never destroyed: a thread still at work while the process ends may close a window.
+std::map<uint64_t, std::string> &written_traits = *new std::map<uint64_t, std::string>;
 }
 
 void publish_window(uint64_t window, uint32_t width, uint32_t height)
@@ -160,6 +166,8 @@ void publish_window(uint64_t window, uint32_t width, uint32_t height)
 void withdraw_window(uint64_t window)
 {
 	locked_writes.note();
+	const std::lock_guard guard(written_lock);
+	written_traits.erase(window);
 	std::error_code error;
 	std::filesystem::remove(window_records() / (window_name(window) + ".window"), error);
 	std::filesystem::remove(window_directory() / (window_name(window) + ".pixels"), error);
@@ -172,16 +180,22 @@ void publish_window_traits(uint64_t window, const ForeignWindowTraits &traits)
 	locked_writes.note();
 	if (sandbox().trusted())
 		return;
+	const auto text = std::to_string(traits.style) + ' ' + std::to_string(traits.ex_style) + ' ' + std::to_string(traits.parent) +
+		(traits.visible ? " 1\n" : " 0\n") + traits.class_name + '\n' + traits.title;
+	const std::lock_guard guard(written_lock);
+	auto &written = written_traits[window];
+	if (written == text)
+		return;
 	const auto &directory = window_records();
 	const auto final_path = directory / (window_name(window) + ".traits");
 	const auto temporary = directory / (window_name(window) + ".traits." + std::to_string(::getpid()));
-	{
-		std::ofstream output(temporary, std::ios::trunc);
-		output << traits.style << ' ' << traits.ex_style << ' ' << traits.parent << ' ' << (traits.visible ? 1 : 0) << '\n' << traits.class_name << '\n'
-			<< traits.title;
-	}
+	std::ofstream output(temporary, std::ios::trunc);
+	output << text;
+	output.close();
 	std::error_code error;
 	std::filesystem::rename(temporary, final_path, error);
+	// What could not be written is tried again with the next change.
+	written = output && !error ? text : std::string();
 }
 
 struct ForeignRecord {
