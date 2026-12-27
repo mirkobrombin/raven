@@ -576,6 +576,8 @@ int main(int argc, char **argv)
 				check(raven::moved_provider(raven::runtime_provider(library, base, names, false, {}, ordinals, fast), 0x7ff812340000ULL) == made,
 					"a moved provider differs from the one made at its base");
 			}
+			check(raven::moved_provider(raven::runtime_provider(library, 0x70000000, names, true, {}, ordinals), 0x71230000) ==
+				raven::runtime_provider(library, 0x71230000, names, true, {}, ordinals), "a moved 32-bit provider differs from the one made at its base");
 		}
 		rejected([&] { raven::moved_provider(raven::runtime_provider("gdi32.dll", 0x50000000, raven::system_export_names("gdi32.dll"), true), base); });
 		std::vector<std::string> storage;

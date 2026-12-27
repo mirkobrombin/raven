@@ -671,9 +671,9 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 		for (const auto &item : kernel32_table().names)
 			own_names.push_back(item.name);
 		const auto names = with_imports("kernel32.dll", own_names);
-		const auto size = PEImage(runtime_provider("kernel32.dll", 0x70000000ULL, names, true)).image_size;
-		const auto base = provider_base(modules, size);
-		auto &provider = modules.add("kernel32.dll", runtime_provider("kernel32.dll", base, names, true), base);
+		auto bytes = runtime_provider("kernel32.dll", 0x70000000ULL, names, true);
+		const auto base = provider_base(modules, PEImage(bytes).image_size);
+		auto &provider = modules.add("kernel32.dll", moved_provider(std::move(bytes), base), base);
 		provider.runtime_api = true;
 		overlay(provider, "kernel32.dll");
 		for (const auto &symbol : provider.exports) {
@@ -691,9 +691,9 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 		own.insert(own.end(), pending.begin(), pending.end());
 		const auto exports = with_imports(dll, own);
 		const auto ordinals = system_export_ordinals(dll);
-		const auto size = PEImage(runtime_provider(dll, 0x70000000ULL, exports, true, {}, ordinals)).image_size;
-		const auto base = provider_base(modules, size);
-		auto &provider = modules.add(dll, runtime_provider(dll, base, exports, true, {}, ordinals), base);
+		auto bytes = runtime_provider(dll, 0x70000000ULL, exports, true, {}, ordinals);
+		const auto base = provider_base(modules, PEImage(bytes).image_size);
+		auto &provider = modules.add(dll, moved_provider(std::move(bytes), base), base);
 		provider.runtime_api = true;
 		overlay(provider, dll);
 		for (const auto &symbol : provider.exports) {
@@ -768,9 +768,9 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 		std::vector<std::pair<std::string_view, uint16_t>> numbered(published_numbers.begin(), published_numbers.end());
 		if (const auto extra = unknown_ordinals.find(dll); extra != unknown_ordinals.end())
 			numbered.insert(numbered.end(), extra->second.begin(), extra->second.end());
-		const auto size = PEImage(runtime_provider(dll, 0x70000000ULL, merged, true, data, numbered)).image_size;
-		const auto base = provider_base(modules, size);
-		auto &provider = modules.add(provider_key, runtime_provider(dll, base, merged, true, data, numbered), base);
+		auto bytes = runtime_provider(dll, 0x70000000ULL, merged, true, data, numbered);
+		const auto base = provider_base(modules, PEImage(bytes).image_size);
+		auto &provider = modules.add(provider_key, moved_provider(std::move(bytes), base), base);
 		provider.runtime_api = true;
 		overlay(provider, dll);
 		for (const auto &symbol : provider.exports) {

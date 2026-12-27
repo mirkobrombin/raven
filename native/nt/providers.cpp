@@ -1988,9 +1988,25 @@ size_t fast_stub_trap_offset(std::string_view module, std::string_view name)
 
 std::vector<uint8_t> moved_provider(std::vector<uint8_t> bytes, uint64_t base)
 {
-	if (bytes.size() < 0xb8 || bytes[0x98] != 0x0b || bytes[0x99] != 0x02)
-		throw std::runtime_error("only a 64-bit provider can be moved");
-	std::memcpy(bytes.data() + 0xb0, &base, 8);
+	if (bytes.size() >= 0xb8 && bytes[0x98] == 0x0b && bytes[0x99] == 0x02) {
+		std::memcpy(bytes.data() + 0xb0, &base, 8);
+		return bytes;
+	}
+	uint32_t made = 0, directory = 0;
+	if (bytes.size() < 0x200 || bytes[0x98] != 0x0b || bytes[0x99] != 0x01 || base > UINT32_MAX - 0x100000)
+		throw std::runtime_error("a provider cannot be moved there");
+	std::memcpy(&made, bytes.data() + 0xb4, 4);
+	std::memcpy(&directory, bytes.data() + 0xf8, 4);
+	const auto delta = uint32_t(base) - made;
+	std::memcpy(bytes.data() + 0xb4, &base, 4);
+	// The exports, 16 bytes each, come before the export directory; a served one starts with its own address (see runtime_provider).
+	for (size_t code = 0x200; code + 16 <= bytes.size() && code < directory - 0x1000 + 0x200; code += 16)
+		if (bytes[code] == 0xb8 && bytes[code + 5] == 0xe8) {
+			uint32_t address = 0;
+			std::memcpy(&address, bytes.data() + code + 1, 4);
+			address += delta;
+			std::memcpy(bytes.data() + code + 1, &address, 4);
+		}
 	return bytes;
 }
 
