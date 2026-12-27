@@ -3765,6 +3765,14 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 		std::vector<uint8_t *> places;
 		std::vector<std::pair<uint8_t *, std::array<uint8_t, 12>>> entries;
 		std::vector<std::pair<uint8_t *, std::array<uint8_t, 7>>> tails;
+		// Has a stub load its thread's block through GS; every completion trap keeps its offset.
+		void take_thread_block(uint8_t *stub)
+		{
+			std::array<uint8_t, 12> previous{};
+			std::copy_n(stub, previous.size(), previous.begin());
+			entries.emplace_back(stub, previous);
+			std::copy(served_stub::local_block().begin(), served_stub::local_block().end(), stub);
+		}
 		~ServedPointers()
 		{
 			for (auto *place : places)
@@ -3804,10 +3812,7 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 				// A call the thread's host thread answers: its stub takes the thread's block as the served ones do.
 				if (!call_stubs() || !process.parallel() || !stub_at(image, stub) || image[stub] != 0x4c || changes_context(symbol.names.at(0)))
 					continue;
-				std::array<uint8_t, 12> previous{};
-				std::copy_n(image.data() + stub, previous.size(), previous.begin());
-				served_pointers.entries.emplace_back(image.data() + stub, previous);
-				std::copy(served_stub::local_block().begin(), served_stub::local_block().end(), image.data() + stub);
+				served_pointers.take_thread_block(image.data() + stub);
 				called_stubs.push_back(module->loaded.base() + stub);
 				if (cycles_named)
 					stub_names.emplace(module->loaded.base() + stub, symbol.names.at(0));
@@ -3816,11 +3821,7 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 				continue;
 			}
 			if (process.parallel()) {
-				std::array<uint8_t, 12> previous{};
-				std::copy_n(image.data() + stub, previous.size(), previous.begin());
-				served_pointers.entries.emplace_back(image.data() + stub, previous);
-				// Load this thread's block through GS; keep every completion trap at its original offset.
-				std::copy(served_stub::local_block().begin(), served_stub::local_block().end(), image.data() + stub);
+				served_pointers.take_thread_block(image.data() + stub);
 			} else {
 				int32_t displacement = 0;
 				std::memcpy(&displacement, image.data() + stub + 3, 4);
@@ -3856,10 +3857,7 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 				const auto stub = uint32_t(symbol.address + service_stub);
 				if (!number || changes_context(service) || entered.contains(number) || !stub_at(image, stub))
 					continue;
-				std::array<uint8_t, 12> previous{};
-				std::copy_n(image.data() + stub, previous.size(), previous.begin());
-				served_pointers.entries.emplace_back(image.data() + stub, previous);
-				std::copy(served_stub::local_block().begin(), served_stub::local_block().end(), image.data() + stub);
+				served_pointers.take_thread_block(image.data() + stub);
 				const uint64_t address = ntdll->second->loaded.base() + stub;
 				entered.emplace(number, address);
 				called_stubs.push_back(address);
