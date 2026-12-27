@@ -151,6 +151,9 @@ private:
 	std::optional<std::filesystem::path> drive_root(char16_t letter) const;
 	// The folder of each drive of the prefix from C: to Y:, opened at its first use (O_PATH); -1 until then.
 	mutable std::array<std::atomic<int>, 23> drive_folders;
+	// The prefix's own folder, held open likewise.
+	mutable std::atomic<int> prefix_folder{-1};
+	int root_folder() const;
 	std::optional<Resolved> resolve_direct(const std::u16string &path) const;
 	// The path relative to the prefix of a prefix or layer host path, and which of them it is in; empty outside both.
 	std::string layer_relative(const std::filesystem::path &host, bool &in_layer) const;

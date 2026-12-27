@@ -19,8 +19,10 @@
 #include <memory>
 #include <mutex>
 #include <pthread.h>
+#include <linux/openat2.h>
 #include <sys/inotify.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <time.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -311,6 +313,8 @@ NativePaths::~NativePaths()
 	for (auto &folder : drive_folders)
 		if (const int descriptor = folder.load(std::memory_order_relaxed); descriptor >= 0)
 			::close(descriptor);
+	if (const int descriptor = prefix_folder.load(std::memory_order_relaxed); descriptor >= 0)
+		::close(descriptor);
 }
 
 int NativePaths::status(const std::filesystem::path &host, struct stat &result, bool follow) const
@@ -636,9 +640,36 @@ std::string NativePaths::layer_relative(const std::filesystem::path &host, bool 
 
 // A prefix path as an installed program sees it: its layer's copy stands over the prefix's, a path it deleted is missing, and what it
 // makes where it does not own goes to the layer.
+int NativePaths::root_folder() const
+{
+	int descriptor = prefix_folder.load(std::memory_order_acquire);
+	if (descriptor < 0) {
+		const int opened = ::open(prefix.root().c_str(), O_PATH | O_DIRECTORY | O_CLOEXEC);
+		// Two threads may open it at once: the first one stored is kept.
+		if (opened >= 0 && prefix_folder.compare_exchange_strong(descriptor, opened, std::memory_order_acq_rel))
+			return opened;
+		if (opened >= 0)
+			::close(opened);
+	}
+	return descriptor;
+}
+
 std::filesystem::path NativePaths::through_links(const std::filesystem::path &host, bool whole) const
 {
 	const auto folder = whole ? host : host.parent_path();
+	// Nearly no folder is reached through a link: the kernel says so in one walk, where the library asks about each folder on the way.
+	const auto &path = folder.native(), &root = prefix.root().native();
+	if (path.size() > root.size() + 1 && path.starts_with(root) && path[root.size()] == '/') {
+		const int top = root_folder();
+		open_how how{};
+		how.flags = O_PATH | O_CLOEXEC;
+		how.resolve = RESOLVE_NO_SYMLINKS | RESOLVE_BENEATH;
+		const int opened = top < 0 ? -1 : int(::syscall(SYS_openat2, top, path.c_str() + root.size() + 1, &how, sizeof how));
+		if (opened >= 0) {
+			::close(opened);
+			return host;
+		}
+	}
 	std::error_code error;
 	const auto real = std::filesystem::weakly_canonical(folder, error);
 	if (error || real == folder)
