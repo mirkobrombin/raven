@@ -84,9 +84,11 @@ public:
 	// that declines often, returns at once and is reached only from the registry.
 	void decline() { declined_call = true; }
 	bool declined() const { return declined_call; }
+	// Made by another call to be answered in its place: the registry looks at the first call alone, so this one cannot be left to it.
+	bool inner() const { return inner_call; }
 
 private:
-	bool declined_call = false;
+	bool declined_call = false, inner_call = false;
 	uint8_t *lent_at(uint64_t address, size_t size) const;
 	// How many of the bytes wanted at an address can be read at once: a loan ends where its bytes do.
 	size_t readable(uint64_t address, size_t wanted) const;

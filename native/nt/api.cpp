@@ -65,6 +65,8 @@ ApiCall ApiCall::with(std::vector<uint64_t> words) const
 	ApiCall made = *this;
 	made.arguments = std::move(words);
 	made.result = 0;
+	made.declined_call = false;
+	made.inner_call = true;
 	return made;
 }
 
@@ -326,7 +328,11 @@ void ApiRegistry::add(std::string_view name, uint32_t arguments, ApiHandler hand
 void ApiRegistry::wrap(std::string_view name, uint32_t arguments, std::function<void(ApiCall &, const ApiHandler &)> handler)
 {
 	auto &entry = entries.try_emplace(std::string(name), Entry{arguments, nullptr, adding_kernel, adding_desktop}).first->second;
-	auto previous = entry.handler ? std::move(entry.handler) : ApiHandler([](ApiCall &) { throw ApiDeclined{}; });
+	auto previous = entry.handler ? std::move(entry.handler) : ApiHandler([](ApiCall &call) {
+		if (call.inner())
+			throw ApiDeclined{};
+		call.decline();
+	});
 	entry.handler = [previous = std::move(previous), handler = std::move(handler)](ApiCall &call) { handler(call, previous); };
 }
 
