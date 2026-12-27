@@ -162,6 +162,10 @@ for fixture in fixtures:
 fixture = next((fixture for fixture in fixtures if fixture.endswith("64.exe")), None)
 if fixture:
 	prefix = prefix_of("warm", "")
+	# A start made ahead is given up when the program's folder changes, so the program has one that no other test writes to.
+	alone = os.path.join(work, "alone")
+	os.mkdir(alone)
+	fixture = shutil.copy(fixture, alone)
 	environment = {**os.environ, "RAVEN_PREFIX": prefix, "RAVEN_WARM_SECONDS": "30"}
 	environment.pop("RAVEN_WARM")
 
