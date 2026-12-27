@@ -3131,6 +3131,29 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 			}
 		}
 	}
+	// A service's entry leads to a stub its thread's host thread answers, as the other calls' stubs. The services that act on the
+	// thread's registers keep the system call, as their calls keep the breakpoint.
+	std::map<uint32_t, uint64_t> entered;
+	if (const auto ntdll = modules.all().find("ntdll.dll"); ntdll != modules.all().end() && ntdll->second->runtime_api)
+		if (call_stubs() && parallel)
+			for (const auto &symbol : ntdll->second->exports) {
+				if (!symbol.address || symbol.names.empty() || !symbol.forwarder.empty())
+					continue;
+				const uint32_t number = nt_service_number("ntdll.dll", symbol.names.at(0));
+				const std::string service = number ? "Nt" + symbol.names.at(0).substr(2) : std::string();
+				auto image = ntdll->second->loaded.data();
+				const auto stub = uint32_t(symbol.address + service_stub);
+				if (!number || changes_context(service) || entered.contains(number) || !stub_at(image, stub))
+					continue;
+				served_pointers.take_thread_block(image.data() + stub);
+				const uint64_t address = ntdll->second->loaded.base() + stub;
+				entered.emplace(number, address);
+				called_stubs.push_back(address);
+				if (cycles_named)
+					stub_names.emplace(address, service);
+				if (beside_api("ntdll.dll", service))
+					beside_names.emplace(address, service);
+			}
 	// A warm host stops here, before the guest process exists: each start forked from it goes on with images of its own.
 	warm_point([&] {
 		for (const auto &[name, module] : modules.all())
@@ -3850,32 +3873,9 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 	close(served_file);
 	for (auto *place : served_pointers.places)
 		std::memcpy(place, &served_guest, 8);
-	// A service's entry leads to a stub its thread's host thread answers, as the other calls' stubs. The services that act on the
-	// thread's registers keep the system call, as their calls keep the breakpoint.
 	uint64_t timed_service_return = 0;
-	if (const auto ntdll = modules.all().find("ntdll.dll"); ntdll != modules.all().end() && ntdll->second->runtime_api) {
-		std::map<uint32_t, uint64_t> entered;
-		if (call_stubs() && process.parallel())
-			for (const auto &symbol : ntdll->second->exports) {
-				if (!symbol.address || symbol.names.empty() || !symbol.forwarder.empty())
-					continue;
-				const uint32_t number = nt_service_number("ntdll.dll", symbol.names.at(0));
-				const std::string service = number ? "Nt" + symbol.names.at(0).substr(2) : std::string();
-				auto image = ntdll->second->loaded.data();
-				const auto stub = uint32_t(symbol.address + service_stub);
-				if (!number || changes_context(service) || entered.contains(number) || !stub_at(image, stub))
-					continue;
-				served_pointers.take_thread_block(image.data() + stub);
-				const uint64_t address = ntdll->second->loaded.base() + stub;
-				entered.emplace(number, address);
-				called_stubs.push_back(address);
-				if (cycles_named)
-					stub_names.emplace(address, service);
-				if (beside_api("ntdll.dll", service))
-					beside_names.emplace(address, service);
-			}
+	if (const auto ntdll = modules.all().find("ntdll.dll"); ntdll != modules.all().end() && ntdll->second->runtime_api)
 		timed_service_return = map_service_page(process, entered, service_view, service_query);
-	}
 	if (cycles_named) {
 		stub_names.insert(served_names.begin(), served_names.end());
 		CallCycles::instance().set_names(std::move(stub_names));
