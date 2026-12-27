@@ -58,12 +58,8 @@ std::vector<const PEModule *> initialization_order(const ModuleSet &modules, con
 	for (const auto &[name, module] : modules.all()) {
 		found_entry |= module.get() == &entry;
 		dependencies[module.get()];
-		for (const auto &symbol : module->imports) {
-			const auto path = modules.resolution_path(symbol);
-			dependencies[module.get()].push_back(path.at(0));
-			for (size_t index = 1; index < path.size(); ++index)
-				dependencies[path[index - 1]].push_back(path[index]);
-		}
+		for (const auto &[from, to] : modules.dependencies(*module))
+			dependencies[from].push_back(to);
 	}
 	if (!found_entry)
 		throw std::runtime_error("native initialization entry is outside its module graph");

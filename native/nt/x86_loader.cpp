@@ -346,6 +346,12 @@ std::vector<PEModule *> NativeX86Loader::take_unreachable()
 	while (!pending.empty()) {
 		const auto *module = pending.back();
 		pending.pop_back();
+		try {
+			for (const auto &[from, dependency] : modules.dependencies(*module))
+				reach(dependency);
+			continue;
+		} catch (const std::runtime_error &) {
+		}
 		for (const auto &symbol : module->imports) {
 			// A library the program starts with can name what this runtime does not have; that leads nowhere.
 			try {

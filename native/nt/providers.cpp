@@ -5201,10 +5201,9 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 		while (!pending.empty()) {
 			const auto *module = pending.back();
 			pending.pop_back();
-			for (const auto &symbol : module->imports)
-				for (const auto *dependency : modules.resolution_path(symbol))
-					if (reachable.insert(dependency).second)
-						pending.push_back(dependency);
+			for (const auto &[from, dependency] : modules.dependencies(*module))
+				if (reachable.insert(dependency).second)
+					pending.push_back(dependency);
 		}
 		std::vector<const PEModule *> released;
 		loading = true;

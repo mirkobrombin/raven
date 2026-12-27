@@ -244,6 +244,7 @@ void ModuleSet::remove(const PEModule &module)
 		throw std::runtime_error("PE removal requires an owned module");
 	data_names.erase(found->first);
 	movable_names.erase(found->first);
+	known_dependencies.clear();
 	modules.erase(found);
 }
 
@@ -265,6 +266,24 @@ std::vector<const PEModule *> ModuleSet::resolution_path(const PEImport &symbol)
 			throw;
 	}
 	return path;
+}
+
+const ModuleSet::Dependencies &ModuleSet::dependencies(const PEModule &module) const
+{
+	const auto known = known_dependencies.find(&module);
+	if (known != known_dependencies.end() && known->second.imports == module.imports.size())
+		return known->second.edges;
+	KnownDependencies found{module.imports.size(), {}};
+	std::set<Dependencies::value_type> seen;
+	for (const auto &symbol : module.imports) {
+		const PEModule *from = &module;
+		for (const auto *to : resolution_path(symbol)) {
+			if (seen.emplace(from, to).second)
+				found.edges.emplace_back(from, to);
+			from = to;
+		}
+	}
+	return (known_dependencies[&module] = std::move(found)).edges;
 }
 
 uint64_t ModuleSet::resolve(std::string module, std::string name, uint32_t ordinal, bool by_ordinal,

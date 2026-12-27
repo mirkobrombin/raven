@@ -185,6 +185,9 @@ int main(int argc, char **argv)
 					auto order = raven::initialization_order(modules, *entry);
 					check(precedes(order, &base, &dependent) && precedes(order, &dependent, entry), "static dependency initialization order differs");
 					// Exercise activated forwarder edges independently of guest execution.
+					const auto &known = modules.dependencies(dependent);
+					check(&known == &modules.dependencies(dependent) && std::count(known.begin(), known.end(),
+						raven::ModuleSet::Dependencies::value_type(&dependent, &base)) == 1, "the dependencies of a library differ");
 					base.exports.push_back({500, 1, {"Through"}, "dependent.DependentState"});
 					dependent.imports.clear();
 					entry->imports = {{"base.dll", "Through", 0, false, 0}};

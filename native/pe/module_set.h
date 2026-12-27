@@ -89,6 +89,10 @@ public:
 	const PEModule &resource_image(const PEModule &module) const;
 	uint64_t resolve(const PEImport &symbol) const;
 	std::vector<const PEModule *> resolution_path(const PEImport &symbol) const;
+	// What the imports of a module depend on, each dependency once, in the order the imports first reach it: the library an import names,
+	// and each library a forwarded export leads to. Kept once found, as the imports of a loaded image stay bound to what they were bound to.
+	using Dependencies = std::vector<std::pair<const PEModule *, const PEModule *>>;
+	const Dependencies &dependencies(const PEModule &module) const;
 	// Binds the imports of every image, or only of the images `which` picks: a library loaded later leaves the import tables of the
 	// images already bound as they are, with whatever the program wrote into them since, as Windows does.
 	size_t bind_imports(const std::function<bool(const PEModule &)> &which = {});
@@ -122,6 +126,12 @@ private:
 	std::set<std::string> movable_names;
 	std::function<bool(const std::string &)> answered;
 	std::vector<AbsentImport> absent;
+	struct KnownDependencies {
+		// The imports they were found for: an image loaded only to be read has its imports dropped after it is added.
+		size_t imports = 0;
+		Dependencies edges;
+	};
+	mutable std::map<const PEModule *, KnownDependencies> known_dependencies;
 	bool adding_data = false;
 	bool bound_any = false;
 	uint64_t resolve(std::string module, std::string name, uint32_t ordinal, bool by_ordinal,
