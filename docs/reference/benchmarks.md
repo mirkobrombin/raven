@@ -58,6 +58,19 @@ Raven uses its default execution mode. The controlled workload uses ClassiCube 1
 
 The downloadable data includes these raw FPS samples, the configuration and the measured Raven binary SHA-256. The supplied runner groups trials by runtime; use separate one-trial runs to alternate runtimes.
 
+## The comparison every night
+
+After each nightly is published, the [Benchmark workflow](https://github.com/mirkobrombin/raven/actions/workflows/benchmark.yml) measures that nightly, the newest Wine that Fedora packages and the newest Soda on one machine per group of workloads. Its summary has the tables:
+
+| Group | What it measures |
+| --- | --- |
+| Programs | The first run in a new prefix, starting a program, a SQLite query, 7-Zip compression and extraction |
+| Windows calls | Waits, locks and events, files, the registry, messages, windows, drawing and text |
+| Graphics | Direct3D 9, 11 and 12 frames shaped like a game's, and ClassiCube |
+| Applications and installers | Notepad++, 7-Zip and WinMerge: their setup, the time to their window, processor time and memory |
+
+Every trial starts from a fresh prefix and the runtimes take turns. All three load the same DXVK and vkd3d-proton. A workload that fails stays in the table as failed. The machines are shared and have no graphics card, so use these tables to see where Raven stands and whether it gets worse, not to quote frame rates.
+
 ## Run them yourself
 
 Run these commands from the Raven repository after building the runtime and test fixtures. Replace the absolute input paths with your own files. The scripts use positional arguments, not `--help`.
