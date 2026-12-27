@@ -2441,8 +2441,8 @@ static void start_guest_events(NativeProcess &process, ModuleSet &modules, std::
 		process.drop_descriptor(device);
 	std::memcpy(table + GuestEvents::device, alerted < 0 ? &alerted : &device, 4);
 	std::memcpy(table + GuestEvents::alert, &alerted, 4);
-	// Some 30 microseconds, about twice what it takes to put a thread to sleep and wake it.
-	const uint32_t tries = NativeThreads::one_processor() ? 0 : 90000;
+	// Some 10 microseconds: a thread that is awake answers in two or three, and one that is not is worth sleeping for.
+	const uint32_t tries = NativeThreads::one_processor() ? 0 : 30000;
 	std::memcpy(table + GuestEvents::tries, &tries, 4);
 	NativeProcess::set_guest_windows(std::move(windows), gate, [table, guest](uint64_t slot) {
 		if (slot >= guest + GuestEvents::header && slot < guest + GuestEvents::size)
