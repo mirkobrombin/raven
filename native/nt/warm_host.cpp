@@ -13,6 +13,7 @@
 #include <iostream>
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 #include <dirent.h>
 #include <fcntl.h>
@@ -38,6 +39,9 @@ int listener_channel = -1, request = -1;
 std::vector<Stamp> stamps;
 // In a start forked ahead of its request, where the request's standard streams come from.
 int ready_channel = -1;
+// Where a start tells its host how it ended, and the process that does.
+int told_channel = -1;
+pid_t told_process = -1;
 // What waits for the request's standard streams in a start forked ahead.
 std::vector<std::function<void()>> when_ready;
 // What waits for the process of the start itself.
@@ -151,8 +155,12 @@ void quiet_streams()
 {
 	const int null = ::open("/dev/null", O_RDWR | O_CLOEXEC);
 	for (int stream = 0; stream <= 2; ++stream)
-		::dup2(null, stream);
-	::close(null);
+		if (null < 0)
+			::close(stream);
+		else
+			::dup2(null, stream);
+	if (null >= 0)
+		::close(null);
 }
 
 int waiting_milliseconds()
@@ -191,6 +199,40 @@ void flush_streams()
 	std::cerr.flush();
 	std::fflush(nullptr);
 }
+
+// The last thing a start on a warm host does as it exits: all it had to write is written, so its client learns how it ended now, while the
+// kernel still takes the memory of the process apart, which lasts longer than a small program runs.
+void tell_result(int status, void *)
+{
+	if (told_channel < 0 || ::getpid() != told_process)
+		return;
+	flush_streams();
+	quiet_streams();
+	const int32_t value = (status & 0xff) << 8;
+	write_all(told_channel, &value, sizeof value);
+	::close(told_channel);
+	told_channel = -1;
+}
+
+// A start served by the host: its client until it knows how the start ended, and the start's end of the news (see tell_result).
+struct Serving {
+	int connection = -1, channel = -1;
+	void answer(int32_t status)
+	{
+		if (connection >= 0) {
+			reply(connection, reply_status, status);
+			::close(connection);
+		}
+		connection = -1;
+		hang_up();
+	}
+	void hang_up()
+	{
+		if (channel >= 0)
+			::close(channel);
+		channel = -1;
+	}
+};
 
 }
 
@@ -331,7 +373,7 @@ void warm_point(const std::function<void()> &detach)
 	sigaddset(&children, SIGCHLD);
 	::sigprocmask(SIG_BLOCK, &children, &previous);
 	const int ended = ::signalfd(-1, &children, SFD_CLOEXEC);
-	std::map<pid_t, int> serving;
+	std::map<pid_t, Serving> serving;
 	// The next start is forked before its request comes: it makes its guest process and waits at warm_ready for the request's standard
 	// streams, so a request finds a start already made. It runs while the host waits, with the host's quiet streams.
 	pid_t spare = -1;
@@ -356,8 +398,10 @@ void warm_point(const std::function<void()> &detach)
 			if (listener >= 0)
 				::close(listener);
 			::close(ended);
-			for (const auto &[process, other] : serving)
-				::close(other);
+			for (const auto &[process, other] : serving) {
+				::close(other.connection);
+				::close(other.channel);
+			}
 			for (const int stream : streams)
 				if (stream >= 0)
 					::close(stream);
@@ -393,7 +437,7 @@ void warm_point(const std::function<void()> &detach)
 			::close(connection);
 			return;
 		}
-		serving[spare] = connection;
+		serving[spare] = {connection, std::exchange(spare_channel, -1)};
 		reply(connection, reply_process, spare);
 		drop_spare();
 	};
@@ -415,20 +459,32 @@ void warm_point(const std::function<void()> &detach)
 	if (prepare_spare())
 		return;
 	for (;;) {
-		pollfd waiting[2]{{ended, POLLIN, 0}, {listener, stale ? short(0) : short(POLLIN), 0}};
-		const int ready_count = ::poll(waiting, 2, serving.empty() ? waiting_milliseconds() : -1);
+		std::vector<pollfd> waiting{{ended, POLLIN, 0}, {listener, stale ? short(0) : short(POLLIN), 0}};
+		for (const auto &[process, start] : serving)
+			waiting.push_back({start.channel, POLLIN, 0});
+		const int ready_count = ::poll(waiting.data(), waiting.size(), serving.empty() ? waiting_milliseconds() : -1);
 		if (ready_count == 0 || (stale && serving.empty()))
 			::_exit(0);
 		if (ready_count < 0)
 			continue;
+		size_t place = 2;
+		for (auto &[process, start] : serving) {
+			if (!waiting[place++].revents)
+				continue;
+			int32_t status = 0;
+			if (::recv(start.channel, &status, sizeof status, MSG_DONTWAIT) == ssize_t(sizeof status))
+				start.answer(status);
+			else
+				// It ended without a word: how is for the kernel to say.
+				start.hang_up();
+		}
 		if (waiting[0].revents & POLLIN) {
 			signalfd_siginfo information{};
 			[[maybe_unused]] const auto got = ::read(ended, &information, sizeof information);
 			int status = 0;
 			for (pid_t process; (process = ::waitpid(-1, &status, WNOHANG)) > 0;) {
 				if (const auto found = serving.find(process); found != serving.end()) {
-					reply(found->second, reply_status, status);
-					::close(found->second);
+					found->second.answer(status);
 					serving.erase(found);
 				} else if (process == spare)
 					// A start that ended before its request: the next request has one forked for it.
@@ -478,12 +534,13 @@ bool warm_ready()
 		return false;
 	int streams[handed_count];
 	const bool taken = receive_streams(ready_channel, streams);
-	::close(ready_channel);
-	ready_channel = -1;
+	told_channel = std::exchange(ready_channel, -1);
 	// The host ended without a request for this start: nothing ran in it yet.
 	if (!taken)
 		::_exit(0);
 	put_streams(streams);
+	told_process = ::getpid();
+	::on_exit(tell_result, nullptr);
 	auto work = std::move(when_ready);
 	when_ready.clear();
 	for (const auto &step : work)
