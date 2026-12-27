@@ -1,0 +1,78 @@
+name: Benchmark
+
+# Raven, Wine and Soda on the same programs: the published nightly, the newest Wine Fedora has and the newest Soda. The nightly calls it once
+# it is published. Wine's own daily build is made without the kernel's ntsync, which would count against Wine. The figures show where the runtimes stand and never gate anything.
+on:
+  workflow_call:
+  workflow_dispatch:
+    inputs:
+      repeats:
+        description: Trials of each workload
+        default: "5"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: benchmark-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # One job takes the runtimes, so every group measures the same three.
+  runtimes:
+    name: Take the runtimes
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    container:
+      image: fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c
+    steps:
+      - name: Install packages
+        run: |
+          dnf install -y --setopt=install_weak_deps=False git python3 gh make patch xz zstd bsdtar mingw64-gcc
+          git config --global --add safe.directory "*"
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download Raven and Soda
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SODA: bottlesdevs/wine
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /opt/ci/raven /opt/ci/soda /opt/ci/download
+          cd /opt/ci/download
+          gh release download nightly --repo "${GITHUB_REPOSITORY}" --pattern raven-nightly-linux-x86_64.tar.gz
+          tar -xzf raven-nightly-linux-x86_64.tar.gz -C /opt/ci/raven
+          raven=$(gh release view nightly --repo "${GITHUB_REPOSITORY}" --json name,publishedAt --jq '"\(.name), \(.publishedAt[:10])"')
+          tag=$(gh release list --repo "${SODA}" --exclude-drafts --limit 30 --json tagName --jq '[.[].tagName | select(startswith("soda-"))][0]')
+          gh release download "${tag}" --repo "${SODA}" --pattern "${tag}-x86_64.tar.xz" --pattern SHA256SUMS
+          sha256sum --check --ignore-missing SHA256SUMS
+          tar -xJf "${tag}-x86_64.tar.xz" -C /opt/ci/soda --strip-components=1
+          python3 -c 'import json, sys; print(json.dumps(dict(zip(("raven", "soda"), sys.argv[1:]))))' \
+            "${raven}" "${tag}" | tee /opt/ci/versions.json
+
+      - name: Build and download the programs
+        run: python3 scripts/provision-benchmark.py --output /opt/ci/programs --direct3d /opt/ci/raven/runtime
+
+      - name: Pack
+        run: tar -C /opt/ci -cf - raven soda programs | zstd -q -T0 -o /opt/ci/runtimes.tar.zst
+
+      - name: Upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: benchmark-runtimes
+          path: /opt/ci/runtimes.tar.zst
+          retention-days: 1
+          compression-level: 0
+
+      - name: Upload the versions
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: benchmark-versions
+          path: /opt/ci/versions.json
+          retention-days: 90
+
