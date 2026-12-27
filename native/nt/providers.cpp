@@ -3187,6 +3187,10 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 						for (uint64_t piece = 0; piece < prelude->size(); piece += served_trap)
 							served_stubs.push_back(module->loaded.base() + symbol.address + piece);
 		}
+	// Where each library lies, as the loader's lists name it: the starts of a warm host do not look for the files again.
+	std::unordered_map<const PEModule *, std::u16string> locations;
+	for (const NativePaths files(prefix); const auto &[name, module] : modules.all())
+		locations.emplace(module.get(), module_location(*module, entry, launch ? launch->image_path : from_utf8(entry.name), files));
 	// A warm host stops here, before the guest process exists: each start forked from it goes on with images of its own.
 	warm_point([&] {
 		for (const auto &[name, module] : modules.all())
@@ -3799,7 +3803,12 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 	};
 	NativePaths paths(prefix);
 	LoaderLists loader_lists(process, environment.peb(), modules, entry,
-		[&](const PEModule &module) { return module_location(module, entry, launch ? launch->image_path : from_utf8(entry.name), paths); });
+		[&](const PEModule &module) {
+			const auto known = locations.find(&module);
+			return known != locations.end() ? known->second : module_location(module, entry, launch->image_path, paths);
+		});
+	// A library loaded later may take the place of one of these.
+	locations.clear();
 	loader_lists.register_api(api_registry);
 	if (launch && !launch->directory.empty())
 		paths.set_current(launch->directory);
