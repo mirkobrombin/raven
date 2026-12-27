@@ -218,6 +218,38 @@ static uint32_t surface_pixel(uint32_t color)
 	return pixel;
 }
 
+// Gives one color to an area of a 32-bit surface, all of which may be painted: writes its first row and repeats it.
+static void lay_color(Painter &painter, const DesktopRect &area, uint32_t color)
+{
+	const size_t bytes = size_t(area.right - area.left) * 4;
+	auto *const first = painter.pixel_pointer(area.left, area.top);
+	const auto pixel = surface_pixel(color);
+	for (size_t i = 0; i < bytes; i += 4)
+		std::memcpy(first + i, &pixel, 4);
+	if (area.bottom - area.top > 1) {
+		auto *const second = painter.pixel_pointer(area.left, area.top + 1);
+		copy_rows(second, second - first, first, 0, bytes, int64_t(area.bottom) - area.top - 1);
+	}
+	painter.mark(area.left, area.top, area.right, area.bottom);
+}
+
+void Painter::cover(int64_t left, int64_t top, int64_t right, int64_t bottom, uint32_t color)
+{
+	left = std::max<int64_t>(left, 0); top = std::max<int64_t>(top, 0);
+	right = std::min<int64_t>(right, bitmap.width); bottom = std::min<int64_t>(bottom, bitmap.height);
+	if (left >= right || top >= bottom)
+		return;
+	for (const auto &area : dc.paintable(left, top, right, bottom)) {
+		if (bitmap.depth == 32) {
+			lay_color(*this, area, color);
+			continue;
+		}
+		for (int64_t y = area.top; y < area.bottom; ++y)
+			for (int64_t x = area.left; x < area.right; ++x)
+				plot(x, y, color);
+	}
+}
+
 void Painter::fill(int64_t left, int64_t top, int64_t right, int64_t bottom, const DesktopBrush &brush)
 {
 	if (brush.hollow)
@@ -230,17 +262,7 @@ void Painter::fill(int64_t left, int64_t top, int64_t right, int64_t bottom, con
 	const bool solid = brush.style == 0 && brush.pattern.empty();
 	for (const auto &area : dc.paintable(x0, y0, x1, y1)) {
 		if (solid && dc.rop2 == 13 && bitmap.depth == 32) {
-			// The common solid copy writes the first row of each visible rectangle and repeats it.
-			const size_t bytes = size_t(area.right - area.left) * 4;
-			auto *first = row_pointer(area.top) + size_t(area.left) * 4;
-			const auto pixel = surface_pixel(brush.color);
-			for (size_t i = 0; i < bytes; i += 4)
-				std::memcpy(first + i, &pixel, 4);
-			if (area.bottom - area.top > 1) {
-				auto *const second = row_pointer(area.top + 1) + size_t(area.left) * 4;
-				copy_rows(second, second - first, first, 0, bytes, int64_t(area.bottom) - area.top - 1);
-			}
-			mark(area.left, area.top, area.right, area.bottom);
+			lay_color(*this, area, brush.color);
 			continue;
 		}
 		for (int64_t y = area.top; y < area.bottom; ++y)

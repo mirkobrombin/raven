@@ -37,6 +37,8 @@ public:
 	uint32_t read(int64_t device_x, int64_t device_y) const;
 	// Fills logical pixels [left,right) x [top,bottom) with a brush, aligned to the brush origin.
 	void fill(int64_t left, int64_t top, int64_t right, int64_t bottom, const DesktopBrush &brush);
+	// The same as plot() of the color on each device pixel of [left,right) x [top,bottom).
+	void cover(int64_t left, int64_t top, int64_t right, int64_t bottom, uint32_t color);
 	// Draws a pen stroke between logical points, optionally including the last point.
 	struct Stroke { int64_t distance = 0; };
 	void line(int64_t x0, int64_t y0, int64_t x1, int64_t y1, const DesktopPen &pen, bool include_end, Stroke &stroke);
