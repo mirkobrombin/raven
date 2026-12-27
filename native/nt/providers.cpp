@@ -108,6 +108,15 @@ namespace {
 bool ends_with_process = false;
 std::atomic<bool> releasing{true};
 
+// Thousands of calls by address. A process that ends leaves them to the kernel with its memory, rather than walk them.
+struct CallNames : std::map<uint64_t, std::string> {
+	~CallNames()
+	{
+		if (ends_with_process)
+			static_cast<void>(new std::map<uint64_t, std::string>(std::move(static_cast<std::map<uint64_t, std::string> &>(*this))));
+	}
+};
+
 // Hot kernel32 services that run as guest machine code on the thread block; the slow path traps at offset 0x30.
 struct FastStub {
 	std::string_view name;
@@ -2580,7 +2589,7 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 	native_modules.push_back("vulkan-1.dll");
 #endif
 	load_initial_dependencies(modules,source,native_modules);
-	std::map<uint64_t, std::string> traps;
+	CallNames traps;
 #ifdef RAVEN_OPENGL
 	if (native_opengl) {
 		if (modules.all().contains("opengl32.dll")) throw std::runtime_error("native OpenGL cannot share a supplied opengl32.dll");
@@ -3057,7 +3066,7 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 		}
 	} served_pointers;
 	std::vector<uint64_t> called_stubs;
-	std::map<uint64_t, std::string> beside_names;
+	CallNames beside_names;
 	for (const auto &[module_key, module] : modules.all()) {
 		if (!module->runtime_api)
 			continue;
@@ -3212,6 +3221,8 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 	NativeProcess process(images, vulkan_inprocess ? (runtime_directory / "raven-bootstrap-linux").string() : bootstrap, timeout,
 		NativeMode::x64, entry.image.stack_reserve);
 	process.add_api_traps(std::move(api_traps));
+	if (ends_with_process)
+		process.leave_api_traps();
 	// A start a warm host forked ahead has no time limit until its request comes (warm_ready below).
 	auto deadline = std::chrono::steady_clock::now() + (warm_waiting() ? std::chrono::milliseconds(86400000) : timeout);
 	NativeEnvironment environment(process, entry.loaded.base(), uint32_t(::getpid()), 1);

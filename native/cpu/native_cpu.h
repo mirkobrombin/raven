@@ -190,6 +190,8 @@ public:
 	// Traps made before the process from the bytes of the images it maps, as a warm host makes them once for every start: a process
 	// that has none yet takes them whole.
 	void add_api_traps(std::map<uint64_t, ApiTrap> traps);
+	// The runtime ends with this process: its traps are left to the kernel with the memory they are in, not walked.
+	void leave_api_traps();
 	NativeMode mode() const;
 	// x86 only: FS addresses the 4 KiB TEB at base through a host LDT descriptor.
 	void set_teb(uint64_t base);

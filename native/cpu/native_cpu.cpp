@@ -843,6 +843,8 @@ struct NativeProcess::State {
 	std::vector<std::pair<uint64_t, uint64_t>> unlent;
 	// The API breakpoints (see ApiTrap).
 	std::map<uint64_t, ApiTrap> api_traps;
+	// The traps stay with the process's memory when it ends (see leave_api_traps).
+	bool traps_left = false;
 	// Where add_api_trap put the last one: traps come by the thousand in rising order, and the next goes right after it.
 	std::map<uint64_t, ApiTrap>::iterator last_trap = api_traps.end();
 	// The guest page add_api_trap last read, for the traps next to each other that follow; cleared whenever guest memory changes.
@@ -1191,6 +1193,8 @@ NativeProcess::~NativeProcess()
 	std::erase_if(outer_calls, [this](const OuterCall &outer) { return outer.call.process == this; });
 	held_in_stub = false;
 	forget_registers();
+	if (state->traps_left)
+		static_cast<void>(new std::map<uint64_t, ApiTrap>(std::move(state->api_traps)));
 }
 
 void NativeProcess::install_seccomp()
@@ -3476,6 +3480,11 @@ void NativeProcess::add_api_traps(std::map<uint64_t, ApiTrap> traps)
 		for (auto &[address, trap] : traps)
 			state->api_traps.insert_or_assign(address, trap);
 	state->last_trap = state->api_traps.end();
+}
+
+void NativeProcess::leave_api_traps()
+{
+	state->traps_left = true;
 }
 
 NativeResult NativeProcess::call(uint64_t address, std::span<const uint64_t> arguments,
