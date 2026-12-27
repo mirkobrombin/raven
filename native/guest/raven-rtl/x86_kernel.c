@@ -135,3 +135,24 @@ int WINAPI raven_to_bytes(UINT page, DWORD flags, LPCWSTR text, int length, LPST
 	for (int at = 0; at < count; ++at) into[at] = (CHAR)text[at];
 	return count;
 }
+
+/* Upper and lower case of ASCII characters, which no language changes unless LCMAP_LINGUISTIC_CASING asks for it; anything else, and
+   every call that fails, is the runtime's. The text may be mapped in place. */
+int WINAPI raven_map_text(LCID locale, DWORD flags, LPCWSTR text, int length, LPWSTR into, int capacity)
+{
+	const WCHAR first = flags == LCMAP_UPPERCASE ? 'a' : 'A';
+	int count = 0;
+	if (!text || !length || length < -1 || (flags != LCMAP_UPPERCASE && flags != LCMAP_LOWERCASE) || capacity < 0 || (capacity && !into) ||
+		(into > text && into < text + capacity))
+		return LCMapStringW(locale, flags, text, length, into, capacity);
+	do {
+		if (text[count] >= 0x80)
+			return LCMapStringW(locale, flags, text, length, into, capacity);
+	} while (length == -1 ? text[count++] : ++count < length);
+	if (!capacity)
+		return count;
+	if (count > capacity)
+		return LCMapStringW(locale, flags, text, length, into, capacity);
+	for (int at = 0; at < count; ++at) into[at] = (WCHAR)(text[at] - first) < 26 ? text[at] ^ 0x20 : text[at];
+	return count;
+}

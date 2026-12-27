@@ -1,6 +1,7 @@
 LIBRARY kernelbase.dll
 EXPORTS
  EnterCriticalSection@4
+ LCMapStringW@24
  LeaveCriticalSection@4
  MultiByteToWideChar@24
  TlsGetValue@4

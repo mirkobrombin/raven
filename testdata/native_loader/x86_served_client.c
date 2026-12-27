@@ -59,6 +59,8 @@ static int texts(void)
 	if (lstrlenA("four") != 4 || lstrlenW(NULL) != 0) return 14;
 	if (MultiByteToWideChar(CP_UTF8, 0, "ab\xc3\xa9", 4, wide, 16) != 3 || wide[2] != 0xe9 || MultiByteToWideChar(CP_UTF8, 0, "four", 4, NULL, 0) != 4) return 16;
 	if (WideCharToMultiByte(CP_UTF8, 0, wide, 3, narrow, 16, NULL, NULL) != 4 || (BYTE)narrow[3] != 0xa9) return 17;
+	if (LCMapStringW(LOCALE_USER_DEFAULT, LCMAP_LOWERCASE, L"A[Z\xc9", 4, upper, 16) != 4 || upper[0] != 'a' || upper[1] != '[' || upper[3] != 0xe9) return 19;
+	if (LCMapStringW(LOCALE_USER_DEFAULT, LCMAP_LOWERCASE, L"A[Z", 3, upper, 16) != 3 || upper[1] != '[' || upper[2] != 'z') return 26;
 	SetLastError(0);
 	if (MultiByteToWideChar(CP_ACP, 0, "seven..", -1, wide, 4) || GetLastError() != ERROR_INSUFFICIENT_BUFFER) return 18;
 	if (CompareStringW(LOCALE_USER_DEFAULT, 0, wide, -1, L"Raven", -1) != CSTR_EQUAL) return 15;

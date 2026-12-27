@@ -44,6 +44,7 @@ EXPORTS
  lstrlenA=raven_length_a@4
  MultiByteToWideChar=raven_to_wide@24
  WideCharToMultiByte=raven_to_bytes@32
+ LCMapStringW=raven_map_text@24
  memset
  memcpy
  memmove
