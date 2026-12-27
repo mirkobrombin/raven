@@ -1207,6 +1207,19 @@ raven_prelude_set_rect:
 	.long 0
 raven_prelude_set_rect_end:
 
+	.global raven_prelude_counter_frequency, raven_prelude_counter_frequency_end
+raven_prelude_counter_frequency:
+	mov r10, qword ptr [rip + 0]
+	test rcx, rcx
+	je .Lcounter_frequency_slow
+	mov qword ptr [rcx], 10000000
+	mov eax, 0x1
+	ret
+.Lcounter_frequency_slow:
+	.byte 0xe9
+	.long 0
+raven_prelude_counter_frequency_end:
+
 	.global raven_prelude_intersect_rect, raven_prelude_intersect_rect_end
 raven_prelude_intersect_rect:
 	mov r10, qword ptr [rip + 0]

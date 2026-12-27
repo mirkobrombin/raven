@@ -25,6 +25,7 @@
 #include <set>
 #include <mutex>
 #include <optional>
+#include <shared_mutex>
 #include <span>
 #include <sstream>
 #include <thread>
@@ -1699,6 +1700,8 @@ void register_system_api(ApiRegistry &registry, KernelContext &context)
 	// Environment variables live in the host process; names compare case-insensitively like Windows.
 	struct Variables {
 		std::map<std::u16string, std::pair<std::u16string, std::u16string>> values;
+		// Held to change them, which the turn allows one thread at a time, and to read them beside the turn.
+		std::shared_mutex guard;
 	};
 	auto variables = std::make_shared<Variables>();
 	variables->values = default_environment(paths);
@@ -1760,17 +1763,21 @@ void register_system_api(ApiRegistry &registry, KernelContext &context)
 			character = upper_case(character);
 		return name;
 	};
-	registry.add("GetEnvironmentVariableW", 3, [variables, key_of](ApiCall &call) {
-		const auto found = variables->values.find(key_of(call.wide(call[0])));
+	const auto environment_variable = [variables, key_of](ApiCall &call, bool wide) {
+		const auto key = key_of(wide ? call.wide(call[0]) : from_ansi(call.narrow(call[0]), system_ansi_page()));
+		std::shared_lock lock(variables->guard);
+		const auto found = variables->values.find(key);
 		if (found == variables->values.end()) {
 			call.fail(203);
 			return;
 		}
 		const auto &value = found->second.second;
 		const size_t capacity = call.u32(2);
-		call.put_wide(call[1], value, capacity);
-		call.ret(capacity > value.size() ? value.size() : value.size() + 1);
-	});
+		const size_t size = wide ? call.put_wide(call[1], value, capacity) : call.put_narrow(call[1], to_ansi(value, system_ansi_page()), capacity);
+		call.ret(capacity > size ? size : size + 1);
+	};
+	registry.add("GetEnvironmentVariableW", 3, [environment_variable](ApiCall &call) { environment_variable(call, true); });
+	registry.add("GetEnvironmentVariableA", 3, [environment_variable](ApiCall &call) { environment_variable(call, false); });
 	registry.add("SetEnvironmentVariableW", 2, [variables, key_of](ApiCall &call) {
 		const auto name = call.wide(call[0]);
 		// A name may start with '=' (the per-drive current directories such as "=C:") but holds no other '='.
@@ -1780,11 +1787,12 @@ void register_system_api(ApiRegistry &registry, KernelContext &context)
 		}
 		// Removing a variable that is not set succeeds: Rust's standard library, for one, removes variables without looking first and
 		// stops when that fails.
-		if (!call[1]) {
+		const auto value = call[1] ? call.wide(call[1]) : std::u16string();
+		const std::unique_lock lock(variables->guard);
+		if (call[1])
+			variables->values[key_of(name)] = {name, value};
+		else
 			variables->values.erase(key_of(name));
-		} else {
-			variables->values[key_of(name)] = {name, call.wide(call[1])};
-		}
 		call.ret(1);
 	});
 	registry.add("ExpandEnvironmentStringsW", 3, [variables, key_of](ApiCall &call) {

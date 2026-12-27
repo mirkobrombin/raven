@@ -408,8 +408,8 @@ static bool beside_api(std::string_view module, std::string_view name)
 	// hand-written one takes it by its name.
 	if (module == "vulkan-1.dll")
 		return !vulkan_inprocess_requested() && (name.starts_with("vkCmd") || vulkan_beside_api(name));
-	static constexpr std::array<std::string_view, 14> files{"ReadFile", "WriteFile", "FindNextFileW", "SetFilePointer", "SetFilePointerEx", "GetFileSize",
-		"GetFileSizeEx", "VirtualQuery", "VirtualAlloc", "VirtualFree", "VirtualProtect", "CreateEventW", "CloseHandle",
+	static constexpr std::array<std::string_view, 16> files{"GetEnvironmentVariableA", "GetEnvironmentVariableW", "ReadFile", "WriteFile",
+		"FindNextFileW", "SetFilePointer", "SetFilePointerEx", "GetFileSize", "GetFileSizeEx", "VirtualQuery", "VirtualAlloc", "VirtualFree", "VirtualProtect", "CreateEventW", "CloseHandle",
 		"GetFileAttributesW"};
 	if ((module == "kernel32.dll" || module == "kernelbase.dll") && std::find(files.begin(), files.end(), name) != files.end())
 		return true;
@@ -928,6 +928,13 @@ static const std::vector<uint8_t> &offset_rect_prelude()
 static const std::vector<uint8_t> &set_rect_prelude()
 {
 	static const std::vector<uint8_t> code = prelude_code(raven_prelude_set_rect, raven_prelude_set_rect_end);
+	return code;
+}
+
+// The performance counter counts units of 100 ns, whatever the processor.
+static const std::vector<uint8_t> &counter_frequency_prelude()
+{
+	static const std::vector<uint8_t> code = prelude_code(raven_prelude_counter_frequency, raven_prelude_counter_frequency_end);
 	return code;
 }
 
@@ -1637,6 +1644,7 @@ static const std::vector<uint8_t> *block_prelude(std::string_view module, std::s
 			add({"user32.dll"}, {"SendMessageW"}, own_thread_send_prelude);
 		add({"user32.dll"}, {"OffsetRect"}, offset_rect_prelude);
 		add({"user32.dll"}, {"SetRect"}, set_rect_prelude);
+		add({"kernel32.dll", "kernelbase.dll"}, {"QueryPerformanceFrequency"}, counter_frequency_prelude);
 		add({"user32.dll"}, {"IntersectRect"}, intersect_rect_prelude);
 		add({"gdi32.dll"}, {"SetTextColor"}, dc_text_color_prelude);
 		add({"gdi32.dll"}, {"SetBkColor"}, dc_background_color_prelude);
@@ -2588,6 +2596,8 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 		"RtlUnsubscribeWnfStateChangeNotification", "ApiSetQueryApiSetPresence", "NtAllocateLocallyUniqueId", "NtSetInformationThread", "NtOpenThreadToken", "NtOpenThreadTokenEx", "NtOpenThread", "NtOpenProcess", "NtOpenProcessToken", "NtOpenProcessTokenEx", "NtCompareTokens", "NtQueryInformationProcess", "NtReadVirtualMemory", "NtWriteVirtualMemory", "NtQuerySection", "NtFlushInstructionCache", "RtlAddGrowableFunctionTable", "RtlGrowFunctionTable", "RtlDeleteGrowableFunctionTable",
 		"NtWriteFile", "NtQueryDirectoryFile", "ZwQueryDirectoryFile", "RtlNtStatusToDosError", "NtQueryObject", "NtMapViewOfSection", "NtUnmapViewOfSection",
 		"NtPowerInformation", "ZwPowerInformation", "NtQuerySemaphore", "ZwQuerySemaphore", "NtQueryMutant", "ZwQueryMutant", "NtQueryIoCompletion", "ZwQueryIoCompletion",
+		"NtDelayExecution", "NtAlertThread", "NtWaitForMultipleObjects", "NtContinue", "NtAdjustPrivilegesToken", "NtQueryInformationToken",
+		"RtlValidSid", "RtlEqualSid", "RtlCopySid", "RtlFillMemory", "RtlUnwind", "RtlUpcaseUnicodeChar",
 		"NtTestAlert", "NtQueryTimer", "ZwQueryTimer", "NtAdjustGroupsToken", "NtQueryInformationAtom", "ZwQueryInformationAtom",
 		"NtCreateIoCompletion", "NtOpenIoCompletion", "NtAllocateReserveObject", "NtSetIoCompletionEx", "NtRemoveIoCompletionEx", "NtCreateWaitCompletionPacket",
 		"NtAssociateWaitCompletionPacket", "NtCancelWaitCompletionPacket",
