@@ -1,5 +1,7 @@
 #include "snapshot.h"
 
+#include "pe/in_parallel.h"
+
 #include <algorithm>
 #include <cctype>
 #include <ctime>
@@ -9,37 +11,54 @@ namespace raven {
 
 namespace {
 
+// What to copy of a tree: all of it, or only the files right in it or only its folders.
+enum class Part { all, files, folders };
+
 // Copies a tree: directories, symbolic links, and files with their modification times, which the next snapshot compares.
-void copy_tree(const std::filesystem::path &from, const std::filesystem::path &to, const std::filesystem::path *previous)
+void copy_tree(const std::filesystem::path &from, const std::filesystem::path &to, const std::filesystem::path &previous, Part part = Part::all)
 {
 	std::filesystem::create_directories(to);
+	const auto relative = [&](const std::filesystem::directory_entry &entry) {
+		const std::string_view path = entry.path().native();
+		return std::filesystem::path(path.substr(path.find_first_not_of('/', from.native().size())));
+	};
+	std::vector<std::filesystem::directory_entry> files;
 	for (auto walk = std::filesystem::recursive_directory_iterator(from, std::filesystem::directory_options::skip_permission_denied);
 		walk != std::filesystem::recursive_directory_iterator(); ++walk) {
-		const auto relative = walk->path().lexically_relative(from);
-		const auto target = to / relative;
 		std::error_code error;
-		if (walk->is_symlink(error)) {
-			std::filesystem::copy_symlink(walk->path(), target);
-		} else if (walk->is_directory(error)) {
-			std::filesystem::create_directories(target);
-		} else if (walk->is_regular_file(error)) {
-			const auto size = walk->file_size(error);
-			const auto modified = walk->last_write_time(error);
-			if (previous) {
-				// Unchanged since the previous snapshot: both snapshots share the one copy, which neither ever changes.
-				const auto prior = *previous / relative;
-				std::error_code missing;
-				if (std::filesystem::is_regular_file(prior, missing) && std::filesystem::file_size(prior, missing) == size &&
-					std::filesystem::last_write_time(prior, missing) == modified && !missing) {
-					std::filesystem::create_hard_link(prior, target, error);
-					if (!error)
-						continue;
-				}
-			}
-			std::filesystem::copy_file(walk->path(), target, std::filesystem::copy_options::overwrite_existing);
-			std::filesystem::last_write_time(target, modified);
+		const bool folder = !walk->is_symlink(error) && walk->is_directory(error);
+		if (walk.depth() == 0 && part != Part::all && folder != (part == Part::folders)) {
+			walk.disable_recursion_pending();
+			continue;
 		}
+		if (walk->is_symlink(error))
+			std::filesystem::copy_symlink(walk->path(), to / relative(*walk));
+		else if (folder)
+			std::filesystem::create_directories(to / relative(*walk));
+		else if (walk->is_regular_file(error))
+			files.push_back(*walk);
 	}
+	in_parallel(files.size(), [&](size_t index) {
+		const auto &file = files[index];
+		const auto name = relative(file);
+		const auto target = to / name;
+		std::error_code error;
+		const auto size = file.file_size(error);
+		const auto modified = file.last_write_time(error);
+		if (!previous.empty()) {
+			// Unchanged since the previous snapshot: both snapshots share the one copy, which neither ever changes.
+			const auto prior = previous / name;
+			std::error_code missing;
+			if (std::filesystem::is_regular_file(prior, missing) && std::filesystem::file_size(prior, missing) == size &&
+				std::filesystem::last_write_time(prior, missing) == modified && !missing) {
+				std::filesystem::create_hard_link(prior, target, error);
+				if (!error)
+					return;
+			}
+		}
+		std::filesystem::copy_file(file.path(), target, std::filesystem::copy_options::overwrite_existing);
+		std::filesystem::last_write_time(target, modified);
+	});
 }
 
 std::string timestamp()
@@ -73,7 +92,7 @@ std::vector<std::filesystem::path> list_snapshots(const std::filesystem::path &p
 	return found;
 }
 
-std::filesystem::path take_snapshot(const std::filesystem::path &prefix, std::string_view label)
+BegunSnapshot begin_snapshot(const std::filesystem::path &prefix, std::string_view label)
 {
 	const auto store = snapshot_directory(prefix);
 	std::filesystem::create_directories(store);
@@ -85,11 +104,22 @@ std::filesystem::path take_snapshot(const std::filesystem::path &prefix, std::st
 	const std::string first = name;
 	for (int count = 2; std::filesystem::exists(store / name); ++count)
 		name = first + "~" + std::to_string(count);
-	const auto partial = store / (name + ".partial");
-	std::filesystem::remove_all(partial);
-	copy_tree(prefix, partial, existing.empty() ? nullptr : &existing.back());
-	std::filesystem::rename(partial, store / name);
-	return store / name;
+	BegunSnapshot begun{prefix, existing.empty() ? std::filesystem::path() : existing.back(), store / (name + ".partial"), store / name};
+	std::filesystem::remove_all(begun.partial);
+	copy_tree(prefix, begun.partial, begun.previous, Part::files);
+	return begun;
+}
+
+std::filesystem::path finish_snapshot(const BegunSnapshot &begun)
+{
+	copy_tree(begun.prefix, begun.partial, begun.previous, Part::folders);
+	std::filesystem::rename(begun.partial, begun.place);
+	return begun.place;
+}
+
+std::filesystem::path take_snapshot(const std::filesystem::path &prefix, std::string_view label)
+{
+	return finish_snapshot(begin_snapshot(prefix, label));
 }
 
 std::filesystem::path restore_snapshot(const std::filesystem::path &prefix, std::optional<std::string> name)
@@ -109,7 +139,7 @@ std::filesystem::path restore_snapshot(const std::filesystem::path &prefix, std:
 	std::error_code error;
 	for (const auto &entry : std::filesystem::directory_iterator(prefix, error))
 		std::filesystem::remove_all(entry.path());
-	copy_tree(chosen, prefix, nullptr);
+	copy_tree(chosen, prefix, {});
 	return kept;
 }
 
