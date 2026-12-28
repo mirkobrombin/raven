@@ -302,7 +302,7 @@ void NativeEnvironment::release_thread_block(uint64_t teb)
 			thread_ids.erase(known);
 		}
 	}
-	process.unmap_memory(teb);
+	process.return_shared_memory(teb);
 }
 
 void NativeEnvironment::x86_constructor(uint64_t image_base, uint32_t process_id, uint32_t thread_id)

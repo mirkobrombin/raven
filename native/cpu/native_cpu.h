@@ -133,6 +133,9 @@ public:
 	// next call that wants the same size, up to 16 such blocks, so its contents are whatever the last one left. It may be unmapped too.
 	uint64_t lend_memory(size_t size);
 	void return_memory(uint64_t address);
+	// Gives back a block of map_shared_memory that a guest thread held: cleared, it waits for the next call that wants its size, up to
+	// 16 of them, so that a program that keeps starting threads does not map and unmap the same blocks each time.
+	void return_shared_memory(uint64_t address);
 	// The agent (see agent.h): its code copied into the guest and its service thread started there, untraced, in the thread group of
 	// the task that started it. The guest's own threads stay traced until they move to the agent.
 	void start_agent();

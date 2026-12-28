@@ -98,7 +98,14 @@ static void mappings(const std::string &bootstrap, raven::NativeMode mode)
 			rejected([&] { process.read_memory(address, 4); });
 		}
 		check(process.read_memory(beside, 4) == std::vector<uint8_t>(kept.begin(), kept.end()), "another view's end changed this one");
-		process.unmap_memory(beside);
+		// A block given back is the next one of its size, zero again; one the guest protected is released instead.
+		process.return_shared_memory(beside);
+		const auto larger = process.map_shared_memory(8192, PROT_READ | PROT_WRITE), again = process.map_shared_memory(4096, PROT_READ | PROT_WRITE);
+		check(larger != beside && again == beside && process.read_memory(again, 4096) == std::vector<uint8_t>(4096), "a block given back is not reused as zero");
+		process.unmap_memory(larger);
+		process.protect_memory(again, 4096, PROT_READ);
+		process.return_shared_memory(again);
+		rejected([&] { process.read_memory(again, 1); });
 		// Pages the host maps for itself, in views that start on the allocation granularity and do not touch.
 		const auto pages = process.store_pages(8192);
 		auto *const own = static_cast<uint32_t *>(mmap(nullptr, 8192, PROT_READ | PROT_WRITE, MAP_SHARED, pages.descriptor, off_t(pages.offset)));

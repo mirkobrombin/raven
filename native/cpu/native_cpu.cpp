@@ -874,6 +874,8 @@ struct NativeProcess::State {
 	std::vector<std::pair<uint64_t, uint64_t>> image_allocations;
 	// The blocks lend_memory gives again, by address and size: they are in `allocations` as well.
 	std::vector<std::pair<uint64_t, uint64_t>> unlent;
+	// The blocks return_shared_memory keeps for map_shared_memory, readable and writable and full of zeros.
+	std::vector<std::pair<uint64_t, uint64_t>> spare_views;
 	// The API breakpoints (see ApiTrap).
 	std::map<uint64_t, ApiTrap> api_traps;
 	// The traps stay with the process's memory when it ends (see leave_api_traps).
@@ -2480,6 +2482,14 @@ uint64_t NativeProcess::map_shared_memory(size_t size, int protection)
 	std::lock_guard memory(state->memory_lock);
 	state->require_memory();
 	memory_range(0, size, protection, state->limit());
+	if (protection == (PROT_READ | PROT_WRITE)) {
+		const auto spare = std::find_if(state->spare_views.begin(), state->spare_views.end(), [size](const auto &block) { return block.second == size; });
+		if (spare != state->spare_views.end()) {
+			const uint64_t address = spare->first;
+			state->spare_views.erase(spare);
+			return address;
+		}
+	}
 	open_store();
 	auto view = state->store_view(size);
 	const auto address = map_pages(size, protection, 0, uint64_t(view->offset));
@@ -2490,6 +2500,20 @@ uint64_t NativeProcess::map_shared_memory(size_t size, int protection)
 		throw;
 	}
 	return address;
+}
+
+void NativeProcess::return_shared_memory(uint64_t address)
+{
+	std::lock_guard memory(state->memory_lock);
+	const auto view = state->shared_views.find(address);
+	if (view == state->shared_views.end() || state->spare_views.size() >= 16 || !has_protection(address, view->second->size, PROT_READ | PROT_WRITE)) {
+		unmap_memory(address);
+		return;
+	}
+	std::erase_if(state->queued_blocks, [address](const auto &entry) { return entry.first == address; });
+	state->served_owners.erase(static_cast<uint64_t *>(view->second->host));
+	std::memset(view->second->host, 0, view->second->size);
+	state->spare_views.emplace_back(address, view->second->size);
 }
 
 void NativeProcess::map_image(LoadedImage &image)

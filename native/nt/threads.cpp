@@ -531,7 +531,7 @@ void NativeThreads::release_resources(GuestThread &thread)
 	const auto awake = process.hold_agent();
 	process.stop_thread(thread.snapshot);
 	if (thread.snapshot.served_guest) {
-		process.unmap_memory(thread.snapshot.served_guest);
+		process.return_shared_memory(thread.snapshot.served_guest);
 		thread.snapshot.served_guest = 0;
 		thread.snapshot.served_block = nullptr;
 	}
