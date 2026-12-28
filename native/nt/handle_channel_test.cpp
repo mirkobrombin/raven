@@ -121,6 +121,26 @@ int main(int argc, char **argv)
 			raven::receive_handles(objects);
 			::close(gate[1]);
 			check(objects.signaled(0x1010, 1) == 1, "reaping child lost its final transfer");
+
+			// Whoever sleeps on the descriptors of the processes is woken by the end of one, and told of it once.
+			check(!::pipe2(gate, O_CLOEXEC), "cannot create second child release gate");
+			launch.standard[0] = gate[0];
+			child = raven::spawn_child(launch, error);
+			check(bool(child), "cannot start watched child");
+			::close(gate[0]);
+			std::vector<pollfd> watched;
+			check(!raven::watch_processes(watched) && watched.size() == 1, "a running child is not watched");
+			check(::poll(watched.data(), 1, 0) == 0, "a running child looks ended");
+			check(::write(gate[1], "x", 1) == 1, "cannot release watched child");
+			check(::poll(watched.data(), 1, 5000) == 1, "the end of a child wakes nobody");
+			watched.clear();
+			check(raven::watch_processes(watched) && watched.size() == 1, "the end of a child is not told");
+			check(::poll(watched.data(), 1, 0) == 1, "a sleep begun as a child ended goes on");
+			watched.clear();
+			check(!raven::watch_processes(watched) && watched.empty(), "an ended child is still watched");
+			check(child->exited() && child->exit_code() == 0, "watching a child lost its exit code");
+			child.reset();
+			::close(gate[1]);
 		}
 		for (size_t index = 0; index < receivers.size(); ++index) {
 			raven::remove_child_channel(receivers[index].get());
