@@ -56,7 +56,7 @@ const std::filesystem::path &window_directory()
 	return directory;
 }
 
-// The records of the windows themselves (.window, .traits) live in a directory of their own inside it: a watch of the directory sees
+// The records of the windows themselves (.window) live in a directory of their own inside it: a watch of the directory sees
 // only what the processes send and post each other and the pixels they draw, not each window a process makes, moves or retitles.
 const std::filesystem::path &window_records()
 {
@@ -140,42 +140,75 @@ struct LockedWrites {
 };
 LockedWrites locked_writes;
 
-// The traits files as this process last wrote them, by window: a window is given the same ones again and again while it is made and shown.
+// A window's record: the owner and the client size in the first line, then its traits once they are known.
+struct WindowRecord {
+	std::string size, traits;
+	// The file as it was last written: a window is given the same traits again and again while it is made and shown.
+	std::string written;
+};
 std::mutex written_lock;
 // Never destroyed: a thread still at work while the process ends may close a window.
-std::map<uint64_t, std::string> &written_traits = *new std::map<uint64_t, std::string>;
+std::map<uint64_t, WindowRecord> &window_record = *new std::map<uint64_t, WindowRecord>;
+
+bool write_whole(const std::string &path, int flags, const std::string &text)
+{
+	const int descriptor = ::open(path.c_str(), O_WRONLY | O_CREAT | O_CLOEXEC | flags, 0644);
+	if (descriptor < 0)
+		return false;
+	const bool whole = ::write(descriptor, text.data(), text.size()) == ssize_t(text.size());
+	return ::close(descriptor) == 0 && whole;
 }
 
-void publish_window(uint64_t window, uint32_t width, uint32_t height)
+// Under written_lock. The first record is written in place, as nothing knows the window yet and an empty file names none; a later one
+// takes the place of the file whole.
+void write_record(uint64_t window, WindowRecord &record)
+{
+	const auto text = record.size + record.traits;
+	if (record.size.empty() || record.written == text)
+		return;
+	const auto path = (window_records() / (window_name(window) + ".window")).string();
+	bool done = record.written.empty() && write_whole(path, O_EXCL, text);
+	if (!done) {
+		const auto temporary = path + '.' + std::to_string(::getpid());
+		done = write_whole(temporary, O_TRUNC, text) && ::rename(temporary.c_str(), path.c_str()) == 0;
+	}
+	// What could not be written is tried again with the next change.
+	record.written = done ? text : std::string();
+}
+
+std::string traits_text(const ForeignWindowTraits &traits)
+{
+	return std::to_string(traits.style) + ' ' + std::to_string(traits.ex_style) + ' ' + std::to_string(traits.parent) +
+		(traits.visible ? " 1\n" : " 0\n") + traits.class_name + '\n' + traits.title;
+}
+}
+
+void publish_window(uint64_t window, uint32_t width, uint32_t height, const ForeignWindowTraits *traits)
 {
 	locked_writes.note();
 	// The windows of the runtime's control panel and file dialog are not shown to other programs: none can find them, send them a message
 	// or draw into them.
 	if (sandbox().trusted())
 		return;
-	const auto &directory = window_records();
 	static std::once_flag swept;
-	std::call_once(swept, [&] { sweep_windows(window_directory(), directory); });
-	const auto final_path = directory / (window_name(window) + ".window");
-	const auto temporary = directory / (window_name(window) + ".window." + std::to_string(::getpid()));
-	{
-		std::ofstream output(temporary, std::ios::trunc);
-		output << ::getpid() << ' ' << width << ' ' << height << '\n';
-	}
-	std::error_code error;
-	std::filesystem::rename(temporary, final_path, error);
+	std::call_once(swept, [] { sweep_windows(window_directory(), window_records()); });
+	const std::lock_guard guard(written_lock);
+	auto &record = window_record[window];
+	record.size = std::to_string(::getpid()) + ' ' + std::to_string(width) + ' ' + std::to_string(height) + '\n';
+	if (traits)
+		record.traits = traits_text(*traits);
+	write_record(window, record);
 }
 
 void withdraw_window(uint64_t window)
 {
 	locked_writes.note();
 	const std::lock_guard guard(written_lock);
-	written_traits.erase(window);
+	window_record.erase(window);
 	std::error_code error;
 	std::filesystem::remove(window_records() / (window_name(window) + ".window"), error);
 	std::filesystem::remove(window_directory() / (window_name(window) + ".pixels"), error);
 	std::filesystem::remove(window_directory() / (window_name(window) + ".drawing"), error);
-	std::filesystem::remove(window_records() / (window_name(window) + ".traits"), error);
 }
 
 void publish_window_traits(uint64_t window, const ForeignWindowTraits &traits)
@@ -183,22 +216,10 @@ void publish_window_traits(uint64_t window, const ForeignWindowTraits &traits)
 	locked_writes.note();
 	if (sandbox().trusted())
 		return;
-	const auto text = std::to_string(traits.style) + ' ' + std::to_string(traits.ex_style) + ' ' + std::to_string(traits.parent) +
-		(traits.visible ? " 1\n" : " 0\n") + traits.class_name + '\n' + traits.title;
 	const std::lock_guard guard(written_lock);
-	auto &written = written_traits[window];
-	if (written == text)
-		return;
-	const auto &directory = window_records();
-	const auto final_path = directory / (window_name(window) + ".traits");
-	const auto temporary = directory / (window_name(window) + ".traits." + std::to_string(::getpid()));
-	std::ofstream output(temporary, std::ios::trunc);
-	output << text;
-	output.close();
-	std::error_code error;
-	std::filesystem::rename(temporary, final_path, error);
-	// What could not be written is tried again with the next change.
-	written = output && !error ? text : std::string();
+	auto &record = window_record[window];
+	record.traits = traits_text(traits);
+	write_record(window, record);
 }
 
 struct ForeignRecord {
@@ -229,10 +250,11 @@ std::optional<ForeignWindowTraits> foreign_window_traits(uint64_t window)
 {
 	if (!foreign_record(window))
 		return std::nullopt;
-	std::ifstream input(window_records() / (window_name(window) + ".traits"));
+	std::ifstream input(window_records() / (window_name(window) + ".window"));
 	ForeignWindowTraits traits;
 	std::string first;
-	if (!std::getline(input, first))
+	// The traits follow the line with the owner and the size.
+	if (!std::getline(input, first) || !std::getline(input, first))
 		return std::nullopt;
 	std::istringstream fields(first);
 	int visible = 0;

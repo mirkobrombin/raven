@@ -3,6 +3,7 @@
 
 #include <chrono>
 #include <csignal>
+#include <cstdio>
 #include <cstring>
 #include <cstdlib>
 #include <filesystem>
@@ -92,8 +93,10 @@ int main()
 		// The same traits again leave the file as it is; others replace it.
 		const auto file=[&] {
 			struct stat status{};
+			char name[17];
+			std::snprintf(name,sizeof name,"%08llx.window",static_cast<unsigned long long>(window));
 			for (const auto &entry : std::filesystem::recursive_directory_iterator(pattern))
-				if (entry.path().extension()==".traits") check(::stat(entry.path().c_str(),&status)==0,"cannot look at the traits");
+				if (entry.path().filename()==name) check(::stat(entry.path().c_str(),&status)==0,"cannot look at the record");
 			return status.st_ino;
 		};
 		const auto first_file=file();
