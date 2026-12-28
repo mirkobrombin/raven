@@ -54,8 +54,14 @@ public:
 	uint32_t info(uint64_t key, Info &result) const;
 	// RegOverridePredefKey: a predefined root of this process stands for an open key until the override is removed with key 0.
 	uint32_t override_root(uint64_t root, uint64_t key);
-	// Every key of a hive file by its full path in upper case, with its values written out, to compare two hives by.
-	static std::map<std::u16string, std::string> digest(const std::filesystem::path &file);
+	// A hive file as it is, without what the registry of a process adds to it, to compare two by.
+	static std::unique_ptr<NativeRegistry> read(std::filesystem::path file);
+	// The keys this hive, as its file is by now, has over an earlier one, and those whose values are others: by their full path in upper
+	// case and in its order.
+	struct Changes {
+		std::vector<std::u16string> made, changed;
+	};
+	Changes changes_since(const NativeRegistry &earlier) const;
 	// A layer over the hive: a change to a key the program does not own goes to a hive file of the program's own, read over the shared
 	// one, so that the program sees it and no other program does. The program an installation recorded gets its layer by itself.
 	void set_layer(std::filesystem::path layer, std::function<bool(std::u16string_view)> owns, std::function<void(std::u16string_view)> claim);

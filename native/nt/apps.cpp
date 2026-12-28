@@ -225,16 +225,11 @@ InstalledApp record_installation(const std::filesystem::path &prefix, const std:
 		}
 	}
 	// The registry: keys made, the topmost of each tree made, and keys whose values changed.
-	const auto earlier = NativeRegistry::digest(snapshot / "registry.dat");
-	const auto now = NativeRegistry::digest(prefix / "registry.dat");
-	for (const auto &[key, values] : now) {
-		const auto found = earlier.find(key);
-		if (found == earlier.end()) {
-			if (app.keys.empty() || !within_key(key, app.keys.back()))
-				app.keys.push_back(key);
-		} else if (found->second != values)
-			app.changed_keys.push_back(key);
-	}
+	auto changes = NativeRegistry::read(prefix / "registry.dat")->changes_since(*NativeRegistry::read(snapshot / "registry.dat"));
+	for (auto &key : changes.made)
+		if (app.keys.empty() || !within_key(key, app.keys.back()))
+			app.keys.push_back(std::move(key));
+	app.changed_keys = std::move(changes.changed);
 	// An installation that changed nothing installed nothing.
 	if (app.folders.empty() && app.files.empty() && app.keys.empty() && app.changed_keys.empty()) {
 		app.id.clear();

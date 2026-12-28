@@ -1373,19 +1373,32 @@ void NativeRegistry::set_layer(std::filesystem::path layer, std::function<bool(s
 	layer_stamp = stamp_of(layer_file);
 }
 
-std::map<std::u16string, std::string> NativeRegistry::digest(const std::filesystem::path &file)
+std::unique_ptr<NativeRegistry> NativeRegistry::read(std::filesystem::path file)
 {
-	NativeRegistry hive;
-	hive.file = file;
-	hive.load();
-	std::map<std::u16string, std::string> result;
-	for (const auto &[folded, key] : hive.keys) {
-		std::string values;
-		for (const auto &[name, value] : key.values)
-			values += escape(name) + '\t' + std::to_string(value.type) + '\t' + hex(value.data) + '\n';
-		result.emplace(folded, std::move(values));
+	auto hive = std::make_unique<NativeRegistry>();
+	hive->file = std::move(file);
+	hive->stamp = hive->current_stamp();
+	hive->load();
+	return hive;
+}
+
+NativeRegistry::Changes NativeRegistry::changes_since(const NativeRegistry &earlier) const
+{
+	const std::scoped_lock guarded(guard, earlier.guard);
+	refresh();
+	Changes changes;
+	auto before = earlier.keys.begin();
+	for (const auto &[path, key] : keys) {
+		while (before != earlier.keys.end() && PathOrder{}(before->first, path))
+			++before;
+		if (before == earlier.keys.end() || before->first != path)
+			changes.made.push_back(path);
+		else if (!std::equal(key.values.begin(), key.values.end(), before->second.values.begin(), before->second.values.end(), [](const auto &one, const auto &other) {
+				return one.first == other.first && one.second.type == other.second.type && one.second.data == other.second.data;
+			}))
+			changes.changed.push_back(path);
 	}
-	return result;
+	return changes;
 }
 
 // A hive being read ahead. It is never freed: a process that ends without the registry leaves the thread to the system.
