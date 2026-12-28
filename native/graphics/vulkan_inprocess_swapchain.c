@@ -196,8 +196,8 @@ static VkResult make_image(struct swapchain *s, const VkSwapchainCreateInfoKHR *
 	const VkExternalMemoryImageCreateInfo external = {VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO, 0,
 		VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT};
 	const VkImageCreateInfo image = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, &external, 0, VK_IMAGE_TYPE_2D, info->imageFormat,
-		{info->imageExtent.width, info->imageExtent.height, 1}, 1, 1, VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_TILING_OPTIMAL, s->door.usage,
-		VK_SHARING_MODE_EXCLUSIVE, 0, 0, VK_IMAGE_LAYOUT_UNDEFINED};
+		{info->imageExtent.width, info->imageExtent.height, 1}, 1, 1, VK_SAMPLE_COUNT_1_BIT,
+		s->door.linear ? VK_IMAGE_TILING_LINEAR : VK_IMAGE_TILING_OPTIMAL, s->door.usage, VK_SHARING_MODE_EXCLUSIVE, 0, 0, VK_IMAGE_LAYOUT_UNDEFINED};
 	VkResult result = DRIVER(vkCreateImage)(s->device, &image, 0, &s->images[index]);
 	if (result != VK_SUCCESS)
 		return result;
@@ -291,9 +291,25 @@ static VkResult make_signals(struct swapchain *s, VkPhysicalDevice physical)
 struct create_record {
 	VkDevice device;
 	const VkSwapchainCreateInfoKHR *info;
+	// Whether the window's screen takes pixels with red first as they are, which a Wayland compositor's does.
+	uint64_t red_first;
 	struct swapchain *made;
 	VkResult result;
 };
+
+// Whether the window's screen can show the images from their memory: 32-bit colours of a device that is the processor and draws linear
+// images as well as others, for a program that does not wait for the display.
+static int shown_in_place(VkPhysicalDevice physical, const VkSwapchainCreateInfoKHR *info)
+{
+	const VkFormat format = info->imageFormat;
+	if ((info->presentMode != VK_PRESENT_MODE_IMMEDIATE_KHR && info->presentMode != VK_PRESENT_MODE_MAILBOX_KHR) ||
+		(format != VK_FORMAT_B8G8R8A8_UNORM && format != VK_FORMAT_B8G8R8A8_SRGB && format != VK_FORMAT_R8G8B8A8_UNORM &&
+			format != VK_FORMAT_R8G8B8A8_SRGB))
+		return 0;
+	VkFormatProperties features;
+	DRIVER(vkGetPhysicalDeviceFormatProperties)(physical, format, &features);
+	return !(features.optimalTilingFeatures & ~features.linearTilingFeatures);
+}
 
 static uint64_t linux_create_swapchain(void *record)
 {
@@ -320,7 +336,6 @@ static uint64_t linux_create_swapchain(void *record)
 	s->door.usage = info->imageUsage | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
 	s->door.present_mode = info->presentMode;
 	s->count = info->minImageCount < 2 ? 2 : info->minImageCount > IMAGES ? IMAGES : info->minImageCount;
-	s->door.count = s->count;
 	s->blitting[0] = s->blitting[1] = IMAGES;
 	// A program may make its swap chain before it gets a queue: the library takes the first of a family the device made.
 	s->queue = device_queue(r->device, &s->family);
@@ -333,6 +348,11 @@ static uint64_t linux_create_swapchain(void *record)
 	VkPhysicalDeviceProperties2 properties = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &ids, {0}};
 	DRIVER(vkGetPhysicalDeviceProperties2)(physical, &properties);
 	s->software = properties.properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU;
+	s->door.linear = s->software && r->red_first && shown_in_place(physical, info);
+	// The compositor may hold the image it shows and the one before it, and the program holds one or two.
+	if (s->door.linear && s->count < 5)
+		s->count = 5;
+	s->door.count = s->count;
 	memcpy(s->door.device_uuid, ids.deviceUUID, sizeof ids.deviceUUID);
 	memcpy(s->door.driver_uuid, ids.driverUUID, sizeof ids.driverUUID);
 	VkPhysicalDeviceMemoryProperties types;
@@ -389,7 +409,7 @@ WINAPI VkResult hand_vkCreateSwapchainKHR(VkDevice device, const VkSwapchainCrea
 	VkSwapchainKHR *made)
 {
 	(void)allocator;
-	struct create_record record = {device, info, 0, VK_SUCCESS};
+	struct create_record record = {device, info, door(RAVEN_VULKAN_DOOR_RGBA, surface_window(info->surface), 0, 0), 0, VK_SUCCESS};
 	linux_call(linux_create_swapchain, &record);
 	if (record.result != VK_SUCCESS)
 		return record.result;
@@ -716,8 +736,12 @@ static uint64_t linux_create_image(void *record)
 	VkBaseOutStructure *const over = take_link(&info, VK_STRUCTURE_TYPE_IMAGE_SWAPCHAIN_CREATE_INFO_KHR, &previous);
 	VkExternalMemoryImageCreateInfo external = {VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO, info.pNext,
 		VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT};
-	if (over && ((const VkImageSwapchainCreateInfoKHR *)over)->swapchain)
+	const struct swapchain *const shared = over ? (const struct swapchain *)(uintptr_t)((const VkImageSwapchainCreateInfoKHR *)over)->swapchain : 0;
+	if (shared) {
 		info.pNext = &external;
+		if (shared->door.linear)
+			info.tiling = VK_IMAGE_TILING_LINEAR;
+	}
 	struct handle_change changed[RAVEN_HANDLE_CHANGES];
 	const size_t count = host_handle_types(info.pNext, changed);
 	r->result = DRIVER(vkCreateImage)(r->device, &info, 0, r->made);
