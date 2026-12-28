@@ -86,6 +86,21 @@ ssize_t receive_with(int socket, void *data, size_t size, std::vector<int> &desc
 	return got;
 }
 
+void close_all(const std::vector<int> &descriptors)
+{
+	for (const int descriptor : descriptors)
+		if (descriptor >= 0)
+			::close(descriptor);
+}
+
+bool wanted()
+{
+	const char *warm = std::getenv("RAVEN_WARM");
+	cpu_set_t usable;
+	return !(warm && std::strcmp(warm, "0") == 0) && !std::getenv("RAVEN_TRACE_FILE") && !std::getenv("RAVEN_BACKTRACE") &&
+		(::sched_getaffinity(0, sizeof usable, &usable) != 0 || CPU_COUNT(&usable) > 1);
+}
+
 }
 
 }
