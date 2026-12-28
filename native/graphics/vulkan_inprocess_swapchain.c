@@ -36,7 +36,7 @@ struct swapchain {
 	uint32_t blitting[2], blit_next;
 	// With a present queue: the number of the present that last gave each image to the runtime, counting from 1; the image is the
 	// program's again once the queue counts that many free.
-	uint32_t given_by[IMAGES];
+	uint32_t given_by[IMAGES], given_count;
 	// The sync files the queue held as the swap chain was retired, which the runtime no longer takes: the library closes them.
 	int32_t queued_fds[RAVEN_VULKAN_RING_ENTRIES];
 	// The window no longer has the swap chain's extent: every acquire is out of date, until the program makes a new swap chain.
@@ -49,6 +49,15 @@ struct swapchain {
 	VkSemaphore finished;
 	VkFence done;
 	PFN_vkGetSemaphoreFdKHR semaphore_fd;
+	// A device that is the processor makes a sync file only once all its work is done, which would keep each frame from starting before
+	// the one before it ends. There a thread of the library waits for the fence of each present's work, then queues the present.
+	uint8_t software, waiting, closing;
+	VkFence drawn[IMAGES];
+	pthread_t waiter;
+	pthread_mutex_t lock;
+	pthread_cond_t changed;
+	// The images given to the thread, by the number of their present, and how many it was given and has queued.
+	uint32_t order[IMAGES], handed, passed;
 	struct raven_vulkan_swapchain door;
 };
 
@@ -163,6 +172,8 @@ static void destroy(struct swapchain *s)
 	if (s->done)
 		DRIVER(vkDestroyFence)(s->device, s->done, 0);
 	for (uint32_t index = 0; index < IMAGES; ++index) {
+		if (s->drawn[index])
+			DRIVER(vkDestroyFence)(s->device, s->drawn[index], 0);
 		if (s->images[index])
 			DRIVER(vkDestroyImage)(s->device, s->images[index], 0);
 		if (s->memory[index])
@@ -173,6 +184,8 @@ static void destroy(struct swapchain *s)
 	for (uint32_t index = 0; index < RAVEN_VULKAN_RING_ENTRIES; ++index)
 		if (s->queued_fds[index] >= 0)
 			close(s->queued_fds[index]);
+	pthread_cond_destroy(&s->changed);
+	pthread_mutex_destroy(&s->lock);
 	free(s);
 }
 
@@ -253,12 +266,15 @@ static VkResult make_commands(struct swapchain *s)
 	return DRIVER(vkResetFences)(s->device, 1, &s->done);
 }
 
-// What a present's work signals: a semaphore whose sync file can be had, when the device has them, and a fence in any case.
+// What a present's work signals: a semaphore whose sync file can be had, when the device has them, and a fence in any case; a fence for
+// each image where the device is the processor.
 static VkResult make_signals(struct swapchain *s, VkPhysicalDevice physical)
 {
 	const VkFenceCreateInfo fence = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, 0, 0};
 	VkResult result = DRIVER(vkCreateFence)(s->device, &fence, 0, &s->done);
-	if (result != VK_SUCCESS)
+	for (uint32_t index = 0; s->software && index < s->count && result == VK_SUCCESS; ++index)
+		result = DRIVER(vkCreateFence)(s->device, &fence, 0, &s->drawn[index]);
+	if (result != VK_SUCCESS || s->software)
 		return result;
 	const VkPhysicalDeviceExternalSemaphoreInfo asked = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_SEMAPHORE_INFO, 0,
 		VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT};
@@ -292,6 +308,8 @@ static uint64_t linux_create_swapchain(void *record)
 		return 0;
 	}
 	s->device = r->device;
+	pthread_mutex_init(&s->lock, 0);
+	pthread_cond_init(&s->changed, 0);
 	memset(s->door.fds, -1, sizeof s->door.fds);
 	memset(s->queued_fds, -1, sizeof s->queued_fds);
 	s->door.window = surface_window(info->surface);
@@ -314,6 +332,7 @@ static uint64_t linux_create_swapchain(void *record)
 	VkPhysicalDeviceIDProperties ids = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES, 0, {0}, {0}, {0}, 0, 0};
 	VkPhysicalDeviceProperties2 properties = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &ids, {0}};
 	DRIVER(vkGetPhysicalDeviceProperties2)(physical, &properties);
+	s->software = properties.properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU;
 	memcpy(s->door.device_uuid, ids.deviceUUID, sizeof ids.deviceUUID);
 	memcpy(s->door.driver_uuid, ids.driverUUID, sizeof ids.driverUUID);
 	VkPhysicalDeviceMemoryProperties types;
@@ -342,6 +361,21 @@ static uint64_t linux_close_descriptors(void *record)
 			close(s->door.fds[index]);
 			s->door.fds[index] = -1;
 		}
+	return 0;
+}
+
+// Ends the thread that waits for the presents' work, once it has queued them all.
+static uint64_t linux_stop_waiter(void *record)
+{
+	struct swapchain *const s = record;
+	if (!s->waiting)
+		return 0;
+	pthread_mutex_lock(&s->lock);
+	s->closing = 1;
+	pthread_cond_signal(&s->changed);
+	pthread_mutex_unlock(&s->lock);
+	pthread_join(s->waiter, 0);
+	s->waiting = 0;
 	return 0;
 }
 
@@ -378,6 +412,7 @@ WINAPI void hand_vkDestroySwapchainKHR(VkDevice device, VkSwapchainKHR handle, c
 	struct swapchain *const s = (struct swapchain *)(uintptr_t)handle;
 	if (!s)
 		return;
+	linux_call(linux_stop_waiter, s);
 	// The queue's place may serve another swap chain once this one is retired.
 	const struct raven_vulkan_ring *const ring = (const struct raven_vulkan_ring *)(uintptr_t)s->door.ring;
 	for (uint32_t index = 0; ring && index < RAVEN_VULKAN_RING_ENTRIES; ++index)
@@ -527,22 +562,40 @@ struct give_record {
 
 // Queues a present for the runtime and wakes it. The sync file stays open until the entry is used again, when the runtime has long taken
 // its copy; the result of a present the runtime could not show comes with a later one.
-static void queue_present(struct swapchain *s, struct raven_vulkan_ring *ring, struct give_record *r)
+static void queue_present(struct swapchain *s, struct raven_vulkan_ring *ring, uint32_t image, int fd)
 {
 	const uint32_t queued = ring->queued;
 	__typeof__(ring->entries[0]) *const entry = &ring->entries[queued % RAVEN_VULKAN_RING_ENTRIES];
 	if (entry->fd >= 0)
 		close(entry->fd);
-	entry->image = r->image;
-	entry->fd = r->fd;
-	r->fd = -1;
-	s->given_by[r->image] = queued + 1;
+	entry->image = image;
+	entry->fd = fd;
 	__atomic_store_n(&ring->queued, queued + 1, __ATOMIC_RELEASE);
 	uint32_t *const bell = (uint32_t *)(uintptr_t)s->door.bell;
 	__atomic_add_fetch(bell, 1, __ATOMIC_RELEASE);
 	syscall(SYS_futex, bell, FUTEX_WAKE, 1, 0, 0, 0);
-	r->result = __atomic_exchange_n(&ring->result, 0, __ATOMIC_ACQ_REL);
-	r->queued = 1;
+}
+
+// The thread that queues each present of a device that is the processor once its work is done.
+static void *wait_for_work(void *context)
+{
+	struct swapchain *const s = context;
+	pthread_mutex_lock(&s->lock);
+	for (;;) {
+		while (s->passed == s->handed && !s->closing)
+			pthread_cond_wait(&s->changed, &s->lock);
+		if (s->passed == s->handed)
+			break;
+		const uint32_t image = s->order[s->passed % IMAGES];
+		pthread_mutex_unlock(&s->lock);
+		DRIVER(vkWaitForFences)(s->device, 1, &s->drawn[image], VK_TRUE, UINT64_MAX);
+		DRIVER(vkResetFences)(s->device, 1, &s->drawn[image]);
+		queue_present(s, (struct raven_vulkan_ring *)(uintptr_t)s->door.ring, image, -1);
+		pthread_mutex_lock(&s->lock);
+		++s->passed;
+	}
+	pthread_mutex_unlock(&s->lock);
+	return 0;
 }
 
 // Hands a presented image to the runtime once the work the present waits for is done: the sync file of a semaphore its batch signals, or
@@ -557,25 +610,38 @@ static uint64_t linux_give(void *record)
 		stages[index] = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
 	const VkSubmitInfo batch = {VK_STRUCTURE_TYPE_SUBMIT_INFO, 0, waits, waits ? r->waits->pWaitSemaphores : 0, stages, 1,
 		&s->give[r->image], s->finished ? 1 : 0, &s->finished};
+	struct raven_vulkan_ring *const ring = (struct raven_vulkan_ring *)(uintptr_t)s->door.ring;
+	if (s->software && ring && !s->waiting)
+		s->waiting = !pthread_create(&s->waiter, 0, wait_for_work, s);
 	r->fd = -1;
 	if (waits > 16) {
 		r->result = VK_ERROR_OUT_OF_HOST_MEMORY;
 		return 0;
 	}
-	if ((r->result = submit(r->queue, &batch, s->finished ? 0 : s->done)) != VK_SUCCESS)
+	if ((r->result = submit(r->queue, &batch, s->waiting ? s->drawn[r->image] : s->finished ? 0 : s->done)) != VK_SUCCESS)
 		return 0;
 	s->presented[r->image] = r->queue;
 	if (s->finished) {
 		const VkSemaphoreGetFdInfoKHR get = {VK_STRUCTURE_TYPE_SEMAPHORE_GET_FD_INFO_KHR, 0, s->finished,
 			VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT};
 		r->result = s->semaphore_fd(s->device, &get, &r->fd);
-	} else if ((r->result = DRIVER(vkWaitForFences)(s->device, 1, &s->done, VK_TRUE, UINT64_MAX)) == VK_SUCCESS)
+	} else if (!s->waiting && (r->result = DRIVER(vkWaitForFences)(s->device, 1, &s->done, VK_TRUE, UINT64_MAX)) == VK_SUCCESS)
 		r->result = DRIVER(vkResetFences)(s->device, 1, &s->done);
 	s->held[r->image] = 0;
 	s->given[r->image] = 1;
-	struct raven_vulkan_ring *const ring = (struct raven_vulkan_ring *)(uintptr_t)s->door.ring;
-	if (ring && r->result == VK_SUCCESS)
-		queue_present(s, ring, r);
+	if (!ring || r->result != VK_SUCCESS)
+		return 0;
+	s->given_by[r->image] = ++s->given_count;
+	if (s->waiting) {
+		pthread_mutex_lock(&s->lock);
+		s->order[s->handed++ % IMAGES] = r->image;
+		pthread_cond_signal(&s->changed);
+		pthread_mutex_unlock(&s->lock);
+	} else
+		queue_present(s, ring, r->image, r->fd);
+	r->fd = -1;
+	r->result = __atomic_exchange_n(&ring->result, 0, __ATOMIC_ACQ_REL);
+	r->queued = 1;
 	return 0;
 }
 
