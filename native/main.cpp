@@ -3,6 +3,7 @@
 #include "pe/loaded_image.h"
 #include "pe/module_set.h"
 #ifdef RAVEN_NATIVE_CPU
+#include "cpu/memory_heir.h"
 #include "cpu/native_cpu.h"
 #include "nt/providers.h"
 #include "nt/loader.h"
@@ -171,6 +172,14 @@ static int native_result(const raven::NativeResult &result,bool process_exit=fal
 		std::cerr << " (address 0x" << result.fault_address << ")";
 	std::cerr << '\n';
 	return 1;
+}
+
+// The result of the process this runtime was started for, which is all it still has to say.
+static int last_result(const raven::NativeResult &result, bool inherited_stdio)
+{
+	const int code = native_result(result, true, inherited_stdio);
+	raven::leave_memory_to_heir();
+	return code;
 }
 #endif
 
@@ -742,6 +751,7 @@ int main(int argc, char **argv)
 									if (!app.id.empty())
 										std::cerr << "raven: recorded the installation of " << app.id << '\n';
 								});
+								raven::leave_memory_to_heir();
 								return code;
 							}
 							if (installer < 0)
@@ -1201,8 +1211,8 @@ int main(int argc, char **argv)
 					}
 					raven::end_with_process();
 					if (!entry->image.is_64)
-						return native_result(raven::run_native_process_x86(modules, *entry, bootstrap.string(), timeout, launch, presentation, source),true,inherited_stdio);
-					return native_result(raven::run_native_process(modules, *entry, bootstrap.string(), timeout, source, debug,presentation,launch),true,inherited_stdio);
+						return last_result(raven::run_native_process_x86(modules, *entry, bootstrap.string(), timeout, launch, presentation, source),inherited_stdio);
+					return last_result(raven::run_native_process(modules, *entry, bootstrap.string(), timeout, source, debug,presentation,launch),inherited_stdio);
 				}
 				return native_result(raven::run_native_modules(modules, *entry, bootstrap.string(), std::chrono::seconds(5)));
 #else
