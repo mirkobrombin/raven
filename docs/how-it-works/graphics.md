@@ -19,6 +19,8 @@ Both are open-source projects. Raven uses their official release builds at the v
 
 DXVK's `d3d9.dll` and `d3d11.dll` are the exception: `scripts/provision-graphics.py` builds them from the source of the same version with the patches in `native/graphics/patches/dxvk`. DXVK draws each finished frame into the window with a shader. On a computer without a graphics card that Vulkan can use, the processor does that drawing, and it can cost as much as the scene itself. There the patched libraries copy the frame when the result would be the same. With a graphics card they work as DXVK's own do.
 
+Where the processor draws, a 64-bit program on Wayland that does not wait for the display has its frames shown straight from the memory the processor drew them in, and the next frame starts while the last one is still being drawn.
+
 ## The Vulkan bridge
 
 DXVK and vkd3d-proton, and Windows programs that use Vulkan directly, call `vulkan-1.dll`. Raven's `vulkan-1.dll` carries each call to the runtime, which makes it on the host's Vulkan driver.
