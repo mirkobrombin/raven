@@ -26,6 +26,8 @@ public:
 	// Reads a hive on a thread of its own while the start goes on; the registry made for the same file in this process takes what was read
 	// and waits for the thread, which has ended once the registry is there.
 	static void read_ahead(std::filesystem::path file);
+	// Reads a hive here and now, for the processes forked from this one: the registry each makes for the same file starts from it.
+	static void read_for_forks(std::filesystem::path file);
 	uint32_t create(uint64_t parent, std::u16string_view path, uint64_t &key, uint32_t &disposition);
 	uint32_t open(uint64_t parent, std::u16string_view path, uint64_t &key);
 	uint32_t close(uint64_t key);

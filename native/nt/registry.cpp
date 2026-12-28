@@ -1395,13 +1395,28 @@ struct NativeRegistry::Ahead {
 	pid_t owner = ::getpid();
 	bool read = false;
 	std::thread reader;
+	// Read whole before this process was forked, by no thread of its own.
+	bool forked = false;
 };
 
 NativeRegistry::Ahead *NativeRegistry::ahead = nullptr;
 
-void NativeRegistry::read_ahead(std::filesystem::path file)
+void NativeRegistry::read_for_forks(std::filesystem::path file)
 {
 	if (ahead)
+		return;
+	auto reading = std::make_unique<Ahead>();
+	reading->hive.file = std::move(file);
+	reading->stamp = reading->hive.current_stamp();
+	reading->read = reading->stamp.size > 0 && reading->hive.replay(0) > 0;
+	reading->forked = true;
+	ahead = reading.release();
+}
+
+void NativeRegistry::read_ahead(std::filesystem::path file)
+{
+	// A hive written again since it was read for the forks is a file of its own, to be read whole.
+	if (ahead && (!ahead->forked || (ahead->read && ahead->hive.file == file && ahead->hive.current_stamp().inode == ahead->stamp.inode)))
 		return;
 	auto *const reading = new Ahead;
 	reading->hive.file = std::move(file);
@@ -1436,12 +1451,14 @@ void NativeRegistry::read_ahead(std::filesystem::path file)
 bool NativeRegistry::take_ahead()
 {
 	// A process forked since has no such thread.
-	if (!ahead || ahead->owner != ::getpid() || ahead->hive.file != file || !ahead->reader.joinable())
+	if (!ahead || ahead->hive.file != file || (!ahead->forked && (ahead->owner != ::getpid() || !ahead->reader.joinable())))
 		return false;
-	ahead->reader.join();
+	if (!ahead->forked)
+		ahead->reader.join();
 	const auto now = current_stamp();
 	if (!ahead->read || now.inode != ahead->stamp.inode || now.size < ahead->hive.loaded)
 		return false;
+	ahead->read = false;
 	keys = std::move(ahead->hive.keys);
 	loaded = ahead->hive.loaded;
 	return true;
