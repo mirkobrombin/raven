@@ -84,13 +84,21 @@ int raven_entry(void)
 			ExitProcess(4);
 		ExitProcess(0x10000u + depth);
 	}
+	static const struct { WCHAR what, depth; BOOL end; DWORD code; } steps[] = {{'C', '1', 0, 0x10031}, {'C', '2', 0, 0x10032},
+		{'C', '3', 0, 0x10033}, {'C', '4', 0, 0x10034}, {'N', '3', 0, 0x10033}, {'F', '5', 0, EXCEPTION_ACCESS_VIOLATION},
+		{'S', '6', 1, 0x12345}, {'H', '7', 0, 0x10037}};
 	BOOL right = TRUE;
-	for (WCHAR index = '1'; index < '5'; index++)
-		right &= run('C', index, FALSE) == 0x10000u + index;
-	right &= run('N', '3', FALSE) == 0x10000u + '3';
-	right &= run('F', '5', FALSE) == EXCEPTION_ACCESS_VIOLATION;
-	right &= run('S', '6', TRUE) == 0x12345;
-	right &= run('H', '7', FALSE) == 0x10000u + '7';
+	for (unsigned index = 0; index < sizeof steps / sizeof *steps; index++) {
+		const DWORD code = run(steps[index].what, steps[index].depth, steps[index].end);
+		if (code == steps[index].code)
+			continue;
+		char text[] = "step ? ended with ????????\n";
+		text[5] = (char)steps[index].depth;
+		for (int digit = 0; digit < 8; digit++)
+			text[18 + digit] = "0123456789abcdef"[code >> (28 - 4 * digit) & 15];
+		say(text);
+		right = FALSE;
+	}
 	say(right ? "PASS\n" : "FAIL\n");
 	ExitProcess(0);
 }
