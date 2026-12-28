@@ -293,6 +293,15 @@ PEModule &ModuleSet::add(std::string name, ModuleBytes bytes, uint64_t base)
 	} catch (const std::runtime_error &error) {
 		throw std::runtime_error(name + ": " + error.what());
 	}
+	return add(std::move(module));
+}
+
+PEModule &ModuleSet::add(std::unique_ptr<PEModule> module)
+{
+	const std::string name = module->name;
+	const uint64_t base = module->loaded.base();
+	if (name != module_name(name) || modules.contains(name))
+		throw std::runtime_error("duplicate PE module: " + name);
 	for (const auto &[key, previous] : modules) {
 		if (base < previous->loaded.base() + previous->loaded.data().size() &&
 			previous->loaded.base() < base + module->loaded.data().size())

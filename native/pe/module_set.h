@@ -85,6 +85,8 @@ public:
 	// A process loader also excludes its allocations through available.
 	PEModule &add(std::string name, ModuleBytes bytes, std::function<bool(uint64_t, uint64_t)> available = {});
 	PEModule &add(std::string name, ModuleBytes bytes, uint64_t base);
+	// A module made beforehand, at the address it has.
+	PEModule &add(std::unique_ptr<PEModule> module);
 	// The process loader must release guest mappings and references before erasing an image.
 	void remove(const PEModule &module);
 	// An image mapped only to be read, as a data file or for its resources: it may have the other width, and nothing resolves through it.

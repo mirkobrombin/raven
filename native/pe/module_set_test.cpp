@@ -196,6 +196,9 @@ int main()
 					check(made.loaded.base() == base && made.exports.size() == expected.exports.size() &&
 						std::ranges::equal(made.loaded.data(), expected.loaded.data()), "a module made ahead differs from one the set makes");
 				}
+				raven::ModuleSet given;
+				auto &taken = given.add(std::make_unique<raven::PEModule>("target.dll", relocated, target_base + 0x10000));
+				check(given.all().at("target.dll").get() == &taken && taken.loaded.base() == target_base + 0x10000, "a set lost a module made for it");
 				raven::ModuleSet automatic;
 				auto &automatic_client = automatic.add("main.exe", root);
 				automatic.add("facade", facade);
