@@ -44,6 +44,7 @@ __declspec(dllimport) DWORD WINAPI RavenCanvasCreate(DWORD width, DWORD height);
 __declspec(dllimport) void WINAPI RavenCanvasDestroy(DWORD surface);
 __declspec(dllimport) DWORD WINAPI RavenCanvasSize(DWORD surface, DWORD *size);
 __declspec(dllimport) DWORD WINAPI RavenCanvasPixels(DWORD surface, INT32 x, INT32 y, DWORD width, DWORD height, void *data, DWORD pitch, DWORD write);
+__declspec(dllimport) DWORD WINAPI RavenCanvasShow(DWORD surface, HDC dc, INT32 x, INT32 y);
 __declspec(dllimport) DWORD WINAPI RavenCanvasDraw(DWORD surface, const void *command, const void *data, DWORD size);
 __declspec(dllimport) DWORD WINAPI RavenCanvasBatch(const void *records, DWORD size);
 __declspec(dllimport) DWORD WINAPI RavenPathCombine(const float *one, DWORD one_count, const float *two, DWORD two_count, DWORD fills, DWORD mode,
@@ -3774,6 +3775,34 @@ static BOOL present_layers(struct bitmap *bitmap)
 	return shown;
 }
 
+/* The frame of a window's or a context's target goes there from the surface it was drawn on; a context that cannot take it so, such as
+ * one that records a metafile, is given its pixels. */
+static void show_frame(struct target *self, struct bitmap *bitmap, UINT32 width, UINT32 height)
+{
+	const BOOL window = self->kind == TARGET_HWND;
+	HDC dc = window ? GetDC(self->hwnd) : self->dc;
+	const int x = window ? 0 : self->dc_rect.left, y = window ? 0 : self->dc_rect.top;
+	if (!dc)
+		return;
+	flush_queue();
+	if (!RavenCanvasShow(bitmap->surface, dc, x, y)) {
+		BYTE *pixels = ALLOC_UNSET((size_t)width * height * 4);
+		BITMAPINFO info;
+		memset(&info, 0, sizeof(info));
+		info.bmiHeader.biSize = sizeof(info.bmiHeader);
+		info.bmiHeader.biWidth = (LONG)width;
+		info.bmiHeader.biHeight = -(LONG)height;
+		info.bmiHeader.biPlanes = 1;
+		info.bmiHeader.biBitCount = 32;
+		info.bmiHeader.biCompression = BI_RGB;
+		if (pixels && canvas_pixels(bitmap->surface, 0, 0, width, height, pixels, width * 4, 0))
+			SetDIBitsToDevice(dc, x, y, width, height, 0, 0, 0, height, pixels, &info, DIB_RGB_COLORS);
+		FREE(pixels);
+	}
+	if (window)
+		ReleaseDC(self->hwnd, dc);
+}
+
 static void present(struct target *self)
 {
 	struct bitmap *bitmap = self->bitmap;
@@ -3794,28 +3823,16 @@ static void present(struct target *self)
 	if (kind == TARGET_WIC && !self->drawn)
 		return;
 	self->drawn = FALSE;
-	if (kind != TARGET_HWND && kind != TARGET_DC && kind != TARGET_WIC && present_layers(bitmap))
+	if (kind == TARGET_HWND || kind == TARGET_DC) {
+		show_frame(self, bitmap, width, height);
+		return;
+	}
+	if (kind != TARGET_WIC && present_layers(bitmap))
 		return;
 	if (!(pixels = ALLOC_UNSET((size_t)width * height * 4)))
 		return;
 	canvas_pixels(bitmap->surface, 0, 0, width, height, pixels, width * 4, 0);
-	if (kind == TARGET_HWND || kind == TARGET_DC) {
-		BITMAPINFO info;
-		HDC dc = self->kind == TARGET_HWND ? GetDC(self->hwnd) : self->dc;
-		memset(&info, 0, sizeof(info));
-		info.bmiHeader.biSize = sizeof(info.bmiHeader);
-		info.bmiHeader.biWidth = (LONG)width;
-		info.bmiHeader.biHeight = -(LONG)height;
-		info.bmiHeader.biPlanes = 1;
-		info.bmiHeader.biBitCount = 32;
-		info.bmiHeader.biCompression = BI_RGB;
-		if (dc) {
-			const int x = self->kind == TARGET_DC ? self->dc_rect.left : 0, y = self->kind == TARGET_DC ? self->dc_rect.top : 0;
-			SetDIBitsToDevice(dc, x, y, width, height, 0, 0, 0, height, pixels, &info, DIB_RGB_COLORS);
-			if (self->kind == TARGET_HWND)
-				ReleaseDC(self->hwnd, dc);
-		}
-	} else if (kind == TARGET_WIC && self->wic) {
+	if (kind == TARGET_WIC && self->wic) {
 		WICRect rect = {0, 0, (INT)width, (INT)height};
 		IWICBitmapLock *lock = NULL;
 		const UINT depth = wic_depth(self->wic);
