@@ -22,6 +22,8 @@ public:
 	size_t size() const { return length; }
 	// Where in its descriptor the pixels start; zero for pixels that own their file.
 	uint64_t offset() const { return view_offset; }
+	// Whether the part of the file is theirs alone (see stored()).
+	bool alone() const { return owned_part; }
 
 private:
 	int file = -1;
