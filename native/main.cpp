@@ -705,7 +705,7 @@ int main(int argc, char **argv)
 										code = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
 								}
 								try {
-									const auto app = raven::record_installation(prefix.root(), before, stem);
+									const auto app = raven::InstallationRecord(prefix.root(), before).finish(stem);
 									if (!app.id.empty())
 										std::cerr << "raven: recorded the installation of " << app.id << '\n';
 								} catch (const std::exception &failure) {

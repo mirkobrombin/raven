@@ -1,5 +1,6 @@
 #include "apps.h"
 
+#include "pe/in_parallel.h"
 #include "registry.h"
 #include "text.h"
 
@@ -14,8 +15,6 @@
 #include <stdexcept>
 #include <fstream>
 #include <map>
-#include <unordered_map>
-#include <utility>
 
 namespace raven {
 
@@ -212,27 +211,33 @@ void each_in_drives(const std::filesystem::path &root, const std::function<bool(
 	}
 }
 
-// What a snapshot is compared by: whether an entry is a folder, or the size and the time of a file.
-struct Held {
-	bool folder;
-	long long size;
-	std::pair<long long, long long> modified;
-	bool operator==(const Held &other) const = default;
-};
-
-std::optional<Held> look(const std::filesystem::path &path)
+std::optional<InstallationRecord::Held> look(const std::filesystem::path &path)
 {
 	struct stat status{};
 	if (::stat(path.c_str(), &status) || !(S_ISDIR(status.st_mode) || S_ISREG(status.st_mode)))
 		return std::nullopt;
 	if (S_ISDIR(status.st_mode))
-		return Held{true, 0, {}};
-	return Held{false, status.st_size, {status.st_mtim.tv_sec, status.st_mtim.tv_nsec}};
+		return InstallationRecord::Held{true, 0, {}};
+	return InstallationRecord::Held{false, status.st_size, {status.st_mtim.tv_sec, status.st_mtim.tv_nsec}};
 }
 
 }
 
-InstalledApp record_installation(const std::filesystem::path &prefix, const std::filesystem::path &snapshot, std::string_view name)
+InstallationRecord::InstallationRecord(std::filesystem::path prefix, const std::filesystem::path &snapshot) : prefix(std::move(prefix))
+{
+	auto reading = beside([file = this->prefix / "registry.dat"] { return NativeRegistry::read(file); });
+	each_in_drives(snapshot, [&](const std::filesystem::directory_entry &entry, std::string path) {
+		if (const auto found = look(entry.path()))
+			held.emplace(std::move(path), *found);
+		return true;
+	});
+	earlier = NativeRegistry::read(snapshot / "registry.dat");
+	now = reading.get();
+}
+
+InstallationRecord::~InstallationRecord() = default;
+
+InstalledApp InstallationRecord::finish(std::string_view name)
 {
 	const auto store = apps_directory(prefix);
 	std::filesystem::create_directories(store);
@@ -240,13 +245,8 @@ InstalledApp record_installation(const std::filesystem::path &prefix, const std:
 	InstalledApp app{safe_name(name), {}, {}, {}, {}};
 	for (int count = 2; std::filesystem::exists(store / app.id); ++count)
 		app.id = safe_name(name) + "~" + std::to_string(count);
+	auto comparing = beside([this] { return now->changes_since(*earlier); });
 	// The files: only the drives count, as the prefix's own records beside them change with every program that runs.
-	std::unordered_map<std::string, Held> held;
-	each_in_drives(snapshot, [&](const std::filesystem::directory_entry &entry, std::string path) {
-		if (const auto found = look(entry.path()))
-			held.emplace(std::move(path), *found);
-		return true;
-	});
 	each_in_drives(prefix, [&](const std::filesystem::directory_entry &entry, std::string path) {
 		std::error_code error;
 		if (entry.is_symlink(error))
@@ -263,7 +263,7 @@ InstalledApp record_installation(const std::filesystem::path &prefix, const std:
 		return true;
 	});
 	// The registry: keys made, the topmost of each tree made, and keys whose values changed.
-	auto changes = NativeRegistry::read(prefix / "registry.dat")->changes_since(*NativeRegistry::read(snapshot / "registry.dat"));
+	auto changes = comparing.get();
 	for (auto &key : changes.made)
 		if (app.keys.empty() || !within_key(key, app.keys.back()))
 			app.keys.push_back(std::move(key));

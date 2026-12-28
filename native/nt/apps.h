@@ -1,13 +1,18 @@
 #pragma once
 
 #include <filesystem>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace raven {
+
+class NativeRegistry;
 
 // The programs of a prefix and what each one owns: what its installer made or changed, found by comparing the prefix with the snapshot
 // taken before the installation, and whatever the program itself makes that nothing held before, noted as it makes it. A program nothing
@@ -40,8 +45,27 @@ std::optional<InstalledApp> app_of(const std::filesystem::path &prefix, const st
 // is in the prefix and its own.
 std::optional<InstalledApp> identity_of(const std::filesystem::path &prefix, const std::filesystem::path &executable,
 	std::string_view parent_identity = {});
-// Records what an installation made: the difference between the prefix now and the snapshot taken before it.
-InstalledApp record_installation(const std::filesystem::path &prefix, const std::filesystem::path &snapshot, std::string_view name);
+// Records what an installation made: the difference between the prefix once it is over and the snapshot taken before it. The snapshot is
+// read as this is made, while the installation goes on.
+class InstallationRecord {
+public:
+	InstallationRecord(std::filesystem::path prefix, const std::filesystem::path &snapshot);
+	~InstallationRecord();
+	InstalledApp finish(std::string_view name);
+	// What two entries are compared by: whether one is a folder, or the size and the time of a file.
+	struct Held {
+		bool folder;
+		long long size;
+		std::pair<long long, long long> modified;
+		bool operator==(const Held &other) const = default;
+	};
+
+private:
+	std::filesystem::path prefix;
+	// What the drives held, by its path in the prefix.
+	std::unordered_map<std::string, Held> held;
+	std::unique_ptr<NativeRegistry> earlier, now;
+};
 // The name an installation is recorded under: the installer's own, or for the Windows Installer the package it was given to install.
 std::string installation_name(std::string_view program, const std::vector<std::string_view> &arguments);
 // Throws an installed program's layer away: the program sees the prefix as its installer left it again.
