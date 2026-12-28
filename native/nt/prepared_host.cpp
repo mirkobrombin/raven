@@ -207,4 +207,74 @@ std::optional<PreparedStart> start_on_prepared_host(const std::vector<std::strin
 	return std::nullopt;
 }
 
+namespace {
+
+// A request as its file holds it; false for one that is not whole or comes from another session, whose starts belong there.
+struct Request {
+	std::vector<int> targets;
+	std::vector<std::string> arguments, environment;
+	bool read(int file)
+	{
+		struct stat status{};
+		Header header;
+		if (::fstat(file, &status) != 0 || status.st_size < off_t(sizeof header))
+			return false;
+		std::string whole(size_t(status.st_size), '\0');
+		if (::pread(file, whole.data(), whole.size(), 0) != ssize_t(whole.size()))
+			return false;
+		std::memcpy(&header, whole.data(), sizeof header);
+		size_t at = sizeof header;
+		if (header.session != ::getsid(0) || header.group != ::getpgrp() || header.descriptors > 3 + target_count ||
+			header.descriptors * sizeof(int) > whole.size() - at)
+			return false;
+		targets.resize(header.descriptors);
+		std::memcpy(targets.data(), whole.data() + at, targets.size() * sizeof(int));
+		at += targets.size() * sizeof(int);
+		const auto take = [&](std::vector<std::string> &into, uint32_t count) {
+			for (; count && at < whole.size(); --count) {
+				into.emplace_back(whole.c_str() + at);
+				at += into.back().size() + 1;
+			}
+			return !count;
+		};
+		return take(arguments, header.arguments) && take(environment, header.environment) && !arguments.empty();
+	}
+};
+
+// Makes the forked process what the ordinary start would be: its descriptors at their numbers, its folder, environment and arguments.
+void become(Request &request, const std::vector<int> &received, int &argc, char **&argv)
+{
+	static std::vector<std::string> arguments, environment;
+	static std::vector<char *> argument_list, environment_list;
+	for (size_t index = 0; index < request.targets.size(); ++index)
+		::dup2(received[index + 3], request.targets[index]);
+	for (int number = first_target; number < first_target + target_count; ++number)
+		if (std::find(request.targets.begin(), request.targets.end(), number) == request.targets.end())
+			::close(number);
+	[[maybe_unused]] const int moved = ::fchdir(received[2]);
+	close_all(received);
+	arguments = std::move(request.arguments);
+	environment = std::move(request.environment);
+	for (auto &variable : environment)
+		environment_list.push_back(variable.data());
+	environment_list.push_back(nullptr);
+	environ = environment_list.data();
+	char *room = argv[0];
+	const size_t size = size_t(argv[argc - 1] + std::strlen(argv[argc - 1]) - room);
+	std::memset(room, 0, size);
+	size_t at = 0;
+	for (auto &argument : arguments) {
+		if (argument.size() < size - at) {
+			std::memcpy(room + at, argument.data(), argument.size());
+			at += argument.size() + 1;
+		}
+		argument_list.push_back(argument.data());
+	}
+	argc = int(argument_list.size());
+	argument_list.push_back(nullptr);
+	argv = argument_list.data();
+}
+
+}
+
 }
