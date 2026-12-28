@@ -1995,6 +1995,8 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 	};
 	const ProcessEnding ending;
 	try {
+		if (launch->before_start)
+			launch->before_start();
 		wait_suspended_process(launch->suspended_fd, kernel_objects);
 		// Images of the startup graph with thread local storage get their blocks, and their callbacks hear about the process starting.
 		static_tls.add(entry);

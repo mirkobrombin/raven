@@ -5373,6 +5373,8 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 	try {
 		windows.set_call(invoke);
 		desktop.set_call(invoke);
+		if (launch->before_start)
+			launch->before_start();
 		const bool resumed = wait_suspended_process(launch->suspended_fd, kernel_objects, [&] { return !kernel_ptr->early_threads.empty(); });
 		heap.initialize(invoke);
 		for (const auto *module : order) {

@@ -673,26 +673,57 @@ int main(int argc, char **argv)
 					const auto program_name = std::filesystem::path(argv[first_file]).filename().string();
 					const bool installing = started_alone && !std::getenv("RAVEN_PREFIX_SETUP") && !std::getenv("RAVEN_NO_SNAPSHOT") &&
 						raven::installer_like(entry->image, program_name);
+					std::function<void()> before_start;
 					if (installing) {
-						std::filesystem::path before;
 						std::vector<std::string_view> arguments(argv + std::min(last_file + 1, argc), argv + argc);
 						const auto stem = raven::installation_name(program_name, arguments);
-						try {
-							before = raven::take_snapshot(prefix.root(), "install-" + stem);
-							raven::prune_snapshots(prefix.root(), "-install-", 10);
-						} catch (const std::exception &failure) {
-							std::cerr << "raven: no snapshot of the prefix before the installation: " << failure.what() << '\n';
-						}
+						// Whether a step of the snapshot was done; says why not.
+						const auto snapshot = [](const auto &step) {
+							try {
+								step();
+								return true;
+							} catch (const std::exception &failure) {
+								std::cerr << "raven: no snapshot of the prefix before the installation: " << failure.what() << '\n';
+								return false;
+							}
+						};
+						raven::BegunSnapshot begun;
+						bool unfinished = snapshot([&] { begun = raven::begin_snapshot(prefix.root(), "install-" + stem); });
 						// What the installation made belongs to the program it installed: once the installer and every program it started have
-						// ended, the prefix is compared with the snapshot. This process waits for them, and the installer runs in a child.
-						if (!before.empty() && ::prctl(PR_SET_CHILD_SUBREAPER, 1) == 0) {
+						// ended, the prefix is compared with the snapshot. This process waits for them, and the installer runs in a child, which
+						// makes its process while the snapshot is finished here and lets nothing of it run before the pipe says it is.
+						int gate[2]{-1, -1};
+						if (unfinished && ::prctl(PR_SET_CHILD_SUBREAPER, 1) == 0 && ::pipe2(gate, O_CLOEXEC) == 0) {
 							const pid_t installer = ::fork();
+							::close(gate[installer == 0 ? 1 : 0]);
 							// The programs the installer starts, the setup it unpacks among them, install with it.
 							if (installer == 0) {
 								::setenv("RAVEN_INSTALLATION", "1", 1);
 								raven::warm_alone();
+								unfinished = false;
+								before_start = [ready = gate[0]] {
+									char byte;
+									while (::read(ready, &byte, 1) < 0 && errno == EINTR) {}
+									::close(ready);
+								};
 							}
 							if (installer > 0) {
+								std::filesystem::path before;
+								snapshot([&] { before = raven::finish_snapshot(begun); });
+								::close(gate[1]);
+								std::optional<raven::InstallationRecord> record;
+								const auto recording = [](const auto &step) {
+									try {
+										step();
+									} catch (const std::exception &failure) {
+										std::cerr << "raven: the installation was not recorded: " << failure.what() << '\n';
+									}
+								};
+								recording([&] {
+									raven::prune_snapshots(prefix.root(), "-install-", 10);
+									if (!before.empty())
+										record.emplace(prefix.root(), before);
+								});
 								int status = 0, code = 1;
 								for (;;) {
 									const pid_t ended = ::waitpid(-1, &status, 0);
@@ -704,16 +735,21 @@ int main(int argc, char **argv)
 									if (ended == installer)
 										code = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
 								}
-								try {
-									const auto app = raven::InstallationRecord(prefix.root(), before).finish(stem);
+								recording([&] {
+									if (!record)
+										return;
+									const auto app = record->finish(stem);
 									if (!app.id.empty())
 										std::cerr << "raven: recorded the installation of " << app.id << '\n';
-								} catch (const std::exception &failure) {
-									std::cerr << "raven: the installation was not recorded: " << failure.what() << '\n';
-								}
+								});
 								return code;
 							}
+							if (installer < 0)
+								::close(gate[1]);
+						}
+						if (unfinished) {
 							::prctl(PR_SET_CHILD_SUBREAPER, 0);
+							snapshot([&] { raven::finish_snapshot(begun); });
 						}
 					}
 					// Every program takes the identity of its own executable: the program an installation recorded, or for one nothing installed
@@ -1112,6 +1148,7 @@ int main(int argc, char **argv)
 							u"C:\\Windows\\System32\\")+raven::from_utf8(runtime_file.filename().string()) : paths.dos(runtime_file);
 						launch=raven::NativeLaunch{image,raven::launch_command_line(image,arguments)};
 						launch->suspended_fd = suspended_fd;
+						launch->before_start = before_start;
 						if (command_line_text) launch->command_line=raven::from_utf8(*command_line_text);
 						if (directory_text) launch->directory=raven::from_utf8(*directory_text);
 						if (app_user_model_id) launch->app_user_model_id=raven::from_utf8(*app_user_model_id);

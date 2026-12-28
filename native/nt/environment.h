@@ -5,6 +5,7 @@
 
 #include <string_view>
 #include <string>
+#include <functional>
 #include <optional>
 #include <array>
 #include <map>
@@ -49,6 +50,8 @@ struct NativeLaunch {
 	std::u16string app_user_model_id;
 	// The address an app of a package was started with through its protocol.
 	std::u16string activation_uri;
+	// What the program waits for once its process is made and before anything of it runs, if anything.
+	std::function<void()> before_start;
 };
 
 // Initial x64 thread fields only. Mappings belong to the process and survive this view.
