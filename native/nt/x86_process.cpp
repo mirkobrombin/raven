@@ -54,6 +54,7 @@
 #include <map>
 #include <sstream>
 #include <set>
+#include <deque>
 #include <functional>
 #include <filesystem>
 #include <fstream>
@@ -233,7 +234,8 @@ struct HostExports {
 };
 
 // The names a module exports from the host, with the words each takes: the fixed table, the shared handlers and the system services.
-// Made once for each module, as the providers ask for every name's words. Only the thread that starts the process asks.
+// Made once for each module, as the providers ask for every name's words. Only the thread that starts the process asks: what is done
+// beside it is given the table.
 const HostExports &host_exports(std::string_view module)
 {
 	static std::map<std::string, HostExports, std::less<>> made;
@@ -462,7 +464,7 @@ void serve_calls32(NativeProcess &process, ModuleSet &modules, const ApiTraps &t
 	});
 }
 
-uint64_t provider_base(const ModuleSet &modules, uint32_t size)
+uint64_t provider_base(const ModuleSet &modules, uint32_t size, TakenRanges taken)
 {
 	uint64_t base = 0x70000000ULL;
 	for (;;) {
@@ -476,6 +478,11 @@ uint64_t provider_base(const ModuleSet &modules, uint32_t size)
 				break;
 			}
 		}
+		for (const auto &[start, end] : taken)
+			if (base < end && start < base + size) {
+				base = (end + 65535) & ~uint64_t(65535);
+				overlap = true;
+			}
 		if (base >= 0xf0000000ULL - size)
 			throw std::runtime_error("no address available for native x86 API provider");
 		if (!overlap)
@@ -666,45 +673,65 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 		forward_opengl_formats(modules, provider);
 	};
 	std::map<uint64_t, std::pair<std::string_view, uint32_t>> traps;
+	// The libraries are listed here and made in parallel once all are (see make_providers): the names each has of its own and all it
+	// exports, the ones that have a number, and the calls that stop at the runtime.
+	struct Library {
+		std::string name;
+		std::vector<std::string_view> own, data, exports;
+		std::vector<std::pair<std::string_view, uint16_t>> numbered;
+		std::vector<std::pair<uint64_t, std::pair<std::string_view, uint32_t>>> traps;
+	};
+	std::deque<Library> libraries;
+	std::vector<ProviderMaking> makings;
+	const auto listed = [&](std::string_view key) {
+		return std::any_of(makings.begin(), makings.end(), [&](const auto &making) { return making.key == key; });
+	};
+	const auto list = [&](std::string key, Library made, std::function<void(Library &, PEModule &)> finish) {
+		auto &library = libraries.emplace_back(std::move(made));
+		makings.push_back({std::move(key), [&with_imports, &library] {
+			library.exports = with_imports(library.name, library.own);
+			return runtime_provider(library.name, 0x70000000ULL, library.exports, true, library.data, library.numbered);
+		}, [&overlay, &library, finish = std::move(finish)](PEModule &provider) {
+			overlay(provider, library.name);
+			finish(library, provider);
+		}});
+	};
+	// Made before anything runs beside this thread, as they ask for the tables of host_exports.
+	desktop_arguments();
+	kernel32_table();
 	if (!modules.all().contains("kernel32.dll")) {
 		std::vector<std::string_view> own_names;
 		for (const auto &item : kernel32_table().names)
 			own_names.push_back(item.name);
-		const auto names = with_imports("kernel32.dll", own_names);
-		auto bytes = runtime_provider("kernel32.dll", 0x70000000ULL, names, true);
-		const auto base = provider_base(modules, PEImage(bytes).image_size);
-		auto &provider = modules.add("kernel32.dll", moved_provider(std::move(bytes), base), base);
-		provider.runtime_api = true;
-		overlay(provider, "kernel32.dll");
-		for (const auto &symbol : provider.exports) {
-			const auto &exported = symbol.names.at(0);
-			const auto view = std::lower_bound(names.begin(), names.end(), exported);
-			const auto shared = registry_words(exported);
-			const uint32_t fixed = kernel32_table().words_of(exported, shared != UINT32_MAX ? shared : 0);
-			traps.emplace(api_trap_address32(provider, symbol.address), std::pair{*view, words_of("kernel32.dll", exported, fixed) * 4});
-		}
+		list("kernel32.dll", {"kernel32.dll", std::move(own_names), {}, {}, {}, {}}, [&](Library &library, PEModule &provider) {
+			const auto &names = library.exports;
+			for (const auto &symbol : provider.exports) {
+				const auto &exported = symbol.names.at(0);
+				const auto view = std::lower_bound(names.begin(), names.end(), exported);
+				const auto shared = registry_words(exported);
+				const uint32_t fixed = kernel32_table().words_of(exported, shared != UINT32_MAX ? shared : 0);
+				library.traps.push_back({api_trap_address32(provider, symbol.address), {*view, words_of("kernel32.dll", exported, fixed) * 4}});
+			}
+		});
 	}
 	const auto add_desktop = [&](const char *dll, std::span<const std::string_view> implemented, std::span<const std::string_view> pending) {
 		if (modules.all().contains(dll))
 			return;
 		std::vector<std::string_view> own(implemented.begin(), implemented.end());
 		own.insert(own.end(), pending.begin(), pending.end());
-		const auto exports = with_imports(dll, own);
 		const auto ordinals = system_export_ordinals(dll);
-		auto bytes = runtime_provider(dll, 0x70000000ULL, exports, true, {}, ordinals);
-		const auto base = provider_base(modules, PEImage(bytes).image_size);
-		auto &provider = modules.add(dll, moved_provider(std::move(bytes), base), base);
-		provider.runtime_api = true;
-		overlay(provider, dll);
-		for (const auto &symbol : provider.exports) {
-			if (symbol.names.empty() || !symbol.forwarder.empty())
-				continue;
-			const auto &exported = symbol.names.at(0);
-			const auto view = std::lower_bound(exports.begin(), exports.end(), exported);
-			const auto found = desktop_arguments().find(exported);
-			const uint32_t fixed = found != desktop_arguments().end() ? found->second : registry_words(exported) != UINT32_MAX ? registry_words(exported) : 0;
-			traps.emplace(api_trap_address32(provider, symbol.address), std::pair{*view, words_of(dll, exported, fixed) * 4});
-		}
+		list(dll, {dll, std::move(own), {}, {}, {ordinals.begin(), ordinals.end()}, {}}, [&](Library &library, PEModule &provider) {
+			const auto &exports = library.exports;
+			for (const auto &symbol : provider.exports) {
+				if (symbol.names.empty() || !symbol.forwarder.empty())
+					continue;
+				const auto &exported = symbol.names.at(0);
+				const auto view = std::lower_bound(exports.begin(), exports.end(), exported);
+				const auto found = desktop_arguments().find(exported);
+				const uint32_t fixed = found != desktop_arguments().end() ? found->second : registry_words(exported) != UINT32_MAX ? registry_words(exported) : 0;
+				library.traps.push_back({api_trap_address32(provider, symbol.address), {*view, words_of(library.name, exported, fixed) * 4}});
+			}
+		});
 	};
 	std::vector<std::string_view> user_pending{"CheckMenuItem", "DialogBoxParamW", "EndDialog", "GetDesktopWindow",
 		"GetDlgItemInt", "GetDlgItemTextW", "GetMenuItemRect", "KillTimer", "LoadCursorW", "LoadIconW",
@@ -726,6 +753,9 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 		gdi_pending.push_back(item.name);
 	add_desktop("user32.dll", NativeDesktop::user_exports(), user_pending);
 	add_desktop("gdi32.dll", NativeDesktop::gdi_exports(), gdi_pending);
+	make_providers(modules, std::move(makings), [&](uint32_t size, std::string_view, TakenRanges taken) { return provider_base(modules, size, taken); });
+	for (const auto &library : libraries)
+		traps.insert(library.traps.begin(), library.traps.end());
 	ProgramLibraries program_libraries;
 	if (launch)
 		program_libraries = ProgramLibraries(launch->image_path, false);
@@ -769,7 +799,7 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 		if (const auto extra = unknown_ordinals.find(dll); extra != unknown_ordinals.end())
 			numbered.insert(numbered.end(), extra->second.begin(), extra->second.end());
 		auto bytes = runtime_provider(dll, 0x70000000ULL, merged, true, data, numbered);
-		const auto base = provider_base(modules, PEImage(bytes).image_size);
+		const auto base = provider_base(modules, PEImage(bytes).image_size, {});
 		auto &provider = modules.add(provider_key, moved_provider(std::move(bytes), base), base);
 		provider.runtime_api = true;
 		overlay(provider, dll);
