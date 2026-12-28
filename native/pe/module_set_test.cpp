@@ -1,10 +1,13 @@
 #include "module_set.h"
 
 #include <algorithm>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <iostream>
 #include <stdexcept>
 #include <string_view>
+#include <unistd.h>
 
 static void check(bool condition, const char *message)
 {
@@ -157,6 +160,19 @@ int main()
 				check(rebased.bind_imports() == 2 && read(client.loaded.data(), 0x1380 + width, width) == target_base + 0x11000 &&
 					read(dependency.loaded.data(), 0x1520, width) == target_base + 0x11000,
 					"forwarded IAT or relocation retained the dependency's preferred base");
+				// A module made ahead is the one a set makes itself, at the address its file asks for or moved.
+				for (const uint64_t base : {target_base, target_base + 0x10000}) {
+					const auto file = std::filesystem::temp_directory_path() / ("raven-prepared-" + std::to_string(::getpid()) + ".dll");
+					std::ofstream(file, std::ios::binary).write(reinterpret_cast<const char *>(relocated.data()), std::streamsize(relocated.size()));
+					raven::prepare_modules({{"absent.dll", file.string() + ".absent"}, {"target", file}});
+					raven::ModuleSet ahead, plain;
+					auto &made = ahead.add("target", std::move(*raven::ModuleBytes::map(file)), base);
+					auto &expected = plain.add("target", relocated, base);
+					ahead.bind_imports();
+					std::filesystem::remove(file);
+					check(made.loaded.base() == base && made.exports.size() == expected.exports.size() &&
+						std::ranges::equal(made.loaded.data(), expected.loaded.data()), "a module made ahead differs from one the set makes");
+				}
 				raven::ModuleSet automatic;
 				auto &automatic_client = automatic.add("main.exe", root);
 				automatic.add("facade", facade);
