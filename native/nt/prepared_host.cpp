@@ -244,8 +244,10 @@ struct Request {
 // Makes the forked process what the ordinary start would be: its descriptors at their numbers, its folder, environment and arguments.
 void become(Request &request, const std::vector<int> &received, int &argc, char **&argv)
 {
-	static std::vector<std::string> arguments, environment;
-	static std::vector<char *> argument_list, environment_list;
+	// Never freed: what runs as the process exits still reads the environment.
+	auto &arguments = *new std::vector<std::string>(std::move(request.arguments));
+	auto &environment = *new std::vector<std::string>(std::move(request.environment));
+	auto &argument_list = *new std::vector<char *>, &environment_list = *new std::vector<char *>;
 	for (size_t index = 0; index < request.targets.size(); ++index)
 		::dup2(received[index + 3], request.targets[index]);
 	for (int number = first_target; number < first_target + target_count; ++number)
@@ -253,8 +255,6 @@ void become(Request &request, const std::vector<int> &received, int &argc, char 
 			::close(number);
 	[[maybe_unused]] const int moved = ::fchdir(received[2]);
 	close_all(received);
-	arguments = std::move(request.arguments);
-	environment = std::move(request.environment);
 	for (auto &variable : environment)
 		environment_list.push_back(variable.data());
 	environment_list.push_back(nullptr);
