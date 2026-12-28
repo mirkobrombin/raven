@@ -2386,7 +2386,7 @@ static uint64_t preferred_base(std::string_view name)
 
 // Taken holds the addresses given to providers that are not in the set yet, each from its start to its end.
 static uint64_t provider_base(const ModuleSet &modules, uint32_t size, std::string_view name = {},
-	std::span<const std::pair<uint64_t, uint64_t>> taken = {})
+	TakenRanges taken = {})
 {
 	uint64_t base = preferred_base(name);
 	for (;;) {
@@ -2410,6 +2410,36 @@ static uint64_t provider_base(const ModuleSet &modules, uint32_t size, std::stri
 		if (!overlap)
 			return base;
 	}
+}
+
+void make_providers(ModuleSet &modules, std::vector<ProviderMaking> makings,
+	const std::function<uint64_t(uint32_t size, std::string_view preferred, TakenRanges taken)> &place)
+{
+	std::vector<std::vector<uint8_t>> codes(makings.size());
+	in_parallel(makings.size(), [&](size_t index) {
+		if (!makings[index].present)
+			codes[index] = makings[index].code();
+	});
+	std::vector<uint64_t> bases(makings.size());
+	std::vector<std::pair<uint64_t, uint64_t>> taken;
+	for (size_t index = 0; index < makings.size(); ++index)
+		if (!makings[index].present) {
+			const uint32_t size = PEImage(codes[index]).image_size;
+			bases[index] = place(size, makings[index].preferred, taken);
+			taken.emplace_back(bases[index], bases[index] + size);
+		}
+	std::vector<std::unique_ptr<PEModule>> made(makings.size());
+	in_parallel(makings.size(), [&](size_t index) {
+		auto &making = makings[index];
+		if (!making.present) {
+			made[index] = std::make_unique<PEModule>(making.key, moved_provider(std::move(codes[index]), bases[index]), bases[index]);
+			made[index]->runtime_api = true;
+		}
+		making.finish(making.present ? *making.present : *made[index]);
+	});
+	for (auto &module : made)
+		if (module)
+			modules.add(std::move(module));
 }
 
 void end_with_process()
@@ -2787,19 +2817,15 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 			unknown_names[library].push_back(text);
 			unknown_ordinals[library].emplace_back(unknown_storage.emplace_back(text), symbol.ordinal);
 		}
-	// The libraries are made in parallel: what each exports first, then its code, then where it goes, then its module and its traps.
-	struct Making {
-		std::string_view name, preferred;
-		std::string key;
+	// What each library exports is gathered first, then the libraries are made in parallel, each with its traps.
+	struct Library {
+		std::string_view name;
 		std::vector<std::string_view> symbols;
 		std::vector<std::pair<std::string_view, uint16_t>> ordinals;
-		PEModule *provider;
-		std::vector<uint8_t> bytes;
-		uint64_t base = 0;
-		std::unique_ptr<PEModule> made;
 		std::vector<std::pair<uint64_t, std::string>> traps;
 	};
-	std::vector<Making> makings;
+	std::deque<Library> libraries;
+	std::vector<ProviderMaking> makings;
 	for (const auto &name : system_modules) {
 		// The DirectSound component is the system's dsound.dll by any name, path or search; the runtime's own answers only beside a
 		// copy the program ships, or without the component.
@@ -2890,29 +2916,14 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 					continue;
 			}
 		}
-		makings.push_back({name, preferred, std::move(key), std::move(symbols), std::move(ordinals), provider, {}, 0, nullptr, {}});
+		auto &making = libraries.emplace_back(Library{name, std::move(symbols), std::move(ordinals), {}});
+		makings.push_back({std::move(key),
+			[&making] { return runtime_provider(making.name, 0x180000000ULL, making.symbols, false, {}, making.ordinals, guest_paths()); },
+			{}, preferred, provider});
 	}
-	in_parallel(makings.size(), [&](size_t index) {
-		auto &making = makings[index];
-		if (!making.provider)
-			making.bytes = runtime_provider(making.name, 0x180000000ULL, making.symbols, false, {}, making.ordinals, guest_paths());
-	});
-	std::vector<std::pair<uint64_t, uint64_t>> taken;
-	for (auto &making : makings)
-		if (!making.provider) {
-			const uint32_t size = PEImage(making.bytes).image_size;
-			making.base = provider_base(modules, size, making.preferred, taken);
-			taken.emplace_back(making.base, making.base + size);
-		}
-	in_parallel(makings.size(), [&](size_t index) {
-		auto &making = makings[index];
+	const auto finish = [&](Library &making, PEModule &made) {
 		const auto name = making.name;
-		auto *provider = making.provider;
-		if (!provider) {
-			making.made = std::make_unique<PEModule>(making.key, moved_provider(std::move(making.bytes), making.base), making.base);
-			provider = making.made.get();
-			provider->runtime_api = true;
-		}
+		auto *const provider = &made;
 		// A guest component that implements part of a system library receives those calls directly instead of through a trap.
 		if (provider->runtime_api) {
 			struct Overlay { const char *library, *component, *prefix; };
@@ -2974,13 +2985,15 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 				if (symbol.address && !symbol.names.empty() && symbol.forwarder.empty())
 					making.traps.emplace_back(provider->runtime_api ? api_trap_address(*provider, name, symbol.names.at(0), symbol.address) :
 						provider->loaded.base() + symbol.address, symbol.names.at(0));
+	};
+	for (size_t index = 0; index < makings.size(); ++index)
+		makings[index].finish = [&, index](PEModule &made) { finish(libraries[index], made); };
+	make_providers(modules, std::move(makings), [&](uint32_t size, std::string_view preferred, TakenRanges taken) {
+		return provider_base(modules, size, preferred, taken);
 	});
-	for (auto &making : makings) {
-		if (making.made)
-			modules.add(std::move(making.made));
-		for (auto &[address, name] : making.traps)
+	for (auto &library : libraries)
+		for (auto &[address, name] : library.traps)
 			traps.emplace(address, std::move(name));
-	}
 	const auto nt=modules.all().find("ntdll.dll");
 	const bool needs_nt=std::any_of(modules.all().begin(),modules.all().end(),[](const auto &item) {
 		return std::any_of(item.second->imports.begin(),item.second->imports.end(),[](const auto &symbol) {

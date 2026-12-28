@@ -18,6 +18,20 @@ std::vector<uint8_t> runtime_provider(std::string_view name, uint64_t base,
 // A provider made for one base, moved to another, so it is made once even though its size decides where it goes. Its code and tables are
 // relative to the image: only the header names the base, and in a 32-bit one each served export its own address.
 std::vector<uint8_t> moved_provider(std::vector<uint8_t> bytes, uint64_t base);
+// A provider to make: its name in the set, what makes its code, and what is left to do on its module. Both run beside those of the other
+// providers, so they read the set and change nothing but their own. One the set has already is only finished.
+struct ProviderMaking {
+	std::string key;
+	std::function<std::vector<uint8_t>()> code;
+	std::function<void(PEModule &)> finish;
+	std::string_view preferred = {};
+	PEModule *present = nullptr;
+};
+// Makes the providers in parallel and adds them to the set. Place gives one of so many bytes its address, clear of the set's modules and
+// of the ranges, each from its start to its end, given to those before it.
+using TakenRanges = std::span<const std::pair<uint64_t, uint64_t>>;
+void make_providers(ModuleSet &modules, std::vector<ProviderMaking> makings,
+	const std::function<uint64_t(uint32_t size, std::string_view preferred, TakenRanges taken)> &place);
 // Where the breakpoint of a 64-bit provider export sits inside its stub: past the guest-side path of a fast or served stub, at its start
 // otherwise.
 size_t fast_stub_trap_offset(std::string_view module, std::string_view name);
