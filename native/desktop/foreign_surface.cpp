@@ -96,6 +96,9 @@ static void sweep_windows(const std::filesystem::path &directory, const std::fil
 			continue;
 		std::ifstream input(path);
 		long owner = 0;
+		// One still empty belongs to a window that is being made.
+		if (input.peek() == std::ifstream::traits_type::eof())
+			continue;
 		if ((input >> owner) && owner > 0 && !(::kill(pid_t(owner), 0) != 0 && errno == ESRCH))
 			continue;
 		stale.push_back(path);
