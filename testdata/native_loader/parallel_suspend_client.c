@@ -3,6 +3,12 @@
 
 static volatile LONG counter[2];
 
+static DWORD WINAPI finish_normally(void *parameter)
+{
+	(void)parameter;
+	return 42;
+}
+
 static DWORD WINAPI worker(void *parameter)
 {
 	unsigned index = (unsigned)(ULONG_PTR)parameter;
@@ -53,5 +59,12 @@ int raven_entry(void)
 		if (SuspendThread(threads[i]) != (DWORD)-1) return 14;
 		CloseHandle(threads[i]);
 	}
+	// Shadow Warrior 2 calls TerminateThread after it has waited for the worker to exit.
+	HANDLE ended = CreateThread(NULL, 0, finish_normally, NULL, 0, NULL);
+	if (!ended || WaitForSingleObject(ended, 5000) != WAIT_OBJECT_0) return 15;
+	TerminateThread(ended, 0);
+	DWORD code;
+	if (!GetExitCodeThread(ended, &code) || code != 42) return 16;
+	CloseHandle(ended);
 	return 0;
 }
