@@ -10,7 +10,10 @@ import subprocess
 import tarfile
 import tempfile
 
+from component_licenses import mark_patched_sources
 import downloads
+
+REPOSITORY = Path(__file__).resolve().parent.parent
 
 # The files that carry a project's license terms, which a release keeps with the libraries built from it.
 NOTICES = ("LICENSE", "LICENCE", "COPYING", "NOTICE", "AUTHORS", "COPYRIGHT")
@@ -40,8 +43,8 @@ def pack(tree, root, archive):
 
 
 def source_material(destination, component, package):
-    """The source of the libraries a release ships, with their license notices: DXVK from its tag's archive, vkd3d-proton from its
-    tag's commit with every submodule it builds with, which the tag's archive leaves out."""
+    """The source of the libraries a release ships, with their license notices: the commit of the release's tag with every submodule it
+    builds with, which the tag's archive leaves out."""
     pinned = package.get("source")
     if not pinned:
         return None
@@ -77,9 +80,43 @@ def source_material(destination, component, package):
             **pinned}
 
 
+def build_patched(destination, component, package, archive):
+    """The libraries a release ships with Raven's patches, built from its pinned source as the project builds its own releases: the
+    records of what was installed."""
+    patched, version = package["patched"], package["version"]
+    patches = sorted((REPOSITORY / patched["directory"]).glob("*.patch"))
+    installed = []
+    work = Path(tempfile.mkdtemp(prefix=".tmp-", dir=destination))
+    try:
+        with tarfile.open(archive, "r:gz") as source:
+            source.extractall(work, filter="data")
+        tree = work / f"{component}-{version}"
+        for patch in patches:
+            subprocess.run(["patch", "-p1", "--forward", "--silent", "-i", str(patch)], cwd=tree, check=True)
+        mark_patched_sources(tree, patches, "2026-12-28")
+        for architecture, cross in (("pe64", "build-win64.txt"), ("pe32", "build-win32.txt")):
+            built = work / architecture
+            subprocess.run(["meson", "setup", "--cross-file", str(tree / cross), "--buildtype", "release", "--strip", *patched["options"],
+                            str(built), str(tree)], check=True)
+            subprocess.run(["ninja", "-C", str(built), *(f"{folder}/{dll}" for dll, folder in patched["dlls"].items())], check=True)
+            for dll, folder in patched["dlls"].items():
+                target = destination / component / architecture / dll
+                target.parent.mkdir(parents=True, exist_ok=True)
+                # The release's own build strips each library as it installs it.
+                strip = ("x86_64" if architecture == "pe64" else "i686") + "-w64-mingw32-strip"
+                subprocess.run([strip, "-o", str(target), str(built / folder / dll)], check=True)
+                installed.append({"component": component, "version": version, "architecture": architecture,
+                                  "path": str(target.relative_to(destination)), "sha256": downloads.digest(target),
+                                  "patches": {patch.name: downloads.digest(patch) for patch in patches}})
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    print(f"{component} {version}: {len(installed)} DLLs built with {len(patches)} patches")
+    return installed
+
+
 def provision(destination, manifest):
     destination.mkdir(parents=True, exist_ok=True)
-    installed = []
+    installed, sources = [], []
     for component, package in manifest.items():
         archive = downloads.fetch(package["url"], destination / package["archive"], package["sha256"], f"archive of {component}",
                                   size=package["size"])
@@ -87,7 +124,7 @@ def provision(destination, manifest):
         expected = {
             f'{package["archive_root"]}/{folder}/{dll}': (architecture, dll)
             for architecture, folder in package["architectures"].items()
-            for dll in package["dlls"]
+            for dll in package["dlls"] if dll not in package.get("patched", {}).get("dlls", {})
         }
         if archive.suffix == ".zst":
             decoded = subprocess.run(["zstd", "-dc", str(archive)], check=True, capture_output=True)
@@ -120,8 +157,12 @@ def provision(destination, manifest):
             if found != expected.keys():
                 raise RuntimeError(f"missing DLLs in {component}: {sorted(expected.keys() - found)}")
         print(f'{component} {package["version"]}: {len(found)} DLLs verified')
+        material = source_material(destination, component, package)
+        if material:
+            sources.append(material)
+        if "patched" in package:
+            installed += build_patched(destination, component, package, destination / material["archive"])
     (destination / "installed.json").write_text(json.dumps(installed, indent=2) + "\n")
-    sources = [material for component, package in manifest.items() if (material := source_material(destination, component, package))]
     (destination / "provenance.json").write_text(json.dumps(dict(
         binaries=[{key: package[key] for key in ("version", "url", "sha256")} | {"component": component} for component, package in manifest.items()],
         sources=sources, installed=installed), indent=2) + "\n")
@@ -131,7 +172,7 @@ def main():
     parser = argparse.ArgumentParser(description="Provision pinned Raven graphics DLLs without installing into a prefix")
     parser.add_argument("--destination", type=Path, required=True)
     arguments = parser.parse_args()
-    manifest_path = Path(__file__).resolve().parent.parent / "native/graphics/backends.json"
+    manifest_path = REPOSITORY / "native/graphics/backends.json"
     try:
         provision(arguments.destination.resolve(), json.loads(manifest_path.read_text()))
     except (OSError, RuntimeError, subprocess.CalledProcessError, tarfile.TarError) as error:
