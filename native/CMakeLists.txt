@@ -4900,6 +4900,17 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_test(NAME native_ucrt_stat_x${width} COMMAND raven --run-process --execution=native ${ucrt_stat_client})
                     set_tests_properties(native_ucrt_stat_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                         ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/ucrt-stat-prefix${width})
+                    # _wenviron, which a question without a name makes too, as OpenColorIO asks in Blender.
+                    set(ucrt_environment_client ${CMAKE_CURRENT_BINARY_DIR}/ucrt-environment${width}.exe)
+                    add_custom_command(OUTPUT ${ucrt_environment_client}
+                        COMMAND ${crt_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector
+                            -Wl,--entry,${crt_entry},--no-insert-timestamp
+                            -o ${ucrt_environment_client} ${PROJECT_SOURCE_DIR}/testdata/native_loader/ucrt_environment_client.c -lkernel32
+                        DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/ucrt_environment_client.c VERBATIM)
+                    add_custom_target(ucrt_environment_fixture${width} ALL DEPENDS ${ucrt_environment_client})
+                    add_test(NAME native_ucrt_environment_x${width} COMMAND raven --run-process --execution=native ${ucrt_environment_client})
+                    set_tests_properties(native_ucrt_environment_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                        ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/ucrt-environment-prefix${width})
                     # strtoimax, strtoumax, wcstoimax and wcstoumax, as PPTXCompressor imports strtoumax.
                     set(ucrt_intmax_client ${CMAKE_CURRENT_BINARY_DIR}/ucrt-intmax${width}.exe)
                     add_custom_command(OUTPUT ${ucrt_intmax_client}
