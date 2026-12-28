@@ -47,6 +47,11 @@ public:
 	// surface nothing shows would block the program's buffer swaps.
 	std::optional<HostSurface> host_surface(uint64_t window,bool hidden=false);
 	void release_host_surface(uint64_t window);
+	// Images of a program to show in a host surface without a copy (DesktopPresentation::shared_frames); null where they cannot be.
+	std::unique_ptr<SharedFrames> shared_frames(const HostSurface &surface,std::span<const SharedFrame> images,uint32_t width,uint32_t height,
+		bool red_first) const {
+		return presentation.shared_frames ? presentation.shared_frames(surface,images,width,height,red_first) : nullptr;
+	}
 	void *host_display() const { return presentation.host_display ? presentation.host_display() : nullptr; }
 	HostPlatform host_platform() const { return presentation.platform; }
 	void set_surface_cleanup(std::function<void(uint64_t)> cleanup) { surface_cleanup = std::move(cleanup); }

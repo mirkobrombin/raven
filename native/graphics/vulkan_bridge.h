@@ -72,6 +72,9 @@ public:
 		std::function<bool(uint64_t window)> shown;
 		// The window system whose surface extension serves the Windows one.
 		HostPlatform platform = HostPlatform::wayland;
+		// Images to show in the window's surface as they lie in memory (DesktopPresentation::shared_frames).
+		std::function<std::unique_ptr<SharedFrames>(const HostSurface &surface, std::span<const SharedFrame> images, uint32_t width,
+			uint32_t height, bool red_first)> frames = {};
 	};
 	void set_surface_source(SurfaceSource value) { surface_source = std::move(value); }
 

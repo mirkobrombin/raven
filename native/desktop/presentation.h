@@ -65,6 +65,25 @@ struct HostSurface {
 	uint32_t window = 0, visual = 0;
 };
 
+// One of the images of a program that lies in memory other processes can map: the file, where in it the rows start, and their length in
+// bytes. Its pixels are 32 bits without alpha.
+struct SharedFrame {
+	int file = -1;
+	uint64_t offset = 0;
+	uint32_t stride = 0;
+};
+
+// Images the host's window system shows in a surface from the memory they lie in, with no copy.
+class SharedFrames {
+public:
+	virtual ~SharedFrames() = default;
+	virtual void show(size_t image) = 0;
+	// Whether the window system may still read a shown image, as far as listen() has heard.
+	virtual bool held(size_t image) const = 0;
+	// Takes in what the window system says, waiting for it at most this long.
+	virtual void listen(std::chrono::milliseconds longest) = 0;
+};
+
 // What another client of the host copied: the forms it comes in, and a counter that changes with every new selection.
 struct SelectionOffer {
 	uint64_t counter=0;
@@ -153,6 +172,10 @@ struct DesktopPresentation {
 	// Where the program takes text now, for the input method of the host, or that it takes none. `restart` drops what is being composed.
 	// Absent where the host has no input methods.
 	std::function<void(const std::optional<TextPlace> &place,bool restart)> text_input;
+	// Images of the surface's size to show in it as they lie in memory, with red or blue in their first byte; null where the window system
+	// does not take them so. Absent where it takes no such memory.
+	std::function<std::unique_ptr<SharedFrames>(const HostSurface &surface,std::span<const SharedFrame> images,uint32_t width,uint32_t height,
+		bool red_first)> shared_frames;
 };
 
 }
