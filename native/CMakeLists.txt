@@ -145,6 +145,23 @@ set_tests_properties(native_processor_profile native_processor_exception PROPERT
 
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
     enable_language(ASM)
+    # A library few programs need is loaded when one of its functions is first called, not at every start: raven_on_first_use(NAME LIBRARY
+    # INCLUDE...) makes the library target raven_host_NAME, which has the functions of the shared library.
+    add_library(raven_first_use STATIC cpu/first_use.cpp cpu/first_use.S)
+    target_link_libraries(raven_first_use PUBLIC ${CMAKE_DL_LIBS})
+    function(raven_on_first_use name library)
+        set(entries ${CMAKE_CURRENT_BINARY_DIR}/first-use-${name}.S)
+        add_custom_command(OUTPUT ${entries}
+            COMMAND ${Python3_EXECUTABLE} -I ${PROJECT_SOURCE_DIR}/scripts/generate-first-use.py ${CMAKE_OBJDUMP} ${library} ${entries}
+            DEPENDS ${PROJECT_SOURCE_DIR}/scripts/generate-first-use.py ${library} VERBATIM)
+        add_library(raven_host_${name} STATIC ${entries})
+        target_include_directories(raven_host_${name} SYSTEM INTERFACE ${ARGN})
+        target_link_libraries(raven_host_${name} PUBLIC raven_first_use)
+    endfunction()
+    if(FREETYPE_FOUND)
+        find_library(RAVEN_FREETYPE_LIBRARY NAMES freetype REQUIRED)
+        raven_on_first_use(freetype ${RAVEN_FREETYPE_LIBRARY} ${FREETYPE_INCLUDE_DIRS})
+    endif()
     add_executable(raven-bootstrap cpu/bootstrap.S cpu/bootstrap_gate.S)
     target_compile_options(raven-bootstrap PRIVATE -fno-sanitize=all)
     target_link_options(raven-bootstrap PRIVATE -fno-sanitize=all -nostdlib -static
@@ -311,9 +328,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
     endif()
     # Font files are read and rasterized for the DirectWrite component with FreeType when it is there.
     if(FREETYPE_FOUND)
-        target_link_libraries(raven_cpu PUBLIC Freetype::Freetype)
-        # The Skia library that some programs link after it needs FreeType too; keep the library whatever the link order drops.
-        target_link_options(raven_cpu INTERFACE LINKER:--no-as-needed)
+        target_link_libraries(raven_cpu PUBLIC raven_host_freetype)
         target_compile_definitions(raven_cpu PRIVATE RAVEN_FREETYPE=1)
     endif()
     set(RAVEN_SKIA_SOURCE "" CACHE PATH "Pinned Skia source directory")
@@ -345,7 +360,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
         target_include_directories(raven_text SYSTEM PRIVATE ${RAVEN_SKIA_SOURCE})
         target_compile_definitions(raven_text PRIVATE SK_RELEASE)
         target_compile_options(raven_text PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
-        target_link_libraries(raven_text PUBLIC ${RAVEN_SKIA_LIBRARY} Freetype::Freetype Threads::Threads ${CMAKE_DL_LIBS})
+        target_link_libraries(raven_text PUBLIC ${RAVEN_SKIA_LIBRARY} raven_host_freetype Threads::Threads ${CMAKE_DL_LIBS})
         target_sources(raven_cpu PRIVATE desktop/text.cpp)
         target_link_libraries(raven_cpu PUBLIC raven_text)
         target_compile_definitions(raven_cpu PUBLIC RAVEN_SKIA=1 PRIVATE RAVEN_FONT_DIRECTORY="${RAVEN_FONT_DIRECTORY}")
