@@ -7,11 +7,21 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cerrno>
+#include <chrono>
+#include <cinttypes>
 #include <climits>
 #include <cstddef>
+#include <cstdio>
 #include <cstring>
+#include <deque>
+#include <fcntl.h>
+#include <fstream>
 #include <linux/futex.h>
+#include <poll.h>
+#include <string>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 #include <vector>
@@ -55,7 +65,37 @@ struct VulkanPresenter::Shown {
 	// The swap chain's present queue in the memory shared with the guest, and its place there.
 	raven_vulkan_ring *ring = nullptr;
 	size_t ring_index = 0;
+	// Images that lie in memory the window's screen can read: where, what shows them, and the images it was given that it may still
+	// read, oldest first, each with the number of its present.
+	std::vector<SharedFrame> frames;
+	std::unique_ptr<SharedFrames> direct;
+	std::deque<std::pair<uint32_t, uint32_t>> given;
+
+	~Shown() { drop_frames(); }
+	void drop_frames()
+	{
+		for (const auto &frame : frames)
+			::close(frame.file);
+		frames.clear();
+	}
 };
+
+// Where in a file the memory at an address of this process lies, or nothing when it is no mapping of that file.
+static std::optional<uint64_t> place_in_file(const void *memory, int file)
+{
+	struct stat status{};
+	if (::fstat(file, &status))
+		return std::nullopt;
+	const uint64_t address = reinterpret_cast<uintptr_t>(memory);
+	std::ifstream maps("/proc/self/maps");
+	for (std::string line; std::getline(maps, line);) {
+		uint64_t first = 0, last = 0, offset = 0, inode = 0;
+		if (std::sscanf(line.c_str(), "%" SCNx64 "-%" SCNx64 " %*s %" SCNx64 " %*s %" SCNu64, &first, &last, &offset, &inode) == 4 &&
+			first <= address && address < last)
+			return inode == status.st_ino ? std::optional(address - first + offset) : std::nullopt;
+	}
+	return std::nullopt;
+}
 
 std::span<const std::string_view> VulkanPresenter::doors()
 {
@@ -244,8 +284,8 @@ uint64_t VulkanPresenter::create(const raven_vulkan_swapchain &record)
 		const VkExternalMemoryImageCreateInfo external{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO, nullptr,
 			VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT};
 		const VkImageCreateInfo image_info{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, &external, 0, VK_IMAGE_TYPE_2D, item->format,
-			{record.width, record.height, 1}, 1, 1, VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_TILING_OPTIMAL, record.usage, VK_SHARING_MODE_EXCLUSIVE, 0,
-			nullptr, VK_IMAGE_LAYOUT_UNDEFINED};
+			{record.width, record.height, 1}, 1, 1, VK_SAMPLE_COUNT_1_BIT,
+			record.linear ? VK_IMAGE_TILING_LINEAR : VK_IMAGE_TILING_OPTIMAL, record.usage, VK_SHARING_MODE_EXCLUSIVE, 0, nullptr, VK_IMAGE_LAYOUT_UNDEFINED};
 		VkImage image = VK_NULL_HANDLE;
 		const int descriptor = take_descriptor(record.fds[index]);
 		if (descriptor < 0 || vkCreateImage(device, &image_info, nullptr, &image) != VK_SUCCESS) {
@@ -261,6 +301,10 @@ uint64_t VulkanPresenter::create(const raven_vulkan_swapchain &record)
 		const VkImportMemoryFdInfoKHR import{VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR, record.dedicated ? &dedicated : nullptr,
 			VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT, descriptor};
 		const VkMemoryAllocateInfo allocate{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &import, record.sizes[index], record.memory_type};
+		// The import takes the descriptor over; the screen is given one of its own.
+		const int kept = record.linear && windows.frames ? ::fcntl(descriptor, F_DUPFD_CLOEXEC, 0) : -1;
+		if (kept >= 0)
+			item->frames.push_back({kept, 0, 0});
 		VkDeviceMemory memory = VK_NULL_HANDLE;
 		// A successful import owns the descriptor.
 		if (!(needs.memoryTypeBits & (1u << record.memory_type)) || vkAllocateMemory(device, &allocate, nullptr, &memory) != VK_SUCCESS) {
@@ -271,6 +315,8 @@ uint64_t VulkanPresenter::create(const raven_vulkan_swapchain &record)
 		item->memory.push_back(memory);
 		made = vkBindImageMemory(device, image, memory, 0) == VK_SUCCESS;
 	}
+	if (made)
+		place_frames(*item);
 	const VkCommandPoolCreateInfo pool{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, nullptr, VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
 		family};
 	const VkSemaphoreCreateInfo semaphore{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, nullptr, 0};
@@ -289,6 +335,28 @@ uint64_t VulkanPresenter::create(const raven_vulkan_swapchain &record)
 	}
 	shown.emplace(next, std::move(item));
 	return next++;
+}
+
+// Where the images' rows lie in the files of their memory; no frames are kept where one of them does not say.
+void VulkanPresenter::place_frames(Shown &item)
+{
+	bool placed = item.frames.size() == item.images.size();
+	for (size_t index = 0; index < item.frames.size() && placed; ++index) {
+		const VkImageSubresource whole{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0};
+		VkSubresourceLayout layout;
+		vkGetImageSubresourceLayout(device, item.images[index], &whole, &layout);
+		void *mapped = nullptr;
+		if (vkMapMemory(device, item.memory[index], 0, VK_WHOLE_SIZE, 0, &mapped) != VK_SUCCESS)
+			mapped = nullptr;
+		const auto start = mapped ? place_in_file(mapped, item.frames[index].file) : std::nullopt;
+		if (mapped)
+			vkUnmapMemory(device, item.memory[index]);
+		placed = start && layout.rowPitch <= INT32_MAX;
+		if (placed)
+			item.frames[index] = {item.frames[index].file, *start + layout.offset, uint32_t(layout.rowPitch)};
+	}
+	if (!placed)
+		item.drop_frames();
 }
 
 // A swap chain over the window's host surface, once the window is on the screen and has one: the guest's format where the surface has

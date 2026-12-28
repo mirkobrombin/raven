@@ -52,6 +52,7 @@ private:
 	uint64_t attach_ring(Shown &shown);
 	void serve();
 	bool open_device(const raven_vulkan_swapchain &record);
+	void place_frames(Shown &shown);
 	bool open_target(Shown &shown);
 	void close_target(Shown &shown);
 	void settle(Shown &shown);

@@ -25,7 +25,7 @@
 		"raven_vulkan_share", "raven_vulkan_open", "raven_vulkan_forget", "raven_vulkan_rgba"}
 
 // A swap chain the program made, as raven_vulkan_swapchain(&record) hands it to the runtime, which answers a number for it or 0. The
-// images are 2D, one level and one layer, optimally tiled and exclusive to a queue family; each has memory of its own, whose opaque file
+// images are 2D, one level and one layer, optimally tiled unless `linear` and exclusive to a queue family; each has memory of its own, whose opaque file
 // descriptor in the guest the runtime takes as the door is called.
 // raven_vulkan_present(number, image, sync_fd) shows an image the program presented, after the work a sync file the guest has open
 // stands for, or at once for -1; it answers a VkResult. It returns before the runtime is done with that image, which the guest takes
@@ -48,6 +48,9 @@ struct raven_vulkan_swapchain {
 	// Written by the runtime as it takes the swap chain: whether another process of the prefix owns the window, whose client area
 	// the library then asks for on each acquire, since no present of its own tells it of a resize or the window's end.
 	uint32_t foreign;
+	// Whether the images are linear and enough of them that the window's screen can read them from their memory while the program draws the
+	// next ones: those of a device that is the processor, for a program that does not wait for the display.
+	uint32_t linear;
 	// Written by the runtime as it takes the swap chain: the guest's addresses of the swap chain's present queue and of the bell that
 	// wakes the runtime's presenting thread, both in memory the runtime shares with the guest; 0 for none, when the library presents
 	// through the door.
