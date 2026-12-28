@@ -9057,11 +9057,25 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         set(shared_compiler ${RAVEN_MINGW64})
                         set(shared_entry raven_entry)
                         set(shared_dxvk ${RAVEN_DXVK_PE64_DIR})
+                        set(graphics_dir ${CMAKE_CURRENT_BINARY_DIR})
                     else()
                         set(shared_compiler ${RAVEN_MINGW32})
                         set(shared_entry _raven_entry)
                         set(shared_dxvk ${RAVEN_DXVK_PE32_DIR})
+                        set(graphics_dir ${CMAKE_CURRENT_BINARY_DIR}/x86)
                     endif()
+                    set(wrapper_dir ${CMAKE_CURRENT_BINARY_DIR}/graphics-wrapper-x${width})
+                    add_custom_command(OUTPUT ${wrapper_dir}/client.exe ${wrapper_dir}/local/dxgi.dll ${wrapper_dir}/local/d3d11.dll
+                        COMMAND ${CMAKE_COMMAND} -E make_directory ${wrapper_dir}/local
+                        COMMAND ${CMAKE_COMMAND} -E copy ${graphics_dir}/raven-dxgi.dll ${wrapper_dir}/local/dxgi.dll
+                        COMMAND ${CMAKE_COMMAND} -E copy ${graphics_dir}/raven-d3d11.dll ${wrapper_dir}/local/d3d11.dll
+                        COMMAND ${shared_compiler} -nostdlib -O1 -fno-stack-protector -Wl,--entry,${shared_entry},--no-insert-timestamp
+                            -o ${wrapper_dir}/client.exe ${LOADER_SOURCES}/graphics_wrapper_client.c -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/graphics_wrapper_client.c ${graphics_dir}/raven-dxgi.dll ${graphics_dir}/raven-d3d11.dll VERBATIM)
+                    add_custom_target(graphics_wrapper_fixture${width} ALL DEPENDS ${wrapper_dir}/client.exe d3d11_component dxgi_component)
+                    add_test(NAME native_graphics_wrapper_x${width} COMMAND raven --run-process --execution=native ${wrapper_dir}/client.exe)
+                    set_tests_properties(native_graphics_wrapper_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                        ENVIRONMENT "RAVEN_PREFIX=${wrapper_dir}/prefix;RAVEN_D3D_DIRECTORY=${wrapper_dir}/local")
                     if(NOT shared_dxvk OR NOT EXISTS ${shared_dxvk}/d3d11.dll)
                         continue()
                     endif()

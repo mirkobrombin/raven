@@ -4844,19 +4844,26 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 				character = static_cast<char>(character + ('a' - 'A'));
 		if (identity.find('.') == identity.npos)
 			identity += ".dll";
-		const auto found = modules.all().find(identity);
-		if (found == modules.all().end())
-			return 0;
 		const auto requested = paths.resolve(from_utf8(name));
 		if (!requested)
+			return 0;
+		const auto system = paths.resolve(u"C:\\Windows\\System32\\" + from_utf8(identity));
+		const bool in_system = system && requested->host == system->host;
+		if (in_system && program_may_replace(identity)) {
+			if (const auto beside = modules.all().find("system32-" + identity); beside != modules.all().end())
+				return beside->second->loaded.base();
+			if (wrapped_graphics_component(modules, paths, identity, true))
+				return 0;
+		}
+		const auto found = modules.all().find(identity);
+		if (found == modules.all().end())
 			return 0;
 		std::error_code error;
 		const auto explicit_file = explicit_files.find(identity);
 		const auto file = explicit_file != explicit_files.end() ? explicit_file->second : found->second->file;
 		if (!file.empty())
 			return std::filesystem::equivalent(requested->host, file, error) ? found->second->loaded.base() : 0;
-		const auto system = paths.resolve(u"C:\\Windows\\System32\\" + from_utf8(identity));
-		return system && requested->host == system->host ? found->second->loaded.base() : 0;
+		return in_system ? found->second->loaded.base() : 0;
 	});
 	kernel.module_named = [&](uint64_t address, bool wide) { return module_api.module_handle(address, wide); };
 	// An empty name asks only whether the process has a package.
@@ -4885,6 +4892,8 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 				environment.set_last_error(87);
 				return 0;
 			}
+		// The system's library to load where the process has the program's own of that name.
+		std::optional<std::filesystem::path> system_component;
 		if (name.find_first_of("/\\:") != name.npos) {
 			// A path names its module by file name; Windows system libraries are served natively wherever the path points.
 			const auto slash = name.find_last_of("/\\");
@@ -4903,7 +4912,9 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 					character = static_cast<char>(character + ('a' - 'A'));
 			}
 			const bool system_folder = folder == "c:\\windows\\system32" || folder == "c:\\windows\\syswow64";
-			if (system_folder && modules.all().contains("system32-" + identity)) {
+			if (system_folder)
+				system_component = wrapped_graphics_component(modules, paths, identity, true);
+			if (system_folder && (system_component || modules.all().contains("system32-" + identity))) {
 				name = "system32-" + identity;
 			} else {
 				if (!system_folder && (program_may_replace(identity) || !modules.all().contains(identity)) && apiset_host(identity).empty()) {
@@ -5000,7 +5011,10 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 			}
 			std::optional<ModuleBytes> bytes;
 			std::filesystem::path origin;
-			if (const auto explicit_file = explicit_files.find(identity); explicit_file != explicit_files.end()) {
+			if (system_component && identity == name) {
+				bytes = ModuleBytes::map(*system_component);
+				origin = *system_component;
+			} else if (const auto explicit_file = explicit_files.find(identity); explicit_file != explicit_files.end()) {
 				bytes = ModuleBytes::map(explicit_file->second);
 				origin = explicit_file->second;
 			} else {
