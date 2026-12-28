@@ -69,7 +69,7 @@ After each nightly is published, the [Benchmark workflow](https://github.com/mir
 | Graphics | Direct3D 9, 11 and 12 frames shaped like a game's, and ClassiCube |
 | Applications and installers | Notepad++, 7-Zip and WinMerge: their setup, the time to their window, processor time and memory |
 
-Every trial starts from a fresh prefix and the runtimes take turns. All three load the same DXVK and vkd3d-proton. A workload that fails stays in the table as failed. The machines are shared and have no graphics card, so use these tables to see where Raven stands and whether it gets worse, not to quote frame rates.
+Every trial starts from a fresh prefix and the runtimes take turns. All three load the same DXVK and vkd3d-proton. The graphics group has a 1920x1080 screen, so that the windows of its 1280x720 scenes fit. A workload that fails stays in the table as failed. The machines are shared and have no graphics card, so use these tables to see where Raven stands and whether it gets worse, not to quote frame rates.
 
 ## Run them yourself
 

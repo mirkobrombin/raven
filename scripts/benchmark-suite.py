@@ -66,6 +66,11 @@ def main():
     with (args.work / "labwc.log").open("wb") as log:
         compositor = labwc_session.start(log, False)
         try:
+            # A window as large as the 1280x720 frames of the scenes, with its title, fits on this screen. On a smaller one a runtime may
+            # shrink the window and then scales each frame, which another does not.
+            if args.group == "graphics":
+                subprocess.run(["wlr-randr", "--output", "HEADLESS-1", "--custom-mode", "1920x1080@60Hz"],
+                               env=labwc_session.environment(False), check=True, timeout=10)
             runtimes = []
             for name, program in (value.split("=", 1) for value in args.runtime):
                 runtime = Runtime(name, Path(program).absolute(), args.work)
