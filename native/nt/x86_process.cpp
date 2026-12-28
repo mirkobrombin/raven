@@ -39,6 +39,7 @@
 #include "x86_d3d9.h"
 #include "x86_dsound.h"
 #include "x86_thread_api.h"
+#include "pe/in_parallel.h"
 #include "exceptions.h"
 #include "cpu/call_cycles.h"
 #include "cpu/served_stub.h"
@@ -949,30 +950,41 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 	for (const auto &[name, module] : modules.all())
 		images.push_back(&module->loaded);
 	const auto deadline = std::chrono::steady_clock::now() + timeout;
-	const RegistryPlace hive_place = opening.get();
-	NativeProcess process(images, bootstrap, timeout, NativeMode::x86, entry.image.stack_reserve);
-	for (const auto &[address, api] : traps)
-		process.add_api_trap(address, api.second);
 	// Stubs of exports forwarded to a component keep their breakpoint; trapping them lets callers that read the export table directly
-	// reach the component's implementation with their own stack frame intact.
+	// reach the component's implementation with their own stack frame intact. Where each leads is looked up beside the making of the
+	// process, during which the set stays as it is.
 	std::unordered_map<uint64_t, uint64_t> forwarded_traps;
-	for (const auto &[name, module] : modules.all()) {
-		if (!module->runtime_api)
-			continue;
-		const auto &bytes = module->loaded.data();
-		for (const auto &symbol : module->exports) {
-			if (symbol.forwarder.empty() || !symbol.address || symbol.names.empty())
+	auto forwarding = beside([&modules, &traps] {
+		std::unordered_map<uint64_t, uint64_t> found;
+		for (const auto &[name, module] : modules.all()) {
+			if (!module->runtime_api)
 				continue;
-			const uint64_t stub = api_trap_address32(*module, symbol.address);
-			const uint64_t offset = stub - module->loaded.base();
-			if (traps.contains(stub) || offset >= bytes.size() || bytes[offset] != 0xcc)
-				continue;
-			try {
-				forwarded_traps.emplace(stub, modules.resolve({name, std::string(symbol.names.front()), 0, false, 0}));
-				process.add_api_trap(stub, 0);
-			} catch (const std::runtime_error &) {
+			const auto &bytes = module->loaded.data();
+			for (const auto &symbol : module->exports) {
+				if (symbol.forwarder.empty() || !symbol.address || symbol.names.empty())
+					continue;
+				const uint64_t stub = api_trap_address32(*module, symbol.address);
+				const uint64_t offset = stub - module->loaded.base();
+				if (traps.contains(stub) || offset >= bytes.size() || bytes[offset] != 0xcc)
+					continue;
+				try {
+					found.emplace(stub, modules.resolve({name, std::string(symbol.names.front()), 0, false, 0}));
+				} catch (const std::runtime_error &) {
+				}
 			}
 		}
+		return found;
+	});
+	const RegistryPlace hive_place = opening.get();
+	NativeProcess process(images, bootstrap, timeout, NativeMode::x86, entry.image.stack_reserve);
+	{
+		std::map<uint64_t, NativeProcess::ApiTrap> api_traps;
+		const ImageTraps image_traps(images);
+		for (const auto &[address, api] : traps) {
+			static_cast<void>(image_traps.at(address));
+			api_traps.emplace_hint(api_traps.end(), address, NativeProcess::ApiTrap{api.second, false});
+		}
+		process.add_api_traps(std::move(api_traps));
 	}
 	NativeEnvironment environment(process, entry.loaded.base(), uint32_t(::getpid()), 1);
 	NativeX86D3D9 direct3d9(process);
@@ -1023,6 +1035,13 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 	NativeObjectAPI object_api(process, environment, kernel_objects, deadline);
 	NativeRegistry &registry = *hive_place;
 	apply_registry_settings(registry);
+	forwarded_traps = forwarding.get();
+	{
+		std::map<uint64_t, NativeProcess::ApiTrap> api_traps;
+		for (const auto &[stub, target] : forwarded_traps)
+			api_traps.emplace(stub, NativeProcess::ApiTrap{});
+		process.add_api_traps(std::move(api_traps));
+	}
 	NativeProfile profile(process, environment, prefix);
 	NativeCRT crt(process, environment);
 	crt.initialize([&](std::string_view name) { return modules.resolve({"msvcrt.dll", std::string(name), 0, false, 0}); });
