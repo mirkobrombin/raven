@@ -100,6 +100,50 @@ static PEImage named_image(const std::string &name, std::span<const uint8_t> byt
 	}
 }
 
+namespace {
+
+// A module made ahead (prepare_module), and what its file was then.
+struct Prepared {
+	std::unique_ptr<PEModule> module;
+	struct stat file{};
+};
+
+std::map<std::filesystem::path, Prepared> &prepared_modules()
+{
+	static std::map<std::filesystem::path, Prepared> prepared;
+	return prepared;
+}
+
+std::unique_ptr<PEModule> take_prepared(const std::string &name, const std::filesystem::path &path, uint64_t base)
+{
+	auto &prepared = prepared_modules();
+	const auto found = path.empty() ? prepared.end() : prepared.find(path);
+	if (found == prepared.end() || found->second.module->name != name || found->second.module->loaded.base() != base)
+		return nullptr;
+	auto taken = std::move(found->second);
+	prepared.erase(found);
+	struct stat now{};
+	if (::stat(path.c_str(), &now) != 0 || now.st_dev != taken.file.st_dev || now.st_ino != taken.file.st_ino ||
+		now.st_size != taken.file.st_size || now.st_mtim.tv_sec != taken.file.st_mtim.tv_sec || now.st_mtim.tv_nsec != taken.file.st_mtim.tv_nsec)
+		return nullptr;
+	// The image is written to from here on, and the process it was made in keeps its own for the next one.
+	taken.module->loaded.detach();
+	return std::move(taken.module);
+}
+
+}
+
+void prepare_module(const std::string &name, const std::filesystem::path &path)
+{
+	Prepared made;
+	auto bytes = ModuleBytes::map(path);
+	if (!bytes || ::stat(path.c_str(), &made.file) != 0)
+		return;
+	const uint64_t base = PEImage(*bytes).image_base;
+	made.module = std::make_unique<PEModule>(module_name(name), std::move(*bytes), base);
+	prepared_modules().insert_or_assign(path, std::move(made));
+}
+
 PEModule &ModuleSet::add(std::string name, ModuleBytes bytes, std::function<bool(uint64_t, uint64_t)> available)
 {
 	const PEImage image = named_image(name, bytes);
@@ -181,8 +225,8 @@ PEModule &ModuleSet::add(std::string name, ModuleBytes bytes, uint64_t base)
 		throw std::runtime_error("duplicate PE module: " + name);
 	named_image(name, bytes);
 	// A module that cannot be placed is named in the error, like one that is not a valid image.
-	std::unique_ptr<PEModule> module;
-	try {
+	auto module = adding_data ? nullptr : take_prepared(name, bytes.origin(), base);
+	if (!module) try {
 		module = std::make_unique<PEModule>(name, std::move(bytes), base, !adding_data);
 	} catch (const std::runtime_error &error) {
 		throw std::runtime_error(name + ": " + error.what());

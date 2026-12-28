@@ -73,6 +73,10 @@ struct PEModule {
 	std::filesystem::path file;
 };
 
+// Makes the module of a library file, at the address the file asks for, before a process forked from this one adds it to its set: the
+// process takes it as it is when it adds that file at that address and the file has not changed since.
+void prepare_module(const std::string &name, const std::filesystem::path &path);
+
 // Owns module bytes and shared images. Resolves only explicitly supplied modules.
 class ModuleSet {
 public:
