@@ -150,6 +150,20 @@ struct Preparation {
 // Never freed by a process that ends before it binds its imports: the thread is left to the system.
 Preparation *preparation = nullptr;
 
+std::unique_ptr<PEModule> take_prepared(const std::string &name, const std::filesystem::path &path)
+{
+	// A process forked since has no such thread.
+	if (!preparation || path.empty() || preparation->owner != ::getpid())
+		return nullptr;
+	std::unique_lock lock(preparation->mutex);
+	const auto item = std::find_if(preparation->items.begin(), preparation->items.end(), [&](const auto &each) { return each.name == name && each.path == path; });
+	if (item == preparation->items.end())
+		return nullptr;
+	preparation->changed.wait(lock, [&] { return item->state != Preparation::State::making; });
+	item->state = Preparation::State::taken;
+	return std::move(item->module);
+}
+
 // Ends the thread, before a warm host forks, and gives back what no set took.
 void end_preparation()
 {
@@ -270,9 +284,12 @@ PEModule &ModuleSet::add(std::string name, ModuleBytes bytes, uint64_t base)
 		throw std::runtime_error("duplicate PE module: " + name);
 	named_image(name, bytes);
 	// A module that cannot be placed is named in the error, like one that is not a valid image.
-	std::unique_ptr<PEModule> module;
+	auto module = adding_data ? nullptr : take_prepared(name, bytes.origin());
 	try {
-		module = std::make_unique<PEModule>(name, std::move(bytes), base, !adding_data);
+		if (module)
+			module->loaded.move(module->image, base);
+		else
+			module = std::make_unique<PEModule>(name, std::move(bytes), base, !adding_data);
 	} catch (const std::runtime_error &error) {
 		throw std::runtime_error(name + ": " + error.what());
 	}
