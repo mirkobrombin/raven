@@ -5,6 +5,7 @@
 #include "apps.h"
 #include "elevation.h"
 #include "handle_channel.h"
+#include "prepared_host.h"
 #include "sandbox.h"
 #include "text.h"
 
@@ -371,6 +372,13 @@ std::shared_ptr<ProcessObject> spawn_child(const ChildLaunch &launch, uint32_t &
 	// The program's identity, which a program it starts that nothing installed takes (identity_of).
 	if (app_layer().active())
 		arguments.push_back("--parent-identity=" + app_layer().app().id);
+	// The first start of a tree leaves a prepared host for the next ones, and every start passes its channel on.
+	std::optional<PreparedStart> prepared;
+	const bool ready = !brokered && !keep_prepared_host(wide_program(launch.image));
+	if (const int host = brokered ? -1 : prepared_host_channel(); host >= 0)
+		arguments.push_back(std::string(prepared_host_option) + std::to_string(pass(host)));
+	if (!brokered)
+		arguments.push_back(std::string(creator_option) + std::to_string(::getpid()));
 	arguments.push_back("--command-line=" + to_utf8(launch.command_line));
 	arguments.push_back("--directory=" + to_utf8(launch.directory));
 	if (!launch.app_user_model_id.empty())
@@ -395,7 +403,16 @@ std::shared_ptr<ProcessObject> spawn_child(const ChildLaunch &launch, uint32_t &
 		brokered_process = started.second;
 		status = child < 0 ? EACCES : 0;
 		release();
-	} else {
+	} else if (ready) {
+		std::vector<std::pair<int, int>> descriptors;
+		for (const auto &item : passes)
+			descriptors.emplace_back(item.source, item.target);
+		if ((prepared = start_on_prepared_host(arguments, descriptors))) {
+			child = prepared->process;
+			release();
+		}
+	}
+	if (!brokered && !prepared) {
 	posix_spawn_file_actions_t actions;
 	posix_spawn_file_actions_init(&actions);
 	// Duplicating onto a descriptor that still has to be read as a source would lose it: move every source above all the targets first.
@@ -453,6 +470,8 @@ std::shared_ptr<ProcessObject> spawn_child(const ChildLaunch &launch, uint32_t &
 	auto object = std::make_shared<ProcessObject>(child);
 	if (brokered_process >= 0)
 		object->adopt(brokered_process);
+	if (prepared)
+		object->adopt(prepared->descriptor, prepared->news);
 	object->exit_file = exit_kept;
 	if (channel_pair[0] >= 0) {
 		object->channel = std::make_unique<HandleChannel>(channel_pair[0]);
