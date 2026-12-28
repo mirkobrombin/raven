@@ -828,6 +828,25 @@ int main(int argc, char **argv)
 					std::vector<std::filesystem::path> later_folders;
 					// The components for 32-bit programs are the same libraries built for 32 bits, in a directory beside the runtime.
 					const auto component_directory = std::filesystem::read_symlink("/proc/self/exe").parent_path() / (entry->image.is_64 ? "" : "x86");
+					// The components every program gets are made ready beside this thread, the last it adds first, so that the two meet halfway;
+					// those of graphical programs too when the program itself asks for the window manager.
+					if (cpu_set_t usable; ::sched_getaffinity(0, sizeof usable, &usable) != 0 || CPU_COUNT(&usable) > 1) {
+						const bool graphical = std::any_of(entry->imports.begin(), entry->imports.end(), [](const auto &symbol) {
+							return ::strcasecmp(symbol.module.c_str(), "user32.dll") == 0;
+						});
+						std::vector<std::pair<std::string, std::filesystem::path>> files;
+						if (entry->image.is_64)
+							files.emplace_back("ucrtbase.dll", component_directory / "ucrtbase.dll");
+						else
+							files = {{"raven-rtl32.dll", component_directory / "raven-rtl32.dll"},
+								{"ucrtbase.dll", component_directory.parent_path() / "ucrtbase32.dll"}};
+						for (const char *file : {"raven-ntdll.dll", "raven-crypt32.dll", "raven-msacm32.dll", "raven-winmm.dll", "oleaut32.dll"})
+							files.emplace_back(file, component_directory / file);
+						if (graphical)
+							for (const char *file : {"raven-storage.dll", "raven-shell.dll", "raven-user32.dll", "comctl32.dll"})
+								files.emplace_back(file, component_directory / file);
+						raven::prepare_modules(std::move(files));
+					}
 					// An app of a package looks for its libraries in its package graph first: its own package, then the packages it depends on.
 					std::vector<std::filesystem::path> package_graph;
 					if (app_user_model_id)
