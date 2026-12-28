@@ -8,6 +8,7 @@ compositor output with grim and requires that:
 - the read-back last frame matches the reference rasterizer (check-d3d11-triangle.py);
 - the read-back first frame differs from the last one in the colour the program ramps (frames really change);
 - the captured window contains the read-back last frame, pixel for pixel, at one position (the swap chain content reached the screen);
+- a 64-bit program drawn by the processor has its frames shown from their memory, with no copy;
 - after the program resizes its window and swap chain to 320 by 200, a second capture shows the new, larger frame the GPU rendered
   (read back with a different clear colour), again pixel for pixel, and the window outside it is not left holding the old picture.
 
@@ -70,13 +71,14 @@ def main():
     shutil.copy(workload, run / "window.exe")
     with open(work / "compositor.log", "wb") as log:
         compositor = labwc_session.start(log, GPU)
-        env = os.environ | environment() | {"RAVEN_PREFIX": str(prefix)}
+        env = os.environ | environment() | {"RAVEN_PREFIX": str(prefix), "RAVEN_TRACE_PRESENT": "1"}
         env["PATH"] = os.environ["PATH"]
         lavapipe = lavapipe_icd()
         if "VK_DRIVER_FILES" not in env and lavapipe.exists() and not GPU:
             env["VK_DRIVER_FILES"] = str(lavapipe)
+        output = (work / "run.log").open("wb")
         process = subprocess.Popen([str(raven), "--run-process", "--execution=native", "--timeout-ms=100000", "--desktop=wayland", str(run / "window.exe")],
-                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
+                                   stdout=output, stderr=subprocess.STDOUT, env=env)
         status = prefix / "drive_c" / "window.txt"
         try:
             deadline = time.time() + 90
@@ -105,6 +107,10 @@ def main():
             if compositor:
                 compositor.terminate()
     drive = prefix / "drive_c"
+    image = workload.read_bytes()
+    wide = image[int.from_bytes(image[0x3c:0x40], "little") + 4:][:2] == b"\x64\x86"
+    if wide and not GPU and "shows its images from their memory" not in (work / "run.log").read_text(errors="replace"):
+        raise SystemExit("the frames the processor drew were copied to the window")
     driver = next((line.split(":", 1)[1].strip() for line in (drive / "window_d3d11.log").read_text().splitlines() if line.startswith("info:    Driver")), "")
     print(f"DXVK reports the driver: {driver}")
     if GPU and (not driver or "llvmpipe" in driver.lower()):
