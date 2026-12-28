@@ -2452,6 +2452,14 @@ bool releasing_memory()
 	return releasing.load(std::memory_order_relaxed);
 }
 
+std::future<RegistryPlace> open_registry(const NativePrefix &prefix, const std::string &bootstrap)
+{
+	return beside([prefix, runtime = std::filesystem::path(bootstrap).parent_path()] {
+		prefix.place_runtime_components(runtime);
+		return RegistryPlace(new NativeRegistry(prefix.registry_file()), [](NativeRegistry *place) { if (releasing_memory()) delete place; });
+	});
+}
+
 ProcessEnding::~ProcessEnding()
 {
 	if (ends_with_process)
@@ -2657,6 +2665,8 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 	native_modules.push_back("vulkan-1.dll");
 #endif
 	load_initial_dependencies(modules,source,native_modules);
+	const auto prefix = NativePrefix::from_environment();
+	auto opening = open_registry(prefix, bootstrap);
 	CallNames traps;
 #ifdef RAVEN_OPENGL
 	if (native_opengl) {
@@ -3108,13 +3118,8 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 			}
 		}
 	}
-	// The prefix's registry is read before a warm host stops: each start forked from it reads only what changed since. The runtime's
-	// components are in place first, as the registry registers the classes their lists name.
-	const auto prefix = NativePrefix::from_environment();
-	prefix.place_runtime_components(std::filesystem::path(bootstrap).parent_path());
-	// It stays when the process ends with the program: nothing of it is left to write, and freeing its thousands of keys only takes time.
-	const std::unique_ptr<NativeRegistry, void (*)(NativeRegistry *)> hive_place(new NativeRegistry(prefix.registry_file()),
-		[](NativeRegistry *place) { if (releasing_memory()) delete place; });
+	// The prefix's registry is read before a warm host stops: each start forked from it reads only what changed since.
+	const RegistryPlace hive_place = opening.get();
 	NativeRegistry &hive = *hive_place;
 	const bool parallel = std::getenv("RAVEN_PARALLEL") != nullptr;
 	std::map<uint64_t, std::string> served_names;

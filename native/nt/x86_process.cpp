@@ -531,6 +531,8 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 				modules.add("raven-rtl32.dll", std::move(*bytes));
 		}
 	}
+	const auto prefix = NativePrefix::from_environment();
+	auto opening = open_registry(prefix, bootstrap);
 	// What the graph imports from each system library by name. The runtime answers for all of it: a name that has a handler runs, a name that has
 	// none fails visibly when the program calls it, so a program loads whether or not every function it imports is implemented yet.
 	std::map<std::string, std::set<std::string>> imported_names;
@@ -947,6 +949,7 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 	for (const auto &[name, module] : modules.all())
 		images.push_back(&module->loaded);
 	const auto deadline = std::chrono::steady_clock::now() + timeout;
+	const RegistryPlace hive_place = opening.get();
 	NativeProcess process(images, bootstrap, timeout, NativeMode::x86, entry.image.stack_reserve);
 	for (const auto &[address, api] : traps)
 		process.add_api_trap(address, api.second);
@@ -1018,11 +1021,6 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 	}
 	environment.prepare_parameters(*launch, standard_handles);
 	NativeObjectAPI object_api(process, environment, kernel_objects, deadline);
-	const auto prefix = NativePrefix::from_environment();
-	prefix.place_runtime_components(std::filesystem::path(bootstrap).parent_path());
-	// As in a 64-bit process, it stays when the process ends with the program.
-	const std::unique_ptr<NativeRegistry, void (*)(NativeRegistry *)> hive_place(new NativeRegistry(prefix.registry_file()),
-		[](NativeRegistry *place) { if (releasing_memory()) delete place; });
 	NativeRegistry &registry = *hive_place;
 	apply_registry_settings(registry);
 	NativeProfile profile(process, environment, prefix);

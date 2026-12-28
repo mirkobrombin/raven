@@ -3,9 +3,15 @@
 #include "environment.h"
 #include "desktop/presentation.h"
 #include <functional>
+#include <future>
+#include <map>
+#include <memory>
 #include <optional>
 
 namespace raven {
+
+class NativePrefix;
+class NativeRegistry;
 
 // Original name-only PE64 modules for implemented environment and loader handlers.
 std::vector<uint8_t> environment_provider(std::string_view name, uint64_t base);
@@ -63,5 +69,12 @@ bool releasing_memory();
 struct ProcessEnding {
 	~ProcessEnding();
 };
+
+// The prefix's registry as a process holds it. It stays when the process ends with the program: nothing of it is left to write, and
+// freeing its thousands of keys only takes time.
+using RegistryPlace = std::unique_ptr<NativeRegistry, void (*)(NativeRegistry *)>;
+// Opens it on a thread of its own while the process is made, once the runtime's components are in the prefix: the registry registers the
+// classes their lists name. It has to be there before the guest's process is started, which would be given the files being read.
+std::future<RegistryPlace> open_registry(const NativePrefix &prefix, const std::string &bootstrap);
 
 }
