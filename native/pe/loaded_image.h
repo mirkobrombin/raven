@@ -27,6 +27,8 @@ public:
 	int descriptor() const;
 	uint64_t base() const;
 	size_t relocation_count() const;
+	// Moves an image nothing wrote to since it was made at the address `image` asks for, as if it had been made at `base`.
+	void move(const PEImage &image, uint64_t base);
 	// Gives the image storage of its own at the same host address, with the same contents: a process forked from a warm host writes to
 	// its images, and the host's must stay as they were for the next process. An image that `lends` its pages copies only those the
 	// guest may write and those of the addresses in `shared`, which this process writes for the guest to read; the others stay the

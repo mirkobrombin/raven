@@ -76,6 +76,16 @@ LoadedImage::LoadedImage(const PEImage &image, uint64_t base, bool relocated)
 	}
 }
 
+void LoadedImage::move(const PEImage &image, uint64_t base)
+{
+	const uint64_t limit = image.is_64 ? 0x800000000000ULL : 0x100000000ULL;
+	if (address != image.image_base || !base || base % 65536 || base >= limit || size > limit - base)
+		throw std::runtime_error("invalid guest image base");
+	address = base;
+	if (base != image.image_base)
+		relocate(image);
+}
+
 void LoadedImage::relocate(const PEImage &image)
 {
 	const auto directory = image.directories[5];
