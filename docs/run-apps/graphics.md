@@ -24,7 +24,7 @@ Run it from a terminal in your desktop session, so `WAYLAND_DISPLAY` and `XDG_RU
 
 ## Get the components
 
-The pinned DXVK and vkd3d-proton releases are listed in `native/graphics/backends.json`. The provisioning script downloads them, checks their hashes and extracts the DLLs:
+The pinned DXVK and vkd3d-proton releases are listed in `native/graphics/backends.json`. The provisioning script downloads them, checks their hashes and extracts the DLLs. It builds DXVK's `d3d9.dll` and `d3d11.dll` from source with Raven's patches, for which it needs `meson`, `ninja`, `glslang` and the MinGW-w64 C++ compilers for both architectures:
 
 ```sh
 python3 scripts/provision-graphics.py --destination "$HOME/.local/share/raven-components/graphics"

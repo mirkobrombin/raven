@@ -17,6 +17,8 @@ Direct3D runs inside the program, as Windows libraries:
 
 Both are open-source projects. Raven uses their official release builds at the versions pinned in `native/graphics/backends.json`, each checked against its SHA-256, and ships their sources and license notices with them. Raven's own `d3d11.dll` and `dxgi.dll` serve the creation functions and pass every other call to the library chosen, so the program gets the Direct3D it asked for. `RAVEN_D3D_DIRECTORY` points to other builds, for testing a newer DXVK or vkd3d-proton.
 
+DXVK's `d3d9.dll` and `d3d11.dll` are the exception: `scripts/provision-graphics.py` builds them from the source of the same version with the patches in `native/graphics/patches/dxvk`. DXVK draws each finished frame into the window with a shader. On a computer without a graphics card that Vulkan can use, the processor does that drawing, and it can cost as much as the scene itself. There the patched libraries copy the frame when the result would be the same. With a graphics card they work as DXVK's own do.
+
 ## The Vulkan bridge
 
 DXVK and vkd3d-proton, and Windows programs that use Vulkan directly, call `vulkan-1.dll`. Raven's `vulkan-1.dll` carries each call to the runtime, which makes it on the host's Vulkan driver.

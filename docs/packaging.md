@@ -69,8 +69,10 @@ and record their hashes. Modified source copies carry a dated modification notic
 Which inputs need source material follows from their terms. Guest components built
 from upstream releases (the RTL, controls and installer components) and
 vkd3d-proton, which is LGPL-2.1-or-later, need it: `scripts/provision-graphics.py`
-keeps vkd3d-proton's source at the pinned commit with every submodule it builds
-with, and DXVK's source archive, beside their notices. Inputs under permissive
+keeps the source of vkd3d-proton and of DXVK at their pinned commits, with every
+submodule they build with, beside their notices. DXVK's `d3d9.dll` and `d3d11.dll`
+are altered versions, built with the patches in `native/graphics/patches/dxvk`,
+which the provenance record names with their hashes. Inputs under permissive
 terms ship with their notices in `LICENSES/` and need no source archive: Skia and
 libpng linked into the runtime, SQLite, and the fonts. microsoft-ui-xaml, which
 `scripts/provision-xaml.py` builds under MIT, needs none either: its upstream

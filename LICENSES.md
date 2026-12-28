@@ -21,7 +21,7 @@ GPLv3 license applied to every file.
 | OpenSSL, linked into the released `raven-runtime` | Apache-2.0; LICENSES/Apache-2.0.txt; unmodified release pinned in `scripts/provision-openssl.py` |
 | Liberation fonts, if bundled | SIL Open Font License 1.1; preserve the font package's copyright and license |
 | Raven Sans fonts, if bundled | Bitstream Vera and Arev font terms, DejaVu changes in the public domain; derived from DejaVu Sans Condensed 2.37 by `scripts/provision-text.py` under a name the terms permit; LICENSES/DejaVu-fonts.txt |
-| DXVK, if bundled | zlib license and upstream notices; pinned version in `native/graphics/backends.json` |
+| DXVK, if bundled | zlib license and upstream notices; pinned version in `native/graphics/backends.json`; `d3d9.dll` and `d3d11.dll` are altered versions, built with the patches in `native/graphics/patches/dxvk` |
 | vkd3d-proton, if bundled | LGPL-2.1-or-later and upstream notices; pinned version in the same record |
 | SQLite (`winsqlite3.dll`), if bundled | Public domain (SPDX `blessing`); unmodified amalgamation pinned in `scripts/provision-sqlite.py` |
 | microsoft-ui-xaml (WinUI), the base of Windows.UI.Xaml, if bundled | MIT; built from the commit pinned in `scripts/provision-xaml.py`, which keeps upstream's LICENSE and NOTICE.md and leaves out every closed Microsoft file |
