@@ -49,6 +49,7 @@
 #include <mutex>
 #include <optional>
 #include <cerrno>
+#include <csignal>
 #include <cstring>
 #include <fcntl.h>
 #include <sys/ioctl.h>
@@ -159,8 +160,12 @@ static int native_result(const raven::NativeResult &result,bool process_exit=fal
 		std::cerr << "raven: unimplemented native process API";
 	else if (result.stop == raven::NativeStop::exception)
 		std::cerr << "raven: structured exception 0x" << std::hex << result.value << " (guest handler dispatch not implemented)";
-	else
+	else {
+		// What the parent of a program that crashed learns, as on Windows.
+		if (process_exit)
+			leave_exit_code(result.signal==SIGILL ? 0xc000001dU : result.signal==SIGFPE ? 0xc0000094U : result.signal==SIGTRAP ? 0x80000003U : 0xc0000005U);
 		std::cerr << "raven: native guest fault signal " << result.signal;
+	}
 	std::cerr << " at 0x" << std::hex << result.instruction;
 	if (result.stop == raven::NativeStop::fault && result.fault_address)
 		std::cerr << " (address 0x" << result.fault_address << ")";
