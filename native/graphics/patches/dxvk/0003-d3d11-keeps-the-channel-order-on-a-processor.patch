@@ -1,0 +1,19 @@
+D3D11 swap chain: on a Vulkan device that is the processor, ask for the channel order of the back buffer, so that a frame can be copied.
+
+--- a/src/d3d11/d3d11_swapchain.cpp
++++ b/src/d3d11/d3d11_swapchain.cpp
+@@ -741,6 +741,14 @@
+ 
+ 
+   VkSurfaceFormatKHR D3D11SwapChain::GetSurfaceFormat(DXGI_FORMAT Format) {
++    if (m_device->properties().core.properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU) {
++      if (Format == DXGI_FORMAT_B8G8R8A8_UNORM)
++        return { VK_FORMAT_B8G8R8A8_UNORM, m_colorSpace };
++
++      if (Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB)
++        return { VK_FORMAT_B8G8R8A8_SRGB, m_colorSpace };
++    }
++
+     switch (Format) {
+       default:
+         Logger::warn(str::format("D3D11SwapChain: Unexpected format: ", m_desc.Format));
