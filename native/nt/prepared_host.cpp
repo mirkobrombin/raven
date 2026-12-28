@@ -1,0 +1,91 @@
+#include "prepared_host.h"
+
+#include <algorithm>
+#include <cerrno>
+#include <csignal>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <exception>
+#include <map>
+#include <mutex>
+#include <fcntl.h>
+#include <poll.h>
+#include <sched.h>
+#include <spawn.h>
+#include <sys/mman.h>
+#include <sys/signalfd.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+extern char **environ;
+
+namespace raven {
+
+namespace {
+
+// The number the host finds its channel at, and the ones a start's descriptors may go to besides 0 to 2: the host keeps them free of its own.
+constexpr int host_channel = 3, first_target = 20, target_count = 64;
+// The room of the host's own command line, which a start writes its arguments over: that is where other processes read what it runs.
+constexpr size_t command_room = 16384;
+constexpr int idle_milliseconds = 10000;
+constexpr size_t most_descriptors = 3 + 3 + target_count;
+
+// What a request says in its file, before the number of each descriptor, the arguments and the environment.
+struct Header {
+	int32_t session, group;
+	uint32_t descriptors, arguments, environment;
+};
+
+std::mutex channel_mutex;
+int channel = -1;
+bool allowed = false, tried = false;
+
+// Sends one small message with descriptors, or receives one; the descriptors received close with an exec.
+bool send_with(int socket, const void *data, size_t size, const std::vector<int> &descriptors)
+{
+	alignas(cmsghdr) char control[CMSG_SPACE(sizeof(int) * most_descriptors)]{};
+	iovec part{const_cast<void *>(data), size};
+	msghdr message{};
+	message.msg_iov = &part;
+	message.msg_iovlen = 1;
+	message.msg_control = control;
+	message.msg_controllen = CMSG_SPACE(sizeof(int) * descriptors.size());
+	cmsghdr *header = CMSG_FIRSTHDR(&message);
+	header->cmsg_level = SOL_SOCKET;
+	header->cmsg_type = SCM_RIGHTS;
+	header->cmsg_len = CMSG_LEN(sizeof(int) * descriptors.size());
+	std::memcpy(CMSG_DATA(header), descriptors.data(), sizeof(int) * descriptors.size());
+	ssize_t sent;
+	do
+		sent = ::sendmsg(socket, &message, MSG_NOSIGNAL);
+	while (sent < 0 && errno == EINTR);
+	return sent == ssize_t(size);
+}
+
+ssize_t receive_with(int socket, void *data, size_t size, std::vector<int> &descriptors)
+{
+	alignas(cmsghdr) char control[CMSG_SPACE(sizeof(int) * most_descriptors)]{};
+	iovec part{data, size};
+	msghdr message{};
+	message.msg_iov = &part;
+	message.msg_iovlen = 1;
+	message.msg_control = control;
+	message.msg_controllen = sizeof control;
+	ssize_t got;
+	do
+		got = ::recvmsg(socket, &message, MSG_CMSG_CLOEXEC);
+	while (got < 0 && errno == EINTR);
+	if (const cmsghdr *header = got < 0 ? nullptr : CMSG_FIRSTHDR(&message); header && header->cmsg_type == SCM_RIGHTS) {
+		descriptors.resize((header->cmsg_len - CMSG_LEN(0)) / sizeof(int));
+		std::memcpy(descriptors.data(), CMSG_DATA(header), sizeof(int) * descriptors.size());
+	}
+	return got;
+}
+
+}
+
+}
