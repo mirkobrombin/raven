@@ -301,6 +301,17 @@ bool pixels(uint32_t handle, int32_t x, int32_t y, uint32_t width, uint32_t heig
 	return write ? surface->bitmap.writePixels(SkPixmap(info, data, pitch), x, y) : surface->bitmap.readPixels(info, data, pitch, x, y);
 }
 
+bool look(uint32_t handle, const std::function<void(const uint32_t *, size_t, uint32_t, uint32_t)> &see)
+{
+	std::lock_guard lock(surfaces_mutex);
+	const auto *surface = find(handle);
+	if (!surface)
+		return false;
+	const auto &bitmap = surface->bitmap;
+	see(static_cast<const uint32_t *>(bitmap.getPixels()), bitmap.rowBytesAsPixels(), uint32_t(bitmap.width()), uint32_t(bitmap.height()));
+	return true;
+}
+
 bool bounds(uint32_t handle, int32_t rect[4])
 {
 	std::lock_guard lock(surfaces_mutex);

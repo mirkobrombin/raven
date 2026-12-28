@@ -1169,6 +1169,7 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 	ApiRegistry shared_api;
 	windows.register_api(shared_api);
 	desktop.register_gdi_api(shared_api);
+	desktop.register_canvas_api(shared_api);
 	desktop.register_figure_api(shared_api);
 	desktop.register_mapping_api(shared_api);
 	desktop.register_text_api(shared_api);

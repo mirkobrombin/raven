@@ -3613,7 +3613,7 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 				"CreateCompatibleDC", "CreateCompatibleBitmap", "CreateSolidBrush", "CreatePen", "GdiFlush", "GetLastError", "SetLastError",
 				"GetProcAddress", "GetModuleHandleW", "GetModuleHandleExW", "EventProviderEnabled", "MultiByteToWideChar",
 				"WideCharToMultiByte", "lstrcmpiW", "lstrlenW", "CompareStringOrdinal", "GetCurrentThreadId", "GetCurrentProcessId",
-				"IsProcessorFeaturePresent", "RavenCanvasPixels", "RavenCanvasCreate", "RavenCanvasSize", "RavenCanvasBounds",
+				"IsProcessorFeaturePresent", "RavenCanvasPixels", "RavenCanvasShow", "RavenCanvasCreate", "RavenCanvasSize", "RavenCanvasBounds",
 				"RavenCanvasBatch", "GetKeyboardState", "GetQueueStatus", "GetInputState", "GetMessageTime", "GetMessagePos",
 				"GetDoubleClickTime", "GetMonitorInfoW", "MonitorFromWindow", "MonitorFromPoint", "MonitorFromRect"};
 			// Nor do the calls that read state or draw, nor changes of a window's own data and properties or taking its contexts: they put
@@ -4686,6 +4686,9 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 	register_media_service(api_registry, kernel);
 	register_media_maker_service(api_registry, kernel);
 	register_canvas_service(api_registry, kernel);
+	api_registry.set_desktop(true);
+	desktop.register_canvas_api(api_registry);
+	api_registry.set_desktop(false);
 	api_registry.set_kernel(true);
 	register_sync_api(api_registry, kernel);
 	register_thread_api(api_registry, kernel);

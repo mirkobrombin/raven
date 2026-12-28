@@ -38,6 +38,8 @@ public:
 	void register_font_files(ApiRegistry &registry);
 	// Metafiles, and the recording put in front of every drawing call registered so far for the contexts that make them.
 	void register_metafile_api(ApiRegistry &registry);
+	// What Direct2D shows in a context.
+	void register_canvas_api(ApiRegistry &registry);
 	void register_metafile_records(ApiRegistry &registry);
 	// The drawing off the screen that uxtheme offers.
 	void register_buffered_paint(ApiRegistry &registry);

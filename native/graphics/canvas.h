@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <span>
 #include <vector>
 
@@ -40,6 +41,9 @@ static_assert(sizeof(Command) == 204);
 uint32_t create(uint32_t width, uint32_t height);
 void destroy(uint32_t surface);
 bool size(uint32_t surface, uint32_t &width, uint32_t &height);
+// Hands the rows of the whole surface to `see` without copying them: the first pixel, the pixels from one row to the next, the width
+// and the height. The surfaces stay as they are until it returns. False when there is no such surface.
+bool look(uint32_t surface, const std::function<void(const uint32_t *, size_t, uint32_t, uint32_t)> &see);
 // Copies a rectangle of pixels out of the surface (`write` false) or into it, `pitch` bytes apart.
 bool pixels(uint32_t surface, int32_t x, int32_t y, uint32_t width, uint32_t height, uint8_t *data, uint32_t pitch, bool write);
 // The smallest rectangle that holds every pixel of the surface that is not clear, as left, top, right and bottom; all zero for a

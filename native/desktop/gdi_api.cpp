@@ -4,8 +4,12 @@
 #include "printer.h"
 #include "cpu/served_queue.h"
 #include "nt/api.h"
+#include "nt/desktop_lock.h"
 #include "nt/text.h"
 #include "nt/sandbox.h"
+#ifdef RAVEN_SKIA
+#include "graphics/canvas.h"
+#endif
 #include <fcntl.h>
 #include <spawn.h>
 #include <sys/wait.h>
@@ -135,9 +139,17 @@ DibImage decode_dib(const ApiCall &call, uint64_t info, uint64_t bits, uint32_t 
 	return image;
 }
 
+// Rows of 32-bit pixels, top to bottom, `stride` pixels from one to the next.
+struct PixelRows {
+	const uint32_t *pixels;
+	size_t stride;
+	int32_t width, height;
+	bool has_alpha;
+};
+
 // Puts an image at its own size on a surface of 32 bits, with its first pixel at (left, top) of the surface: the rectangles the clip
 // leaves of the area take their part of each row at once. A DIB section keeps the alpha channel of what is copied into it.
-void place_image(Painter &painter, const DibImage &image, int64_t left, int64_t top, int64_t x0, int64_t y0, int64_t x1, int64_t y1)
+void place_image(Painter &painter, const PixelRows &image, int64_t left, int64_t top, int64_t x0, int64_t y0, int64_t x1, int64_t y1)
 {
 	x0 = std::max<int64_t>({x0, left, 0});
 	y0 = std::max<int64_t>({y0, top, 0});
@@ -149,7 +161,7 @@ void place_image(Painter &painter, const DibImage &image, int64_t left, int64_t 
 	for (const auto &area : painter.dc.paintable(x0, y0, x1, y1)) {
 		const size_t count = size_t(area.right - area.left);
 		for (int64_t y = area.top; y < area.bottom; ++y) {
-			const uint32_t *from = &image.pixels[size_t(y - top) * image.width + size_t(area.left - left)];
+			const uint32_t *from = image.pixels + size_t(y - top) * image.stride + size_t(area.left - left);
 			uint8_t *to = painter.pixel_pointer(area.left, y);
 			if (whole) {
 				std::memcpy(to, from, count * 4);
@@ -163,6 +175,8 @@ void place_image(Painter &painter, const DibImage &image, int64_t left, int64_t 
 		painter.mark(area.left, area.top, area.right, area.bottom);
 	}
 }
+
+PixelRows rows_of(const DibImage &image) { return {image.pixels.data(), size_t(image.width), image.width, image.height, image.has_alpha}; }
 
 uint32_t colorref(uint32_t rgb) { return ((rgb & 0xff) << 16) | (rgb & 0xff00) | ((rgb >> 16) & 0xff); }
 
@@ -404,6 +418,36 @@ void NativeDesktop::draw_left(const uint64_t *record)
 	}
 	if (changed && dc->window && dc->leased)
 		drew(*dc);
+}
+
+void NativeDesktop::register_canvas_api([[maybe_unused]] ApiRegistry &registry)
+{
+#ifdef RAVEN_SKIA
+	// RavenCanvasShow(surface, dc, x, y): a surface of Direct2D's put into a context at a logical point, as SetDIBitsToDevice puts its
+	// pixels there, straight from where they were drawn. Zero, with nothing drawn, for a context that takes them only another way: one
+	// that records a metafile or whose bitmap has no 32-bit pixels.
+	registry.add("RavenCanvasShow", 4, [this](ApiCall &call) {
+		const DesktopScope scope;
+		auto *dc = objects.dc(call[1]);
+		if (!dc || dc->recorder) {
+			call.ret(0);
+			return;
+		}
+		try {
+			Painter painter(objects, *dc);
+			const auto corner = DeviceMap(*dc).point(call.i32(2), call.i32(3));
+			const int64_t x = int64_t(corner[0]) + dc->origin_x, y = int64_t(corner[1]) + dc->origin_y;
+			const bool shown = painter.bitmap.depth == 32 && canvas::look(call.u32(0), [&](const uint32_t *pixels, size_t stride, uint32_t width, uint32_t height) {
+				place_image(painter, {pixels, stride, int32_t(width), int32_t(height), true}, x, y, x, y, x + width, y + height);
+			});
+			if (painter.changed() && dc->window && dc->leased && updated)
+				drew(*dc);
+			call.ret(shown);
+		} catch (const uint32_t &) {
+			call.ret(0);
+		}
+	});
+#endif
 }
 
 void NativeDesktop::register_gdi_api(ApiRegistry &registry)
@@ -1714,7 +1758,7 @@ void NativeDesktop::register_gdi_api(ApiRegistry &registry)
 				const int64_t top = y - (top_down ? source_y : image.height - source_y - int64_t(height));
 				const int64_t given = std::min(int64_t(rows), int64_t(image.height) - first);
 				const int64_t given_top = top + (top_down ? int64_t(first) : image.height - first - given);
-				place_image(painter, image, x - source_x, top, x, std::max(y, given_top), x + width, std::min(y + height, given_top + given));
+				place_image(painter, rows_of(image), x - source_x, top, x, std::max(y, given_top), x + width, std::min(y + height, given_top + given));
 				if (painter.changed())
 					touched(dc);
 				call.ret(uint64_t(given));
@@ -1764,7 +1808,7 @@ void NativeDesktop::register_gdi_api(ApiRegistry &registry)
 			const int64_t brush_x = int64_t(dc.origin_x) - dc.user_dx + dc.brush_org_x, brush_y = int64_t(dc.origin_y) - dc.user_dy + dc.brush_org_y;
 			if (rop == srccopy && painter.bitmap.depth == 32 && abs_dw == abs_sw && abs_dh == abs_sh && !flip_x && !flip_y) {
 				const int64_t x = dest_left + dc.origin_x, y = dest_top + dc.origin_y;
-				place_image(painter, image, x - sx, y - (top_down ? int64_t(sy) : image.height - sy - abs_sh), x, y, x + abs_dw, y + abs_dh);
+				place_image(painter, rows_of(image), x - sx, y - (top_down ? int64_t(sy) : image.height - sy - abs_sh), x, y, x + abs_dw, y + abs_dh);
 				if (painter.changed())
 					touched(dc);
 				call.ret(uint64_t(abs_dh));
