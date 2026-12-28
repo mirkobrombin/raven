@@ -2452,6 +2452,25 @@ bool releasing_memory()
 	return releasing.load(std::memory_order_relaxed);
 }
 
+ImageTraps::ImageTraps(std::span<LoadedImage *const> images)
+{
+	for (const auto *image : images)
+		spans.emplace(image->base(), image->data());
+}
+
+NativeProcess::ApiTrap ImageTraps::at(uint64_t address) const
+{
+	const auto found = spans.upper_bound(address);
+	const auto *bytes = found == spans.begin() ? nullptr : &std::prev(found)->second;
+	const auto offset = bytes ? address - std::prev(found)->first : 0;
+	if (!bytes || offset >= bytes->size() || (*bytes)[offset] != 0xcc) {
+		char text[96];
+		std::snprintf(text, sizeof text, "native API trap must be an executable INT3: %llx", static_cast<unsigned long long>(address));
+		throw std::runtime_error(text);
+	}
+	return {0, offset + 1 < bytes->size() && (*bytes)[offset + 1] == 0xc3};
+}
+
 std::future<RegistryPlace> open_registry(const NativePrefix &prefix, const std::string &bootstrap)
 {
 	return beside([prefix, runtime = std::filesystem::path(bootstrap).parent_path()] {
@@ -3078,24 +3097,10 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 	std::vector<LoadedImage *> images;
 	for (const auto &[name, module] : modules.all())
 		images.push_back(&module->loaded);
-	// The API traps, from the images' own bytes: each is an INT3, which a RET follows when the call returns through it.
 	std::map<uint64_t, NativeProcess::ApiTrap> api_traps;
-	{
-		std::map<uint64_t, std::span<const uint8_t>> spans;
-		for (const auto *image : images)
-			spans.emplace(image->base(), image->data());
-		for (const auto &[address, name] : traps) {
-			const auto found = spans.upper_bound(address);
-			const auto *bytes = found == spans.begin() ? nullptr : &std::prev(found)->second;
-			const auto offset = bytes ? address - std::prev(found)->first : 0;
-			if (!bytes || offset >= bytes->size() || (*bytes)[offset] != 0xcc) {
-				char text[96];
-				std::snprintf(text, sizeof text, "native API trap must be an executable INT3: %llx", static_cast<unsigned long long>(address));
-				throw std::runtime_error(text);
-			}
-			api_traps.emplace_hint(api_traps.end(), address, NativeProcess::ApiTrap{0, offset + 1 < bytes->size() && (*bytes)[offset + 1] == 0xc3});
-		}
-	}
+	const ImageTraps image_traps(images);
+	for (const auto &[address, name] : traps)
+		api_traps.emplace_hint(api_traps.end(), address, image_traps.at(address));
 	// Stubs of exports forwarded to a component keep their breakpoint; trapping them lets callers that read the export table directly
 	// reach the component's implementation with their own stack frame intact.
 	std::unordered_map<uint64_t, uint64_t> forwarded_traps;

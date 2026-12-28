@@ -38,6 +38,16 @@ struct ProviderMaking {
 using TakenRanges = std::span<const std::pair<uint64_t, uint64_t>>;
 void make_providers(ModuleSet &modules, std::vector<ProviderMaking> makings,
 	const std::function<uint64_t(uint32_t size, std::string_view preferred, TakenRanges taken)> &place);
+// The API traps of a process still to be made, from its images' own bytes: each is an INT3, which a RET follows when the call returns
+// through it.
+class ImageTraps {
+public:
+	explicit ImageTraps(std::span<LoadedImage *const> images);
+	NativeProcess::ApiTrap at(uint64_t address) const;
+
+private:
+	std::map<uint64_t, std::span<const uint8_t>> spans;
+};
 // Where the breakpoint of a 64-bit provider export sits inside its stub: past the guest-side path of a fast or served stub, at its start
 // otherwise.
 size_t fast_stub_trap_offset(std::string_view module, std::string_view name);
