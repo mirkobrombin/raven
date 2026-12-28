@@ -753,9 +753,6 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 		gdi_pending.push_back(item.name);
 	add_desktop("user32.dll", NativeDesktop::user_exports(), user_pending);
 	add_desktop("gdi32.dll", NativeDesktop::gdi_exports(), gdi_pending);
-	make_providers(modules, std::move(makings), [&](uint32_t size, std::string_view, TakenRanges taken) { return provider_base(modules, size, taken); });
-	for (const auto &library : libraries)
-		traps.insert(library.traps.begin(), library.traps.end());
 	ProgramLibraries program_libraries;
 	if (launch)
 		program_libraries = ProgramLibraries(launch->image_path, false);
@@ -778,31 +775,29 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 	const bool dsound_component = !program_libraries.contains("dsound.dll") &&
 		std::filesystem::exists(std::filesystem::read_symlink("/proc/self/exe").parent_path() / "x86" / "dsound.dll");
 	const auto add_library = [&](const char *dll, std::span<const std::string_view> exports, std::span<const std::string_view> data,
-		const std::function<uint32_t(std::string_view)> &count, std::span<const std::pair<std::string_view, uint16_t>> ordinals = {}) {
+		std::function<uint32_t(std::string_view)> count, std::span<const std::pair<std::string_view, uint16_t>> ordinals = {}) {
 		if (dsound_component && std::string_view(dll) == "dsound.dll")
+			return;
+		if (listed(dll))
 			return;
 		std::string provider_key = dll;
 		if (modules.all().contains(dll)) {
 			if (!program_may_replace(dll) || modules.all().at(dll)->runtime_api)
 				return;
 			provider_key = std::string("system32-") + dll;
-			if (modules.all().contains(provider_key))
+			if (modules.all().contains(provider_key) || listed(provider_key))
 				return;
 		} else if (program_libraries.contains(dll) || late_controls(dll)) {
 			provider_key = std::string("system32-") + dll;
-			if (modules.all().contains(provider_key))
+			if (modules.all().contains(provider_key) || listed(provider_key))
 				return;
 		}
-		const auto merged = with_imports(dll, exports);
 		const auto published_numbers = ordinals.empty() ? system_export_ordinals(dll) : ordinals;
 		std::vector<std::pair<std::string_view, uint16_t>> numbered(published_numbers.begin(), published_numbers.end());
 		if (const auto extra = unknown_ordinals.find(dll); extra != unknown_ordinals.end())
 			numbered.insert(numbered.end(), extra->second.begin(), extra->second.end());
-		auto bytes = runtime_provider(dll, 0x70000000ULL, merged, true, data, numbered);
-		const auto base = provider_base(modules, PEImage(bytes).image_size, {});
-		auto &provider = modules.add(provider_key, moved_provider(std::move(bytes), base), base);
-		provider.runtime_api = true;
-		overlay(provider, dll);
+		list(std::move(provider_key), {dll, {exports.begin(), exports.end()}, {data.begin(), data.end()}, {}, std::move(numbered), {}},
+			[&, count = std::move(count)](Library &library, PEModule &provider) {
 		for (const auto &symbol : provider.exports) {
 			if (!symbol.forwarder.empty())
 				continue;
@@ -811,28 +806,29 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 			if (!symbol.names.empty()) {
 				exported = symbol.names.front();
 			} else {
-				const auto found = std::find_if(numbered.begin(), numbered.end(), [&](const auto &item) { return item.second == symbol.ordinal; });
+				const auto found = std::find_if(library.numbered.begin(), library.numbered.end(), [&](const auto &item) { return item.second == symbol.ordinal; });
 				// A slot that no name and no listed ordinal claims is padding between ordinals.
-				if (found == numbered.end() || !symbol.address)
+				if (found == library.numbered.end() || !symbol.address)
 					continue;
 				exported = found->first;
 			}
-			if (std::find(data.begin(), data.end(), exported) != data.end())
+			if (std::find(library.data.begin(), library.data.end(), exported) != library.data.end())
 				continue;
-			const auto stable = std::lower_bound(merged.begin(), merged.end(), exported);
-			if (stable == merged.end() || *stable != exported)
-				throw std::runtime_error("native x86 provider export is not in its list: " + std::string(dll) + "!" + exported);
+			const auto stable = std::lower_bound(library.exports.begin(), library.exports.end(), exported);
+			if (stable == library.exports.end() || *stable != exported)
+				throw std::runtime_error("native x86 provider export is not in its list: " + library.name + "!" + exported);
 			// Resolve the user-mode Zw alias once, before any dispatcher, with the original export's argument count.
 			std::string_view name = *stable;
-			if (std::string_view(dll) == "ntdll.dll" && name.starts_with("Zw")) {
-				const auto names = system_export_names(dll);
+			if (library.name == "ntdll.dll" && name.starts_with("Zw")) {
+				const auto names = system_export_names(library.name);
 				const std::string wanted = "Nt" + std::string(name.substr(2));
 				const auto native = std::lower_bound(names.begin(), names.end(), wanted);
 				if (native != names.end() && *native == wanted)
 					name = *native;
 			}
-			traps.emplace(api_trap_address32(provider, symbol.address), std::pair{name, words_of(dll, exported, count(exported)) * 4});
+			library.traps.push_back({api_trap_address32(provider, symbol.address), {name, words_of(library.name, exported, count(exported)) * 4}});
 		}
+		});
 	};
 	add_library("kernelbase.dll", {}, {}, [](std::string_view name) {
 		const auto words = registry_words(name);
@@ -842,15 +838,15 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 	for (const auto &item : host_exports("advapi32.dll").names)
 		advapi_names.push_back(item.name);
 	std::sort(advapi_names.begin(), advapi_names.end());
-	add_library("advapi32.dll", advapi_names, {}, [](std::string_view name) {
-		return host_exports("advapi32.dll").words_of(name, 0);
+	add_library("advapi32.dll", advapi_names, {}, [&table = host_exports("advapi32.dll")](std::string_view name) {
+		return table.words_of(name, 0);
 	});
 	std::vector<std::string_view> setupapi_names;
 	for (const auto &item : host_exports("setupapi.dll").names)
 		setupapi_names.push_back(item.name);
 	std::sort(setupapi_names.begin(), setupapi_names.end());
-	add_library("setupapi.dll", setupapi_names, {}, [](std::string_view name) {
-		return host_exports("setupapi.dll").words_of(name, 0);
+	add_library("setupapi.dll", setupapi_names, {}, [&table = host_exports("setupapi.dll")](std::string_view name) {
+		return table.words_of(name, 0);
 	});
 	// msvcrt.dll answers for the runtime's own entry points and, through forwarders, for everything the C runtime component implements.
 	std::vector<std::string_view> crt_names(NativeCRT::exports().begin(), NativeCRT::exports().end());
@@ -912,10 +908,10 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 		shell_names.push_back(item.name);
 	std::sort(shell_names.begin(), shell_names.end());
 	shell_names.erase(std::unique(shell_names.begin(), shell_names.end()), shell_names.end());
-	add_library("shell32.dll", shell_names, {}, [](std::string_view name) {
+	add_library("shell32.dll", shell_names, {}, [&table = host_exports("shell32.dll")](std::string_view name) {
 		if (name == "SHBrowseForFolderW")
 			return uint32_t(1);
-		return host_exports("shell32.dll").words_of(name, 4);
+		return table.words_of(name, 4);
 	});
 	// The common controls come from the common controls component once it is built for 32 bits; until then these names resolve and fail when called.
 	static constexpr std::array<std::string_view, 5> controls_names{"ImageList_AddMasked", "ImageList_Create", "ImageList_Destroy", "InitCommonControls", "InitCommonControlsEx"};
@@ -927,8 +923,8 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 	for (const auto &item : host_exports("ole32.dll").names)
 		ole_names.push_back(item.name);
 	std::sort(ole_names.begin(), ole_names.end());
-	add_library("ole32.dll", ole_names, {}, [](std::string_view name) {
-		return host_exports("ole32.dll").words_of(name, 0);
+	add_library("ole32.dll", ole_names, {}, [&table = host_exports("ole32.dll")](std::string_view name) {
+		return table.words_of(name, 0);
 	});
 	// A system library the runtime has no provider for yet is served for the names the graph imports from it, with the shared handlers.
 	std::set<std::string> served;
@@ -942,6 +938,9 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 		add_library(library.c_str(), {}, {}, [](std::string_view name) { return registry_words(name) != UINT32_MAX ? registry_words(name) : uint32_t(0); },
 			system_export_ordinals(library));
 	}
+	make_providers(modules, std::move(makings), [&](uint32_t size, std::string_view, TakenRanges taken) { return provider_base(modules, size, taken); });
+	for (const auto &library : libraries)
+		traps.insert(library.traps.begin(), library.traps.end());
 	alias_api_sets(modules);
 	modules.bind_imports();
 	std::vector<LoadedImage *> images;
