@@ -826,13 +826,17 @@ void NativeWindows::watch_input()
 	}).detach();
 }
 
+ForeignWindowTraits NativeWindows::window_traits(const DesktopWindow &window) const
+{
+	const auto *definition=objects.window_class(window.class_id);
+	return {window.style,window.ex_style,definition ? definition->name : std::string(),window.parent,window.visible,to_utf8(window.title)};
+}
+
 void NativeWindows::publish_traits(uint64_t handle)
 {
 	const auto *window=std::as_const(objects).window(handle);
 	if (!window || window->destroying) return;
-	const auto *definition=objects.window_class(window->class_id);
-	ForeignWindowTraits traits{window->style,window->ex_style,definition ? definition->name : std::string(),window->parent,window->visible,
-		to_utf8(window->title)};
+	auto traits=window_traits(*window);
 	directory([handle,traits=std::move(traits)] { publish_window_traits(handle,traits); });
 }
 
@@ -2938,9 +2942,8 @@ uint64_t NativeWindows::create(std::span<const uint64_t> args)
 			// No other process can send a message to this one before it shows them its first window: the intake of sent messages starts
 			// from the directory as it is now, or the first look of each thread at its queue would need the turn to read it.
 			if (sends_stamp==UINT64_MAX) sends_stamp=foreign_frames_stamp();
-			directory([handle,width,height] { publish_window(handle,width,height); });
+			directory([handle,width,height,traits=window_traits(*created)] { publish_window(handle,width,height,&traits); });
 		}
-		publish_traits(handle);
 		if (default_show) {
 			show_window(handle,show_command);
 			if (!std::as_const(objects).window(handle)) return 0;
