@@ -520,10 +520,8 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 			}
 		// ntdll's generic tables and compiler helpers come from a guest component, as the guest RTL serves 64-bit programs.
 		if (!modules.all().contains("raven-rtl32.dll")) {
-			std::ifstream stream(std::filesystem::read_symlink("/proc/self/exe").parent_path() / "x86" / "raven-rtl32.dll", std::ios::binary);
-			std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
-			if (!bytes.empty())
-				modules.add("raven-rtl32.dll", std::move(bytes));
+			if (auto bytes = ModuleBytes::map(std::filesystem::read_symlink("/proc/self/exe").parent_path() / "x86" / "raven-rtl32.dll"))
+				modules.add("raven-rtl32.dll", std::move(*bytes));
 		}
 	}
 	// What the graph imports from each system library by name. The runtime answers for all of it: a name that has a handler runs, a name that has
