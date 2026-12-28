@@ -156,4 +156,55 @@ bool keep_prepared_host(bool wide)
 	return true;
 }
 
+std::optional<PreparedStart> start_on_prepared_host(const std::vector<std::string> &arguments, const std::vector<std::pair<int, int>> &descriptors)
+{
+	std::lock_guard lock(channel_mutex);
+	if (channel < 0 || descriptors.size() > 3 + target_count)
+		return std::nullopt;
+	Header header{::getsid(0), ::getpgrp(), uint32_t(descriptors.size()), uint32_t(arguments.size()), 0};
+	std::string numbers, text;
+	std::vector<int> passed{-1, -1, -1};
+	for (const auto &[source, target] : descriptors) {
+		if (target > 2 && (target < first_target || target >= first_target + target_count))
+			return std::nullopt;
+		numbers.append(reinterpret_cast<const char *>(&target), sizeof target);
+		passed.push_back(source);
+	}
+	for (const auto &argument : arguments)
+		text.append(argument.c_str(), argument.size() + 1);
+	if (text.size() > command_room)
+		return std::nullopt;
+	for (char **variable = environ; variable && *variable; ++variable, ++header.environment)
+		text.append(*variable, std::strlen(*variable) + 1);
+	const std::string whole = std::string(reinterpret_cast<const char *>(&header), sizeof header) + numbers + text;
+	int pair[2] = {-1, -1};
+	const int file = ::memfd_create("raven-start", MFD_CLOEXEC), folder = ::open(".", O_PATH | O_CLOEXEC);
+	const bool made = file >= 0 && folder >= 0 && ::pwrite(file, whole.data(), whole.size(), 0) == ssize_t(whole.size()) &&
+		::socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair) == 0;
+	passed[0] = pair[1];
+	passed[1] = file;
+	passed[2] = folder;
+	const char byte = 'S';
+	const bool sent = made && send_with(channel, &byte, 1, passed);
+	for (int index = 0; index < 3; ++index)
+		if (passed[size_t(index)] >= 0)
+			::close(passed[size_t(index)]);
+	PreparedStart start;
+	start.news = pair[0];
+	std::vector<int> process;
+	if (sent && receive_with(start.news, &start.process, sizeof start.process, process) == ssize_t(sizeof start.process) && process.size() == 1) {
+		start.descriptor = process[0];
+		return start;
+	}
+	close_all(process);
+	if (start.news >= 0)
+		::close(start.news);
+	// The host ended, after a while without starts: the next start leaves another.
+	if (made && !sent) {
+		::close(std::exchange(channel, -1));
+		tried = false;
+	}
+	return std::nullopt;
+}
+
 }
