@@ -12787,6 +12787,15 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         $<TARGET_FILE:raven> ${CMAKE_CURRENT_BINARY_DIR}/screen-metrics.exe monitors ${CMAKE_CURRENT_BINARY_DIR}/x11-monitors
                         $<TARGET_FILE:x11_monitors_tool>)
                     set_tests_properties(native_x11_primary_monitor PROPERTIES TIMEOUT 60)
+                    # A window and the menu open over it name the program's process and this host, as taskbars and scripts look for. The
+                    # test knows the process it starts, so no warm host may take the program over.
+                    if(TARGET menu_track_fixture)
+                        add_executable(x11_owner_test desktop/x11_owner_test.cpp)
+                        target_link_libraries(x11_owner_test PRIVATE PkgConfig::XCB_CLIENT)
+                        add_test(NAME native_x11_window_owner COMMAND ${RAVEN_PIL_PYTHON} ${PROJECT_SOURCE_DIR}/scripts/native-x11-run.py
+                            ${CMAKE_CURRENT_BINARY_DIR}/x11-owner $<TARGET_FILE:x11_owner_test> $<TARGET_FILE:raven> ${MENU_TRACK_FIXTURE})
+                        set_tests_properties(native_x11_window_owner PROPERTIES TIMEOUT 60 ENVIRONMENT RAVEN_WARM=0)
+                    endif()
                     # A window shown inside a window of another program, as a plugin's editor shows in its host's (RavenEmbedWindow).
                     if(RAVEN_DLLTOOL)
                         set(EMBED_FIXTURES ${CMAKE_CURRENT_BINARY_DIR}/embed-fixtures)

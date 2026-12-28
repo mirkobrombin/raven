@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Run a program on an isolated Xvfb server, with no window manager, as a host program that makes its own windows runs: the tests of
-windows shown inside another program's window use it (x11_embed_test, the VST 3 editor test).
+windows shown inside another program's window use it (x11_embed_test, the VST 3 editor test), and x11_owner_test.
 
 usage: native-x11-run.py WORKDIR PROGRAM [ARGUMENT...]
 """

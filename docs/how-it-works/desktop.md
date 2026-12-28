@@ -44,7 +44,7 @@ On Windows, every process of a session shares one window system: a process can f
 
 ## Wayland and X11
 
-Wayland is the default. The X11 desktop (`--desktop=x11`) is experimental: windows, popups, input and the clipboard work, and windows of other programs can be embedded.
+Wayland is the default. The X11 desktop (`--desktop=x11`) is experimental: windows, popups, input and the clipboard work, and windows of other programs can be embedded. Each X11 window names the `raven` process of its program (`_NET_WM_PID`), so window managers, taskbars and scripts can tell whose it is.
 
 ## Where to read
 
