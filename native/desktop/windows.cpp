@@ -3001,7 +3001,7 @@ void NativeWindows::publish_screen_dc(uint64_t desktop)
 	// A published context that is gone (deleted rather than released) is withdrawn, and so is one a caller holds: it stays that
 	// caller's, an ordinary context its ReleaseDC brings to the runtime, and the next GetDC(NULL) in the guest takes a new one.
 	if (const uint64_t current=__atomic_load_n(&published,__ATOMIC_ACQUIRE); current &&
-		(!objects.dc(current) || __atomic_load_n(screen_state(),__ATOMIC_ACQUIRE)>>32))
+		(!std::as_const(objects).dc(current) || __atomic_load_n(screen_state(),__ATOMIC_ACQUIRE)>>32))
 		withdraw_screen_dc(current);
 	if (__atomic_load_n(&published,__ATOMIC_ACQUIRE))
 		return;
@@ -3013,8 +3013,9 @@ void NativeWindows::publish_screen_dc(uint64_t desktop)
 	try { handle=objects.add(device); } catch (...) { return; }
 	if (!handle)
 		return;
+	const auto &made=*std::as_const(objects).dc(handle);
 	for (int32_t index=0;index<128;++index) {
-		const uint32_t value=device_caps(objects,*objects.dc(handle),index);
+		const uint32_t value=device_caps(objects,made,index);
 		std::memcpy(screen_block+screen_caps+size_t(index)*4,&value,4);
 	}
 	__atomic_store_n(&published,handle,__ATOMIC_RELEASE);
