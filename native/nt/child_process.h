@@ -9,7 +9,7 @@
 #include <functional>
 #include <string>
 #include <memory>
-#include <string>
+#include <poll.h>
 #include <sys/types.h>
 #include <vector>
 #include <unistd.h>
@@ -21,12 +21,15 @@ class ProcessObject : public KernelObject {
 public:
 	std::u16string_view type_name() const override { return u"Process"; }
 	uint32_t default_access() const override { return 0x1fffff; }
-	explicit ProcessObject(pid_t pid, bool foreign = false) : pid(pid), foreign(foreign) {}
+	explicit ProcessObject(pid_t pid, bool foreign = false);
 	~ProcessObject() override;
 	bool describe(InheritedHandle &record) const override;
 	// Waiting for a process succeeds once it has ended; the host reports that, not another guest thread.
 	int signaled(uint32_t) const override { return exited() ? 1 : 0; }
 	bool exited() const;
+	// Adds the descriptor that becomes ready when the process ends, while it runs. True when it was found ended just now, which its
+	// descriptor then tells as well, once: whoever is about to sleep on it looks at its conditions again.
+	bool watch(std::vector<pollfd> &descriptors) const;
 	// Takes a process descriptor of a process this runtime did not start itself: one the broker started for it.
 	void adopt(int process);
 	// STILL_ACTIVE (259) while the process runs.
@@ -78,6 +81,8 @@ std::shared_ptr<ProcessObject> find_child(pid_t pid);
 // Keeps the channel owners alive while queued transfers and requests are consumed, including a child's final messages.
 std::vector<std::shared_ptr<ProcessObject>> retained_children();
 std::vector<std::shared_ptr<ProcessObject>> live_children();
+// Adds the descriptors of every process a handle or this runtime knows; true when one was found ended just now (ProcessObject::watch).
+bool watch_processes(std::vector<pollfd> &descriptors);
 
 // The main thread of a child process: signaled when the process has ended.
 class ChildThreadObject : public KernelObject {

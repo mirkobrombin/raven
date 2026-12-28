@@ -3976,8 +3976,10 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 	KernelContext kernel{process, environment, memory, allocator, kernel_objects, threads, paths, modules, entry, *launch, invoke};
 	const ActivationContextsOfProcess contexts_of_process;
 	// Arriving input wakes the administrative thread, which takes it in (NativeWindows::take_arriving_input).
-	threads.set_watched([reactor = kernel.reactor, &windows](std::vector<pollfd> &descriptors) {
+	threads.set_watched([reactor = kernel.reactor, &windows, &threads](std::vector<pollfd> &descriptors) {
 		reactor->watch(descriptors);
+		if (watch_processes(descriptors))
+			threads.signaled();
 		if (const int input = windows.input_descriptor(); input >= 0)
 			descriptors.push_back({input, POLLIN, 0});
 	});

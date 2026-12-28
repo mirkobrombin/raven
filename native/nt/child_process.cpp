@@ -18,6 +18,7 @@
 #include <csignal>
 #include <fcntl.h>
 #include <poll.h>
+#include <set>
 #include <vector>
 #include <cstdlib>
 #include <sstream>
@@ -45,10 +46,29 @@ std::map<pid_t, std::shared_ptr<ProcessObject>> &known_children()
 	return children;
 }
 
+std::mutex objects_mutex;
+
+std::set<const ProcessObject *> &process_objects()
+{
+	// Never destroyed: the children above leave it as the program ends.
+	static auto &objects = *new std::set<const ProcessObject *>;
+	return objects;
+}
+
+}
+
+ProcessObject::ProcessObject(pid_t pid, bool foreign) : pid(pid), foreign(foreign)
+{
+	std::lock_guard lock(objects_mutex);
+	process_objects().insert(this);
 }
 
 ProcessObject::~ProcessObject()
 {
+	{
+		std::lock_guard lock(objects_mutex);
+		process_objects().erase(this);
+	}
 	if (channel)
 		remove_child_channel(channel.get());
 	if (exit_file >= 0)
@@ -90,6 +110,32 @@ bool ProcessObject::exited() const
 {
 	reap();
 	return done;
+}
+
+bool ProcessObject::watch(std::vector<pollfd> &descriptors) const
+{
+	if (done)
+		return false;
+	if (process_descriptor < 0)
+		process_descriptor = int(::syscall(SYS_pidfd_open, pid, 0));
+	if (process_descriptor < 0)
+		return false;
+	pollfd entry{process_descriptor, POLLIN, 0};
+	// A process that ended without its end being known here yet is left to the looks from time to time: its descriptor stays ready.
+	const bool ended = ::poll(&entry, 1, 0) > 0;
+	if (ended && !exited())
+		return false;
+	descriptors.push_back({process_descriptor, POLLIN, 0});
+	return ended;
+}
+
+bool watch_processes(std::vector<pollfd> &descriptors)
+{
+	bool ended = false;
+	std::lock_guard lock(objects_mutex);
+	for (const auto *process : process_objects())
+		ended |= process->watch(descriptors);
+	return ended;
 }
 
 uint32_t ProcessObject::exit_code() const

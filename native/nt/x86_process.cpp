@@ -1826,7 +1826,11 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 		unloads->record(process, allocator, false, module.loaded.base(), module.image.image_size,
 			module.file.empty() ? module.name : module.file.filename().string());
 	};
-	guest_threads.set_watched([reactor = kernel.reactor](std::vector<pollfd> &descriptors) { reactor->watch(descriptors); });
+	guest_threads.set_watched([reactor = kernel.reactor, &guest_threads](std::vector<pollfd> &descriptors) {
+		reactor->watch(descriptors);
+		if (watch_processes(descriptors))
+			guest_threads.signaled();
+	});
 	kernel.reactor->set_watch_added([&guest_threads](int descriptor, short events) { guest_threads.watch_added(descriptor, events); });
 	// Waits that also wake for messages ask the window system, and the window system sleeps as the scheduler does.
 	// The scheduler looks at a waiting thread's condition after the thread gave the desktop lock up with the runtime: what looks at the

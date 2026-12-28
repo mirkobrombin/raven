@@ -724,7 +724,7 @@ void NativeThreads::schedule()
 		const auto limit = std::min(wake, deadline);
 		// The process sleeps until a host thread nudges it, another process changes a shared object, a pending operation's descriptor is
 		// ready or the earliest timeout, to the nanosecond: a wait cut to whole milliseconds would spin through its last one. Conditions
-		// nothing announces, such as a child process ending, are looked at every 20 ms.
+		// nothing announces are looked at every 20 ms.
 		const auto slice = std::min<std::chrono::nanoseconds>(limit > now ? limit - now : std::chrono::nanoseconds(0), std::chrono::milliseconds(20));
 		if (poll) {
 			poll(std::chrono::ceil<std::chrono::milliseconds>(slice));
