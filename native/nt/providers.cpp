@@ -44,6 +44,7 @@
 #include "cpu/served_stub.h"
 #include "cpu/spin.h"
 #include "cpu/call_cycles.h"
+#include "pe/in_parallel.h"
 #ifdef RAVEN_OPENGL
 #include "graphics/opengl_bridge.h"
 #endif
@@ -2383,7 +2384,9 @@ static uint64_t preferred_base(std::string_view name)
 	return 0x6fff03000000ULL;
 }
 
-static uint64_t provider_base(const ModuleSet &modules, uint32_t size, std::string_view name = {})
+// Taken holds the addresses given to providers that are not in the set yet, each from its start to its end.
+static uint64_t provider_base(const ModuleSet &modules, uint32_t size, std::string_view name = {},
+	std::span<const std::pair<uint64_t, uint64_t>> taken = {})
 {
 	uint64_t base = preferred_base(name);
 	for (;;) {
@@ -2397,6 +2400,11 @@ static uint64_t provider_base(const ModuleSet &modules, uint32_t size, std::stri
 				break;
 			}
 		}
+		for (const auto &[start, end] : taken)
+			if (base < end && start < base + size) {
+				base = (end + 65535) & ~uint64_t(65535);
+				overlap = true;
+			}
 		if (base >= 0x800000000000ULL - size)
 			throw std::runtime_error("no address available for native API provider");
 		if (!overlap)
@@ -2779,6 +2787,19 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 			unknown_names[library].push_back(text);
 			unknown_ordinals[library].emplace_back(unknown_storage.emplace_back(text), symbol.ordinal);
 		}
+	// The libraries are made in parallel: what each exports first, then its code, then where it goes, then its module and its traps.
+	struct Making {
+		std::string_view name, preferred;
+		std::string key;
+		std::vector<std::string_view> symbols;
+		std::vector<std::pair<std::string_view, uint16_t>> ordinals;
+		PEModule *provider;
+		std::vector<uint8_t> bytes;
+		uint64_t base = 0;
+		std::unique_ptr<PEModule> made;
+		std::vector<std::pair<uint64_t, std::string>> traps;
+	};
+	std::vector<Making> makings;
 	for (const auto &name : system_modules) {
 		// The DirectSound component is the system's dsound.dll by any name, path or search; the runtime's own answers only beside a
 		// copy the program ships, or without the component.
@@ -2837,19 +2858,17 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 		if (const auto extra = unknown_ordinals.find(std::string(name)); extra != unknown_ordinals.end())
 			ordinals.insert(ordinals.end(), extra->second.begin(), extra->second.end());
 		PEModule *provider = nullptr;
+		std::string_view preferred;
+		std::string key;
 		const auto found = modules.all().find(name);
 		if (found != modules.all().end() && found->second->runtime_api) {
 			provider = found->second.get();
 		} else if (found != modules.all().end()) {
 			if (!program_may_replace(name))
 				continue;
-			const auto fallback = "system32-" + name;
-			if (!modules.all().contains(fallback)) {
-				auto bytes = runtime_provider(name, 0x180000000ULL, symbols, false, {}, ordinals, guest_paths());
-				const auto base = provider_base(modules, PEImage(bytes).image_size);
-				provider = &modules.add(fallback, moved_provider(std::move(bytes), base), base);
-				provider->runtime_api = true;
-			}
+			key = "system32-" + name;
+			if (modules.all().contains(key))
+				continue;
 		} else {
 			// The common controls are the component's when a program that does not import them loads them later; the provider is
 			// then only the fallback a search of the system directory finds, as it is for a library the program ships.
@@ -2862,21 +2881,38 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 					return library == "comctl32.dll" || library == "comctl32";
 				});
 			});
-			const auto provider_key = program_libraries.contains(name) || late_controls ? "system32-" + name : name;
+			key = program_libraries.contains(name) || late_controls ? "system32-" + name : name;
+			preferred = name;
 			// A later pass over the same names finds the fallback it staged before under the system directory's key.
-			if (const auto staged = modules.all().find(provider_key); staged != modules.all().end()) {
+			if (const auto staged = modules.all().find(key); staged != modules.all().end()) {
 				provider = staged->second.get();
 				if (!provider->runtime_api)
 					continue;
-			} else {
-				auto bytes = runtime_provider(name, 0x180000000ULL, symbols, false, {}, ordinals, guest_paths());
-				const auto base = provider_base(modules, PEImage(bytes).image_size, name);
-				provider = &modules.add(provider_key, moved_provider(std::move(bytes), base), base);
-				provider->runtime_api = true;
 			}
 		}
-		if (!provider)
-			continue;
+		makings.push_back({name, preferred, std::move(key), std::move(symbols), std::move(ordinals), provider, {}, 0, nullptr, {}});
+	}
+	in_parallel(makings.size(), [&](size_t index) {
+		auto &making = makings[index];
+		if (!making.provider)
+			making.bytes = runtime_provider(making.name, 0x180000000ULL, making.symbols, false, {}, making.ordinals, guest_paths());
+	});
+	std::vector<std::pair<uint64_t, uint64_t>> taken;
+	for (auto &making : makings)
+		if (!making.provider) {
+			const uint32_t size = PEImage(making.bytes).image_size;
+			making.base = provider_base(modules, size, making.preferred, taken);
+			taken.emplace_back(making.base, making.base + size);
+		}
+	in_parallel(makings.size(), [&](size_t index) {
+		auto &making = makings[index];
+		const auto name = making.name;
+		auto *provider = making.provider;
+		if (!provider) {
+			making.made = std::make_unique<PEModule>(making.key, moved_provider(std::move(making.bytes), making.base), making.base);
+			provider = making.made.get();
+			provider->runtime_api = true;
+		}
 		// A guest component that implements part of a system library receives those calls directly instead of through a trap.
 		if (provider->runtime_api) {
 			struct Overlay { const char *library, *component, *prefix; };
@@ -2936,8 +2972,14 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 		if (name != "ntdll.dll")
 			for (const auto &symbol : provider->exports)
 				if (symbol.address && !symbol.names.empty() && symbol.forwarder.empty())
-					traps.emplace(provider->runtime_api ? api_trap_address(*provider, name, symbol.names.at(0), symbol.address) :
+					making.traps.emplace_back(provider->runtime_api ? api_trap_address(*provider, name, symbol.names.at(0), symbol.address) :
 						provider->loaded.base() + symbol.address, symbol.names.at(0));
+	});
+	for (auto &making : makings) {
+		if (making.made)
+			modules.add(std::move(making.made));
+		for (auto &[address, name] : making.traps)
+			traps.emplace(address, std::move(name));
 	}
 	const auto nt=modules.all().find("ntdll.dll");
 	const bool needs_nt=std::any_of(modules.all().begin(),modules.all().end(),[](const auto &item) {
