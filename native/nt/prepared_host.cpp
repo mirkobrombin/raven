@@ -103,4 +103,57 @@ bool wanted()
 
 }
 
+void allow_prepared_host()
+{
+	allowed = true;
+}
+
+int prepared_host_channel()
+{
+	std::lock_guard lock(channel_mutex);
+	return channel;
+}
+
+void adopt_prepared_host(int descriptor)
+{
+	::fcntl(descriptor, F_SETFD, FD_CLOEXEC);
+	std::lock_guard lock(channel_mutex);
+	channel = descriptor;
+}
+
+bool keep_prepared_host(bool wide)
+{
+	std::lock_guard lock(channel_mutex);
+	if (!allowed || channel >= 0 || std::exchange(tried, true) || !wanted())
+		return false;
+	int pair[2];
+	if (::socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair) != 0)
+		return false;
+	std::string self(4096, '\0'), mode(prepared_host_mode), width = wide ? "64" : "32", room(command_room, ' ');
+	self.resize(size_t(std::max<ssize_t>(::readlink("/proc/self/exe", self.data(), self.size()), 0)));
+	char *arguments[] = {self.data(), mode.data(), width.data(), room.data(), nullptr};
+	posix_spawn_file_actions_t actions;
+	posix_spawn_file_actions_init(&actions);
+	posix_spawn_file_actions_adddup2(&actions, pair[1], host_channel);
+	posix_spawnattr_t attributes;
+	posix_spawnattr_init(&attributes);
+	sigset_t none, all;
+	sigemptyset(&none);
+	sigfillset(&all);
+	posix_spawnattr_setsigmask(&attributes, &none);
+	posix_spawnattr_setsigdefault(&attributes, &all);
+	posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF);
+	pid_t host = -1;
+	const int failed = self.empty() ? ENOENT : ::posix_spawn(&host, self.c_str(), &actions, &attributes, arguments, environ);
+	posix_spawnattr_destroy(&attributes);
+	posix_spawn_file_actions_destroy(&actions);
+	::close(pair[1]);
+	if (failed) {
+		::close(pair[0]);
+		return false;
+	}
+	channel = pair[0];
+	return true;
+}
+
 }
