@@ -1,0 +1,92 @@
+Swap chain blitter: a way to copy a finished image into the swap chain.
+
+--- a/src/dxvk/dxvk_swapchain_blitter.cpp
++++ b/src/dxvk/dxvk_swapchain_blitter.cpp
+@@ -235,6 +235,72 @@
+           VkRect2D            rect) {
+     std::unique_lock lock(m_mutex);
+     m_cursorRect = rect;
++  }
++
++
++  void DxvkSwapchainBlitter::performCopy(
++    const Rc<DxvkCommandList>&ctx,
++    const Rc<DxvkImageView>&  dstView,
++    const Rc<DxvkImageView>&  srcView,
++          VkRect2D            srcRect) {
++    // The wait for the acquired image covers the stages the first barrier starts from.
++    std::array<VkImageMemoryBarrier2, 2> barriers = { };
++    barriers[0].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
++    barriers[0].srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
++    barriers[0].dstStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
++    barriers[0].dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
++    barriers[0].oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
++    barriers[0].newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
++    barriers[0].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
++    barriers[0].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
++    barriers[0].image = dstView->image()->handle();
++    barriers[0].subresourceRange = dstView->imageSubresources();
++
++    barriers[1] = barriers[0];
++    barriers[1].srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT;
++    barriers[1].dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT;
++    barriers[1].oldLayout = srcView->getLayout();
++    barriers[1].newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
++    barriers[1].image = srcView->image()->handle();
++    barriers[1].subresourceRange = srcView->imageSubresources();
++
++    VkDependencyInfo depInfo = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
++    depInfo.imageMemoryBarrierCount = barriers.size();
++    depInfo.pImageMemoryBarriers = barriers.data();
++
++    ctx->cmdPipelineBarrier(DxvkCmdBuffer::ExecBuffer, &depInfo);
++
++    VkImageCopy2 region = { VK_STRUCTURE_TYPE_IMAGE_COPY_2 };
++    region.srcSubresource = vk::pickSubresourceLayers(srcView->imageSubresources(), 0);
++    region.srcOffset = { srcRect.offset.x, srcRect.offset.y, 0 };
++    region.dstSubresource = vk::pickSubresourceLayers(dstView->imageSubresources(), 0);
++    region.extent = { srcRect.extent.width, srcRect.extent.height, 1u };
++
++    VkCopyImageInfo2 copy = { VK_STRUCTURE_TYPE_COPY_IMAGE_INFO_2 };
++    copy.srcImage = srcView->image()->handle();
++    copy.srcImageLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
++    copy.dstImage = dstView->image()->handle();
++    copy.dstImageLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
++    copy.regionCount = 1;
++    copy.pRegions = &region;
++
++    ctx->cmdCopyImage(DxvkCmdBuffer::ExecBuffer, &copy);
++
++    for (auto& barrier : barriers) {
++      std::swap(barrier.srcStageMask, barrier.dstStageMask);
++      barrier.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
++      barrier.oldLayout = barrier.newLayout;
++    }
++
++    barriers[0].srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
++    barriers[0].newLayout = dstView->image()->info().layout;
++    barriers[1].srcAccessMask = 0u;
++    barriers[1].newLayout = srcView->getLayout();
++
++    ctx->cmdPipelineBarrier(DxvkCmdBuffer::ExecBuffer, &depInfo);
++
++    ctx->track(srcView->image(), DxvkAccess::Read);
++    ctx->track(dstView->image(), DxvkAccess::Write);
+   }
+ 
+ 
+--- a/src/dxvk/dxvk_swapchain_blitter.h
++++ b/src/dxvk/dxvk_swapchain_blitter.h
+@@ -240,6 +240,12 @@
+     std::unordered_map<DxvkCursorPipelineKey,
+       VkPipeline, DxvkHash, DxvkEq> m_cursorPipelines;
+ 
++    void performCopy(
++      const Rc<DxvkCommandList>&ctx,
++      const Rc<DxvkImageView>&  dstView,
++      const Rc<DxvkImageView>&  srcView,
++            VkRect2D            srcRect);
++
+     void performDraw(
+       const Rc<DxvkCommandList>&        ctx,
+       const Rc<DxvkImageView>&          dstView,
