@@ -3909,7 +3909,7 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 				return nullptr;
 			if (process->channel)
 				return process->channel.get();
-			if (process->foreign && process->pid == ::getppid())
+			if (process->foreign && process->pid == creator_process())
 				if (auto *parent = parent_channel())
 					return parent;
 			return process->exited() ? nullptr : process_request_channel(process->pid).get();

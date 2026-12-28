@@ -150,7 +150,7 @@ static InheritedHandle local_process_information(KernelContext &context, uint32_
 		put(2 * width, affinity, width);
 		put(3 * width, 8, 4);
 		put(4 * width, uint32_t(::getpid()), width);
-		put(5 * width, uint32_t(::getppid()), width);
+		put(5 * width, uint32_t(creator_process()), width);
 		break;
 	}
 	case 7: data.assign(width, 0); break;
@@ -204,7 +204,7 @@ void register_process_info_api(ApiRegistry &registry, KernelContext &context)
 		if (!child || child->exited())
 			return std::nullopt;
 		auto *channel = child->channel.get();
-		if (!channel && child->pid == ::getppid())
+		if (!channel && child->pid == creator_process())
 			channel = parent_channel();
 		const auto peer = channel ? nullptr : process_request_channel(child->pid);
 		if (peer) channel = peer.get();
@@ -1288,7 +1288,7 @@ void register_process_info_api(ApiRegistry &registry, KernelContext &context)
 			// processes those started in turn. The name is the program each one runs; its parent is the instance that started it.
 			const auto image = context.launch.image_path;
 			const WindowsProcesses processes;
-			snapshot->processes.push_back({uint32_t(::getpid()), processes.contains(::getppid()) ? uint32_t(::getppid()) : 0, image.substr(image.find_last_of(u'\\') + 1)});
+			snapshot->processes.push_back({uint32_t(::getpid()), processes.contains(creator_process()) ? uint32_t(creator_process()) : 0, image.substr(image.find_last_of(u'\\') + 1)});
 			std::error_code error;
 			for (const auto &entry : std::filesystem::directory_iterator("/proc", error)) {
 				const auto name = entry.path().filename().string();
@@ -1302,11 +1302,14 @@ void register_process_info_api(ApiRegistry &registry, KernelContext &context)
 				// the one before -- and the program's own arguments when it was started by hand.
 				std::string argument, last;
 				bool first = true;
+				pid_t parent = 0;
 				while (std::getline(arguments, argument, '\0')) {
 					if (std::exchange(first, false) || argument.empty())
 						continue;
 					if (argument == "--")
 						break;
+					if (argument.starts_with(creator_option))
+						parent = pid_t(std::atol(argument.c_str() + creator_option.size()));
 					if (argument[0] != '-') {
 						last = argument;
 						break;
@@ -1315,8 +1318,7 @@ void register_process_info_api(ApiRegistry &registry, KernelContext &context)
 				std::ifstream stat(entry.path() / "stat");
 				std::string text;
 				std::getline(stat, text);
-				pid_t parent = 0;
-				if (const auto close = text.rfind(')'); close != std::string::npos)
+				if (const auto close = text.rfind(')'); !parent && close != std::string::npos)
 					std::sscanf(text.c_str() + close + 2, "%*c %d", &parent);
 				snapshot->processes.push_back({uint32_t(pid), processes.contains(parent) ? uint32_t(parent) : 0,
 					from_utf8(std::filesystem::path(last).filename().string())});
