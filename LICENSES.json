@@ -1271,6 +1271,17 @@
       "boundary": "PE guest component (winsqlite3.dll) built unmodified from the public-domain amalgamation, loaded into the supervised Windows process. No native linking into the Linux host."
     },
     {
+      "name": "DXVK patches",
+      "license": "Zlib",
+      "review": "reviewed",
+      "revision": "3.2.1",
+      "provenance": "Raven's own changes to https://github.com/doitsujin/dxvk, applied by scripts/provision-graphics.py to the commit native/graphics/backends.json pins",
+      "paths": [
+        "native/graphics/patches/dxvk"
+      ],
+      "boundary": "Source patches, not compiled into Raven. The PE libraries d3d9.dll and d3d11.dll built with them are altered versions of DXVK's, under its zlib license, and load into the supervised Windows process."
+    },
+    {
       "name": "microsoft-ui-xaml (WinUI)",
       "review": "reviewed",
       "revision": "2e9f33bed06abc771e07d4d4a0f0d1cfe2df9867",

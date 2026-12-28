@@ -1,0 +1,71 @@
+Swap chain blitter: on a Vulkan device that is the processor, copy a frame the shader would write unchanged.
+Drawing it again there costs as much as a simple scene. Other devices draw it as before.
+
+--- a/src/dxvk/dxvk_swapchain_blitter.cpp
++++ b/src/dxvk/dxvk_swapchain_blitter.cpp
+@@ -68,6 +68,11 @@
+     else
+       destroyHudImage();
+ 
++    if ((!hud || hud->empty()) && canCopy(dstView, dstRect, srcView, srcRect)) {
++      performCopy(ctx, dstView, srcView, srcRect);
++      return;
++    }
++
+     VkImageLayout renderLayout = dstView->getLayout();
+ 
+     VkImageMemoryBarrier2 barrier = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2 };
+@@ -238,6 +243,38 @@
+   }
+ 
+ 
++  bool DxvkSwapchainBlitter::canCopy(
++    const Rc<DxvkImageView>&  dstView,
++          VkRect2D            dstRect,
++    const Rc<DxvkImageView>&  srcView,
++          VkRect2D            srcRect) const {
++    const auto& dst = dstView->image()->info();
++    const auto& src = srcView->image()->info();
++
++    // The shader decodes and encodes sRGB as the two views ask, which leaves the stored values as they are.
++    auto stored = [] (VkFormat format) {
++      auto pair = vk::getSrgbFormatPair(format);
++      return pair.first ? pair.first : format;
++    };
++
++    return m_device->properties().core.properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU
++        && !m_gammaView && !m_cursorView
++        && stored(src.format) == stored(dst.format)
++        && stored(srcView->info().format) == stored(src.format)
++        && stored(dstView->info().format) == stored(dst.format)
++        && src.colorSpace == dst.colorSpace
++        && src.sampleCount == VK_SAMPLE_COUNT_1_BIT
++        && (src.usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT)
++        && (dst.usage & VK_IMAGE_USAGE_TRANSFER_DST_BIT)
++        && !dstRect.offset.x && !dstRect.offset.y
++        && srcRect.offset.x >= 0 && srcRect.offset.y >= 0
++        && dstRect.extent == srcRect.extent
++        && dstRect.extent == VkExtent2D { dst.extent.width, dst.extent.height }
++        && srcRect.offset.x + srcRect.extent.width <= src.extent.width
++        && srcRect.offset.y + srcRect.extent.height <= src.extent.height;
++  }
++
++
+   void DxvkSwapchainBlitter::performCopy(
+     const Rc<DxvkCommandList>&ctx,
+     const Rc<DxvkImageView>&  dstView,
+--- a/src/dxvk/dxvk_swapchain_blitter.h
++++ b/src/dxvk/dxvk_swapchain_blitter.h
+@@ -240,6 +240,12 @@
+     std::unordered_map<DxvkCursorPipelineKey,
+       VkPipeline, DxvkHash, DxvkEq> m_cursorPipelines;
+ 
++    bool canCopy(
++      const Rc<DxvkImageView>&  dstView,
++            VkRect2D            dstRect,
++      const Rc<DxvkImageView>&  srcView,
++            VkRect2D            srcRect) const;
++
+     void performCopy(
+       const Rc<DxvkCommandList>&ctx,
+       const Rc<DxvkImageView>&  dstView,
