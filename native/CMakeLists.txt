@@ -6622,6 +6622,24 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
         add_test(NAME native_warm_start COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/native-warm-start.py
             $<TARGET_FILE:raven> ${CMAKE_CURRENT_BINARY_DIR}/warm-start-client.exe)
         set_tests_properties(native_warm_start PROPERTIES TIMEOUT 120)
+        # The code a parent reads of a program that ended by itself, by an exception or because it was ended, in both widths.
+        foreach(CODE_WIDTH 64 32)
+            set(CODE_CLIENT ${CMAKE_CURRENT_BINARY_DIR}/child-code-client${CODE_WIDTH}.exe)
+            if(CODE_WIDTH EQUAL 64)
+                set(CODE_COMPILER ${RAVEN_MINGW64} -Wl,--entry,raven_entry)
+            elseif(RAVEN_MINGW32)
+                set(CODE_COMPILER ${RAVEN_MINGW32} -Wl,--entry,_raven_entry)
+            else()
+                continue()
+            endif()
+            add_custom_command(OUTPUT ${CODE_CLIENT}
+                COMMAND ${CODE_COMPILER} -O2 -nostdlib -fno-builtin -fno-stack-protector -Wl,--no-insert-timestamp
+                    -o ${CODE_CLIENT} ${LOADER_SOURCES}/child_code_client.c -lkernel32
+                DEPENDS ${LOADER_SOURCES}/child_code_client.c VERBATIM)
+            add_custom_target(child_code_fixture${CODE_WIDTH} ALL DEPENDS ${CODE_CLIENT})
+            add_test(NAME native_child_code${CODE_WIDTH} COMMAND raven --run-process --execution=native ${CODE_CLIENT})
+            set_tests_properties(native_child_code${CODE_WIDTH} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+        endforeach()
         # The command processor, built for each width beside the runtime, which copies it into every prefix's system folders.
         set(RAVEN_CMD_SOURCE ${PROJECT_SOURCE_DIR}/native/guest/raven-cmd/cmd.c)
         set(RAVEN_CMD_FLAGS -O2 -nostdlib -fno-builtin -fno-tree-loop-distribute-patterns -fno-stack-protector)
