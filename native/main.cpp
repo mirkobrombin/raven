@@ -22,6 +22,8 @@
 #include "nt/text.h"
 #include "nt/system_exports.h"
 #include "nt/warm_host.h"
+#include "nt/prepared_host.h"
+#include "nt/child_process.h"
 #include "nt/clock_calibration.h"
 #ifdef RAVEN_OPENGL
 #include "graphics/opengl_bridge.h"
@@ -253,8 +255,32 @@ static int add_vst(int argc, char **argv)
 	return 0;
 }
 
+#ifdef RAVEN_NATIVE_CPU
+// What a prepared host does ahead for any program: the registry of the prefix, and the runtime's own components of each width, first those
+// of the width asked for.
+static std::vector<std::function<void()>> prepared_steps(bool wide)
+{
+	std::vector<std::function<void()>> steps{[] { raven::NativeRegistry::read_for_forks(raven::NativePrefix::from_environment().registry_file()); }};
+	const auto runtime=std::filesystem::read_symlink("/proc/self/exe").parent_path();
+	for (const bool width : {wide,!wide}) {
+		const auto folder=runtime/(width ? "" : "x86");
+		for (const char *name : {"raven-user32.dll","raven-shell.dll","oleaut32.dll","raven-storage.dll","comctl32.dll","raven-winmm.dll","raven-msacm32.dll",
+				"raven-crypt32.dll","raven-ntdll.dll"})
+			steps.push_back([file=folder/name,name] { raven::prepare_module(name,file); });
+		steps.push_back([file=folder/(width ? "raven-rtl.dll" : "raven-rtl32.dll")] { raven::prepare_module(file.filename().string(),file); });
+		steps.push_back([file=runtime/(width ? "ucrtbase.dll" : "ucrtbase32.dll")] { raven::prepare_module("ucrtbase.dll",file); });
+	}
+	return steps;
+}
+#endif
+
 int main(int argc, char **argv)
 {
+#ifdef RAVEN_NATIVE_CPU
+	// A start forked from a prepared host goes on from here with the arguments it was asked with.
+	if (argc>2 && argv[1]==raven::prepared_host_mode)
+		raven::serve_prepared_starts(argc,argv,prepared_steps(std::string_view(argv[2])=="64"));
+#endif
 	// A Windows program keeps as many files, pipes and sockets open as it needs, far past the soft limit a session may start programs
 	// with: the limit is raised as far as the hard limit lets it, for this process and every one it starts.
 	if (rlimit files{}; ::getrlimit(RLIMIT_NOFILE, &files) == 0 && files.rlim_cur < files.rlim_max) {
@@ -337,8 +363,10 @@ int main(int argc, char **argv)
 	const bool run_process = mode == "--run-process";
 #ifdef RAVEN_NATIVE_CPU
 	// The launcher asked a warm host for this start already; none listened, so one is left behind for the next.
-	if (run_process)
+	if (run_process) {
 		raven::start_warm_host(argc, argv);
+		raven::allow_prepared_host();
+	}
 #endif
 	int first_file=3;
 	// "none" is a program that runs for as long as it is used, as a plugin a host keeps loaded: the run has no limit of its own.
@@ -399,6 +427,8 @@ int main(int argc, char **argv)
 		else if (option.starts_with("--inherit-fd=")) inherit_fd=std::atoi(std::string(option.substr(13)).c_str());
 		else if (option.starts_with("--startup-fd=")) startup_fd=std::atoi(std::string(option.substr(13)).c_str());
 		else if (option.starts_with("--handle-channel-fd=")) handle_channel_fd=std::atoi(std::string(option.substr(20)).c_str());
+		else if (option.starts_with(raven::prepared_host_option)) raven::adopt_prepared_host(std::atoi(argv[first_file]+raven::prepared_host_option.size()));
+		else if (option.starts_with(raven::creator_option)) raven::set_creator_process(pid_t(std::atol(argv[first_file]+raven::creator_option.size())));
 		else if (option.starts_with("--host-broker-fd=")) raven::adopt_host_broker(std::atoi(std::string(option.substr(17)).c_str()));
 		// Memory the program starting the runtime shares with the Windows program, which maps it through ravenhost.dll's RavenLinkMap.
 		else if (option.starts_with("--link-fd=")) {
