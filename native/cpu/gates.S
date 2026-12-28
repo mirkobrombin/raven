@@ -15,9 +15,9 @@
 
 /* A served stub. It takes the block from the provider's own pointer, which stays zero until the runtime maps the block (the runtime
  * replaces the first twelve bytes to take the thread's block through GS instead), leaves its arguments there with the time it came in,
- * publishes its own address and spins until the runtime clears it. After two thousand rounds, longer
- * than most calls take, it stops at a breakpoint instead, which gives the processor to the runtime when the two compete for it. RDX goes back to what the caller left before anything can stop: a declined
- * call stops with the argument registers as they were. */
+ * publishes its own address and spins until the runtime clears it. After two thousand rounds, longer than
+ * most calls take, it stops at a breakpoint instead, which gives the processor to the runtime when the two compete for it. RDX goes back
+ * to what the caller left before anything can stop: a declined call stops with the argument registers as they were. */
 	.global raven_served_stub, raven_served_stub_end, raven_served_stub_store, raven_served_stub_spin, raven_served_stub_wait
 	.global raven_served_stub_tail, raven_served_stub_yield, raven_served_stub_trap
 	/* Behind the rounds of a stub's wait, the last four bytes of the instruction before: the runtime writes how many this processor needs. */

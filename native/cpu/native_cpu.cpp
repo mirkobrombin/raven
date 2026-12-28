@@ -3149,15 +3149,17 @@ int NativeProcess::wait_task(pid_t task, std::chrono::steady_clock::time_point d
 		~Poller() { polling.fetch_sub(1, std::memory_order_relaxed); }
 	} poller;
 	// A call that comes at all while its host thread watches comes at once: polling for longer than the sleep and the wake it would save
-	// take, some microseconds, opened no program sooner and took processor time from the guests that run.
-	constexpr unsigned most = 3;
+	// take, some microseconds, opened no program sooner and took processor time from the guests that run. A guest that left a drawing
+	// draws again soon, and each sleep in between may move its host thread to a processor that shares its core.
+	static thread_local bool drew = false;
+	const unsigned most = std::exchange(drew, false) ? 60 : 3;
 	const unsigned rounds = spin::rounds(64);
 	const uint32_t *const stop = block ? agent::stop_word(task) : nullptr;
 	// A drawing the guest left counts as a call: the calling thread draws it while the guest goes on.
 	const bool draws = block && block[DrawingQueue::present];
 	const auto left = [&] {
-		return __atomic_load_n(&block[0], __ATOMIC_SEQ_CST) ||
-			(draws && __atomic_load_n(&block[DrawingQueue::head], __ATOMIC_SEQ_CST) != block[DrawingQueue::tail]);
+		drew = draws && __atomic_load_n(&block[DrawingQueue::head], __ATOMIC_SEQ_CST) != block[DrawingQueue::tail];
+		return drew || __atomic_load_n(&block[0], __ATOMIC_SEQ_CST);
 	};
 	for (unsigned polls = poller.polls ? 0 : most - 1;; ++polls) {
 		if (block && polls < most)
