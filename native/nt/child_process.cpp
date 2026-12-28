@@ -375,8 +375,10 @@ std::shared_ptr<ProcessObject> spawn_child(const ChildLaunch &launch, uint32_t &
 	// The first start of a tree leaves a prepared host for the next ones, and every start passes its channel on.
 	std::optional<PreparedStart> prepared;
 	const bool ready = !brokered && !keep_prepared_host(wide_program(launch.image));
-	if (const int host = brokered ? -1 : prepared_host_channel(); host >= 0)
+	if (const int host = brokered ? -1 : prepared_host_channel(); host >= 0) {
+		owned.push_back(host);
 		arguments.push_back(std::string(prepared_host_option) + std::to_string(pass(host)));
+	}
 	if (!brokered)
 		arguments.push_back(std::string(creator_option) + std::to_string(::getpid()));
 	arguments.push_back("--command-line=" + to_utf8(launch.command_line));

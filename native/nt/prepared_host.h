@@ -29,7 +29,7 @@ struct PreparedStart {
 void allow_prepared_host();
 // Leaves a prepared host beside this process when the tree has none yet; true when this call made it, so it is not ready at once.
 bool keep_prepared_host(bool wide);
-// The channel of the tree's prepared host, passed on to every process this one starts; -1 without one.
+// A descriptor of the caller's for the channel of the tree's prepared host, passed on to every process this one starts; -1 without one.
 int prepared_host_channel();
 void adopt_prepared_host(int channel);
 // Starts the runtime with these arguments and the descriptors at the numbers given; nothing when it must be started the ordinary way.

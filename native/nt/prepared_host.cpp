@@ -31,7 +31,6 @@ namespace {
 constexpr int host_channel = 3, first_target = 20, target_count = 64;
 // The room of the host's own command line, which a start writes its arguments over: that is where other processes read what it runs.
 constexpr size_t command_room = 16384;
-constexpr int idle_milliseconds = 10000;
 constexpr size_t most_descriptors = 3 + 3 + target_count;
 
 // What a request says in its file, before the number of each descriptor, the arguments and the environment.
@@ -93,6 +92,12 @@ void close_all(const std::vector<int> &descriptors)
 			::close(descriptor);
 }
 
+int idle_milliseconds()
+{
+	const char *seconds = std::getenv("RAVEN_WARM_SECONDS");
+	return std::max(seconds ? std::atoi(seconds) : 10, 1) * 1000;
+}
+
 bool wanted()
 {
 	const char *warm = std::getenv("RAVEN_WARM");
@@ -111,7 +116,7 @@ void allow_prepared_host()
 int prepared_host_channel()
 {
 	std::lock_guard lock(channel_mutex);
-	return channel;
+	return channel < 0 ? -1 : ::fcntl(channel, F_DUPFD_CLOEXEC, 0);
 }
 
 void adopt_prepared_host(int descriptor)
@@ -124,6 +129,11 @@ void adopt_prepared_host(int descriptor)
 bool keep_prepared_host(bool wide)
 {
 	std::lock_guard lock(channel_mutex);
+	// The host the tree had ended, after a while without starts: another takes its place.
+	if (pollfd host{channel, 0, 0}; channel >= 0 && ::poll(&host, 1, 0) > 0) {
+		::close(std::exchange(channel, -1));
+		tried = false;
+	}
 	if (!allowed || channel >= 0 || std::exchange(tried, true) || !wanted())
 		return false;
 	int pair[2];
@@ -199,11 +209,6 @@ std::optional<PreparedStart> start_on_prepared_host(const std::vector<std::strin
 	close_all(process);
 	if (start.news >= 0)
 		::close(start.news);
-	// The host ended, after a while without starts: the next start leaves another.
-	if (made && !sent) {
-		::close(std::exchange(channel, -1));
-		tried = false;
-	}
 	return std::nullopt;
 }
 
@@ -295,7 +300,7 @@ void serve_prepared_starts(int &argc, char **&argv, const std::vector<std::funct
 	size_t step = 0;
 	for (;;) {
 		pollfd waiting[2]{{host_channel, POLLIN, 0}, {ended, POLLIN, 0}};
-		const int ready = ::poll(waiting, 2, step < steps.size() ? 0 : starts.empty() ? idle_milliseconds : -1);
+		const int ready = ::poll(waiting, 2, step < steps.size() ? 0 : starts.empty() ? idle_milliseconds() : -1);
 		if (ready < 0)
 			continue;
 		if (ready == 0) {
