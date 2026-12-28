@@ -2660,7 +2660,7 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 				if (native_api_name(name)) {
 					nt_names.push_back(rtl_names.emplace_back(name));
 					if (name.starts_with("Nt"))
-						nt_names.push_back(rtl_names.emplace_back("Zw" + name.substr(2)));
+						nt_names.push_back(rtl_names.emplace_back("Zw").append(name.substr(2)));
 				}
 	// Natives that the shared API registry implements.
 	for (const auto name : {"wcslen", "wcsncmp", "_wcsicmp", "iswspace", "strcpy_s", "NtQueryWnfStateData", "NtUpdateWnfStateData", "RtlSubscribeWnfStateChangeNotification",
@@ -2961,23 +2961,24 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 					const auto &image=*modules.all().at("ntdll.dll");
 					if (image.runtime_api) {
 						if (const uint32_t number = nt_service_number("ntdll.dll", name)) {
-							generated_services.emplace(number, "Nt" + name.substr(2));
+							const std::string service = "Nt" + std::string(name.substr(2));
+							generated_services.emplace(number, service);
 							// The breakpoint of the stub behind the service: a call the host thread does not answer in the block stops there.
 							if (call_stubs() && stub_at(image.loaded.data(), uint32_t(symbol.address + service_stub)))
-								traps.emplace(image.loaded.base() + symbol.address + service_stub + served_trap, "Nt" + name.substr(2));
+								traps.emplace(image.loaded.base() + symbol.address + service_stub + served_trap, service);
 							continue;
 						}
-						traps.emplace(api_trap_address(image,"ntdll.dll",name,symbol.address),name.starts_with("Zw") ? "Nt"+name.substr(2) : name);
+						traps.emplace(api_trap_address(image,"ntdll.dll",name,symbol.address),name.starts_with("Zw") ? "Nt"+std::string(name.substr(2)) : std::string(name));
 						continue;
 					}
 					const auto bytes=image.image.file_span(symbol.address,11);
 					const bool first=bytes[0]==0xb8 && bytes[5]==0x4c && bytes[6]==0x8b && bytes[7]==0xd1;
 					const bool second=bytes[0]==0x4c && bytes[1]==0x8b && bytes[2]==0xd1 && bytes[3]==0xb8;
 					if ((!first && !second) || bytes[8]!=0x0f || bytes[9]!=0x05 || bytes[10]!=0xc3)
-						throw std::runtime_error("unsupported native NT syscall stub: "+name);
+						throw std::runtime_error("unsupported native NT syscall stub: "+std::string(name));
 					uint32_t number=0;
 					for (size_t byte=0; byte<4; ++byte) number|=uint32_t(bytes[(first ? 1 : 4)+byte])<<(byte*8);
-					services.emplace(image.loaded.base()+symbol.address+10,std::pair{number,name});
+					services.emplace(image.loaded.base()+symbol.address+10,std::pair{number,std::string(name)});
 				}
 #ifdef RAVEN_VULKAN
 	const auto found_vulkan = modules.all().find("vulkan-1.dll");
@@ -3046,7 +3047,7 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 			if (traps.contains(stub) || offset >= bytes.size() || bytes[offset] != 0xcc)
 				continue;
 			try {
-				forwarded_traps.emplace(stub, modules.resolve({name, symbol.names.front(), 0, false, 0}));
+				forwarded_traps.emplace(stub, modules.resolve({name, std::string(symbol.names.front()), 0, false, 0}));
 				api_traps.emplace(stub, NativeProcess::ApiTrap{0, offset + 1 < bytes.size() && bytes[offset + 1] == 0xc3});
 			} catch (const std::runtime_error &) {
 			}
@@ -3168,7 +3169,7 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 				if (!symbol.address || symbol.names.empty() || !symbol.forwarder.empty())
 					continue;
 				const uint32_t number = nt_service_number("ntdll.dll", symbol.names.at(0));
-				const std::string service = number ? "Nt" + symbol.names.at(0).substr(2) : std::string();
+				const std::string service = number ? "Nt" + std::string(symbol.names.at(0).substr(2)) : std::string();
 				auto image = ntdll->second->loaded.data();
 				const auto stub = uint32_t(symbol.address + service_stub);
 				if (!number || changes_context(service) || entered.contains(number) || !stub_at(image, stub))

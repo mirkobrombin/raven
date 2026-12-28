@@ -936,7 +936,7 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 			if (traps.contains(stub) || offset >= bytes.size() || bytes[offset] != 0xcc)
 				continue;
 			try {
-				forwarded_traps.emplace(stub, modules.resolve({name, symbol.names.front(), 0, false, 0}));
+				forwarded_traps.emplace(stub, modules.resolve({name, std::string(symbol.names.front()), 0, false, 0}));
 				process.add_api_trap(stub, 0);
 			} catch (const std::runtime_error &) {
 			}

@@ -41,16 +41,17 @@ struct PEImport {
 	uint32_t iat_address;
 };
 
-// The names of one export, in order. Almost every export has one, so the first is held in place.
+// The names of one export, in order, as they stand in the bytes of its file, which must outlive them. Almost every export has one, so
+// the first is held in place.
 class ExportNames {
 public:
 	class iterator {
 	public:
 		using iterator_category = std::forward_iterator_tag;
-		using value_type = std::string;
+		using value_type = std::string_view;
 		using difference_type = std::ptrdiff_t;
-		using pointer = const std::string *;
-		using reference = const std::string &;
+		using pointer = const std::string_view *;
+		using reference = const std::string_view &;
 		iterator() = default;
 		iterator(const ExportNames &names, size_t index) : names(&names), index(index) {}
 		reference operator*() const { return (*names)[index]; }
@@ -77,9 +78,9 @@ public:
 	}
 	size_t size() const { return count; }
 	bool empty() const { return !count; }
-	const std::string &operator[](size_t index) const { return index ? others[index - 1] : first; }
-	const std::string &front() const { return first; }
-	const std::string &at(size_t index) const
+	const std::string_view &operator[](size_t index) const { return index ? others[index - 1] : first; }
+	const std::string_view &front() const { return first; }
+	const std::string_view &at(size_t index) const
 	{
 		if (index >= count)
 			throw std::out_of_range("a PE export has fewer names");
@@ -89,8 +90,8 @@ public:
 	iterator end() const { return {*this, count}; }
 
 private:
-	std::string first;
-	std::vector<std::string> others;
+	std::string_view first;
+	std::vector<std::string_view> others;
 	size_t count = 0;
 };
 

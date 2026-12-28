@@ -34,7 +34,7 @@ size_t place_vulkan_in_guest(NativeProcess &process, PEModule &provider, const s
 	if (!process.read_alone(record.names, names.data(), names.size() * 8) || !process.read_alone(record.entries, entries.data(),
 		entries.size() * 8))
 		throw std::runtime_error("cannot read the guest's Vulkan commands");
-	std::map<std::string, uint64_t> by_name;
+	std::map<std::string, uint64_t, std::less<>> by_name;
 	for (size_t index = 0; index < names.size(); ++index)
 		by_name.emplace(reach.string(names[index]), entries[index]);
 
