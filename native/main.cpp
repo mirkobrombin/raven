@@ -51,6 +51,7 @@
 #include <mutex>
 #include <optional>
 #include <cerrno>
+#include <csignal>
 #include <cstring>
 #include <fcntl.h>
 #include <sys/ioctl.h>
@@ -164,7 +165,7 @@ static int native_result(const raven::NativeResult &result,bool process_exit=fal
 	else {
 		// What the parent of a program that crashed learns, as on Windows.
 		if (process_exit)
-			leave_exit_code(0xc0000005U);
+			leave_exit_code(result.signal==SIGILL ? 0xc000001dU : result.signal==SIGFPE ? 0xc0000094U : result.signal==SIGTRAP ? 0x80000003U : 0xc0000005U);
 		std::cerr << "raven: native guest fault signal " << result.signal;
 	}
 	std::cerr << " at 0x" << std::hex << result.instruction;
