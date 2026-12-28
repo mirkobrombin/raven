@@ -55,6 +55,20 @@ ProcessObject::~ProcessObject()
 		::close(exit_file);
 	if (process_descriptor >= 0)
 		::close(process_descriptor);
+	if (news >= 0)
+		::close(news);
+}
+
+static pid_t creator = 0;
+
+pid_t creator_process()
+{
+	return creator ? creator : ::getppid();
+}
+
+void set_creator_process(pid_t pid)
+{
+	creator = pid;
 }
 
 bool describe_process(pid_t pid, int &descriptor, InheritedHandle &record)
@@ -124,10 +138,29 @@ void ProcessObject::adopt(int process)
 	brokered = true;
 }
 
+void ProcessObject::adopt(int process, int status)
+{
+	adopt(process);
+	news = status;
+}
+
 void ProcessObject::reap() const
 {
 	if (done)
 		return;
+	if (news >= 0) {
+		int32_t status = 0;
+		const auto got = ::recv(news, &status, sizeof status, MSG_DONTWAIT);
+		if (got < 0 && (errno == EAGAIN || errno == EINTR))
+			return;
+		::close(std::exchange(news, -1));
+		if (got == ssize_t(sizeof status)) {
+			done = true;
+			--live;
+			settle(status);
+			return;
+		}
+	}
 	// A process the broker started ends when its process descriptor says so; its exit code is in the file both share.
 	if (brokered) {
 		pollfd entry{process_descriptor, POLLIN, 0};
@@ -155,7 +188,13 @@ void ProcessObject::reap() const
 	--live;
 	if (result < 0)
 		code = 0;
-	else if (killed)
+	else
+		settle(status);
+}
+
+void ProcessObject::settle(int status) const
+{
+	if (killed)
 		code = requested;
 	else if (WIFEXITED(status)) {
 		code = uint32_t(WEXITSTATUS(status));
@@ -176,7 +215,22 @@ void ProcessObject::terminate(uint32_t exit)
 		return;
 	requested = exit;
 	killed = true;
-	::kill(pid, SIGKILL);
+	// The number of a process another one waits for may be a new process's by now; its descriptor still names it.
+	if (brokered && process_descriptor >= 0)
+		::syscall(SYS_pidfd_send_signal, process_descriptor, SIGKILL, nullptr, 0);
+	else
+		::kill(pid, SIGKILL);
+}
+
+// Whether a program file is a 64-bit one, as far as its headers say.
+static bool wide_program(const std::filesystem::path &file)
+{
+	std::ifstream input(file, std::ios::binary);
+	uint32_t header = 0;
+	uint16_t machine = 0;
+	input.seekg(0x3c).read(reinterpret_cast<char *>(&header), sizeof header);
+	input.seekg(std::streamoff(header) + 4).read(reinterpret_cast<char *>(&machine), sizeof machine);
+	return input && machine == 0x8664;
 }
 
 std::shared_ptr<ProcessObject> spawn_child(const ChildLaunch &launch, uint32_t &error)

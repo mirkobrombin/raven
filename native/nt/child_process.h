@@ -29,6 +29,8 @@ public:
 	bool exited() const;
 	// Takes a process descriptor of a process this runtime did not start itself: one the broker started for it.
 	void adopt(int process);
+	// The same for one a prepared host started, whose wait status comes on `news` once it ended.
+	void adopt(int process, int news);
 	// STILL_ACTIVE (259) while the process runs.
 	uint32_t exit_code() const;
 	// Ends the process the way TerminateProcess does, with the given exit code.
@@ -52,7 +54,14 @@ private:
 	uint32_t requested = 0;
 	bool killed = false;
 	bool brokered = false;
+	mutable int news = -1;
+	void settle(int status) const;
 };
+
+// The process that started this one, which is not its host parent when a prepared host made it.
+inline constexpr std::string_view creator_option = "--creator=";
+pid_t creator_process();
+void set_creator_process(pid_t pid);
 
 // The calling process as an object other calls can name: what OpenProcess returns for the process's own id.
 class SelfProcessObject : public KernelObject {
