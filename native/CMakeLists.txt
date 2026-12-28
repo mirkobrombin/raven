@@ -9317,6 +9317,17 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_custom_target(d2d1_private_fixture${width} ALL DEPENDS ${d2d1_private_client})
                     add_test(NAME native_d2d1_private_x${width} COMMAND raven --run-process --execution=native ${d2d1_private_client})
                     set_tests_properties(native_d2d1_private_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                    # A Direct2D frame put into a device context, whatever its bitmap's depth.
+                    if(RAVEN_SKIA_LIBRARY)
+                        set(d2d1_show_client ${CMAKE_CURRENT_BINARY_DIR}/d2d1-show${width}.exe)
+                        add_custom_command(OUTPUT ${d2d1_show_client}
+                            COMMAND ${twinapi_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${twinapi_entry},--no-insert-timestamp
+                                -o ${d2d1_show_client} ${LOADER_SOURCES}/d2d1_show_client.c -lgdi32 -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/d2d1_show_client.c VERBATIM)
+                        add_custom_target(d2d1_show_fixture${width} ALL DEPENDS ${d2d1_show_client})
+                        add_test(NAME native_d2d1_show_x${width} COMMAND raven --run-process --execution=native ${d2d1_show_client})
+                        set_tests_properties(native_d2d1_show_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                    endif()
                     # d2d1.dll's functions by the numbers the SDK's import library gives them.
                     set(d2d1_ordinals_client ${CMAKE_CURRENT_BINARY_DIR}/d2d1-ordinals${width}.exe)
                     add_custom_command(OUTPUT ${d2d1_ordinals_client}
