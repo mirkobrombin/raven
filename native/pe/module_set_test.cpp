@@ -123,6 +123,16 @@ static void parallel()
 	raven::in_parallel(done.size(), [&](size_t index) { ++done[index]; });
 	check(std::ranges::all_of(done, [](const auto &times) { return times == 1; }), "a piece of parallel work was lost or done twice");
 	raven::in_parallel(0, [](size_t) { throw std::logic_error("no work"); });
+	auto counted = raven::beside([&] { return std::ranges::count_if(done, [](const auto &times) { return times == 1; }); });
+	check(counted.get() == 500, "work beside the thread lost its result");
+	auto failing = raven::beside([]() -> int { throw std::out_of_range("beside"); });
+	bool thrown = false;
+	try {
+		failing.get();
+	} catch (const std::out_of_range &) {
+		thrown = true;
+	}
+	check(thrown, "a failure in work beside the thread was lost");
 	std::atomic<int> others = 0;
 	bool failed = false;
 	try {
