@@ -53,6 +53,8 @@ private:
 	void serve();
 	bool open_device(const raven_vulkan_swapchain &record);
 	void place_frames(Shown &shown);
+	bool show_in_place(Shown &shown, uint32_t image, int descriptor);
+	uint32_t let_go(Shown &shown, uint32_t next);
 	bool open_target(Shown &shown);
 	void close_target(Shown &shown);
 	void settle(Shown &shown);

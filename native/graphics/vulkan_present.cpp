@@ -359,6 +359,51 @@ void VulkanPresenter::place_frames(Shown &item)
 		item.drop_frames();
 }
 
+// Shows an image from its memory once the guest's work is done; false where the window's screen does not take it so. Only for a swap
+// chain with a present queue, whose library waits until the screen has let go of an image.
+bool VulkanPresenter::show_in_place(Shown &item, uint32_t image, int descriptor)
+{
+	if (!item.direct) {
+		if (item.frames.empty() || !item.ring || item.surface || (windows.shown && !windows.shown(item.window)))
+			return false;
+		const auto host = windows.create(item.window);
+		if (!host)
+			return false;
+		const bool red_first = item.format == VK_FORMAT_R8G8B8A8_UNORM || item.format == VK_FORMAT_R8G8B8A8_SRGB;
+		item.direct = windows.frames(*host, item.frames, item.extent.width, item.extent.height, red_first);
+		if (std::getenv("RAVEN_TRACE_PRESENT"))
+			std::fprintf(stderr, "present: window %llx %s\n", (unsigned long long)item.window,
+				item.direct ? "shows its images from their memory" : "takes no images from their memory");
+		item.drop_frames();
+		if (!item.direct)
+			return false;
+	}
+	pollfd done{descriptor, POLLIN, 0};
+	while (descriptor >= 0 && ::poll(&done, 1, -1) < 0 && errno == EINTR) {
+	}
+	if (descriptor >= 0)
+		::close(descriptor);
+	item.direct->show(image);
+	return true;
+}
+
+// The presents whose images the screen has let go of, the next one being `next`. The guest always finds a free image beside the one it
+// draws: the screen lets go of an image as it takes in the frame after it, and one it keeps longer is taken from it.
+uint32_t VulkanPresenter::let_go(Shown &item, uint32_t next)
+{
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
+	for (std::chrono::milliseconds longest{0};; longest = std::chrono::milliseconds(5)) {
+		item.direct->listen(longest);
+		while (!item.given.empty() && !item.direct->held(item.given.front().second))
+			item.given.pop_front();
+		if (item.given.size() + 2 <= item.images.size())
+			break;
+		if (std::chrono::steady_clock::now() >= deadline)
+			item.given.pop_front();
+	}
+	return item.given.empty() ? next - 1 : item.given.front().first - 1;
+}
+
 // A swap chain over the window's host surface, once the window is on the screen and has one: the guest's format where the surface has
 // it, a present that waits for the screen, and as large as the surface is or, where it lets the swap chain say, as the guest's images.
 bool VulkanPresenter::open_target(Shown &item)
@@ -442,16 +487,21 @@ void VulkanPresenter::close_target(Shown &item)
 {
 	if (item.swapchain || item.surface)
 		vkQueueWaitIdle(queue);
+	const bool hosted = item.surface || item.direct;
+	item.direct.reset();
+	item.given.clear();
 	settle(item);
 	for (const auto drawn : item.drawn)
 		vkDestroySemaphore(device, drawn, nullptr);
 	item.drawn.clear();
 	if (item.swapchain)
 		vkDestroySwapchainKHR(device, item.swapchain, nullptr);
-	if (item.surface) {
+	if (item.surface)
 		vkDestroySurfaceKHR(instance, item.surface, nullptr);
+	if (hosted) {
 		const bool shared = std::any_of(shown.begin(), shown.end(), [&](const auto &entry) {
-			return entry.second.get() != &item && entry.second->window == item.window && entry.second->surface;
+			return entry.second.get() != &item && entry.second->window == item.window &&
+				(entry.second->surface || entry.second->direct);
 		});
 		if (windows.release && !shared)
 			windows.release(item.window);
@@ -492,6 +542,8 @@ VkResult VulkanPresenter::present(Shown &item, uint32_t image, int sync)
 	const auto size = windows.size ? windows.size(item.window) : std::nullopt;
 	const VkResult answer = size && (size->first != item.extent.width || size->second != item.extent.height) ? VK_ERROR_OUT_OF_DATE_KHR
 		: VK_SUCCESS;
+	if (show_in_place(item, image, descriptor))
+		return answer;
 	auto &slot = item.slots[item.slot];
 	if (slot.busy) {
 		vkWaitForFences(device, 1, &slot.done, VK_TRUE, UINT64_MAX);
@@ -726,13 +778,18 @@ void VulkanPresenter::serve()
 					if (result != VK_SUCCESS)
 						std::atomic_ref(ring->result).store(result, std::memory_order_release);
 					taken.store(done + 1, std::memory_order_release);
-					release_presents(*ring, done + 1 >= 2 ? done - 1 : 0);
+					if (item->direct) {
+						if (entry.image < item->images.size())
+							item->given.emplace_back(done + 1, entry.image);
+						release_presents(*ring, let_go(*item, done + 2));
+					} else
+						release_presents(*ring, done + 1 >= 2 ? done - 1 : 0);
 					worked = true;
 				}
 			}
 			if (!worked)
 				for (auto &[number, item] : shown)
-					if (item->ring && item->ring->free != item->ring->taken) {
+					if (item->ring && !item->direct && item->ring->free != item->ring->taken) {
 						settle(*item);
 						release_presents(*item->ring, item->ring->taken);
 					}
