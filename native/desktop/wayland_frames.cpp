@@ -54,7 +54,42 @@ public:
 		if (!registry || wl_registry_add_listener(registry, &globals, this) || wl_display_roundtrip_queue(display, queue) < 0 || !shm ||
 			wl_display_roundtrip_queue(display, queue) < 0 || (red_first && !takes_red_first))
 			return false;
+		static const wl_buffer_listener released{[](void *data, wl_buffer *) { static_cast<Image *>(data)->held = false; }};
+		for (const auto &frame : frames) {
+			const uint64_t size = frame.offset + uint64_t(frame.stride) * height;
+			if (size > INT32_MAX)
+				return false;
+			auto *const pool = wl_shm_create_pool(shm, frame.file, int32_t(size));
+			images.push_back(std::make_unique<Image>());
+			images.back()->buffer = wl_shm_pool_create_buffer(pool, int32_t(frame.offset), int32_t(width), int32_t(height), int32_t(frame.stride),
+				red_first ? WL_SHM_FORMAT_XBGR8888 : WL_SHM_FORMAT_XRGB8888);
+			wl_shm_pool_destroy(pool);
+			wl_buffer_add_listener(images.back()->buffer, &released, images.back().get());
+		}
 		return true;
+	}
+
+	void show(size_t image) override
+	{
+		images[image]->held = true;
+		wl_surface_attach(surface, images[image]->buffer, 0, 0);
+		wl_surface_damage(surface, 0, 0, INT32_MAX, INT32_MAX);
+		wl_surface_commit(surface);
+		wl_display_flush(display);
+	}
+
+	bool held(size_t image) const override { return images[image]->held; }
+
+	void listen(std::chrono::milliseconds longest) override
+	{
+		if (!wl_display_prepare_read_queue(display, queue)) {
+			pollfd socket{wl_display_get_fd(display), POLLIN, 0};
+			if (::poll(&socket, 1, int(longest.count())) > 0)
+				wl_display_read_events(display);
+			else
+				wl_display_cancel_read(display);
+		}
+		wl_display_dispatch_queue_pending(display, queue);
 	}
 
 private:

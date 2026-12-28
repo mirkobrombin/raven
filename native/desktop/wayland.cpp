@@ -1,5 +1,6 @@
 #include "wayland.h"
 #include "wayland_cursor.h"
+#include "wayland_frames.h"
 #include "wayland_text_input.h"
 #include "xdg-shell-client-protocol.h"
 #include "relative-pointer-unstable-v1-client-protocol.h"
@@ -1562,6 +1563,7 @@ DesktopPresentation WaylandPresentation::callbacks()
 	result.embed=[this](uint64_t handle,uint64_t host) { state->embed(handle,host); };
 	result.full_screen=[this](uint64_t handle,bool wanted) { state->full_screen(handle,wanted); };
 	result.screen_mode=[this](std::optional<std::pair<int32_t,int32_t>> mode) { state->mode=mode; };
+	result.shared_frames=wayland_shared_frames;
 	result.quiet=[this] { return state->quiet(); };
 	result.unread=[watched=state->watched] {
 		const std::lock_guard turn(watched->lock);
