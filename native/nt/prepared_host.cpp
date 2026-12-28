@@ -277,4 +277,84 @@ void become(Request &request, const std::vector<int> &received, int &argc, char 
 
 }
 
+void serve_prepared_starts(int &argc, char **&argv, const std::vector<std::function<void()>> &steps)
+{
+	::syscall(SYS_close_range, host_channel + 1, ~0U, 0);
+	::fcntl(host_channel, F_SETFD, FD_CLOEXEC);
+	const int null = ::open("/dev/null", O_RDWR | O_CLOEXEC);
+	for (int stream = 0; stream <= 2; ++stream)
+		::dup2(null, stream);
+	for (int number = first_target; number < first_target + target_count; ++number)
+		::dup3(null, number, O_CLOEXEC);
+	sigset_t children, previous;
+	sigemptyset(&children);
+	sigaddset(&children, SIGCHLD);
+	::sigprocmask(SIG_BLOCK, &children, &previous);
+	const int ended = ::signalfd(-1, &children, SFD_CLOEXEC | SFD_NONBLOCK);
+	std::map<pid_t, int> starts;
+	size_t step = 0;
+	for (;;) {
+		pollfd waiting[2]{{host_channel, POLLIN, 0}, {ended, POLLIN, 0}};
+		const int ready = ::poll(waiting, 2, step < steps.size() ? 0 : starts.empty() ? idle_milliseconds : -1);
+		if (ready < 0)
+			continue;
+		if (ready == 0) {
+			if (step == steps.size())
+				::_exit(0);
+			// A part that cannot be prepared is left to each start, which says what is wrong with it.
+			try {
+				steps[step++]();
+			} catch (const std::exception &) {
+			}
+			continue;
+		}
+		if (waiting[1].revents) {
+			signalfd_siginfo information;
+			while (::read(ended, &information, sizeof information) > 0) {}
+			int32_t status = 0;
+			for (pid_t process; (process = ::waitpid(-1, &status, WNOHANG)) > 0;)
+				if (const auto found = starts.find(process); found != starts.end()) {
+					::send(found->second, &status, sizeof status, MSG_NOSIGNAL);
+					::close(found->second);
+					starts.erase(found);
+				}
+		}
+		if (!waiting[0].revents)
+			continue;
+		char byte = 0;
+		std::vector<int> received;
+		// The last process that could ask is gone.
+		if (receive_with(host_channel, &byte, 1, received) <= 0)
+			::_exit(0);
+		Request request;
+		if (received.size() < 3 || !request.read(received[1]) || request.targets.size() + 3 != received.size()) {
+			close_all(received);
+			continue;
+		}
+		const pid_t process = ::fork();
+		if (process == 0) {
+			for (const auto &[other, news] : starts)
+				::close(news);
+			::close(host_channel);
+			::close(ended);
+			::close(null);
+			::sigprocmask(SIG_SETMASK, &previous, nullptr);
+			become(request, received, argc, argv);
+			return;
+		}
+		// The process is this one's to reap, so its number is still its own when its descriptor is opened.
+		const int descriptor = process > 0 ? int(::syscall(SYS_pidfd_open, process, 0)) : -1;
+		if (descriptor >= 0 && send_with(received[0], &process, sizeof process, {descriptor})) {
+			starts.emplace(process, received[0]);
+			received[0] = -1;
+		} else if (process > 0) {
+			// Whoever asked does not know of it, and starts the program itself.
+			::kill(process, SIGKILL);
+		}
+		close_all(received);
+		if (descriptor >= 0)
+			::close(descriptor);
+	}
+}
+
 }
