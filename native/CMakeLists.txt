@@ -12,7 +12,7 @@ add_library(raven_peparse STATIC IMPORTED)
 set_target_properties(raven_peparse PROPERTIES IMPORTED_LOCATION ${RAVEN_PEPARSE_LIBRARY} INTERFACE_LINK_LIBRARIES "pthread;dl;m")
 add_dependencies(raven_peparse raven_peparse_library)
 
-add_library(raven_pe STATIC pe/pe.cpp pe/loaded_image.cpp pe/module_set.cpp pe/resources.cpp)
+add_library(raven_pe STATIC pe/pe.cpp pe/in_parallel.cpp pe/loaded_image.cpp pe/module_set.cpp pe/resources.cpp)
 target_include_directories(raven_pe PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_options(raven_pe PRIVATE -Wall -Wextra -Wpedantic -Wconversion)
 add_dependencies(raven_pe raven_peparse_library)

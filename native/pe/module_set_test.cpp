@@ -1,6 +1,8 @@
+#include "in_parallel.h"
 #include "module_set.h"
 
 #include <algorithm>
+#include <atomic>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -115,9 +117,30 @@ static void rejected(const std::function<void()> &operation)
 	throw std::runtime_error("invalid export or module graph was accepted");
 }
 
+static void parallel()
+{
+	std::vector<std::atomic<int>> done(500);
+	raven::in_parallel(done.size(), [&](size_t index) { ++done[index]; });
+	check(std::ranges::all_of(done, [](const auto &times) { return times == 1; }), "a piece of parallel work was lost or done twice");
+	raven::in_parallel(0, [](size_t) { throw std::logic_error("no work"); });
+	std::atomic<int> others = 0;
+	bool failed = false;
+	try {
+		raven::in_parallel(20, [&](size_t index) {
+			if (index == 3)
+				throw std::out_of_range("third");
+			++others;
+		});
+	} catch (const std::out_of_range &) {
+		failed = true;
+	}
+	check(failed && others == 19, "a failure in parallel work was lost or stopped the rest");
+}
+
 int main()
 {
 	try {
+		parallel();
 		for (bool is_64 : {false, true}) {
 			const uint64_t root_base = is_64 ? 0x140000000ULL : 0x400000;
 			const uint64_t facade_base = root_base + 0x100000;
