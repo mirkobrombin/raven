@@ -9,6 +9,7 @@
 #include "keyboard.h"
 #include <poll.h>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstring>
 #include <map>
@@ -711,6 +712,8 @@ private:
 	// The clipboard, and the selection of the host's desktop that was last looked at.
 	ClipboardStore clipboard;
 	ClipboardPaths clipboard_paths;
+	// A thread of this process opened the clipboard at some time: until then none that ends can have left it open.
+	std::atomic<bool> clipboard_opened = false;
 	uint64_t host_selection=0;
 	bool reachable(uint64_t window) const;
 	void tell_clipboard_change();

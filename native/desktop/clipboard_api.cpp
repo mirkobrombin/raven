@@ -122,7 +122,7 @@ void NativeWindows::close_clipboard()
 // A thread that ends closes the clipboard it left open.
 void NativeWindows::clipboard_thread_ended(uint32_t thread)
 {
-	if (opened_here(clipboard.look(), thread))
+	if (clipboard_opened && opened_here(clipboard.look(), thread))
 		close_clipboard();
 }
 
@@ -249,6 +249,7 @@ void NativeWindows::register_clipboard_api(ApiRegistry &registry)
 			call.fail(error_access_denied);
 			return;
 		}
+		clipboard_opened = true;
 		call.store<uint32_t>(call[1], ours);
 		call.ret(1);
 	});
