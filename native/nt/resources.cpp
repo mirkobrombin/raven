@@ -77,8 +77,17 @@ const NativeResources::Parsed &NativeResources::parse(const PEModule &image) con
 			return cached;
 		}
 	}
-	// Read the live image, including guest changes, through the existing permission boundary.
-	const auto bytes = process.read_memory(image.loaded.base() + directory.address, directory.size);
+	// Read the live image, including guest changes, through the existing permission boundary: in place where the guest cannot change it
+	// meanwhile, as the icons of a program take megabytes of it.
+	std::vector<uint8_t> copied;
+	std::span<const uint8_t> bytes;
+	if (uint64_t(directory.address) + directory.size <= live.size() && image.loaded.lent().empty() &&
+		process.has_protection(image.loaded.base() + directory.address, directory.size, PROT_READ)) {
+		bytes = std::span<const uint8_t>(live).subspan(directory.address, directory.size);
+	} else {
+		copied = process.read_memory(image.loaded.base() + directory.address, directory.size);
+		bytes = copied;
+	}
 	cached = {};
 	std::vector<std::pair<size_t, size_t>> read;
 	cached.resources = read_resources(directory, bytes, image.image.image_size, &read);
