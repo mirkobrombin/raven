@@ -3,10 +3,15 @@
 #include <algorithm>
 #include <cerrno>
 #include <charconv>
+#include <condition_variable>
+#include <csignal>
 #include <fcntl.h>
+#include <mutex>
 #include <stdexcept>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <system_error>
+#include <thread>
 #include <unistd.h>
 
 namespace raven {
@@ -98,6 +103,90 @@ static PEImage named_image(const std::string &name, std::span<const uint8_t> byt
 	} catch (const std::runtime_error &error) {
 		throw std::runtime_error(name + ": " + error.what());
 	}
+}
+
+namespace {
+
+// The modules made ahead (prepare_modules).
+struct Preparation {
+	enum class State { waiting, making, made, taken };
+	struct Item {
+		std::string name;
+		std::filesystem::path path;
+		State state = State::waiting;
+		std::unique_ptr<PEModule> module;
+	};
+	std::vector<Item> items;
+	std::mutex mutex;
+	std::condition_variable changed;
+	const pid_t owner = ::getpid();
+	std::thread maker;
+
+	void make()
+	{
+		for (auto &item : items) {
+			{
+				std::lock_guard lock(mutex);
+				if (item.state != State::waiting)
+					continue;
+				item.state = State::making;
+			}
+			std::unique_ptr<PEModule> module;
+			try {
+				if (auto bytes = ModuleBytes::map(item.path)) {
+					const uint64_t base = PEImage(*bytes).image_base;
+					module = std::make_unique<PEModule>(item.name, std::move(*bytes), base);
+				}
+			} catch (const std::exception &) {
+			}
+			std::lock_guard lock(mutex);
+			item.module = std::move(module);
+			item.state = State::made;
+			changed.notify_all();
+		}
+	}
+};
+
+// Never freed by a process that ends before it binds its imports: the thread is left to the system.
+Preparation *preparation = nullptr;
+
+// Ends the thread, before a warm host forks, and gives back what no set took.
+void end_preparation()
+{
+	if (!preparation || preparation->owner != ::getpid())
+		return;
+	{
+		std::lock_guard lock(preparation->mutex);
+		for (auto &item : preparation->items)
+			if (item.state == Preparation::State::waiting)
+				item.state = Preparation::State::taken;
+	}
+	preparation->maker.join();
+	delete std::exchange(preparation, nullptr);
+}
+
+}
+
+void prepare_modules(std::vector<std::pair<std::string, std::filesystem::path>> files)
+{
+	if (preparation)
+		return;
+	auto made = std::make_unique<Preparation>();
+	for (auto &[name, path] : files) {
+		auto &item = made->items.emplace_back();
+		item.name = module_name(std::move(name));
+		item.path = std::move(path);
+	}
+	// The runtime's signals are for the threads that expect them.
+	sigset_t all, before;
+	::sigfillset(&all);
+	::pthread_sigmask(SIG_SETMASK, &all, &before);
+	try {
+		made->maker = std::thread([working = made.get()] { working->make(); });
+		preparation = made.release();
+	} catch (const std::system_error &) {
+	}
+	::pthread_sigmask(SIG_SETMASK, &before, nullptr);
 }
 
 PEModule &ModuleSet::add(std::string name, ModuleBytes bytes, std::function<bool(uint64_t, uint64_t)> available)
@@ -362,6 +451,8 @@ void ModuleSet::require(const PEImport &symbol) const
 
 size_t ModuleSet::bind_imports(const std::function<bool(const PEModule &)> &which)
 {
+	if (!which)
+		end_preparation();
 	struct Binding { PEModule *module; uint32_t address; size_t width; uint64_t value; };
 	std::vector<Binding> bindings;
 	// Every import that cannot be resolved is reported at once, the first one leading, so that a graph is fixed in one pass.

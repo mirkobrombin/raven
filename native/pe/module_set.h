@@ -73,6 +73,11 @@ struct PEModule {
 	std::filesystem::path file;
 };
 
+// Makes the modules of library files on a thread of its own, in that order, while the caller goes on: a set that adds one of these files
+// before it first binds its imports takes the module made here, waits for the one being made, and makes the others itself. A file that
+// is not there or not valid is left to whoever adds it, which says what is wrong with it.
+void prepare_modules(std::vector<std::pair<std::string, std::filesystem::path>> files);
+
 // Owns module bytes and shared images. Resolves only explicitly supplied modules.
 class ModuleSet {
 public:
