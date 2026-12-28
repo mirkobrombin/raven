@@ -2,6 +2,7 @@
 #include "kernel_context.h"
 #include "prefix.h"
 #include "text.h"
+#include "desktop/text_shapes.h"
 #include "graphics/font_library.h"
 
 #ifdef RAVEN_FREETYPE
@@ -535,6 +536,14 @@ HostFont *font_of(uint32_t handle)
 	return found == fonts.end() ? nullptr : found->second.get();
 }
 
+std::u16string read_units(const ApiCall &call, uint64_t address, uint32_t count)
+{
+	const auto bytes = call.read(address, size_t(count) * 2);
+	std::u16string text(count, u'\0');
+	std::memcpy(text.data(), bytes.data(), bytes.size());
+	return text;
+}
+
 struct PathSink {
 	std::vector<uint8_t> *bytes;
 	FT_Vector current;
@@ -681,6 +690,54 @@ void register_font_service(ApiRegistry &registry, KernelContext &context)
 		}
 		call.write(call[3], std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(glyphs.data()), glyphs.size() * 2));
 		call.ret(1);
+	});
+	// RavenTextItems(text, count, level, items): the script and the direction of each unit of a text whose lines run at a level: the number of
+	// the script in the low word, the level in the byte above it and a bit for what is written from the right. 0 for a text that is seen in
+	// the order it is written in, which needs none.
+	registry.add("RavenTextItems", 4, [](ApiCall &call) {
+		const uint32_t count = call.u32(1);
+		if (!call[0] || !count || !call[3]) {
+			call.ret(0);
+			return;
+		}
+		const auto text = read_units(call, call[0], count);
+		const TextItemSettings settings{.level = uint8_t(call.u32(2) & 1)};
+		if (!settings.level && !needs_visual_order(text)) {
+			call.ret(0);
+			return;
+		}
+		std::vector<uint32_t> items(count);
+		const auto runs = divide_text(text, &settings).items;
+		for (size_t i = 0; i < runs.size(); ++i)
+			std::fill(items.begin() + ptrdiff_t(runs[i].first), i + 1 < runs.size() ? items.begin() + ptrdiff_t(runs[i + 1].first) : items.end(),
+				runs[i].script | uint32_t(runs[i].level) << 16 | uint32_t(runs[i].right) << 24);
+		call.write(call[3], std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(items.data()), items.size() * 4));
+		call.ret(1);
+	});
+	// RavenFontShape(font, text, count, item, shapes): the glyphs of a run of one item, in the order of its characters: letters joined, marks on
+	// their letters and brackets turned round. Three words each: the first unit it stands for, how many, and its number with a bit for one that
+	// begins a cluster, a mark over the letter before it and one that is not seen. Answers how many there are, never more than units.
+	registry.add("RavenFontShape", 5, [](ApiCall &call) {
+		std::lock_guard lock(font_mutex);
+		const auto *font = font_of(call.u32(0));
+		const uint32_t count = call.u32(2), told = call.u32(3);
+		if (!font || !call[1] || !count || !call[4]) {
+			call.ret(0);
+			return;
+		}
+		TextItem item;
+		item.script = uint16_t(told);
+		item.level = uint8_t(told >> 16);
+		item.right = told >> 24 & 1;
+		std::vector<uint32_t> shapes;
+		for (const auto &glyph : shape_text(read_units(call, call[1], count), item, true, [&](char16_t character) { return FT_Get_Char_Index(font->face, character) != 0; })) {
+			shapes.push_back(uint32_t(glyph.first));
+			shapes.push_back(uint32_t(glyph.count));
+			shapes.push_back(uint16_t(FT_Get_Char_Index(font->face, text_character(glyph.shown, 0).code)) | uint32_t(glyph.starts) << 16 |
+				uint32_t(glyph.mark) << 17 | uint32_t(glyph.hidden) << 18);
+		}
+		call.write(call[4], std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(shapes.data()), shapes.size() * 4));
+		call.ret(uint32_t(shapes.size() / 3));
 	});
 	// DWRITE_GLYPH_METRICS in design units: left bearing, advance, right bearing, top bearing, vertical advance, bottom bearing, vertical origin.
 	registry.add("RavenFontMetrics", 3, [](ApiCall &call) {

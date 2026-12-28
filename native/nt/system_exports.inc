@@ -2281,10 +2281,10 @@ static constexpr std::string_view winspool_exports[]{
 static constexpr std::string_view ravenhost_exports[]{
 	"RavenActivationUri","RavenAppDiscard","RavenAppList","RavenAudioClose","RavenAudioOpen","RavenAudioReset","RavenAudioSetEvent","RavenAudioStart","RavenAudioStop","RavenCanvasBatch","RavenCanvasBounds","RavenCanvasChanged","RavenCanvasCreate","RavenCanvasDestroy","RavenCanvasDraw",
 	"RavenCanvasPixels","RavenCanvasShow","RavenCanvasSize","RavenClipboardEmpty","RavenClipboardFind","RavenClipboardHold","RavenClipboardOpen","RavenClipboardPut","RavenClipboardRead","RavenClipboardRendering","RavenComposeMail","RavenComputeEvent","RavenCreateSharedVisual","RavenEmbedWindow","RavenEmbeddedSignature","RavenFontClose","RavenFontGlyphs","RavenFontInfo","RavenFontMetrics",
-	"RavenFontName","RavenFontOpen","RavenFontOutline","RavenFontRender","RavenFontScan","RavenFontTable",
+	"RavenFontName","RavenFontOpen","RavenFontOutline","RavenFontRender","RavenFontScan","RavenFontShape","RavenFontTable",
 	"RavenGamepadRead","RavenGamepadRumble","RavenGrantPath","RavenHostApps","RavenHostOpen","RavenIdentifiers","RavenInputContext","RavenInputMethodOpen","RavenInputPlace","RavenInputRead","RavenInputRestart","RavenLinkMap","RavenLinkWait","RavenLinkWake","RavenMediaClose","RavenMediaDescribe","RavenMediaEnd","RavenMediaFeed","RavenMediaMade","RavenMediaMake","RavenMediaOpen","RavenMediaPut","RavenMediaStart","RavenMediaStream","RavenMediaTake","RavenMediaWanted","RavenMetafileClose","RavenMetafileCreate","RavenNotify","RavenOpenAddress","RavenOpenStore","RavenPathCombine","RavenPathWiden","RavenPublishPackage","RavenReadKeyFile","RavenSandboxLog",
 	"RavenSandboxRead","RavenSandboxWrite","RavenShaderRelease","RavenShaderRequest","RavenShaderResult","RavenSnapshotDelete",
-	"RavenSnapshotList","RavenSnapshotRestore","RavenSnapshotTake","RavenTrace","RavenVerifyPackageSignature","RavenWebSocketWork","RavenWinRTClassLibrary","RavenWmaDecode","RavenWriteKeyFile",
+	"RavenSnapshotList","RavenSnapshotRestore","RavenSnapshotTake","RavenTextItems","RavenTrace","RavenVerifyPackageSignature","RavenWebSocketWork","RavenWinRTClassLibrary","RavenWmaDecode","RavenWriteKeyFile",
 };
 static constexpr std::string_view secur32_exports[]{
 	"AcceptSecurityContext","AcquireCredentialsHandleA","AcquireCredentialsHandleW","AddCredentialsA","AddCredentialsW","AddSecurityPackageA",
