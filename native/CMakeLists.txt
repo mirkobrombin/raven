@@ -6622,6 +6622,25 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
         add_test(NAME native_warm_start COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/native-warm-start.py
             $<TARGET_FILE:raven> ${CMAKE_CURRENT_BINARY_DIR}/warm-start-client.exe)
         set_tests_properties(native_warm_start PROPERTIES TIMEOUT 120)
+        # Programs a program starts, one after another and one inside another, on the host its first start left prepared, in both widths.
+        foreach(PREPARED_WIDTH 64 32)
+            set(PREPARED_CLIENT ${CMAKE_CURRENT_BINARY_DIR}/prepared-start-client${PREPARED_WIDTH}.exe)
+            if(PREPARED_WIDTH EQUAL 64)
+                set(PREPARED_COMPILER ${RAVEN_MINGW64} -Wl,--entry,raven_entry)
+            elseif(RAVEN_MINGW32)
+                set(PREPARED_COMPILER ${RAVEN_MINGW32} -Wl,--entry,_raven_entry)
+            else()
+                continue()
+            endif()
+            add_custom_command(OUTPUT ${PREPARED_CLIENT}
+                COMMAND ${PREPARED_COMPILER} -O2 -nostdlib -fno-builtin -fno-stack-protector -Wl,--no-insert-timestamp
+                    -o ${PREPARED_CLIENT} ${LOADER_SOURCES}/prepared_start_client.c -lkernel32
+                DEPENDS ${LOADER_SOURCES}/prepared_start_client.c VERBATIM)
+            add_custom_target(prepared_start_fixture${PREPARED_WIDTH} ALL DEPENDS ${PREPARED_CLIENT})
+            add_test(NAME native_prepared_start${PREPARED_WIDTH} COMMAND ${Python3_EXECUTABLE}
+                ${PROJECT_SOURCE_DIR}/scripts/native-prepared-start.py $<TARGET_FILE:raven> ${PREPARED_CLIENT})
+            set_tests_properties(native_prepared_start${PREPARED_WIDTH} PROPERTIES TIMEOUT 120)
+        endforeach()
         # The command processor, built for each width beside the runtime, which copies it into every prefix's system folders.
         set(RAVEN_CMD_SOURCE ${PROJECT_SOURCE_DIR}/native/guest/raven-cmd/cmd.c)
         set(RAVEN_CMD_FLAGS -O2 -nostdlib -fno-builtin -fno-tree-loop-distribute-patterns -fno-stack-protector)
