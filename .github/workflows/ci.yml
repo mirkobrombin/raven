@@ -267,6 +267,7 @@ jobs:
             arguments: --destination
             recipe: scripts/provision-graphics.py
             sources: native/graphics/backends.json
+            patches: native/graphics/patches/**
             materials: true
           - component: roots
             arguments: --output
@@ -317,7 +318,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.TARGET }}
-          key: component-${{ matrix.component }}-${{ matrix.materials && 'materials-' || '' }}${{ hashFiles(matrix.recipe, matrix.sources || matrix.recipe) }}
+          key: component-${{ matrix.component }}-${{ matrix.materials && 'materials-' || '' }}${{ hashFiles(matrix.recipe, matrix.sources || matrix.recipe, matrix.patches || matrix.recipe) }}
 
       - name: Provision ${{ matrix.component }}
         if: steps.cache.outputs.cache-hit != 'true'

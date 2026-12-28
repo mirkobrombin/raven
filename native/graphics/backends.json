@@ -8,8 +8,10 @@
     "archive_root": "dxvk-3.2.1",
     "architectures": {"pe32": "x32", "pe64": "x64"},
     "dlls": ["d3d8.dll", "d3d9.dll", "d3d10core.dll", "d3d11.dll", "dxgi.dll"],
-    "source": {"url": "https://github.com/doitsujin/dxvk/archive/refs/tags/v3.2.1.tar.gz",
-               "sha256": "232e5f2f31528c0426a95664f29e5525b61b102f5ffd2ab02cb77b6bfd3dbce7"}
+    "patched": {"directory": "native/graphics/patches/dxvk", "dlls": {"d3d9.dll": "src/d3d9", "d3d11.dll": "src/d3d11"},
+                "options": ["-Denable_d3d8=false", "-Denable_d3d10=false"]},
+    "source": {"repository": "https://github.com/doitsujin/dxvk",
+               "commit": "83247ae03db742faee609d31619a86dcdbfe0a3e"}
   },
   "vkd3d-proton": {
     "version": "3.2",
