@@ -86,9 +86,12 @@ int raven_entry(void)
 	}
 	static const struct { WCHAR what, depth; BOOL end; DWORD code; } steps[] = {{'C', '1', 0, 0x10031}, {'C', '2', 0, 0x10032},
 		{'C', '3', 0, 0x10033}, {'C', '4', 0, 0x10034}, {'N', '3', 0, 0x10033}, {'F', '5', 0, EXCEPTION_ACCESS_VIOLATION},
-		{'S', '6', 1, 0x12345}, {'H', '7', 0, 0x10037}};
+		{'S', '6', 1, 0x12345}, {'P', '8', 0, 0x10038}, {'C', '9', 0, 0x10039}, {'H', '7', 0, 0x10037}};
 	BOOL right = TRUE;
 	for (unsigned index = 0; index < sizeof steps / sizeof *steps; index++) {
+		/* The prepared host waits a second for a start (native-prepared-start.py): this one comes once it ended. */
+		if (steps[index].what == 'P')
+			Sleep(2500);
 		const DWORD code = run(steps[index].what, steps[index].depth, steps[index].end);
 		if (code == steps[index].code)
 			continue;

@@ -34,7 +34,7 @@ def running(mark):
 
 
 with tempfile.TemporaryDirectory() as prefix:
-	environment = dict(os.environ, RAVEN_PREFIX=prefix)
+	environment = dict(os.environ, RAVEN_PREFIX=prefix, RAVEN_WARM_SECONDS="1")
 	environment.pop("RAVEN_WARM", None)
 	start = subprocess.Popen([raven, "--run-process", "--execution=native", "--timeout-ms=100000", "--stdio=inherit", program], env=environment,
 		stdin=subprocess.PIPE, stdout=subprocess.PIPE)
