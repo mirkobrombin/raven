@@ -3989,6 +3989,16 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_test(NAME native_registry_branch_x${width} COMMAND raven --run-process --execution=native ${registry_branch_client})
                     set_tests_properties(native_registry_branch_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                         ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/registry-branch-prefix${width})
+                    set(class_view_client ${CMAKE_CURRENT_BINARY_DIR}/class-view${width}.exe)
+                    add_custom_command(OUTPUT ${class_view_client}
+                        COMMAND ${remote_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector
+                            -Wl,--entry,${remote_entry},--no-insert-timestamp
+                            -o ${class_view_client} ${PROJECT_SOURCE_DIR}/testdata/native_loader/class_view_client.c -ladvapi32 -lkernel32
+                        DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/class_view_client.c VERBATIM)
+                    add_custom_target(class_view_fixture_x${width} ALL DEPENDS ${class_view_client})
+                    add_test(NAME native_class_view_x${width} COMMAND raven --run-process --execution=native ${class_view_client})
+                    set_tests_properties(native_class_view_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                        ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/class-view-prefix${width})
                     set(security_policy_client ${CMAKE_CURRENT_BINARY_DIR}/security-policy${width}.exe)
                     add_custom_command(OUTPUT ${security_policy_client}
                         COMMAND ${remote_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector
