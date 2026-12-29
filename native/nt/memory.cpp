@@ -336,6 +336,17 @@ NativeMemoryRange NativeMemory::map_view(int descriptor, uint64_t offset, uint64
 	return {address,length};
 }
 
+void NativeMemory::note_pixels(uint64_t address, uint64_t size)
+{
+	std::lock_guard lock(guard);
+	if (!size) {
+		regions.erase(address);
+		return;
+	}
+	const uint64_t length=(size+4095)&~uint64_t(4095);
+	regions.insert_or_assign(address,Region{length,4,PageMap(length/4096,4),false,true,true});
+}
+
 NativeMemoryRange NativeMemory::free(uint64_t address, uint64_t size, uint32_t type)
 {
 	std::lock_guard lock(guard);
@@ -343,7 +354,7 @@ NativeMemoryRange NativeMemory::free(uint64_t address, uint64_t size, uint32_t t
 	if (type!=0x4000 && type!=0x8000)
 		return {0,0,unsupported};
 	const auto found=region(address,size);
-	if (found==regions.end())
+	if (found==regions.end() || found->second.pixels)
 		return {0,0,conflict};
 	if (type==0x8000) {
 		if (size || address!=found->first)

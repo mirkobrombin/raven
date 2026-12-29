@@ -1062,6 +1062,7 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 	// the program ends is torn down before what it was using.
 	DesktopObjects desktop_objects;
 	NativeDesktop desktop(process, environment, desktop_objects, resources);
+	desktop.set_pixel_memory([&memory](uint64_t address, uint64_t size) { memory.note_pixels(address, size); });
 	// LoadImage with LR_LOADFROMFILE reads an icon, cursor or bitmap file the program names, as a 64-bit program's does.
 	desktop.set_dos_paths([&paths](const std::string &host) { return paths.dos(host); });
 	desktop.set_host_files([&paths](std::u16string_view path) -> std::optional<std::vector<uint8_t>> {

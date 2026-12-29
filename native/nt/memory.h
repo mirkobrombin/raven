@@ -32,6 +32,9 @@ public:
 	// A nonzero address places the view there, when that range is free.
 	NativeMemoryRange map_view(int descriptor, uint64_t offset, uint64_t size, uint32_t access, uint64_t address = 0);
 	NativeMemoryRange free(uint64_t address, uint64_t size, uint32_t type);
+	// The pixels of a DIB section, which the desktop maps and unmaps itself: a program may ask about them and change their protection, as
+	// those of any mapped section, but not free them. The size 0 says they are gone.
+	void note_pixels(uint64_t address, uint64_t size);
 	NativeMemoryRange protect(uint64_t address, uint64_t size, uint32_t protection);
 	std::optional<std::array<uint8_t,48>> query(uint64_t address) const;
 	// Says that an allocation holds a view of a section, which VirtualQuery tells from the program's own memory.
@@ -113,7 +116,7 @@ private:
 		uint64_t size;
 		uint32_t allocation_protection;
 		PageMap pages;
-		bool watched = false, mapped = false;
+		bool watched = false, mapped = false, pixels = false;
 	};
 	struct Image {
 		uint64_t size;

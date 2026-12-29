@@ -2,7 +2,7 @@
 #include <windows.h>
 
 /* GetObject on bitmaps, whether the runtime or the program answers it: sizes, the BITMAP, a DIB section's DIBSECTION and deleted
-   bitmaps. */
+   bitmaps. The pixels of a DIB section are mapped memory whose protection a program may change, but which it cannot free. */
 
 int raven_entry(void)
 {
@@ -34,6 +34,16 @@ int raven_entry(void)
 		if (GetObjectW(section, sizeof full, &full) != sizeof full || full.dsBmih.biWidth != 30 || full.dsBm.bmBits != bits)
 			return 6;
 	}
+	MEMORY_BASIC_INFORMATION about;
+	DWORD before = 0;
+	if (VirtualQuery(bits, &about, sizeof about) != sizeof about || about.State != MEM_COMMIT || about.Protect != PAGE_READWRITE ||
+		about.RegionSize != 4096)
+		return 13;
+	if (!VirtualProtect(bits, 2400, PAGE_READONLY, &before) || before != PAGE_READWRITE || !VirtualProtect(bits, 2400, PAGE_READWRITE, &before) ||
+		before != PAGE_READONLY)
+		return 14;
+	if (VirtualFree(bits, 0, MEM_RELEASE))
+		return 15;
 	/* An image stretched with SRCPAINT adds to the pixels, alpha included, and does not replace them. */
 	HGDIOBJ previous = SelectObject(screen, section);
 	DWORD *pixels = bits;

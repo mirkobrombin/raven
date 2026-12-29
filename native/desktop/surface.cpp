@@ -87,6 +87,13 @@ uint64_t NativeDesktop::select(uint64_t handle, uint64_t bitmap_handle)
 	return previous;
 }
 
+void NativeDesktop::unmap_pixels(uint64_t address)
+{
+	if (pixel_memory)
+		pixel_memory(address, 0);
+	process.unmap_memory(address);
+}
+
 bool NativeDesktop::delete_bitmap(uint64_t handle, bool let_go)
 {
 	const auto *bitmap = objects.bitmap(handle);
@@ -103,10 +110,10 @@ bool NativeDesktop::delete_bitmap(uint64_t handle, bool let_go)
 	if (address) {
 		if (let_go) {
 			const DesktopRelease release;
-			process.unmap_memory(address);
+			unmap_pixels(address);
 			keep_pixels(std::move(pixels));
 		} else {
-			process.unmap_memory(address);
+			unmap_pixels(address);
 			keep_pixels(std::move(pixels));
 		}
 	}
@@ -208,6 +215,8 @@ NativeDesktop::MappedPixels NativeDesktop::map_pixels(size_t bytes)
 		pixels = SharedPixels::stored(pages.descriptor, pages.offset, size);
 	}
 	const auto address = process.map_stored(pixels->offset(), size);
+	if (pixel_memory)
+		pixel_memory(address, size);
 	return {address, std::move(pixels)};
 }
 
@@ -231,7 +240,10 @@ uint64_t NativeDesktop::allocate_dib(uint32_t width,uint32_t height,uint32_t bit
 			address=mapped.address;
 			shared=std::move(mapped.pixels);
 		}
-		if (section) address=process.map_shared(shared->descriptor(),shared->size(),shared->offset());
+		if (section) {
+			address=process.map_shared(shared->descriptor(),shared->size(),shared->offset());
+			if (pixel_memory) pixel_memory(address,shared->size());
+		}
 		DesktopBitmap record{width,height,bits,{},address,top_down,false,true,shared};
 		record.stride=uint32_t(stride);
 		record.palette=std::move(palette);
@@ -239,14 +251,14 @@ uint64_t NativeDesktop::allocate_dib(uint32_t width,uint32_t height,uint32_t bit
 		if (bits==16) record.masks={0x7c00,0x3e0,0x1f};
 		bitmap=objects.add(std::move(record));
 	} catch (const std::bad_alloc &) {
-		if (address) process.unmap_memory(address);
+		if (address) unmap_pixels(address);
 		environment.set_last_error(8); return 0;
 	} catch (...) {
-		if (address) process.unmap_memory(address);
+		if (address) unmap_pixels(address);
 		throw;
 	}
 	if (!bitmap) {
-		if (address) process.unmap_memory(address);
+		if (address) unmap_pixels(address);
 		environment.set_last_error(8);
 	}
 	return bitmap;
@@ -267,14 +279,14 @@ uint64_t NativeDesktop::allocate_bitmap(uint32_t width,uint32_t height,uint32_t 
 		}
 		bitmap=objects.add(DesktopBitmap{width,height,depth,section ? std::vector<uint8_t>{} : std::vector<uint8_t>(bytes),address,top_down,false,section,shared});
 	} catch (const std::bad_alloc &) {
-		if (address) process.unmap_memory(address);
+		if (address) unmap_pixels(address);
 		environment.set_last_error(8); return 0;
 	} catch (...) {
-		if (address) process.unmap_memory(address);
+		if (address) unmap_pixels(address);
 		throw;
 	}
 	if (!bitmap) {
-		if (address) process.unmap_memory(address);
+		if (address) unmap_pixels(address);
 		environment.set_last_error(8);
 	}
 	return bitmap;

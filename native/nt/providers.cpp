@@ -3410,6 +3410,7 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 	NativeHeap heap(process,environment,modules,entry.image);
 	DesktopObjects desktop_objects;
 	NativeDesktop desktop(process, environment, desktop_objects, resources);
+	desktop.set_pixel_memory([&memory](uint64_t address, uint64_t size) { memory.note_pixels(address, size); });
 	desktop.set_source(source);
 	if (const auto component = modules.all().find("raven-user32.dll"); component != modules.all().end() && !component->second->runtime_api)
 		desktop.set_oem_module(component->second->loaded.base());
