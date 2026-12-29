@@ -32,7 +32,8 @@ constexpr uint32_t file_not_found = 2, bad_handle = 6, invalid_parameter = 87, k
 
 // A predefined key handle is a 32-bit value; a 64-bit program passes it sign-extended.
 // The root of the private hives' names, as shown and folded. It has no backslash, so that no key a program names is one of them.
-constexpr std::u16string_view private_name = u"REGISTRY/A/", private_root = u"registry/a/";
+// The name is its own folded form, which is in upper case.
+constexpr std::u16string_view private_name = u"REGISTRY/A/", private_root = private_name;
 
 bool predefined(uint64_t key)
 {
