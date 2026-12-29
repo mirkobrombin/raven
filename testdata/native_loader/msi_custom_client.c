@@ -48,6 +48,40 @@ static void remove_marker(void)
 	}
 }
 
+static const WCHAR undo_key[] = L"Software\\RavenUndo", narrow_key[] = L"Software\\RavenUndoNarrow";
+
+static BOOL put(const WCHAR *path, const WCHAR *name, const WCHAR *text, REGSAM view)
+{
+	HKEY key;
+	if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, path, 0, NULL, 0, KEY_WRITE | view, NULL, &key, NULL))
+		return FALSE;
+	const LSTATUS status = text ? RegSetValueExW(key, name, 0, REG_SZ, (const BYTE *)text, (lstrlenW(text) + 1) * sizeof(WCHAR)) : 0;
+	RegCloseKey(key);
+	return !status;
+}
+
+/* Whether a key is there, and holds the text in a value or, without a text, no such value. */
+static BOOL holds(const WCHAR *path, const WCHAR *name, const WCHAR *text, REGSAM view)
+{
+	HKEY key;
+	WCHAR value[64];
+	DWORD size = sizeof value;
+	if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, path, 0, KEY_READ | view, &key))
+		return FALSE;
+	const LSTATUS status = RegQueryValueExW(key, name, NULL, NULL, (BYTE *)value, &size);
+	RegCloseKey(key);
+	return text ? !status && same(value, text) : status == ERROR_FILE_NOT_FOUND;
+}
+
+static BOOL there(const WCHAR *path, REGSAM view)
+{
+	HKEY key;
+	if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, path, 0, KEY_READ | view, &key))
+		return FALSE;
+	RegCloseKey(key);
+	return TRUE;
+}
+
 int raven_entry(void)
 {
 	WCHAR package[MAX_PATH], path[MAX_PATH], value[64];
@@ -87,8 +121,14 @@ int raven_entry(void)
 	if (MsiConfigureProductW(product, INSTALLLEVEL_DEFAULT, INSTALLSTATE_ABSENT) != ERROR_SUCCESS || MsiQueryProductStateW(product) != INSTALLSTATE_UNKNOWN)
 		return 4;
 	remove_marker();
+	if (there(L"Software\\RavenUndo\\Made\\Below", 0) || there(narrow_key, KEY_WOW64_32KEY))
+		return 9;
+	RegDeleteTreeW(HKEY_LOCAL_MACHINE, undo_key);
+	if (!put(L"Software\\RavenUndo\\Kept", NULL, L"old", 0) || !put(L"Software\\RavenUndo\\Empty", NULL, NULL, 0) ||
+		!put(narrow_key, L"Value", L"old", KEY_WOW64_32KEY))
+		return 10;
 
-	/* The deferred action fails after the file was installed: the whole installation is undone. */
+	/* The deferred action fails after the file and the registry were written: the whole installation is undone, and nothing else is. */
 	result = MsiInstallProductW(package, L"FAIL=1");
 	if (result != ERROR_INSTALL_FAILURE)
 		return 200 + (int)(result % 100);
@@ -96,5 +136,14 @@ int raven_entry(void)
 		return 5;
 	if (!marked(L"FromRollback") || marked(L"FromCommit"))
 		return 8;
+	if (!holds(L"Software\\RavenUndo\\Kept", NULL, L"old", 0) || !holds(L"Software\\RavenUndo\\Empty", L"Value", NULL, 0))
+		return 11;
+	if (there(L"Software\\RavenUndo\\Made", 0))
+		return 12;
+	/* A component of 32 bits is undone in the view it was written to. */
+	if (!holds(narrow_key, L"Value", L"old", KEY_WOW64_32KEY) || (sizeof(void *) == 8 && there(narrow_key, 0)))
+		return 13;
+	RegDeleteTreeW(HKEY_LOCAL_MACHINE, undo_key);
+	RegDeleteKeyExW(HKEY_LOCAL_MACHINE, narrow_key, KEY_WOW64_32KEY, 0);
 	return 0;
 }
