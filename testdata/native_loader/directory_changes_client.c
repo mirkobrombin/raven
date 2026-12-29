@@ -80,6 +80,30 @@ int raven_entry(void)
 		return 8;
 	if (!heard(port, &again, FILE_ACTION_RENAMED_OLD_NAME, L"a.txt", FILE_ACTION_RENAMED_NEW_NAME, L"b.txt"))
 		return 9;
+	// The extended records tell what the file is as well.
+	static BYTE more[4096] __attribute__((aligned(8)));
+	BOOL (WINAPI *const read_more)(HANDLE, void *, DWORD, BOOL, DWORD, DWORD *, OVERLAPPED *, void *, int) =
+		(void *)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "ReadDirectoryChangesExW");
+	OVERLAPPED extended = {0};
+	DWORD size = 0;
+	ULONG_PTR its_key = 0;
+	OVERLAPPED *ended = NULL;
+	if (!read_more || read_more(directory, more, sizeof more, FALSE, filter, NULL, &extended, NULL, 9) || GetLastError() != ERROR_INVALID_PARAMETER)
+		return 12;
+	created = CreateFileW(file, GENERIC_WRITE, 0, NULL, CREATE_NEW, 0, NULL);
+	if (created == INVALID_HANDLE_VALUE || !WriteFile(created, "songs", 5, &written, NULL) || !CloseHandle(created))
+		return 13;
+	if (!read_more(directory, more, sizeof more, FALSE, filter, NULL, &extended, NULL, 2) ||
+		!GetQueuedCompletionStatus(port, &size, &its_key, &ended, 5000) || ended != &extended || size < 84 + 10)
+		return 14;
+	// Action, FileSize, FileAttributes, FileId, FileNameLength and FileName.
+	if (*(DWORD *)(more + 4) != FILE_ACTION_ADDED || *(LONGLONG *)(more + 48) != 5 || (*(DWORD *)(more + 56) & FILE_ATTRIBUTE_DIRECTORY) ||
+		!*(LONGLONG *)(more + 16) || !*(LONGLONG *)(more + 64) || !same((const WCHAR *)(more + 84), *(DWORD *)(more + 80), L"a.txt"))
+		return 15;
+	OVERLAPPED removed = {0};
+	if (!DeleteFileW(file) || !ReadDirectoryChangesW(directory, records, sizeof records, FALSE, filter, NULL, &removed, NULL) ||
+		!heard(port, &removed, FILE_ACTION_REMOVED, L"a.txt", 0, NULL))
+		return 16;
 	OVERLAPPED last = {0};
 	if (!ReadDirectoryChangesW(directory, records, sizeof records, FALSE, filter, NULL, &last, NULL) || !CloseHandle(directory))
 		return 10;

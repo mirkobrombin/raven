@@ -452,22 +452,27 @@ public:
 	bool ready() const { return overflowed || !changes.empty(); }
 	// FILE_NOTIFY_INFORMATION records for as many changes as the buffer holds: the offset of the next record, the action, the length
 	// of the name in bytes and the name, each record starting on a 4-byte boundary. Changes that overflowed inotify, or a first change
-	// the buffer cannot hold, come back as no records at all, which tells the program to look at the directory again.
-	std::vector<uint8_t> take(uint32_t capacity)
+	// the buffer cannot hold, come back as no records at all, which tells the program to look at the directory again. The extended records,
+	// FILE_NOTIFY_EXTENDED_INFORMATION, stand on 8-byte boundaries and tell what the file is by the time they are read; one gone by then
+	// tells nothing but its name.
+	std::vector<uint8_t> take(uint32_t capacity, bool extended)
 	{
+		const size_t header = extended ? 84 : 12, boundary = extended ? 8 : 4;
 		std::vector<uint8_t> records;
 		size_t last = 0;
 		while (!overflowed && !changes.empty()) {
 			const auto &[action, name] = changes.front();
-			const size_t start = (records.size() + 3) & ~size_t(3), size = 12 + name.size() * 2;
+			const size_t start = (records.size() + boundary - 1) / boundary * boundary, size = header + name.size() * 2;
 			if (start + size > capacity)
 				break;
 			if (!records.empty())
 				put32(records, last, uint32_t(start - last));
 			records.resize(start + size, 0);
 			put32(records, start + 4, action);
-			put32(records, start + 8, uint32_t(name.size() * 2));
-			std::memcpy(records.data() + start + 12, name.data(), name.size() * 2);
+			if (extended)
+				describe(std::span(records).subspan(start, header), name);
+			put32(records, start + header - 4, uint32_t(name.size() * 2));
+			std::memcpy(records.data() + start + header, name.data(), name.size() * 2);
 			last = start;
 			changes.pop_front();
 		}
@@ -488,6 +493,24 @@ private:
 		if (action == 3 && !changes.empty() && changes.back().first == 3 && changes.back().second == name)
 			return;
 		changes.emplace_back(action, std::move(name));
+	}
+	void describe(std::span<uint8_t> record, std::u16string name) const
+	{
+		std::replace(name.begin(), name.end(), u'\\', u'/');
+		const auto path = root / to_utf8(name);
+		struct stat metadata{}, parent{};
+		const bool there = !::lstat(path.c_str(), &metadata);
+		const uint64_t folder = ::stat(path.parent_path().c_str(), &parent) ? 0 : uint64_t(parent.st_ino);
+		std::memcpy(record.data() + 72, &folder, 8);
+		if (!there)
+			return;
+		const uint64_t words[] = {filetime(metadata.st_ctim), filetime(metadata.st_mtim), filetime(metadata.st_ctim), filetime(metadata.st_atim),
+			uint64_t(metadata.st_blocks) * 512, S_ISDIR(metadata.st_mode) ? 0 : uint64_t(metadata.st_size)};
+		std::memcpy(record.data() + 8, words, sizeof words);
+		const uint32_t attributes = attributes_of(metadata, path);
+		std::memcpy(record.data() + 56, &attributes, 4);
+		const uint64_t file = metadata.st_ino;
+		std::memcpy(record.data() + 64, &file, 8);
 	}
 	void flush_move()
 	{
@@ -3543,7 +3566,8 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 	// The changes made in a directory, as FILE_NOTIFY_INFORMATION records. A synchronous handle waits for the first change; an
 	// overlapped call returns at once and reports through the OVERLAPPED and the handle's completion port. Closing the handle ends a
 	// waiting call as aborted. A completion routine is not supported.
-	registry.add("ReadDirectoryChangesW", 8, [&context, file_of](ApiCall &call) {
+	// ReadDirectoryChangesExW names the kind of records it wants last.
+	const auto read_changes = [&context, file_of](ApiCall &call, bool extended) {
 		constexpr uint32_t aborted = 995;
 		const auto file = file_of(call[0]);
 		const uint32_t filter = call.u32(4);
@@ -3583,7 +3607,7 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 				watch->gather();
 				return watch->ready();
 			}, std::nullopt);
-			const auto records = watch->take(capacity);
+			const auto records = watch->take(capacity, extended);
 			call.write(buffer, records);
 			if (call[5])
 				call.store<uint32_t>(call[5], uint32_t(records.size()));
@@ -3596,7 +3620,7 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 		std::weak_ptr<FileObject> handle = file;
 		auto port = file->port;
 		const uint64_t key = file->key;
-		context.reactor->add([&context, handle, watch, port, key, buffer, capacity, overlapped, width]() {
+		context.reactor->add([&context, handle, watch, port, key, buffer, capacity, overlapped, width, extended]() {
 			const auto file = handle.lock();
 			if (!file || file->directory_watch != watch) {
 				finish_pending_io(context, port, key, overlapped, width, aborted, 0);
@@ -3605,13 +3629,21 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 			watch->gather();
 			if (!watch->ready())
 				return false;
-			const auto records = watch->take(capacity);
+			const auto records = watch->take(capacity, extended);
 			context.process.write_memory(buffer, records);
 			// The port is the one bound when the change arrives: a program may bind it after starting the wait.
 			finish_pending_io(context, file->port, file->key, overlapped, width, 0, records.size());
 			return true;
 		}, watch->descriptor, short(POLLIN));
 		call.ret(1);
+	};
+	registry.add("ReadDirectoryChangesW", 8, [read_changes](ApiCall &call) { read_changes(call, false); });
+	registry.add("ReadDirectoryChangesExW", 9, [read_changes](ApiCall &call) {
+		constexpr uint32_t basic = 1, extended = 2;
+		if (call.u32(8) == basic || call.u32(8) == extended)
+			read_changes(call, call.u32(8) == extended);
+		else
+			call.fail(87);
 	});
 	// ---- the comm functions, for COM ports opened on serial devices ----
 	const auto serial_of = [&, file_of](ApiCall &call) -> std::shared_ptr<FileObject> {
