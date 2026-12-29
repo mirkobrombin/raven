@@ -83,3 +83,79 @@ static HRESULT WINAPI master_enumerate(disc_master *self, IEnumVARIANT **out)
 	*out = &empty;
 	return S_OK;
 }
+
+static HRESULT WINAPI master_item(disc_master *self, LONG index, BSTR *out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	return E_INVALIDARG;
+}
+
+static HRESULT WINAPI master_count(disc_master *self, LONG *out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = 0;
+	return S_OK;
+}
+
+/* An environment is supported when it has a drive the program may use. */
+static HRESULT WINAPI master_supported(disc_master *self, VARIANT_BOOL *out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = VARIANT_FALSE;
+	return S_OK;
+}
+
+static HRESULT WINAPI master_type_count(disc_master *self, UINT *out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = 0;
+	return S_OK;
+}
+
+static HRESULT WINAPI master_type_info(disc_master *self, UINT index, LCID locale, ITypeInfo **out)
+{
+	if (out)
+		*out = NULL;
+	return DISP_E_BADINDEX;
+}
+
+enum { MEMBER_ITEM = DISPID_VALUE, MEMBER_COUNT = 1, MEMBER_SUPPORTED = 2 };
+
+static HRESULT WINAPI master_names(disc_master *self, REFIID iid, LPOLESTR *names, UINT count, LCID locale, DISPID *out)
+{
+	static const struct { const WCHAR *name; DISPID member; } members[] = {{L"Item", MEMBER_ITEM}, {L"Count", MEMBER_COUNT},
+		{L"IsSupportedEnvironment", MEMBER_SUPPORTED}, {L"_NewEnum", DISPID_NEWENUM}};
+	if (!names || !out || !count)
+		return E_INVALIDARG;
+	for (UINT at = 0; at < count; ++at)
+		out[at] = DISPID_UNKNOWN;
+	for (UINT at = 0; at < ARRAYSIZE(members); ++at)
+		if (!lstrcmpiW(names[0], members[at].name))
+			out[0] = members[at].member;
+	return out[0] == DISPID_UNKNOWN || count > 1 ? DISP_E_UNKNOWNNAME : S_OK;
+}
+
+static HRESULT WINAPI master_invoke(disc_master *self, DISPID member, REFIID iid, LCID locale, WORD flags, DISPPARAMS *given, VARIANT *out,
+	EXCEPINFO *error, UINT *wrong)
+{
+	if (!out)
+		return E_POINTER;
+	V_VT(out) = VT_EMPTY;
+	switch (member) {
+	case MEMBER_ITEM: return E_INVALIDARG;
+	case MEMBER_COUNT: V_VT(out) = VT_I4; return master_count(self, &V_I4(out));
+	case MEMBER_SUPPORTED: V_VT(out) = VT_BOOL; return master_supported(self, &V_BOOL(out));
+	case DISPID_NEWENUM: V_VT(out) = VT_UNKNOWN; V_UNKNOWN(out) = (IUnknown *)&empty; return S_OK;
+	default: return DISP_E_MEMBERNOTFOUND;
+	}
+}
+
+static const disc_master_table master_table = {master_query, master_add, master_release, master_type_count, master_type_info, master_names,
+	master_invoke, master_enumerate, master_item, master_count, master_supported};
+static disc_master master = {&master_table};
+
