@@ -52,7 +52,7 @@ The calls up to OpenGL 3.3 are written by hand; those of OpenGL 4 and of the ext
 
 ## Direct2D and DirectWrite
 
-Direct2D and DirectWrite are Raven's own libraries, built from its sources (`native/guest/raven-d2d1`, `raven-dwrite`). DirectWrite uses your system's fonts; Direct2D draws into bitmaps, into GDI device contexts, and onto Direct3D 11 surfaces, with its effects running as pixel shaders on the Direct3D device.
+Direct2D and DirectWrite are Raven's own libraries, built from its sources (`native/guest/raven-d2d1`, `raven-dwrite`). DirectWrite uses your system's fonts, and in a text layout it takes the characters a font lacks from another one and shapes text written from the right as GDI does; Direct2D draws into bitmaps, into GDI device contexts, and onto Direct3D 11 surfaces, with its effects running as pixel shaders on the Direct3D device.
 
 ## Shaders
 

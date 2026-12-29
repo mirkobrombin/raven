@@ -3319,6 +3319,16 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 add_custom_target(dwrite_direction_fixture32 ALL DEPENDS ${DWRITE_DIRECTION_CLIENT32})
                 add_test(NAME native_dwrite_direction_x32 COMMAND raven --run-process --execution=native --timeout-ms=20000 ${DWRITE_DIRECTION_CLIENT32})
                 set_tests_properties(native_dwrite_direction_x32 PROPERTIES TIMEOUT 40 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                # Characters a text's font lacks come from another one, joined and in their order.
+                set(DWRITE_FALLBACK_CLIENT32 ${CMAKE_CURRENT_BINARY_DIR}/dwrite-fallback32.exe)
+                add_custom_command(OUTPUT ${DWRITE_FALLBACK_CLIENT32}
+                    COMMAND ${RAVEN_MINGW32} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,_raven_entry,--no-insert-timestamp
+                        -o ${DWRITE_FALLBACK_CLIENT32} ${PROJECT_SOURCE_DIR}/testdata/native_loader/dwrite_fallback_client.c -lkernel32 -lgcc
+                    DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/dwrite_fallback_client.c VERBATIM)
+                add_custom_target(dwrite_fallback_fixture32 ALL DEPENDS ${DWRITE_FALLBACK_CLIENT32})
+                add_test(NAME native_dwrite_fallback_x32 COMMAND raven --run-process --execution=native --timeout-ms=20000 ${DWRITE_FALLBACK_CLIENT32})
+                set_tests_properties(native_dwrite_fallback_x32 PROPERTIES TIMEOUT 40 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                    SKIP_REGULAR_EXPRESSION "Native entry returned 77 ")
             endif()
             if(RAVEN_MINGW32 AND RAVEN_INSTALLER32_COMPONENT_DIR AND RAVEN_SKIA_LIBRARY)
                 set(D2D1_CONTEXT_CLIENT32 ${CMAKE_CURRENT_BINARY_DIR}/d2d1-context32.exe)
@@ -3414,6 +3424,16 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 add_custom_target(dwrite_direction_fixture ALL DEPENDS ${DWRITE_DIRECTION_CLIENT})
                 add_test(NAME native_dwrite_direction_x64 COMMAND raven --run-process --execution=native --timeout-ms=20000 ${DWRITE_DIRECTION_CLIENT})
                 set_tests_properties(native_dwrite_direction_x64 PROPERTIES TIMEOUT 40 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                # Characters a text's font lacks come from another one, joined and in their order.
+                set(DWRITE_FALLBACK_CLIENT ${CMAKE_CURRENT_BINARY_DIR}/dwrite-fallback64.exe)
+                add_custom_command(OUTPUT ${DWRITE_FALLBACK_CLIENT}
+                    COMMAND ${RAVEN_MINGW64} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,raven_entry,--no-insert-timestamp
+                        -o ${DWRITE_FALLBACK_CLIENT} ${PROJECT_SOURCE_DIR}/testdata/native_loader/dwrite_fallback_client.c -lkernel32 -lgcc
+                    DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/dwrite_fallback_client.c VERBATIM)
+                add_custom_target(dwrite_fallback_fixture ALL DEPENDS ${DWRITE_FALLBACK_CLIENT})
+                add_test(NAME native_dwrite_fallback_x64 COMMAND raven --run-process --execution=native --timeout-ms=20000 ${DWRITE_FALLBACK_CLIENT})
+                set_tests_properties(native_dwrite_fallback_x64 PROPERTIES TIMEOUT 40 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                    SKIP_REGULAR_EXPRESSION "Native entry returned 77 ")
             endif()
             # Pipes: overlapped transfers that report to a port, cancellation, message mode, a blocking read on a thread and anonymous pipes.
             set(PIPE_CLIENT ${CMAKE_CURRENT_BINARY_DIR}/pipe-client.exe)

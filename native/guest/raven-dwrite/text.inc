@@ -5,9 +5,10 @@
 /* ---- text formats, text layouts and the GDI bitmap render target ----
  *
  * A text format keeps the font and paragraph settings. A text layout breaks a string into lines, measures them with the design metrics
- * of the faces and draws each line as glyph runs through the program's own text renderer, which is how Windows draws. The layout is
- * computed again whenever something it depends on changed. A bitmap render target is a memory device context whose bitmap receives the
- * glyph runs composed from the host's glyph textures. */
+ * of the faces and draws each line as glyph runs through the program's own text renderer, which is how Windows draws. Characters the
+ * font lacks come from the font the fallback maps them to, and the host tells the direction of each and joins the letters written from
+ * the right, as it does for GDI. The layout is computed again whenever something it depends on changed. A bitmap render target is a
+ * memory device context whose bitmap receives the glyph runs composed from the host's glyph textures. */
 
 typedef struct {
 	IDWriteFontFace *face;
@@ -15,9 +16,31 @@ typedef struct {
 	UINT32 start, length, glyph_count;
 	UINT16 *glyphs, *cluster_map;
 	FLOAT *advances;
+	/* Only a run with marks over its letters has offsets. */
+	DWRITE_GLYPH_OFFSET *offsets;
+	/* The left edge of the run on its line, and its bidirectional level: an odd one is written from the right. */
+	float x;
+	UINT32 level;
 	float width, ascent, descent, gap;
 	IDWriteInlineObject *inline_object;
 } TextRun;
+
+/* Characters drawn with one font at one size in one direction. The item is what the host tells of the direction (RavenTextItems). */
+typedef struct {
+	IDWriteFontFace *face;
+	float size;
+	UINT32 start, length, item;
+} TextPiece;
+
+#define ITEM_LEVEL(item) ((item) >> 16 & 0xff)
+#define ITEM_RIGHT 0x1000000
+/* A run numbers its clusters in 16 bits. */
+#define PIECE_MOST 0xffff
+
+typedef struct {
+	TextPiece *items;
+	UINT32 count, capacity;
+} TextPieces;
 
 /* A range of the text an inline object stands for: the program measures and draws it, the characters are not shown. */
 typedef struct {
@@ -53,7 +76,8 @@ typedef struct {
 	TextLine *lines;
 	UINT32 line_count;
 	float total_height, widest, widest_with_space;
-	/* IDWriteTextFormat1: kept and answered back; lines break and glyphs fall back the same whatever they say. */
+	/* IDWriteTextFormat1: kept and answered back; lines break the same whatever they say. The fallback finds the fonts of the characters
+	   the text's own lacks, the system's when there is none. */
 	DWRITE_VERTICAL_GLYPH_ORIENTATION vertical_orientation;
 	DWRITE_OPTICAL_ALIGNMENT optical;
 	BOOL last_line_unwrapped;
@@ -82,18 +106,22 @@ static TextLayout *layout_of(const void *self)
 }
 #define LAYOUT_OF(self) layout_of(self)
 
+static void free_run(TextRun *run)
+{
+	if (run->face)
+		IDWriteFontFace_Release(run->face);
+	FREE(run->glyphs);
+	FREE(run->cluster_map);
+	FREE(run->advances);
+	FREE(run->offsets);
+}
+
 static void free_lines(TextLayout *layout)
 {
 	UINT32 line, run;
 	for (line = 0; line < layout->line_count; ++line) {
-		for (run = 0; run < layout->lines[line].run_count; ++run) {
-			TextRun *item = &layout->lines[line].runs[run];
-			if (item->face)
-				IDWriteFontFace_Release(item->face);
-			FREE(item->glyphs);
-			FREE(item->cluster_map);
-			FREE(item->advances);
-		}
+		for (run = 0; run < layout->lines[line].run_count; ++run)
+			free_run(&layout->lines[line].runs[run]);
 		FREE(layout->lines[line].runs);
 	}
 	FREE(layout->lines);
@@ -155,7 +183,7 @@ static ULONG STDMETHODCALLTYPE tl_release(IDWriteTextLayout *self)
 static HRESULT STDMETHODCALLTYPE tl_set_alignment(IDWriteTextLayout *self, DWRITE_TEXT_ALIGNMENT value) { LAYOUT_OF(self)->alignment = value; return S_OK; }
 static HRESULT STDMETHODCALLTYPE tl_set_paragraph(IDWriteTextLayout *self, DWRITE_PARAGRAPH_ALIGNMENT value) { LAYOUT_OF(self)->paragraph = value; return S_OK; }
 static HRESULT STDMETHODCALLTYPE tl_set_wrapping(IDWriteTextLayout *self, DWRITE_WORD_WRAPPING value) { LAYOUT_OF(self)->wrapping = value; LAYOUT_OF(self)->dirty = TRUE; return S_OK; }
-static HRESULT STDMETHODCALLTYPE tl_set_reading(IDWriteTextLayout *self, DWRITE_READING_DIRECTION value) { LAYOUT_OF(self)->reading = value; return S_OK; }
+static HRESULT STDMETHODCALLTYPE tl_set_reading(IDWriteTextLayout *self, DWRITE_READING_DIRECTION value) { LAYOUT_OF(self)->reading = value; LAYOUT_OF(self)->dirty = TRUE; return S_OK; }
 static HRESULT STDMETHODCALLTYPE tl_set_flow(IDWriteTextLayout *self, DWRITE_FLOW_DIRECTION value) { LAYOUT_OF(self)->flow = value; return S_OK; }
 static HRESULT STDMETHODCALLTYPE tl_set_tab(IDWriteTextLayout *self, FLOAT value) { LAYOUT_OF(self)->tab = value; LAYOUT_OF(self)->dirty = TRUE; return S_OK; }
 static HRESULT STDMETHODCALLTYPE tl_set_trimming(IDWriteTextLayout *self, const DWRITE_TRIMMING *value, IDWriteInlineObject *sign)
@@ -428,33 +456,308 @@ static const InlineSpan *span_at(const TextLayout *layout, UINT32 position)
 	return NULL;
 }
 
-/* Builds a run of the characters [start, end) that share their font settings: glyphs, advances and the font's vertical metrics. */
-static BOOL build_run(TextLayout *layout, UINT32 start, UINT32 end, TextRun *run)
+/* The text of a layout as a font fallback reads it. */
+typedef struct {
+	const IDWriteTextAnalysisSourceVtbl *vtbl;
+	const TextLayout *layout;
+} LayoutSource;
+
+#define SOURCE_LAYOUT(self) (((LayoutSource *)(self))->layout)
+
+static HRESULT STDMETHODCALLTYPE source_query(IDWriteTextAnalysisSource *self, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	if (same_guid(iid, &IID_IUnknown) || same_guid(iid, &IID_IDWriteTextAnalysisSource)) {
+		*out = self;
+		return S_OK;
+	}
+	*out = NULL;
+	return no_interface(iid);
+}
+static ULONG STDMETHODCALLTYPE source_add_ref(IDWriteTextAnalysisSource *self) { return 2; }
+static ULONG STDMETHODCALLTYPE source_release(IDWriteTextAnalysisSource *self) { return 1; }
+static HRESULT STDMETHODCALLTYPE source_text_at(IDWriteTextAnalysisSource *self, UINT32 position, const WCHAR **text, UINT32 *length)
+{
+	const TextLayout *layout = SOURCE_LAYOUT(self);
+	*text = position < layout->length ? layout->text + position : NULL;
+	*length = position < layout->length ? layout->length - position : 0;
+	return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE source_text_before(IDWriteTextAnalysisSource *self, UINT32 position, const WCHAR **text, UINT32 *length)
+{
+	const TextLayout *layout = SOURCE_LAYOUT(self);
+	*text = position && position <= layout->length ? layout->text : NULL;
+	*length = position && position <= layout->length ? position : 0;
+	return S_OK;
+}
+static DWRITE_READING_DIRECTION STDMETHODCALLTYPE source_reading(IDWriteTextAnalysisSource *self) { return SOURCE_LAYOUT(self)->reading; }
+static HRESULT STDMETHODCALLTYPE source_locale(IDWriteTextAnalysisSource *self, UINT32 position, UINT32 *length, const WCHAR **locale)
+{
+	const TextLayout *layout = SOURCE_LAYOUT(self);
+	*length = position < layout->length ? layout->length - position : 0;
+	*locale = layout->locale;
+	return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE source_numbers(IDWriteTextAnalysisSource *self, UINT32 position, UINT32 *length, IDWriteNumberSubstitution **substitution)
+{
+	const TextLayout *layout = SOURCE_LAYOUT(self);
+	*length = position < layout->length ? layout->length - position : 0;
+	*substitution = NULL;
+	return S_OK;
+}
+static const IDWriteTextAnalysisSourceVtbl layout_source_vtbl = {source_query, source_add_ref, source_release, source_text_at, source_text_before,
+	source_reading, source_locale, source_numbers};
+
+static BOOL reads_from_right(const TextLayout *layout) { return layout->reading == DWRITE_READING_DIRECTION_RIGHT_TO_LEFT; }
+
+static void free_pieces(TextPieces *pieces)
+{
+	UINT32 index;
+	for (index = 0; index < pieces->count; ++index)
+		IDWriteFontFace_Release(pieces->items[index].face);
+	FREE(pieces->items);
+}
+
+/* Adds a piece, which keeps its own reference to the face. One that goes on where the last ended, with the same face, is part of it. */
+static BOOL add_piece(TextPieces *pieces, IDWriteFontFace *face, float size, UINT32 start, UINT32 end, UINT32 item, BOOL joins)
+{
+	TextPiece *last = pieces->count ? &pieces->items[pieces->count - 1] : NULL;
+	if (joins && last && last->face == face && last->size == size && last->item == item && end - last->start <= PIECE_MOST) {
+		last->length = end - last->start;
+		return TRUE;
+	}
+	if (pieces->count == pieces->capacity) {
+		const UINT32 capacity = pieces->capacity ? pieces->capacity * 2 : 4;
+		TextPiece *grown = pieces->items ? HeapReAlloc(GetProcessHeap(), 0, pieces->items, capacity * sizeof(TextPiece)) : ALLOC(capacity * sizeof(TextPiece));
+		if (!grown)
+			return FALSE;
+		pieces->items = grown;
+		pieces->capacity = capacity;
+	}
+	last = &pieces->items[pieces->count++];
+	last->face = face;
+	last->size = size;
+	last->start = start;
+	last->length = end - start;
+	last->item = item;
+	IDWriteFontFace_AddRef(face);
+	return TRUE;
+}
+
+/* Whether the face has the character at a position, for each of [start, end). A character that shows nothing goes with the one before it. */
+static void find_covered(const TextLayout *layout, IDWriteFontFace *face, UINT32 start, UINT32 end, BYTE *covered)
+{
+	BYTE has = TRUE;
+	while (start < end) {
+		UINT32 units, code = next_codepoint(layout->text + start, end - start, &units);
+		UINT16 glyph = 0;
+		if (code < 0x20 || (code >= 0x7f && code < 0xa0) || (code >= 0xd800 && code < 0xe000)) {
+			has = TRUE;
+		} else if (!format_control(code)) {
+			/* The plain hyphen is drawn for the non-breaking one. */
+			if (code == 0x2011)
+				code = '-';
+			has = SUCCEEDED(IDWriteFontFace_GetGlyphIndices(face, &code, 1, &glyph)) && glyph;
+		}
+		while (units--)
+			covered[start++] = has;
+	}
+}
+
+/* Pieces for the characters [start, end), which the text's own face lacks: with the fonts the fallback maps them to, or with the text's own,
+ * which shows its missing glyph, where no font has them. */
+static BOOL map_pieces(const TextLayout *layout, TextPieces *pieces, IDWriteFontFace *own, UINT32 start, UINT32 end, UINT32 item)
+{
+	LayoutSource source = {&layout_source_vtbl, layout};
+	IDWriteFontFallback *fallback = layout->fallback ? layout->fallback : get_fallback();
+	const float size = layout->sizes[start];
+	while (start < end) {
+		IDWriteFont *font = NULL;
+		IDWriteFontFace *face = NULL;
+		UINT32 length = 0;
+		FLOAT scale = 1.0f;
+		BOOL added;
+		if (FAILED(IDWriteFontFallback_MapCharacters(fallback, (IDWriteTextAnalysisSource *)&source, start, end - start, get_collection(), family_at(layout, start),
+				(DWRITE_FONT_WEIGHT)layout->weights[start], (DWRITE_FONT_STYLE)layout->styles[start], layout->stretch, &length, &font, &scale)))
+			font = NULL;
+		if (!length || length > end - start)
+			length = end - start;
+		while (length < end - start && format_control(layout->text[start + length]))
+			++length;
+		if (font) {
+			if (FAILED(IDWriteFont_CreateFontFace(font, &face)))
+				face = NULL;
+			IDWriteFont_Release(font);
+		}
+		added = add_piece(pieces, face ? face : own, face && scale > 0 ? size * scale : size, start, start + length, item, !face);
+		if (face)
+			IDWriteFontFace_Release(face);
+		if (!added)
+			return FALSE;
+		start += length;
+	}
+	return TRUE;
+}
+
+/* Whether two characters have the same font settings and stand for the same inline object, or for none. Each character of a range has its own
+ * copy of the family's name. */
+static BOOL same_settings(const TextLayout *layout, UINT32 a, UINT32 b)
+{
+	const WCHAR *family = family_at(layout, a), *other = family_at(layout, b);
+	return layout->sizes[a] == layout->sizes[b] && layout->weights[a] == layout->weights[b] && layout->styles[a] == layout->styles[b] &&
+		(family == other || wequal_fold(family, other)) && span_at(layout, a) == span_at(layout, b);
+}
+
+/* Divides the text where its font settings, its direction or the font that has its characters change. */
+static BOOL find_pieces(const TextLayout *layout, TextPieces *pieces)
+{
+	UINT32 start, position;
+	UINT32 *items = NULL;
+	BYTE *covered = ALLOC(layout->length);
+	BOOL result = covered != NULL, ordered = reads_from_right(layout);
+	/* Only a text with characters from the Hebrew ones on can have some that are not seen in the order they are written in. */
+	for (position = 0; position < layout->length && !ordered; ++position)
+		ordered = layout->text[position] >= 0x590;
+	if (ordered && (items = ALLOC(layout->length * sizeof(UINT32))) && !RavenTextItems(layout->text, layout->length, reads_from_right(layout), items)) {
+		FREE(items);
+		items = NULL;
+	}
+	for (start = 0; result && start < layout->length;) {
+		UINT32 end = start + 1, stretch;
+		const BOOL object = span_at(layout, start) != NULL;
+		IDWriteFontFace *face = face_for(family_at(layout, start), (DWRITE_FONT_WEIGHT)layout->weights[start], layout->stretch, (DWRITE_FONT_STYLE)layout->styles[start]);
+		while (end < layout->length && same_settings(layout, start, end))
+			++end;
+		if (!face) {
+			start = end;
+			continue;
+		}
+		if (object)
+			memset(covered + start, TRUE, end - start);
+		else
+			find_covered(layout, face, start, end, covered);
+		for (position = start; result && position < end; position = stretch) {
+			const UINT32 item = items ? items[position] : 0;
+			/* The two units of a character stay together. */
+			for (stretch = position + 1; stretch < end && covered[stretch] == covered[position] && (object || !items || items[stretch] == item) &&
+				stretch - position < (layout->text[stretch] >= 0xdc00 && layout->text[stretch] < 0xe000 ? PIECE_MOST : PIECE_MOST - 1);)
+				++stretch;
+			result = covered[position] ? add_piece(pieces, face, layout->sizes[position], position, stretch, item, position > start) :
+				map_pieces(layout, pieces, face, position, stretch, item);
+		}
+		IDWriteFontFace_Release(face);
+		start = end;
+	}
+	FREE(items);
+	FREE(covered);
+	return result;
+}
+
+/* The glyphs of the characters of a run, one for each, in the order they are written in. Returns how many there are; `silent` tells those
+ * that take no room. */
+static UINT32 plain_glyphs(const TextLayout *layout, TextRun *run, BYTE *silent)
+{
+	const WCHAR *text = layout->text + run->start;
+	const UINT32 hyphen = '-';
+	UINT32 position, glyph, count = 0;
+	UINT32 *codepoints = ALLOC(run->length * sizeof(UINT32));
+	if (!codepoints)
+		return 0;
+	for (position = 0; position < run->length;) {
+		UINT32 units, code = next_codepoint(text + position, run->length - position, &units);
+		/* A tab or a line break takes no glyph of its own: it is a space as wide as the text around it. */
+		if (code == '\t' || code == '\n' || code == '\r')
+			code = ' ';
+		silent[count] = format_control(code) != 0;
+		codepoints[count] = silent[count] ? ' ' : code;
+		while (units--)
+			run->cluster_map[position++] = (UINT16)count;
+		++count;
+	}
+	IDWriteFontFace_GetGlyphIndices(run->face, codepoints, count, run->glyphs);
+	/* A font without the non-breaking hyphen shows the plain one, which looks the same. */
+	for (glyph = 0; glyph < count; ++glyph)
+		if (codepoints[glyph] == 0x2011 && !run->glyphs[glyph])
+			IDWriteFontFace_GetGlyphIndices(run->face, &hyphen, 1, &run->glyphs[glyph]);
+	FREE(codepoints);
+	return count;
+}
+
+/* The glyphs of a run written from the right as the host shapes it: letters joined to their neighbours, marks on their letters and brackets
+ * turned round. A cluster is the characters one glyph stands for, with the marks over it. */
+static UINT32 shaped_glyphs(const TextLayout *layout, TextRun *run, UINT32 item, BYTE *silent, BYTE *marks)
+{
+	enum { GLYPH_STARTS = 0x10000, GLYPH_MARK = 0x20000, GLYPH_HIDDEN = 0x40000 };
+	const WCHAR *text = layout->text + run->start;
+	UINT32 glyph, count;
+	UINT32 *shapes = ALLOC(run->length * 3 * sizeof(UINT32));
+	if (!shapes)
+		return 0;
+	count = RavenFontShape(FACE_OF(run->face)->data->host, text, run->length, item, shapes);
+	for (glyph = 0; glyph < count; ++glyph) {
+		const UINT32 *shape = &shapes[glyph * 3];
+		const WCHAR first = text[shape[0]];
+		UINT32 unit;
+		run->glyphs[glyph] = (UINT16)shape[2];
+		marks[glyph] = (shape[2] & GLYPH_MARK) != 0;
+		/* Tabs and line breaks show nothing, but are as wide as a space. */
+		silent[glyph] = marks[glyph] || ((shape[2] & GLYPH_HIDDEN) && first != '\t' && first != '\n' && first != '\r');
+		if (shape[2] & GLYPH_STARTS)
+			for (unit = 0; unit < shape[1]; ++unit)
+				run->cluster_map[shape[0] + unit] = (UINT16)glyph;
+	}
+	FREE(shapes);
+	return count;
+}
+
+/* Puts each mark over the middle of its letter. The run goes to the left, so the pen stands at the letter's left edge behind it. */
+static BOOL place_marks(TextRun *run, const BYTE *marks, float scale)
+{
+	UINT32 glyph;
+	float letter = 0;
+	for (glyph = 0; glyph < run->glyph_count; ++glyph) {
+		DWRITE_GLYPH_METRICS design;
+		if (!marks[glyph]) {
+			letter = run->advances[glyph];
+			continue;
+		}
+		if (!run->offsets && !(run->offsets = ALLOC(run->glyph_count * sizeof(DWRITE_GLYPH_OFFSET))))
+			return FALSE;
+		if (SUCCEEDED(IDWriteFontFace_GetDesignGlyphMetrics(run->face, &run->glyphs[glyph], 1, &design, FALSE)))
+			run->offsets[glyph].advanceOffset =
+				((float)(design.leftSideBearing + (INT32)design.advanceWidth - design.rightSideBearing) * scale - letter) / 2;
+	}
+	return TRUE;
+}
+
+/* Builds a run of the characters [start, end) of a piece: glyphs, advances and the font's vertical metrics. A run that fails is freed. */
+static BOOL build_run(const TextLayout *layout, const TextPiece *piece, UINT32 start, UINT32 end, TextRun *run)
 {
 	DWRITE_FONT_METRICS metrics;
-	UINT32 position, count = 0;
-	UINT32 *codepoints;
-	BYTE *silent;
-	const InlineSpan *span;
+	UINT32 glyph;
+	BYTE *silent, *marks;
+	float scale;
+	const InlineSpan *span = span_at(layout, start);
 	memset(run, 0, sizeof(*run));
 	run->start = start;
 	run->length = end - start;
-	run->size = layout->sizes[start];
-	run->face = face_for(family_at(layout, start), (DWRITE_FONT_WEIGHT)layout->weights[start], layout->stretch, (DWRITE_FONT_STYLE)layout->styles[start]);
-	if (!run->face)
+	run->size = piece->size;
+	run->level = ITEM_LEVEL(piece->item);
+	run->face = piece->face;
+	IDWriteFontFace_AddRef(run->face);
+	run->glyphs = ALLOC(run->length * sizeof(UINT16));
+	run->cluster_map = ALLOC(run->length * sizeof(UINT16));
+	run->advances = ALLOC(run->length * sizeof(FLOAT));
+	if (!run->glyphs || !run->cluster_map || !run->advances) {
+		free_run(run);
 		return FALSE;
-	if ((span = span_at(layout, start))) {
+	}
+	if (span) {
 		DWRITE_INLINE_OBJECT_METRICS object_metrics;
-		UINT32 index;
-		run->glyphs = ALLOC((end - start) * sizeof(UINT16));
-		run->cluster_map = ALLOC((end - start) * sizeof(UINT16));
-		run->advances = ALLOC((end - start) * sizeof(FLOAT));
-		if (!run->glyphs || !run->cluster_map || !run->advances || FAILED(IDWriteInlineObject_GetMetrics(span->object, &object_metrics)))
+		if (FAILED(IDWriteInlineObject_GetMetrics(span->object, &object_metrics))) {
+			free_run(run);
 			return FALSE;
-		for (index = 0; index < end - start; ++index) {
-			run->glyphs[index] = 0;
-			run->cluster_map[index] = 0;
-			run->advances[index] = 0;
 		}
 		/* The object's width belongs to its first character. */
 		if (start == span->start)
@@ -465,79 +768,132 @@ static BOOL build_run(TextLayout *layout, UINT32 start, UINT32 end, TextRun *run
 		run->inline_object = span->object;
 		return TRUE;
 	}
-	codepoints = ALLOC((end - start) * sizeof(UINT32));
-	silent = ALLOC(end - start);
-	run->glyphs = ALLOC((end - start) * sizeof(UINT16));
-	run->cluster_map = ALLOC((end - start) * sizeof(UINT16));
-	run->advances = ALLOC((end - start) * sizeof(FLOAT));
-	if (!codepoints || !silent || !run->glyphs || !run->cluster_map || !run->advances) {
-		FREE(codepoints);
-		FREE(silent);
+	silent = ALLOC(run->length * 2);
+	if (!silent) {
+		free_run(run);
 		return FALSE;
 	}
-	for (position = start; position < end;) {
-		UINT32 units = 1, code = layout->text[position];
-		if (code >= 0xd800 && code < 0xdc00 && position + 1 < end && layout->text[position + 1] >= 0xdc00 && layout->text[position + 1] < 0xe000) {
-			code = 0x10000 + ((code - 0xd800) << 10) + (layout->text[position + 1] - 0xdc00);
-			units = 2;
-		}
-		/* A tab or a line break takes no glyph of its own: it is a space as wide as the text around it. */
-		if (code == '\t' || code == '\n' || code == '\r')
-			code = ' ';
-		silent[count] = format_control(code) != 0;
-		codepoints[count] = silent[count] ? ' ' : code;
-		run->cluster_map[position - start] = (UINT16)count;
-		if (units == 2)
-			run->cluster_map[position - start + 1] = (UINT16)count;
-		position += units;
-		++count;
-	}
-	run->glyph_count = count;
-	IDWriteFontFace_GetGlyphIndices(run->face, codepoints, count, run->glyphs);
-	/* A font without the non-breaking hyphen shows the plain one, which looks the same. */
-	{
-		UINT32 glyph;
-		const UINT32 hyphen = '-';
-		for (glyph = 0; glyph < count; ++glyph)
-			if (codepoints[glyph] == 0x2011 && !run->glyphs[glyph])
-				IDWriteFontFace_GetGlyphIndices(run->face, &hyphen, 1, &run->glyphs[glyph]);
-	}
+	marks = silent + run->length;
+	run->glyph_count = piece->item & ITEM_RIGHT ? shaped_glyphs(layout, run, piece->item, silent, marks) : plain_glyphs(layout, run, silent);
 	IDWriteFontFace_GetMetrics(run->face, &metrics);
-	{
-		UINT32 glyph;
-		float scale = run->size / (float)metrics.designUnitsPerEm;
-		for (glyph = 0; glyph < count; ++glyph) {
-			DWRITE_GLYPH_METRICS design;
-			float advance;
-			if (silent[glyph]) {
-				run->advances[glyph] = 0;
-				continue;
-			}
-			if (SUCCEEDED(IDWriteFontFace_GetDesignGlyphMetrics(run->face, &run->glyphs[glyph], 1, &design, FALSE)))
-				advance = (float)design.advanceWidth * scale;
-			else
-				advance = run->size * 0.5f;
-			/* Layouts made for GDI use whole-pixel advances, as GDI does. */
-			if (layout->gdi_compatible)
-				advance = round_float(advance * layout->ppd) / layout->ppd;
-			advance += layout->leading_spacing + layout->trailing_spacing;
-			if (advance < layout->minimum_advance)
-				advance = layout->minimum_advance;
-			run->advances[glyph] = advance;
-			run->width += advance;
-		}
-		run->ascent = (float)metrics.ascent * scale;
-		run->descent = (float)metrics.descent * scale;
-		run->gap = (float)metrics.lineGap * scale;
-		if (layout->gdi_compatible) {
-			run->ascent = round_float(run->ascent * layout->ppd) / layout->ppd;
-			run->descent = round_float(run->descent * layout->ppd) / layout->ppd;
-			run->gap = round_float(run->gap * layout->ppd) / layout->ppd;
-		}
+	scale = run->size / (float)metrics.designUnitsPerEm;
+	for (glyph = 0; glyph < run->glyph_count; ++glyph) {
+		DWRITE_GLYPH_METRICS design;
+		float advance;
+		if (silent[glyph])
+			continue;
+		if (SUCCEEDED(IDWriteFontFace_GetDesignGlyphMetrics(run->face, &run->glyphs[glyph], 1, &design, FALSE)))
+			advance = (float)design.advanceWidth * scale;
+		else
+			advance = run->size * 0.5f;
+		/* Layouts made for GDI use whole-pixel advances, as GDI does. */
+		if (layout->gdi_compatible)
+			advance = round_float(advance * layout->ppd) / layout->ppd;
+		advance += layout->leading_spacing + layout->trailing_spacing;
+		if (advance < layout->minimum_advance)
+			advance = layout->minimum_advance;
+		run->advances[glyph] = advance;
+		run->width += advance;
 	}
-	FREE(codepoints);
+	run->ascent = (float)metrics.ascent * scale;
+	run->descent = (float)metrics.descent * scale;
+	run->gap = (float)metrics.lineGap * scale;
+	if (layout->gdi_compatible) {
+		run->ascent = round_float(run->ascent * layout->ppd) / layout->ppd;
+		run->descent = round_float(run->descent * layout->ppd) / layout->ppd;
+		run->gap = round_float(run->gap * layout->ppd) / layout->ppd;
+	}
+	if (!run->glyph_count || !place_marks(run, marks, scale)) {
+		FREE(silent);
+		free_run(run);
+		return FALSE;
+	}
 	FREE(silent);
 	return TRUE;
+}
+
+/* The cluster of a run that begins at a unit: the unit past it, and the width of its glyphs. */
+static UINT32 cluster_at(const TextRun *run, UINT32 unit, float *width)
+{
+	UINT32 next = unit + 1, glyph = run->cluster_map[unit], last;
+	while (next < run->length && run->cluster_map[next] == run->cluster_map[unit])
+		++next;
+	last = next < run->length ? run->cluster_map[next] : run->glyph_count;
+	for (*width = 0; glyph < last; ++glyph)
+		*width += run->advances[glyph];
+	return next;
+}
+
+/* The advance of each character of the text, which its lines break by: a cluster's belongs to its first. */
+static float *find_advances(const TextLayout *layout, const TextPieces *pieces)
+{
+	float *advances = ALLOC((layout->length + 1) * sizeof(float));
+	UINT32 index, unit;
+	for (index = 0; advances && index < pieces->count; ++index) {
+		const TextPiece *piece = &pieces->items[index];
+		TextRun run;
+		if (!build_run(layout, piece, piece->start, piece->start + piece->length, &run))
+			continue;
+		for (unit = 0; unit < run.length;) {
+			const UINT32 first = unit;
+			unit = cluster_at(&run, unit, &advances[piece->start + first]);
+		}
+		free_run(&run);
+	}
+	return advances;
+}
+
+/* Adds the run of the characters [start, end) of a piece to a line, which is as tall as its tallest run. */
+static void add_run(const TextLayout *layout, TextLine *line, const TextPiece *piece, UINT32 start, UINT32 end)
+{
+	TextRun *grown = line->runs ? HeapReAlloc(GetProcessHeap(), 0, line->runs, (line->run_count + 1) * sizeof(TextRun)) : ALLOC(sizeof(TextRun));
+	TextRun *run;
+	float height;
+	if (!grown)
+		return;
+	line->runs = grown;
+	run = &grown[line->run_count];
+	if (!build_run(layout, piece, start, end, run))
+		return;
+	++line->run_count;
+	line->width += run->width;
+	height = run->ascent + run->descent + run->gap;
+	if (run->ascent > line->baseline)
+		line->baseline = run->ascent;
+	if (height > line->height)
+		line->height = height;
+}
+
+/* Places the runs of a line from the left, in the order they are seen in: from the highest level down, each stretch of runs at that level
+ * or above is turned round. The spaces at the end of a line that reads from the right hang over its left edge. */
+static void place_runs(const TextLayout *layout, TextLine *line, float spaces)
+{
+	UINT32 *order = ALLOC(line->run_count * sizeof(UINT32));
+	UINT32 index, level = 0;
+	float pen = reads_from_right(layout) ? -spaces : 0;
+	for (index = 0; index < line->run_count; ++index) {
+		if (order)
+			order[index] = index;
+		if (line->runs[index].level > level)
+			level = line->runs[index].level;
+	}
+	for (; order && level; --level)
+		for (index = 0; index < line->run_count; ++index) {
+			UINT32 first = index, last;
+			while (index < line->run_count && line->runs[order[index]].level >= level)
+				++index;
+			for (last = index; first + 1 < last; ++first) {
+				const UINT32 moved = order[first];
+				order[first] = order[--last];
+				order[last] = moved;
+			}
+		}
+	for (index = 0; index < line->run_count; ++index) {
+		TextRun *run = &line->runs[order ? order[index] : index];
+		run->x = pen;
+		pen += run->width;
+	}
+	FREE(order);
 }
 
 /* Does the character before `position` allow a line to end there? */
@@ -549,40 +905,36 @@ static BOOL can_break_after(const TextLayout *layout, UINT32 position)
 
 static void relayout(TextLayout *layout)
 {
-	UINT32 position = 0, capacity = 0;
+	UINT32 position = 0, capacity = 0, piece = 0;
 	float limit = layout->wrapping == DWRITE_WORD_WRAPPING_NO_WRAP ? 3.4e38f : layout->max_width;
+	TextPieces pieces = {0};
+	float *advances = NULL;
 	if (!layout->dirty)
 		return;
 	free_lines(layout);
 	layout->dirty = FALSE;
 	layout->total_height = layout->widest = layout->widest_with_space = 0;
+	if (layout->length && (!find_pieces(layout, &pieces) || !(advances = find_advances(layout, &pieces)))) {
+		free_pieces(&pieces);
+		return;
+	}
 	while (position < layout->length || (!layout->line_count && !layout->length)) {
-		UINT32 start = position, end = position, brk = 0, content_end, newline = 0, run_start, trailing = 0;
-		float width = 0, last_break_width = 0;
+		UINT32 start = position, end = position, brk = 0, content_end, newline = 0, index, trailing = 0;
+		float width = 0, last_break_width = 0, spaces = 0;
 		TextLine *line;
 		BOOL hard = FALSE;
 		/* Find where the line ends: at a line break, or at the last break opportunity before the text overflows. */
 		while (end < layout->length) {
 			WCHAR c = layout->text[end];
-			float advance = 0;
+			float advance = advances[end];
 			if (c == '\r' || c == '\n') {
 				hard = TRUE;
 				break;
 			}
-			{
-				/* The advance of one character, from a one-character run of its settings. */
-				TextRun probe;
-				if (build_run(layout, end, end + 1, &probe)) {
-					advance = probe.advances[0];
-					IDWriteFontFace_Release(probe.face);
-					FREE(probe.glyphs);
-					FREE(probe.cluster_map);
-					FREE(probe.advances);
-				}
-			}
 			if (c == '\t' && layout->tab > 0)
 				advance = layout->tab - (float)(int)(width / layout->tab) * layout->tab;
-			if (width + advance > limit && end > start && c != ' ' && c != '\t') {
+			/* What takes no room, as the rest of a cluster does, stays with the character before it. */
+			if (advance > 0 && width + advance > limit && end > start && c != ' ' && c != '\t') {
 				if (brk > start) {
 					end = brk;
 					width = last_break_width;
@@ -614,7 +966,7 @@ static void relayout(TextLayout *layout)
 			capacity = capacity ? capacity * 2 : 8;
 			grown = ALLOC(capacity * sizeof(TextLine));
 			if (!grown)
-				return;
+				break;
 			if (layout->lines) {
 				memcpy(grown, layout->lines, layout->line_count * sizeof(TextLine));
 				FREE(layout->lines);
@@ -627,48 +979,31 @@ static void relayout(TextLayout *layout)
 		line->length = end - start;
 		line->newline = newline;
 		line->trailing = trailing;
-		/* The runs of the line: stretches of characters with the same font settings. */
-		run_start = start;
-		{
-			UINT32 runs = 0, limit_runs = 4;
-			line->runs = ALLOC(limit_runs * sizeof(TextRun));
-			while (run_start < end) {
-				UINT32 run_end = run_start + 1;
-				TextRun *run;
-				while (run_end < end && layout->sizes[run_end] == layout->sizes[run_start] && layout->weights[run_end] == layout->weights[run_start] &&
-					layout->styles[run_end] == layout->styles[run_start] && family_at(layout, run_end) == family_at(layout, run_start) &&
-					span_at(layout, run_end) == span_at(layout, run_start))
-					++run_end;
-				if (runs == limit_runs) {
-					TextRun *grown = ALLOC(limit_runs * 2 * sizeof(TextRun));
-					memcpy(grown, line->runs, runs * sizeof(TextRun));
-					FREE(line->runs);
-					line->runs = grown;
-					limit_runs *= 2;
-				}
-				run = &line->runs[runs];
-				if (build_run(layout, run_start, run_end, run)) {
-					float ascent = run->ascent, height = run->ascent + run->descent + run->gap;
-					if (ascent > line->baseline)
-						line->baseline = ascent;
-					if (height > line->height)
-						line->height = height;
-					++runs;
-				}
-				run_start = run_end;
+		/* The runs of the line: the parts of the pieces that stand on it. */
+		while (piece < pieces.count && pieces.items[piece].start + pieces.items[piece].length <= start)
+			++piece;
+		for (index = piece; index < pieces.count && pieces.items[index].start < end; ++index) {
+			const TextPiece *whole = &pieces.items[index];
+			const UINT32 first = whole->start > start ? whole->start : start, last = whole->start + whole->length < end ? whole->start + whole->length : end;
+			const UINT32 base = reads_from_right(layout) ? ITEM_RIGHT | 0x10000 : 0;
+			if (last > content_end && ITEM_LEVEL(whole->item) != ITEM_LEVEL(base)) {
+				/* The spaces a line ends with run as the paragraph does, whatever the text before them. */
+				TextPiece rest = *whole;
+				rest.item = (whole->item & 0xffff) | base;
+				if (first < content_end)
+					add_run(layout, line, whole, first, content_end);
+				add_run(layout, line, &rest, first > content_end ? first : content_end, last);
+			} else {
+				add_run(layout, line, whole, first, last);
 			}
-			line->run_count = runs;
 		}
-		if (!line->height && layout->line_count) {
+		if (!line->height) {
 			/* An empty line is as tall as the text's font. */
 			TextRun probe;
-			if (layout->length && build_run(layout, layout->length - 1, layout->length, &probe)) {
+			if (piece < pieces.count && pieces.items[piece].start <= start && build_run(layout, &pieces.items[piece], start, start + 1, &probe)) {
 				line->baseline = probe.ascent;
 				line->height = probe.ascent + probe.descent + probe.gap;
-				IDWriteFontFace_Release(probe.face);
-				FREE(probe.glyphs);
-				FREE(probe.cluster_map);
-				FREE(probe.advances);
+				free_run(&probe);
 			} else if (!layout->length) {
 				/* No text has no run to ask, so the font of the format answers. */
 				IDWriteFontFace *face = face_for(family_at(layout, 0), (DWRITE_FONT_WEIGHT)layout->weights[0], layout->stretch, (DWRITE_FONT_STYLE)layout->styles[0]);
@@ -683,24 +1018,13 @@ static void relayout(TextLayout *layout)
 				}
 			}
 		}
-		{
-			UINT32 run;
-			for (run = 0; run < line->run_count; ++run)
-				line->width += line->runs[run].width;
-		}
 		/* Spaces at the end of a line do not count toward its width. */
-		{
-			float spaces = 0;
-			UINT32 index;
-			for (index = 0; index < trailing && line->run_count; ++index) {
-				TextRun *last = &line->runs[line->run_count - 1];
-				UINT32 glyph = (UINT32)last->cluster_map[end - last->start - 1 - index];
-				spaces += last->advances[glyph];
-			}
-			if (line->width > layout->widest_with_space)
-				layout->widest_with_space = line->width;
-			line->width -= spaces;
-		}
+		for (index = 0; index < trailing; ++index)
+			spaces += advances[content_end + index];
+		place_runs(layout, line, spaces);
+		if (line->width > layout->widest_with_space)
+			layout->widest_with_space = line->width;
+		line->width -= spaces;
 		if (layout->spacing_method == DWRITE_LINE_SPACING_METHOD_UNIFORM && layout->line_spacing > 0) {
 			line->height = layout->line_spacing;
 			line->baseline = layout->line_baseline;
@@ -714,6 +1038,8 @@ static void relayout(TextLayout *layout)
 		if (!layout->length)
 			break;
 	}
+	FREE(advances);
+	free_pieces(&pieces);
 }
 
 static HRESULT STDMETHODCALLTYPE tl_line_metrics(IDWriteTextLayout *self, DWRITE_LINE_METRICS *metrics, UINT32 max, UINT32 *count)
@@ -782,7 +1108,7 @@ static HRESULT STDMETHODCALLTYPE tl_overhang(IDWriteTextLayout *self, DWRITE_OVE
 	return S_OK;
 }
 
-/* One cluster per character, with the width of its glyph. */
+/* The clusters in the order of the text: a character each, but for the letters drawn as one and the marks over a letter. */
 static HRESULT STDMETHODCALLTYPE tl_clusters(IDWriteTextLayout *self, DWRITE_CLUSTER_METRICS *metrics, UINT32 max, UINT32 *count)
 {
 	TextLayout *layout = LAYOUT_OF(self);
@@ -793,27 +1119,20 @@ static HRESULT STDMETHODCALLTYPE tl_clusters(IDWriteTextLayout *self, DWRITE_CLU
 		UINT32 run_index;
 		for (run_index = 0; run_index < line->run_count; ++run_index) {
 			const TextRun *run = &line->runs[run_index];
-			UINT32 glyph;
-			for (glyph = 0; glyph < run->glyph_count; ++glyph) {
+			UINT32 unit, next;
+			for (unit = 0; unit < run->length; unit = next) {
+				float width;
+				next = cluster_at(run, unit, &width);
 				if (metrics && total < max) {
-					UINT32 unit, first = run->length;
+					const WCHAR c = layout->text[run->start + unit];
 					DWRITE_CLUSTER_METRICS *item = &metrics[total];
 					memset(item, 0, sizeof(*item));
-					for (unit = 0; unit < run->length; ++unit)
-						if (run->cluster_map[unit] == glyph) {
-							first = unit;
-							break;
-						}
-					item->width = run->advances[glyph];
-					item->length = (run->glyph_count && glyph + 1 < run->glyph_count) ? 1 : 1;
-					if (first < run->length) {
-						WCHAR c = layout->text[run->start + first];
-						item->isWhitespace = c == ' ' || c == '\t';
-						item->isNewline = c == '\n' || c == '\r';
-						item->canWrapLineAfter = can_break_after(layout, run->start + first);
-						if (c >= 0xd800 && c < 0xdc00)
-							item->length = 2;
-					}
+					item->width = width;
+					item->length = (UINT16)(next - unit);
+					item->isWhitespace = c == ' ' || c == '\t';
+					item->isNewline = c == '\n' || c == '\r';
+					item->canWrapLineAfter = can_break_after(layout, run->start + next - 1);
+					item->isRightToLeft = run->level & 1;
 				}
 				++total;
 			}
@@ -834,10 +1153,11 @@ static HRESULT STDMETHODCALLTYPE tl_min_width(IDWriteTextLayout *self, FLOAT *wi
 		UINT32 run_index;
 		for (run_index = 0; run_index < line->run_count; ++run_index) {
 			const TextRun *run = &line->runs[run_index];
-			UINT32 unit;
-			for (unit = 0; unit < run->length; ++unit) {
-				WCHAR c = layout->text[run->start + unit];
-				float advance = run->advances[run->cluster_map[unit]];
+			UINT32 unit = 0;
+			while (unit < run->length) {
+				const WCHAR c = layout->text[run->start + unit];
+				float advance;
+				unit = cluster_at(run, unit, &advance);
 				if (c == ' ' || c == '\t') {
 					current = 0;
 				} else {
@@ -853,33 +1173,48 @@ static HRESULT STDMETHODCALLTYPE tl_min_width(IDWriteTextLayout *self, FLOAT *wi
 	return S_OK;
 }
 
-/* The x of a text position on its line, from the advances of the characters before it. */
-static BOOL locate_position(TextLayout *layout, UINT32 position, UINT32 *line_index, float *x, float *width)
+/* The next cluster of a run from a unit on, as a cell of the line: the characters it stands for and the place it is seen at. `before` is the
+ * width of the clusters before it. Returns the unit past it. */
+static UINT32 next_cell(const TextLayout *layout, const TextLine *line, const TextRun *run, UINT32 unit, float *before, DWRITE_HIT_TEST_METRICS *cell)
+{
+	const float left = alignment_offset(layout, line->width) + run->x;
+	const UINT32 next = cluster_at(run, unit, &cell->width);
+	cell->textPosition = run->start + unit;
+	cell->length = next - unit;
+	cell->left = run->level & 1 ? left + run->width - *before - cell->width : left + *before;
+	cell->bidiLevel = run->level;
+	*before += cell->width;
+	return next;
+}
+
+/* The line of a text position and the cell of its character, or the place past the text of the line. */
+static BOOL locate_position(TextLayout *layout, UINT32 position, UINT32 *line_index, DWRITE_HIT_TEST_METRICS *cell)
 {
 	UINT32 index;
 	relayout(layout);
+	memset(cell, 0, sizeof(*cell));
 	for (index = 0; index < layout->line_count; ++index) {
 		const TextLine *line = &layout->lines[index];
 		if (position < line->start + line->length + line->newline || index + 1 == layout->line_count) {
-			float pen = alignment_offset(layout, line->width);
+			float end = 0;
 			UINT32 run_index;
-			*width = 0;
+			*line_index = index;
 			for (run_index = 0; run_index < line->run_count; ++run_index) {
 				const TextRun *run = &line->runs[run_index];
-				UINT32 unit;
-				for (unit = 0; unit < run->length; ++unit) {
-					float advance = run->cluster_map[unit] < run->glyph_count ? run->advances[run->cluster_map[unit]] : 0;
-					if (run->start + unit == position) {
-						*line_index = index;
-						*x = pen;
-						*width = advance;
+				float before = 0;
+				UINT32 unit = 0;
+				while (unit < run->length) {
+					unit = next_cell(layout, line, run, unit, &before, cell);
+					if (position >= cell->textPosition && position - cell->textPosition < cell->length)
 						return TRUE;
-					}
-					pen += advance;
 				}
+				if (reads_from_right(layout) ? run->x < end : run->x + run->width > end)
+					end = reads_from_right(layout) ? run->x : run->x + run->width;
 			}
-			*line_index = index;
-			*x = pen;
+			memset(cell, 0, sizeof(*cell));
+			cell->textPosition = position;
+			cell->length = 1;
+			cell->left = alignment_offset(layout, line->width) + end;
 			return TRUE;
 		}
 	}
@@ -913,35 +1248,39 @@ static HRESULT STDMETHODCALLTYPE tl_hit_point(IDWriteTextLayout *self, FLOAT x, 
 			break;
 	}
 	{
+		/* The leftmost cell that ends past the point. There is none behind the text, where a line that reads from the right begins: its
+		 * rightmost cell stands for that place. */
 		const TextLine *line = &layout->lines[found];
-		float pen = alignment_offset(layout, line->width);
-		UINT32 run_index, position = line->start;
+		float right = alignment_offset(layout, line->width);
+		UINT32 run_index;
 		top = line_top(layout, found);
 		for (run_index = 0; run_index < line->run_count; ++run_index) {
 			const TextRun *run = &line->runs[run_index];
-			UINT32 unit;
-			for (unit = 0; unit < run->length; ++unit) {
-				float advance = run->cluster_map[unit] < run->glyph_count ? run->advances[run->cluster_map[unit]] : 0;
-				position = run->start + unit;
-				if (x < pen + advance) {
-					metrics->textPosition = position;
-					metrics->length = 1;
-					metrics->left = pen;
-					metrics->top = top;
-					metrics->width = advance;
-					metrics->height = line->height;
-					metrics->isText = TRUE;
-					*trailing = x >= pen + advance / 2;
-					*inside = x >= pen && y >= top && y < top + line->height;
-					return S_OK;
-				}
-				pen += advance;
+			float before = 0;
+			UINT32 unit = 0;
+			while (unit < run->length) {
+				DWRITE_HIT_TEST_METRICS cell = {0};
+				BOOL past;
+				unit = next_cell(layout, line, run, unit, &before, &cell);
+				past = x < cell.left + cell.width;
+				if (past ? !*inside || cell.left < metrics->left : !*inside && reads_from_right(layout) && (!metrics->length || cell.left > metrics->left))
+					*metrics = cell;
+				*inside |= past;
+				if (cell.left + cell.width > right)
+					right = cell.left + cell.width;
 			}
 		}
-		metrics->textPosition = line->start + line->length;
-		metrics->left = pen;
 		metrics->top = top;
 		metrics->height = line->height;
+		if (metrics->length) {
+			const float middle = metrics->left + metrics->width / 2;
+			metrics->isText = TRUE;
+			*trailing = metrics->bidiLevel & 1 ? x < middle : x >= middle;
+			*inside = *inside && x >= metrics->left && y >= top && y < top + line->height;
+			return S_OK;
+		}
+		metrics->textPosition = line->start + line->length;
+		metrics->left = right;
 		*trailing = TRUE;
 	}
 	return S_OK;
@@ -949,43 +1288,61 @@ static HRESULT STDMETHODCALLTYPE tl_hit_point(IDWriteTextLayout *self, FLOAT x, 
 static HRESULT STDMETHODCALLTYPE tl_hit_position(IDWriteTextLayout *self, UINT32 position, WINBOOL trailing, FLOAT *x, FLOAT *y, DWRITE_HIT_TEST_METRICS *metrics)
 {
 	TextLayout *layout = LAYOUT_OF(self);
+	DWRITE_HIT_TEST_METRICS cell;
 	UINT32 line_index = 0;
-	float left = 0, width = 0;
-	if (!locate_position(layout, position, &line_index, &left, &width))
+	if (!locate_position(layout, position, &line_index, &cell))
 		return E_FAIL;
-	*x = left + (trailing ? width : 0);
+	/* A character written from the right begins at its right edge. */
+	*x = cell.left + ((cell.bidiLevel & 1) != (trailing != 0) ? cell.width : 0);
 	*y = line_top(layout, line_index);
 	if (metrics) {
-		memset(metrics, 0, sizeof(*metrics));
-		metrics->textPosition = position;
-		metrics->length = 1;
-		metrics->left = left;
+		*metrics = cell;
 		metrics->top = *y;
-		metrics->width = width;
 		metrics->height = layout->lines[line_index].height;
 		metrics->isText = TRUE;
 	}
 	return S_OK;
 }
+/* One box around the characters of the range that stand on its first line, up to the width of the text when the range goes on below. */
 static HRESULT STDMETHODCALLTYPE tl_hit_range(IDWriteTextLayout *self, UINT32 position, UINT32 length, FLOAT x, FLOAT y, DWRITE_HIT_TEST_METRICS *metrics, UINT32 max, UINT32 *count)
 {
 	TextLayout *layout = LAYOUT_OF(self);
-	UINT32 line_index = 0, last_line = 0;
-	float left = 0, width = 0, right = 0, last_left = 0, last_width = 0;
+	DWRITE_HIT_TEST_METRICS cell;
+	const TextLine *line;
+	const UINT32 end = position < layout->length && length < layout->length - position ? position + length : layout->length;
+	UINT32 line_index = 0, run_index;
+	float left, right;
 	*count = 1;
-	if (!locate_position(layout, position, &line_index, &left, &width) ||
-		!locate_position(layout, length ? position + length - 1 : position, &last_line, &last_left, &last_width))
+	if (!locate_position(layout, position, &line_index, &cell))
 		return E_FAIL;
-	right = last_left + last_width;
 	if (!metrics || !max)
 		return metrics ? E_NOT_SUFFICIENT_BUFFER : S_OK;
+	line = &layout->lines[line_index];
+	left = cell.left;
+	right = cell.left + cell.width;
+	for (run_index = 0; run_index < line->run_count; ++run_index) {
+		const TextRun *run = &line->runs[run_index];
+		float before = 0;
+		UINT32 unit = 0;
+		while (unit < run->length) {
+			unit = next_cell(layout, line, run, unit, &before, &cell);
+			if (cell.textPosition + cell.length <= position || cell.textPosition >= end)
+				continue;
+			if (cell.left < left)
+				left = cell.left;
+			if (cell.left + cell.width > right)
+				right = cell.left + cell.width;
+		}
+	}
+	if (end > line->start + line->length + line->newline)
+		right = layout->widest;
 	memset(&metrics[0], 0, sizeof(metrics[0]));
 	metrics[0].textPosition = position;
 	metrics[0].length = length;
 	metrics[0].left = x + left;
 	metrics[0].top = y + line_top(layout, line_index);
-	metrics[0].width = (last_line == line_index ? right : layout->widest) - left;
-	metrics[0].height = layout->lines[line_index].height;
+	metrics[0].width = right - left;
+	metrics[0].height = line->height;
 	metrics[0].isText = TRUE;
 	return S_OK;
 }
@@ -1000,18 +1357,18 @@ static HRESULT STDMETHODCALLTYPE tl_draw(IDWriteTextLayout *self, void *context,
 	top = origin_y + paragraph_offset(layout);
 	for (line_index = 0; line_index < layout->line_count; ++line_index) {
 		const TextLine *line = &layout->lines[line_index];
-		float pen = origin_x + alignment_offset(layout, line->width);
+		const float pen = origin_x + alignment_offset(layout, line->width);
 		UINT32 run_index;
 		for (run_index = 0; run_index < line->run_count; ++run_index) {
 			const TextRun *run = &line->runs[run_index];
+			const float left = pen + run->x;
 			DWRITE_GLYPH_RUN glyph_run;
 			DWRITE_GLYPH_RUN_DESCRIPTION description;
 			HRESULT result;
 			if (run->inline_object) {
-				if (run->width > 0 && FAILED(result = renderer->lpVtbl->DrawInlineObject(renderer, context, pen, top + line->baseline - run->ascent,
-					run->inline_object, FALSE, FALSE, NULL)))
+				if (run->width > 0 && FAILED(result = renderer->lpVtbl->DrawInlineObject(renderer, context, left, top + line->baseline - run->ascent,
+					run->inline_object, FALSE, run->level & 1, NULL)))
 					return result;
-				pen += run->width;
 				continue;
 			}
 			memset(&glyph_run, 0, sizeof(glyph_run));
@@ -1020,17 +1377,19 @@ static HRESULT STDMETHODCALLTYPE tl_draw(IDWriteTextLayout *self, void *context,
 			glyph_run.glyphCount = run->glyph_count;
 			glyph_run.glyphIndices = run->glyphs;
 			glyph_run.glyphAdvances = run->advances;
+			glyph_run.glyphOffsets = run->offsets;
+			glyph_run.bidiLevel = run->level;
 			description.localeName = layout->locale;
 			description.string = layout->text + run->start;
 			description.stringLength = run->length;
 			description.clusterMap = run->cluster_map;
 			description.textPosition = run->start;
-			result = renderer->lpVtbl->DrawGlyphRun(renderer, context, pen, top + line->baseline,
+			/* A run written from the right is drawn from its right end. */
+			result = renderer->lpVtbl->DrawGlyphRun(renderer, context, run->level & 1 ? left + run->width : left, top + line->baseline,
 				layout->gdi_compatible && !layout->natural ? DWRITE_MEASURING_MODE_GDI_CLASSIC : layout->gdi_compatible ? DWRITE_MEASURING_MODE_GDI_NATURAL : DWRITE_MEASURING_MODE_NATURAL,
 				&glyph_run, &description, NULL);
 			if (FAILED(result))
 				return result;
-			pen += run->width;
 		}
 		top += line->height;
 	}
@@ -1052,6 +1411,7 @@ static HRESULT STDMETHODCALLTYPE f1_set_fallback(IDWriteTextLayout *self, IDWrit
 	if (layout->fallback)
 		IDWriteFontFallback_Release(layout->fallback);
 	layout->fallback = fallback;
+	layout->dirty = TRUE;
 	return S_OK;
 }
 static HRESULT STDMETHODCALLTYPE f1_get_fallback(IDWriteTextLayout *self, IDWriteFontFallback **fallback)

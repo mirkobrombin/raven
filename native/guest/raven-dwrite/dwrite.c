@@ -35,6 +35,8 @@ __declspec(dllimport) DWORD WINAPI RavenFontRender(DWORD font, DWORD glyph, INT3
 __declspec(dllimport) DWORD WINAPI RavenFontOutline(DWORD font, DWORD glyph, void *buffer, DWORD capacity);
 __declspec(dllimport) DWORD WINAPI RavenFontTable(DWORD font, DWORD tag, DWORD offset, void *buffer, DWORD capacity);
 __declspec(dllimport) DWORD WINAPI RavenFontName(DWORD font, DWORD name_id, char *buffer, DWORD capacity);
+__declspec(dllimport) DWORD WINAPI RavenFontShape(DWORD font, const WCHAR *text, DWORD count, UINT32 item, UINT32 *shapes);
+__declspec(dllimport) DWORD WINAPI RavenTextItems(const WCHAR *text, DWORD count, DWORD level, UINT32 *items);
 __declspec(dllimport) void WINAPI RavenTrace(const char *text);
 
 /* ---- what the host answers about a font, kept: each glyph of each line of text would otherwise cross into the runtime, tens of
