@@ -130,6 +130,9 @@ static DWORD WINAPI serve(void *unused)
 	}
 }
 
+/* Set when the head of an answer is there, which an asynchronous request says later. */
+static HANDLE answered;
+
 static HINTERNET open_socket(HINTERNET session, USHORT port, DWORD_PTR context)
 {
 	DWORD status = 0, size = sizeof status;
@@ -138,7 +141,7 @@ static HINTERNET open_socket(HINTERNET session, USHORT port, DWORD_PTR context)
 	const HINTERNET request = connection ? WinHttpOpenRequest(connection, L"GET", L"/chat", NULL, NULL, NULL, 0) : NULL;
 	HINTERNET socket = NULL;
 	if (request && WinHttpSetOption(request, WINHTTP_OPTION_UPGRADE_TO_WEB_SOCKET, NULL, 0) && WinHttpSendRequest(request, NULL, 0, NULL, 0, 0, 0) &&
-		WinHttpReceiveResponse(request, NULL) &&
+		WinHttpReceiveResponse(request, NULL) && (!answered || !WaitForSingleObject(answered, 5000)) &&
 		WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, NULL, &status, &size, NULL) && status == 101)
 		socket = WinHttpWebSocketCompleteUpgrade(request, context);
 	size = sizeof protocol;
@@ -225,6 +228,8 @@ static DWORD read_thread;
 
 static void CALLBACK changed(HINTERNET handle, DWORD_PTR context, DWORD status, void *information, DWORD length)
 {
+	if (status == WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE)
+		SetEvent(answered);
 	if (context != 77)
 		return;
 	switch (status) {
@@ -250,6 +255,7 @@ static int asynchronous(USHORT port)
 	const HINTERNET session = WinHttpOpen(L"raven", WINHTTP_ACCESS_TYPE_NO_PROXY, NULL, NULL, WINHTTP_FLAG_ASYNC);
 	HINTERNET socket;
 	DWORD total = 0;
+	answered = CreateEventW(NULL, FALSE, FALSE, NULL);
 	read_done = CreateEventW(NULL, FALSE, FALSE, NULL);
 	send_done = CreateEventW(NULL, FALSE, FALSE, NULL);
 	close_done = CreateEventW(NULL, FALSE, FALSE, NULL);

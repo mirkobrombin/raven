@@ -119,6 +119,14 @@ static DWORD WINAPI serve_kept(void *unused)
 	return 0;
 }
 
+/* Waits until another thread has counted up to a number. */
+static int comes(const volatile int *count, int number)
+{
+	for (int waited = 0; *count < number && waited < 10000; waited += 5)
+		Sleep(5);
+	return *count >= number;
+}
+
 static SOCKET async_listener;
 
 /* Answers one request with a short body, for the asynchronous client. */
@@ -157,7 +165,7 @@ static DWORD WINAPI serve_chain(void *unused)
  * first DATA_AVAILABLE also waits for the notification of a second request (context 2), which must not wait behind it. */
 static char chain_buffer[4096];
 static DWORD chain_total;
-static int chain_depth, chain_deepest, chain_done, chain_failed, other_failed, other_closed, closed_inside, late_closed, after_closing;
+static volatile int chain_depth, chain_deepest, chain_done, chain_failed, other_failed, other_closed, closed_inside, late_answered, late_closed, after_closing;
 static HINTERNET chain_other;
 static HANDLE other_ready;
 
@@ -201,6 +209,7 @@ static void CALLBACK chain_callback(HINTERNET handle, DWORD_PTR context, DWORD s
 	/* The third request: nothing may follow its HANDLE_CLOSING. */
 	if (context == 3) {
 		if (late_closed) after_closing = 1;
+		if (status == WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE) late_answered = 1;
 		if (status == WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING) late_closed = 1;
 		return;
 	}
@@ -229,7 +238,7 @@ static int chained(USHORT port)
 	HINTERNET session = WinHttpOpen(L"raven-test", WINHTTP_ACCESS_TYPE_NO_PROXY, NULL, NULL, WINHTTP_FLAG_ASYNC);
 	if (!session) return 130;
 	WinHttpSetStatusCallback(session, chain_callback, WINHTTP_CALLBACK_FLAG_DATA_AVAILABLE | WINHTTP_CALLBACK_FLAG_READ_COMPLETE |
-		WINHTTP_CALLBACK_FLAG_REQUEST_ERROR | WINHTTP_CALLBACK_FLAG_HANDLES, 0);
+		WINHTTP_CALLBACK_FLAG_REQUEST_ERROR | WINHTTP_CALLBACK_FLAG_HEADERS_AVAILABLE | WINHTTP_CALLBACK_FLAG_HANDLES, 0);
 	HINTERNET connection = WinHttpConnect(session, L"127.0.0.1", port, 0);
 	HINTERNET request = connection ? WinHttpOpenRequest(connection, L"GET", L"/chain", NULL, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, 0) : NULL;
 	if (!request || !WinHttpSendRequest(request, NULL, 0, NULL, 0, 0, 0) || !WinHttpReceiveResponse(request, NULL)) return 131;
@@ -238,20 +247,22 @@ static int chained(USHORT port)
 	if (!other || !other_ready || !WinHttpSendRequest(other, NULL, 0, NULL, 0, 0, 2) || !WinHttpReceiveResponse(other, NULL)) return 135;
 	chain_other = other;
 	if (!WinHttpQueryDataAvailable(request, NULL)) return 132;
-	if (!chain_done || chain_failed || chain_total != sizeof chain_buffer || chain_buffer[4095] != (char)('a' + 4095 % 26)) return 133;
+	if (!comes(&chain_done, 1) || chain_failed || chain_total != sizeof chain_buffer || chain_buffer[4095] != (char)('a' + 4095 % 26)) return 133;
 	if (chain_deepest != 1) return 134;
 	if (chain_other || other_failed) return 136;
-	if (!WinHttpQueryDataAvailable(other, NULL) || closed_inside || other_closed != 1) return 137;
+	if (!WinHttpQueryDataAvailable(other, NULL) || !comes(&other_closed, 1) || closed_inside || other_closed != 1) return 137;
 	CloseHandle(other_ready);
 	static char late_buffer[4096];
 	HINTERNET late = WinHttpOpenRequest(connection, L"GET", L"/late", NULL, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, 0);
 	body_go = CreateEventW(NULL, TRUE, FALSE, NULL);
-	if (!late || !body_go || !WinHttpSendRequest(late, NULL, 0, NULL, 0, 0, 3) || !WinHttpReceiveResponse(late, NULL)) return 138;
+	if (!late || !body_go || !WinHttpSendRequest(late, NULL, 0, NULL, 0, 0, 3) || !WinHttpReceiveResponse(late, NULL) || !comes(&late_answered, 1)) return 138;
 	HANDLE closer = CreateThread(NULL, 0, close_late, late, 0, NULL);
 	if (!closer) return 139;
 	/* The read returns TRUE, as Windows did when it started, and writes neither the buffer nor the count after HANDLE_CLOSING. */
 	const BOOL late_started = WinHttpReadData(late, late_buffer, sizeof late_buffer, (DWORD *)&late_read);
-	if (WaitForSingleObject(closer, 15000) != WAIT_OBJECT_0 || !late_closed || after_closing || !late_started || late_read || late_buffer[0])
+	const DWORD late_ended = WaitForSingleObject(closer, 15000);
+	Sleep(100);
+	if (late_ended != WAIT_OBJECT_0 || !late_closed || after_closing || !late_started || late_read || late_buffer[0])
 		return 140;
 	CloseHandle(closer);
 	CloseHandle(body_go);
@@ -263,28 +274,35 @@ static int chained(USHORT port)
 
 /* What the status callback saw: each notification in order, with the context and information it came with. */
 static DWORD seen[16];
-static int seen_count, wrong_context;
-static DWORD last_length, error_api, error_code;
+static volatile int seen_count, wrong_context;
+static DWORD last_length, error_api, error_code, seen_thread;
 static HINTERNET closing;
 static char *read_buffer;
 
 static void CALLBACK status_callback(HINTERNET handle, DWORD_PTR context, DWORD status, void *information, DWORD length)
 {
 	if (context != 0x1234) ++wrong_context;
-	if (seen_count < 16) seen[seen_count++] = status;
 	if (status == WINHTTP_CALLBACK_STATUS_DATA_AVAILABLE || status == WINHTTP_CALLBACK_STATUS_WRITE_COMPLETE)
 		last_length = *(DWORD *)information;
 	else if (status == WINHTTP_CALLBACK_STATUS_READ_COMPLETE)
 		last_length = information == read_buffer ? length : 0xffffffff;
 	else if (status == WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING)
 		closing = *(HINTERNET *)information;
+	else if (status == WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE)
+		seen_thread = GetCurrentThreadId();
 	else if (status == WINHTTP_CALLBACK_STATUS_REQUEST_ERROR) {
 		error_api = (DWORD)((WINHTTP_ASYNC_RESULT *)information)->dwResult;
 		error_code = ((WINHTTP_ASYNC_RESULT *)information)->dwError;
 	}
+	/* Last, for the thread that waits for the count. */
+	if (seen_count < 16) {
+		seen[seen_count] = status;
+		++seen_count;
+	}
 }
 
-/* In the asynchronous mode every operation reports its completion to the callback, and a failure is a notification, not a result. */
+/* In the asynchronous mode every operation reports its completion to the callback from another thread, those of one request in the order
+ * of the calls, and a failure is a notification, not a result. */
 static int asynchronous(USHORT port, USHORT closed_port)
 {
 	HINTERNET session = WinHttpOpen(L"raven-test", WINHTTP_ACCESS_TYPE_NO_PROXY, NULL, NULL, WINHTTP_FLAG_ASYNC);
@@ -296,15 +314,15 @@ static int asynchronous(USHORT port, USHORT closed_port)
 	HINTERNET request = connection ? WinHttpOpenRequest(connection, L"GET", L"/async", NULL, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, 0) : NULL;
 	if (!request) return 92;
 	if (!WinHttpSendRequest(request, NULL, 0, NULL, 0, 0, 0x1234) || !WinHttpReceiveResponse(request, NULL)) return 93;
-	DWORD available = 0;
-	if (!WinHttpQueryDataAvailable(request, &available) || available != 6 || last_length != 6) return 94;
+	if (!comes(&seen_count, 2) || !seen_thread || seen_thread == GetCurrentThreadId()) return 112;
+	if (!WinHttpQueryDataAvailable(request, NULL) || !comes(&seen_count, 3) || last_length != 6) return 94;
 	char body[8];
 	read_buffer = body;
-	if (!WinHttpReadData(request, body, 6, NULL) || last_length != 6 || !same_bytes(body, "async!", 6)) return 95;
+	if (!WinHttpReadData(request, body, 6, NULL) || !comes(&seen_count, 4) || last_length != 6 || !same_bytes(body, "async!", 6)) return 95;
 	DWORD_PTR value = 0;
 	DWORD size = sizeof(value);
 	if (!WinHttpQueryOption(request, WINHTTP_OPTION_CONTEXT_VALUE, &value, &size) || value != 0x1234) return 96;
-	if (!WinHttpCloseHandle(request) || closing != request) return 97;
+	if (!WinHttpCloseHandle(request) || !comes(&seen_count, 5) || closing != request) return 97;
 	const DWORD expected[] = {WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE, WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE,
 		WINHTTP_CALLBACK_STATUS_DATA_AVAILABLE, WINHTTP_CALLBACK_STATUS_READ_COMPLETE, WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING};
 	if (seen_count != 5 || wrong_context) return 98;
@@ -316,7 +334,7 @@ static int asynchronous(USHORT port, USHORT closed_port)
 	connection = WinHttpConnect(session, L"127.0.0.1", closed_port, 0);
 	request = connection ? WinHttpOpenRequest(connection, L"GET", L"/none", NULL, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, 0) : NULL;
 	if (!request || !WinHttpSendRequest(request, NULL, 0, NULL, 0, 0, 0x1234)) return 110;
-	if (seen_count != 1 || seen[0] != WINHTTP_CALLBACK_STATUS_REQUEST_ERROR || error_api != API_SEND_REQUEST || !error_code) return 111;
+	if (!comes(&seen_count, 1) || seen[0] != WINHTTP_CALLBACK_STATUS_REQUEST_ERROR || error_api != API_SEND_REQUEST || !error_code) return 111;
 	WinHttpCloseHandle(request);
 	WinHttpCloseHandle(connection);
 	WinHttpCloseHandle(session);
