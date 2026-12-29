@@ -550,7 +550,10 @@ struct InternetHandle : KernelObject {
 	std::string web_socket_key;
 	std::unique_ptr<WebSocket> web_socket;
 	bool receiving = false;
+	// The operations of an asynchronous request that wait for the thread at work on it.
 	using Work = std::function<void(ApiCall &)>;
+	std::deque<Work> pending;
+	bool working = false;
 	// Set by WinHttpCloseHandle under the lock of the notifications: after it only HANDLE_CLOSING goes out.
 	std::atomic<bool> closed = false;
 };
@@ -1161,6 +1164,54 @@ void register_wininet_api(ApiRegistry &registry, KernelContext &context)
 		works->waiting.erase(id);
 		return false;
 	};
+	// The operations of a request take place one after the other, in the order of their calls: one thread does all that are waiting, also
+	// those its callbacks ask for.
+	const auto work_off = [works](ApiCall &call, InternetHandle &request) {
+		for (;;) {
+			std::unique_lock lock(works->lock);
+			if (request.pending.empty()) {
+				request.working = false;
+				return;
+			}
+			const auto work = std::move(request.pending.front());
+			request.pending.pop_front();
+			lock.unlock();
+			try {
+				work(call);
+			} catch (...) {
+				// The thread left a callback without a return: the next call finds another one for what still waits.
+				lock.lock();
+				request.working = false;
+				throw;
+			}
+		}
+	};
+	// Does an operation, which answers its error and notifies its end: within the call, or later when a callback can tell the program.
+	const auto operate = [works, run_later, work_off, report](ApiCall &call, const std::shared_ptr<InternetHandle> &request, uint32_t api,
+		std::function<uint32_t(ApiCall &)> operation) {
+		if (!request->tells()) {
+			if (const auto error = operation(call)) call.fail(error);
+			else call.ret(1);
+			return;
+		}
+		std::unique_lock lock(works->lock);
+		request->pending.push_back([request, report, api, value = call[0], operation = std::move(operation)](ApiCall &inner) {
+			if (request->closed)
+				return;
+			if (const auto error = operation(inner))
+				report(inner, *request, value, api, error);
+		});
+		const bool working = std::exchange(request->working, true);
+		lock.unlock();
+		if (working || run_later(call, [request, work_off](ApiCall &inner) { work_off(inner, *request); })) {
+			call.ret(1);
+			return;
+		}
+		lock.lock();
+		request->pending.clear();
+		request->working = false;
+		call.fail(8);
+	};
 	winhttp("WinHttpOpen", 5, [add](ApiCall &call) {
 		auto session = std::make_shared<InternetHandle>();
 		session->agent = call[0] ? to_utf8(call.wide(call[0])) : std::string();
@@ -1238,29 +1289,30 @@ void register_wininet_api(ApiRegistry &registry, KernelContext &context)
 		if (!error && request.redirect_policy == 1 && was_secure && !(request.flags & flag_secure)) return http_redirect_failed;
 		return error;
 	};
-	winhttp("WinHttpSendRequest", 7, [handle_of, fail_handle, send_now, notify, report](ApiCall &call) {
+	winhttp("WinHttpSendRequest", 7, [handle_of, fail_handle, send_now, notify, operate](ApiCall &call) {
 		const auto request = handle_of(call[0], 13);
 		if (!request) { fail_handle(call, call[0]); return; }
-		request->pending_headers = call[1] ? counted(call, call[1], call.u32(2), true) : std::string();
-		request->upload.clear();
+		auto headers = call[1] ? counted(call, call[1], call.u32(2), true) : std::string();
+		std::string upload;
 		if (call[3] && call.u32(4)) {
 			const auto bytes = call.read(call[3], call.u32(4));
-			request->upload.assign(bytes.begin(), bytes.end());
+			upload.assign(bytes.begin(), bytes.end());
 		}
-		request->upload_total = std::max<uint64_t>(call.u32(5), request->upload.size());
-		request->exchange.reset();
-		request->waiting = true;
+		const uint64_t total = std::max<uint64_t>(call.u32(5), upload.size());
 		if (request->async)
 			request->context = call[6];
-		if (request->upload.size() >= request->upload_total)
-			if (const auto error = send_now(*request)) {
-				if (!request->tells()) { call.fail(error); return; }
-				call.ret(1);
-				report(call, *request, call[0], 5, error);
-				return;
-			}
-		call.ret(1);
-		notify(call, *request, call[0], 0x00400000U, {});
+		operate(call, request, 5, [request, send_now, notify, value = call[0], headers, upload, total](ApiCall &inner) -> uint32_t {
+			request->pending_headers = headers;
+			request->upload = upload;
+			request->upload_total = total;
+			request->exchange.reset();
+			request->waiting = true;
+			if (upload.size() >= total)
+				if (const auto error = send_now(*request))
+					return error;
+			notify(inner, *request, value, 0x00400000U, {});
+			return 0;
+		});
 	});
 	winhttp("WinHttpWriteData", 4, [handle_of, fail_handle, notify](ApiCall &call) {
 		const auto request = handle_of(call[0], 13);
