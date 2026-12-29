@@ -989,7 +989,7 @@ static void close_classes(HKEY key, BOOL for_user)
 		RegCloseKey(key);
 }
 
-static void register_interface(HKEY root, struct tl_type *type, const WCHAR *lib_guid, const TLIBATTR *attr)
+static void register_interface_in(REGSAM view, HKEY root, struct tl_type *type, const WCHAR *lib_guid, const TLIBATTR *attr)
 {
 	WCHAR path[64], guid[40], version[16];
 	HKEY key, sub;
@@ -997,7 +997,7 @@ static void register_interface(HKEY root, struct tl_type *type, const WCHAR *lib
 	const WCHAR *proxy = type->attr.typekind == TKIND_DISPATCH && !(type->attr.wTypeFlags & TYPEFLAG_FDUAL) ? L"{00020420-0000-0000-C000-000000000046}" : L"{00020424-0000-0000-C000-000000000046}";
 	format_guid(&type->attr.guid, guid);
 	wsprintfW(path, L"Interface\\%s", guid);
-	if (RegCreateKeyExW(root, path, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &key, NULL))
+	if (RegCreateKeyExW(root, path, 0, NULL, 0, KEY_ALL_ACCESS | view, NULL, &key, NULL))
 		return;
 	if (type->name)
 		set_string(key, NULL, type->name);
@@ -1019,6 +1019,13 @@ static void register_interface(HKEY root, struct tl_type *type, const WCHAR *lib
 		RegCloseKey(sub);
 	}
 	RegCloseKey(key);
+}
+
+/* Programs of both widths marshal the interfaces of a library, whichever of them registers it. */
+static void register_interface(HKEY root, struct tl_type *type, const WCHAR *lib_guid, const TLIBATTR *attr)
+{
+	register_interface_in(KEY_WOW64_64KEY, root, type, lib_guid, attr);
+	register_interface_in(KEY_WOW64_32KEY, root, type, lib_guid, attr);
 }
 
 static HRESULT register_lib(ITypeLib *iface, const WCHAR *path, const WCHAR *help, BOOL for_user)
@@ -1105,22 +1112,22 @@ HRESULT WINAPI RegisterTypeLibForUser(ITypeLib *lib, OLECHAR *path, OLECHAR *hel
 	return register_lib(lib, path, help, TRUE);
 }
 
-static void delete_tree(HKEY parent, const WCHAR *name)
+static void delete_tree(HKEY parent, const WCHAR *name, REGSAM view)
 {
 	HKEY key;
 	WCHAR child[256];
 	DWORD length;
-	if (RegOpenKeyExW(parent, name, 0, KEY_ALL_ACCESS, &key))
+	if (RegOpenKeyExW(parent, name, 0, KEY_ALL_ACCESS | view, &key))
 		return;
 	for (;;)
 	{
 		length = ARRAYSIZE(child);
 		if (RegEnumKeyExW(key, 0, child, &length, NULL, NULL, NULL, NULL))
 			break;
-		delete_tree(key, child);
+		delete_tree(key, child, view);
 	}
 	RegCloseKey(key);
-	RegDeleteKeyW(parent, name);
+	RegDeleteKeyExW(parent, name, view, 0);
 }
 
 static HRESULT unregister_lib(REFGUID library, WORD major, WORD minor, LCID lcid, SYSKIND kind, BOOL for_user)
@@ -1160,7 +1167,8 @@ static HRESULT unregister_lib(REFGUID library, WORD major, WORD minor, LCID lcid
 					WCHAR iid[40], iface_path[64];
 					format_guid(&type->attr.guid, iid);
 					wsprintfW(iface_path, L"Interface\\%s", iid);
-					delete_tree(root, iface_path);
+					delete_tree(root, iface_path, KEY_WOW64_64KEY);
+					delete_tree(root, iface_path, KEY_WOW64_32KEY);
 				}
 			}
 			ITypeInfo_Release(info);
@@ -1170,7 +1178,7 @@ static HRESULT unregister_lib(REFGUID library, WORD major, WORD minor, LCID lcid
 	SysFreeString(file);
 	format_guid(library, guid);
 	wsprintfW(path, L"TypeLib\\%s\\%x.%x", guid, major, minor);
-	delete_tree(root, path);
+	delete_tree(root, path, 0);
 	/* The library key goes only with its last version. */
 	wsprintfW(path, L"TypeLib\\%s", guid);
 	if (!RegOpenKeyExW(root, path, 0, KEY_ALL_ACCESS, &key))
