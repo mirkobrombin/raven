@@ -66,41 +66,22 @@ void undo_key(msi_package *package, HKEY root, const WCHAR *key)
 	undo_push(package, &entry);
 }
 
-// Records what a value holds before it changes; a NULL name stands for the key itself.
+// Records what a value holds before it changes; the default one has no name.
 void undo_registry(msi_package *package, HKEY root, const WCHAR *key, const WCHAR *name)
 {
-	undo_entry entry = { .kind = UNDO_REGISTRY, .root = root, .key = msi_copy(key), .name = name ? msi_copy(name) : NULL };
+	const REGSAM view = reg_key_view(root, key);
+	undo_entry entry = { .kind = UNDO_REGISTRY, .root = root, .key = msi_copy(key), .name = msi_copy(name ? name : L""), .view = view,
+		.present = key_present(root, key, view) };
 	HKEY handle;
-	entry.size = 0;
-	if (!RegOpenKeyExW(root, key, 0, KEY_READ | installer_view(root, key, reg_view), &handle)) {
-		if (name && !RegQueryValueExW(handle, name, NULL, &entry.type, NULL, &entry.size)) {
+	if (!RegOpenKeyExW(root, key, 0, KEY_READ | view, &handle)) {
+		if (!RegQueryValueExW(handle, entry.name, NULL, &entry.type, NULL, &entry.size)) {
 			entry.data = msi_alloc(entry.size + 2);
-			if (!RegQueryValueExW(handle, name, NULL, &entry.type, entry.data, &entry.size))
+			if (!RegQueryValueExW(handle, entry.name, NULL, &entry.type, entry.data, &entry.size))
 				entry.existed = TRUE;
-		} else if (!name)
-			entry.existed = TRUE;
+		}
 		RegCloseKey(handle);
 	}
 	undo_push(package, &entry);
-}
-
-static void delete_key_tree(HKEY root, const WCHAR *key)
-{
-	HKEY handle;
-	WCHAR name[256];
-	if (RegOpenKeyExW(root, key, 0, KEY_READ | KEY_WRITE | installer_view(root, key, reg_view), &handle))
-		return;
-	for (;;) {
-		DWORD size = ARRAYSIZE(name);
-		if (RegEnumKeyExW(handle, 0, name, &size, NULL, NULL, NULL, NULL))
-			break;
-		WCHAR *child = msi_alloc((lstrlenW(key) + size + 2) * sizeof(WCHAR));
-		wsprintfW(child, L"%s\\%s", key, name);
-		delete_key_tree(root, child);
-		msi_free(child);
-	}
-	RegCloseKey(handle);
-	RegDeleteKeyExW(root, key, installer_view(root, key, reg_view), 0);
 }
 
 // Takes away the keys that were made for an entry, from the lowest up, as long as nothing else has come into them.
@@ -171,32 +152,19 @@ void script_rollback(msi_package *package)
 		case UNDO_DIRECTORY:
 			RemoveDirectoryW(entry->path);
 			break;
-		case UNDO_KEY: {
-			HKEY handle;
-			if (entry->present == (UINT)lstrlenW(entry->key) &&
-				!RegCreateKeyExW(entry->root, entry->key, 0, NULL, 0, KEY_WRITE | entry->view, NULL, &handle, NULL))
-				RegCloseKey(handle);
-			remove_made_keys(entry);
-			break;
-		}
+		case UNDO_KEY:
 		case UNDO_REGISTRY: {
+			const BOOL had_key = entry->present == (UINT)lstrlenW(entry->key);
 			HKEY handle;
-			if (entry->name && entry->existed) {
-				if (!RegCreateKeyExW(entry->root, entry->key, 0, NULL, 0, KEY_WRITE | installer_view(entry->root, entry->key, reg_view), NULL, &handle, NULL)) {
+			if (had_key ? !RegCreateKeyExW(entry->root, entry->key, 0, NULL, 0, KEY_WRITE | entry->view, NULL, &handle, NULL) :
+					!RegOpenKeyExW(entry->root, entry->key, 0, KEY_WRITE | entry->view, &handle)) {
+				if (entry->existed)
 					RegSetValueExW(handle, entry->name, 0, entry->type, entry->data, entry->size);
-					RegCloseKey(handle);
-				}
-			} else if (entry->name) {
-				if (!RegOpenKeyExW(entry->root, entry->key, 0, KEY_READ | KEY_WRITE | installer_view(entry->root, entry->key, reg_view), &handle)) {
+				else if (entry->name)
 					RegDeleteValueW(handle, entry->name);
-					DWORD values = 0, keys = 0;
-					RegQueryInfoKeyW(handle, NULL, NULL, NULL, &keys, NULL, NULL, &values, NULL, NULL, NULL, NULL);
-					RegCloseKey(handle);
-					if (!values && !keys)
-						RegDeleteKeyExW(entry->root, entry->key, installer_view(entry->root, entry->key, reg_view), 0);
-				}
-			} else if (!entry->existed)
-				delete_key_tree(entry->root, entry->key);
+				RegCloseKey(handle);
+			}
+			remove_made_keys(entry);
 			break;
 		}
 		}
