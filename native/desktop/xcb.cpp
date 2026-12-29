@@ -99,6 +99,8 @@ struct XcbPresentation::State {
 	std::set<uint64_t> maximized;
 	// Windows that cover the screen, which the window manager shows full screen.
 	std::set<uint64_t> full_screens;
+	// The sizes the user may give a window, as DesktopPresentation::limits says them. They outlive a window that is made anew.
+	std::map<uint64_t,std::array<int32_t,4>> limits;
 	std::vector<DesktopEvent> pending;
 	uint64_t pointer_window=0,keyboard_window=0;
 	int32_t pointer_x=0,pointer_y=0,root_x=0,root_y=0;
@@ -646,6 +648,27 @@ struct XcbPresentation::State {
 		xcb_flush(connection);
 	}
 
+	void apply_limits(uint64_t handle,const Window &window) {
+		const auto found=limits.find(handle);
+		if (found==limits.end() || window.is_popup || window.embedded) return;
+		// WM_NORMAL_HINTS (ICCCM 4.1.2.3): PMinSize and PMaxSize say which of the sizes that follow the four unused fields count.
+		const auto &sizes=found->second;
+		uint32_t hints[18]{};
+		hints[0]=(sizes[0] || sizes[1] ? 16U : 0U) | (sizes[2] || sizes[3] ? 32U : 0U);
+		hints[5]=uint32_t(sizes[0]); hints[6]=uint32_t(sizes[1]);
+		hints[7]=uint32_t(sizes[2] ? sizes[2] : INT16_MAX); hints[8]=uint32_t(sizes[3] ? sizes[3] : INT16_MAX);
+		property(window.id,XCB_ATOM_WM_NORMAL_HINTS,XCB_ATOM_WM_SIZE_HINTS,32,18,hints);
+	}
+
+	void limit(uint64_t handle,std::array<int32_t,4> sizes) {
+		if (sizes==std::array<int32_t,4>{} && !limits.contains(handle)) return;
+		limits[handle]=sizes;
+		const auto found=windows.find(handle);
+		if (found==windows.end()) return;
+		apply_limits(handle,*found->second);
+		xcb_flush(connection);
+	}
+
 	void full_screen(uint64_t handle,bool wanted) {
 		if (wanted) full_screens.insert(handle); else full_screens.erase(handle);
 		const auto found=windows.find(handle);
@@ -682,6 +705,7 @@ struct XcbPresentation::State {
 				property(window->id,atoms[motif_hints],atoms[motif_hints],32,5,hints);
 				set_initial_state(*window);
 				apply_transient(handle,*window);
+				apply_limits(handle,*window);
 			}
 			set_title(*window,title);
 			xcb_map_window(connection,window->id);
@@ -1292,6 +1316,7 @@ DesktopPresentation XcbPresentation::callbacks()
 	result.minimize=[this](uint64_t handle) { state->minimize(handle); };
 	result.transient_for=[this](uint64_t handle,uint64_t owner) { state->transient_for(handle,owner); };
 	result.embed=[this](uint64_t handle,uint64_t host) { state->embed(handle,host); };
+	result.limits=[this](uint64_t handle,std::array<int32_t,4> sizes) { state->limit(handle,sizes); };
 	result.full_screen=[this](uint64_t handle,bool wanted) { state->full_screen(handle,wanted); };
 	return result;
 }
