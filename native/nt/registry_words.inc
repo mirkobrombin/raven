@@ -1018,7 +1018,6 @@
 {"RavenMetafileCreate", 5},
 {"RavenOpenAddress", 2},
 {"RavenTrace", 1},
-{"RavenWebSocketWork", 1},
 {"RcConsolidateFrames", 0},
 {"ReOpenFile", 4},
 {"ReadConsoleW", 5},

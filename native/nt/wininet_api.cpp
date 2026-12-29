@@ -23,6 +23,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <atomic>
 #include <deque>
 #include <functional>
 #include <future>
@@ -551,7 +552,7 @@ struct InternetHandle : KernelObject {
 	bool receiving = false;
 	using Work = std::function<void(ApiCall &)>;
 	// Set by WinHttpCloseHandle under the lock of the notifications: after it only HANDLE_CLOSING goes out.
-	bool closed = false;
+	std::atomic<bool> closed = false;
 };
 
 // Splits a URL into scheme, host, port and the path with its query; false when it is not an http or https URL.
@@ -1039,8 +1040,6 @@ void register_wininet_api(ApiRegistry &registry, KernelContext &context)
 	// READ_COMPLETE or DATA_AVAILABLE would otherwise nest one callback a chunk, past what a stack holds. One for another handle is
 	// sent at once. HANDLE_CLOSING is the last notification for its handle, so it also waits for the callback another thread is in
 	// for that handle. Information a notification carries is copied to guest scratch memory for its callback.
-	// shortcut: a callback that waits inside itself for a later notification of its own handle hangs; send from a thread of the
-	// runtime's when a program needs that.
 	struct Notification {
 		uint64_t callback;
 		std::array<uint64_t, 5> arguments;
@@ -1128,38 +1127,38 @@ void register_wininet_api(ApiRegistry &registry, KernelContext &context)
 		return bytes;
 	};
 	// WINHTTP_ASYNC_RESULT: the API that failed (API_RECEIVE_RESPONSE 1 to API_SEND_REQUEST 5) and its error.
-	const auto report = [notify](ApiCall &call, InternetHandle &request, uint32_t api, uint32_t error) {
+	const auto report = [notify](ApiCall &call, InternetHandle &request, uint64_t value, uint32_t api, uint32_t error) {
 		std::vector<uint8_t> result(call.pointer_width() * 2);
 		std::memcpy(result.data(), &api, 4);
 		std::memcpy(result.data() + call.pointer_width(), &error, 4);
-		notify(call, request, call[0], 0x00200000U, result);
+		notify(call, request, value, 0x00200000U, result);
 	};
 	// Work for another thread of the program, whose routine is one of the runtime's functions.
-	struct InternetWorks {
+	struct Works {
 		std::mutex lock;
 		std::map<uint32_t, InternetHandle::Work> waiting;
 		uint32_t last = 0;
 	};
-	const auto internet_works = std::make_shared<InternetWorks>();
-	registry.add("RavenInternetWork", 1, [internet_works](ApiCall &call) {
-		std::unique_lock lock(internet_works->lock);
-		const auto found = internet_works->waiting.extract(call.u32(0));
+	const auto works = std::make_shared<Works>();
+	registry.add("RavenInternetWork", 1, [works](ApiCall &call) {
+		std::unique_lock lock(works->lock);
+		const auto found = works->waiting.extract(call.u32(0));
 		lock.unlock();
 		call.ret(0);
 		if (found)
 			found.mapped()(call);
 	});
-	const auto run_later = [&registry, &context, internet_works](ApiCall &call, InternetHandle::Work work) {
-		std::unique_lock lock(internet_works->lock);
-		const uint32_t id = ++internet_works->last;
-		internet_works->waiting.emplace(id, std::move(work));
+	const auto run_later = [&registry, &context, works](ApiCall &call, InternetHandle::Work work) {
+		std::unique_lock lock(works->lock);
+		const uint32_t id = ++works->last;
+		works->waiting.emplace(id, std::move(work));
 		lock.unlock();
 		auto start = call.with({context.modules.resolve(PEImport{"ravenhost.dll", "RavenInternetWork", 0, false, 0}), id, 0});
 		registry.handler("QueueUserWorkItem")(start);
 		if (start.result)
 			return true;
 		lock.lock();
-		internet_works->waiting.erase(id);
+		works->waiting.erase(id);
 		return false;
 	};
 	winhttp("WinHttpOpen", 5, [add](ApiCall &call) {
@@ -1257,7 +1256,7 @@ void register_wininet_api(ApiRegistry &registry, KernelContext &context)
 			if (const auto error = send_now(*request)) {
 				if (!request->tells()) { call.fail(error); return; }
 				call.ret(1);
-				report(call, *request, 5, error);
+				report(call, *request, call[0], 5, error);
 				return;
 			}
 		call.ret(1);
@@ -1285,7 +1284,7 @@ void register_wininet_api(ApiRegistry &registry, KernelContext &context)
 		if (error) {
 			if (!request->tells()) { call.fail(error); return; }
 			call.ret(1);
-			report(call, *request, 1, error);
+			report(call, *request, call[0], 1, error);
 			return;
 		}
 		call.ret(1);
@@ -1305,7 +1304,7 @@ void register_wininet_api(ApiRegistry &registry, KernelContext &context)
 			if (const auto error = offload([exchange] { return exchange->fill(1); }); error && exchange->body.empty()) {
 				if (!request->tells()) { call.fail(error); return; }
 				call.ret(1);
-				report(call, *request, 2, error);
+				report(call, *request, call[0], 2, error);
 				return;
 			}
 		const uint32_t available = uint32_t(std::min<size_t>(exchange->body.size(), UINT32_MAX));
@@ -1330,7 +1329,7 @@ void register_wininet_api(ApiRegistry &registry, KernelContext &context)
 			if (const auto error = offload([exchange, wanted] { return exchange->fill(wanted); }); error && exchange->body.empty()) {
 				if (!request->tells()) { call.fail(error); return; }
 				call.ret(1);
-				report(call, *request, 3, error);
+				report(call, *request, call[0], 3, error);
 				return;
 			}
 		const size_t taken = std::min<size_t>(wanted, exchange->body.size());
@@ -1360,8 +1359,7 @@ void register_wininet_api(ApiRegistry &registry, KernelContext &context)
 		notify(call, *handle, call[0], 0x00000800U, word(call[0], call.pointer_width()));
 	});
 	// WebSockets. An operation on one is over within its call, but in the asynchronous mode a reading or a closing, which wait for the
-	// server, go on in a thread of their own of the program, whose routine is one of the runtime's functions. The answer of each call is
-	// its error, not a last error.
+	// server, go on in a thread of their own. The answer of each call is its error, not a last error.
 	constexpr uint32_t error_invalid_operation = 4317, web_socket_type = 14;
 	constexpr uint32_t close_complete = 0x02000000, shutdown_complete = 0x04000000; // WINHTTP_CALLBACK_STATUS_*
 	enum SocketOperation : uint32_t { socket_send, socket_receive, socket_close, socket_shutdown };
@@ -1374,12 +1372,6 @@ void register_wininet_api(ApiRegistry &registry, KernelContext &context)
 		uint16_t status;
 		std::string reason;
 	};
-	struct SocketWorks {
-		std::mutex lock;
-		std::map<uint32_t, SocketWork> waiting;
-		uint32_t last = 0;
-	};
-	const auto works = std::make_shared<SocketWorks>();
 	const auto socket_of = [handle_of](uint64_t value) {
 		const auto handle = handle_of(value, web_socket_type);
 		return handle && handle->web_socket ? handle : nullptr;
@@ -1413,38 +1405,19 @@ void register_wininet_api(ApiRegistry &registry, KernelContext &context)
 		got = {uint32_t(data.size()), uint32_t(kind)};
 		return 0;
 	};
-	registry.add("RavenWebSocketWork", 1, [works, socket_read, socket_done, offload](ApiCall &call) {
-		std::unique_lock lock(works->lock);
-		auto found = works->waiting.extract(call.u32(0));
-		lock.unlock();
-		call.ret(0);
-		if (!found)
-			return;
-		const auto &work = found.mapped();
-		if (work.operation == socket_receive) {
-			std::array<uint32_t, 2> got{};
-			const auto error = socket_read(call, work, got);
-			socket_done(call, work, error, 0x00080000U, std::span(reinterpret_cast<const uint8_t *>(got.data()), 8));
-		} else {
-			auto *const socket = work.handle->web_socket.get();
-			const auto error = offload([&] { return socket->close(work.status, work.reason); });
-			socket_done(call, work, error, close_complete, {});
-		}
-	});
-	const auto begin = [&registry, &context, works](ApiCall &call, SocketWork work) {
-		std::unique_lock lock(works->lock);
-		const uint32_t id = ++works->last;
-		works->waiting.emplace(id, std::move(work));
-		lock.unlock();
-		auto start = call.with({context.modules.resolve(PEImport{"ravenhost.dll", "RavenWebSocketWork", 0, false, 0}), id, 0});
-		registry.handler("QueueUserWorkItem")(start);
-		if (start.result) {
-			call.ret(0);
-			return;
-		}
-		lock.lock();
-		works->waiting.erase(id);
-		call.ret(8);
+	const auto begin = [run_later, socket_read, socket_done, offload](ApiCall &call, SocketWork work) {
+		const bool begun = run_later(call, [work = std::move(work), socket_read, socket_done, offload](ApiCall &inner) {
+			if (work.operation == socket_receive) {
+				std::array<uint32_t, 2> got{};
+				const auto error = socket_read(inner, work, got);
+				socket_done(inner, work, error, 0x00080000U, std::span(reinterpret_cast<const uint8_t *>(got.data()), 8));
+			} else {
+				auto *const socket = work.handle->web_socket.get();
+				const auto error = offload([&] { return socket->close(work.status, work.reason); });
+				socket_done(inner, work, error, close_complete, {});
+			}
+		});
+		call.ret(begun ? 0 : 8);
 	};
 	// The request keeps the head of its answer; its connection goes to the new handle.
 	winhttp("WinHttpWebSocketCompleteUpgrade", 2, [handle_of, fail_handle, add](ApiCall &call) {
