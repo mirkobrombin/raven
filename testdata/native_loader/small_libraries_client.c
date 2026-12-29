@@ -133,10 +133,33 @@ static int check_older(void)
 	return 0;
 }
 
+/* Lightroom makes the list of drives that burn discs and uses it whatever the answer; the services of Acrobat do so with the unsecured apartment. */
+static int check_classes(void)
+{
+	static const CLSID master = {0x2735412e, 0x7f64, 0x5b0f, {0x8f, 0x00, 0x5d, 0x77, 0xaf, 0xbe, 0x26, 0x1e}};
+	static const IID master_iid = {0x27354130, 0x7f64, 0x5b0f, {0x8f, 0x00, 0x5d, 0x77, 0xaf, 0xbe, 0x26, 0x1e}};
+	static const CLSID apartment = {0x49bd2028, 0x1523, 0x11d1, {0xad, 0x79, 0x00, 0xc0, 0x4f, 0xd8, 0xfd, 0xff}};
+	static const IID apartment_iid = {0x1cfaba8c, 0x1523, 0x11d1, {0xad, 0x79, 0x00, 0xc0, 0x4f, 0xd8, 0xfd, 0xff}};
+	const HMODULE ole = LoadLibraryW(L"ole32.dll");
+	HRESULT (WINAPI *const begin)(void *, DWORD) = (void *)GetProcAddress(ole, "CoInitializeEx");
+	HRESULT (WINAPI *const create)(REFCLSID, IUnknown *, DWORD, REFIID, void **) = (void *)GetProcAddress(ole, "CoCreateInstance");
+	void (WINAPI *const end)(void) = (void *)GetProcAddress(ole, "CoUninitialize");
+	struct { void **calls; } *drives = NULL, *stubs = NULL;
+	LONG count = 1;
+	IUnknown *stub = NULL;
+	CHECK(SUCCEEDED(begin(NULL, COINIT_MULTITHREADED)));
+	CHECK(create(&master, NULL, CLSCTX_INPROC_SERVER, &master_iid, (void **)&drives) == S_OK);
+	CHECK(((HRESULT (WINAPI *)(void *, LONG *))drives->calls[9])(drives, &count) == S_OK && !count);
+	CHECK(create(&apartment, NULL, CLSCTX_LOCAL_SERVER, &apartment_iid, (void **)&stubs) == S_OK);
+	CHECK(((HRESULT (WINAPI *)(void *, IUnknown *, IUnknown **))stubs->calls[3])(stubs, (IUnknown *)drives, &stub) == S_OK && stub);
+	end();
+	return 0;
+}
+
 int raven_entry(void)
 {
 	int failed;
-	if ((failed = check_lease()) || (failed = check_capture()) || (failed = check_diagnostics()) || (failed = check_secrets()) || (failed = check_older()))
+	if ((failed = check_lease()) || (failed = check_capture()) || (failed = check_diagnostics()) || (failed = check_secrets()) || (failed = check_older()) || (failed = check_classes()))
 		return failed;
 	return 0;
 }
