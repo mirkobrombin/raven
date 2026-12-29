@@ -20,6 +20,9 @@
 
 static const CLSID path_class = {0xcf4cc405, 0xe2c5, 0x4ddd, {0xb3, 0xce, 0x5e, 0x75, 0x82, 0xd8, 0xc9, 0xfa}};
 static const CLSID locator_class = {0x4590f811, 0x1d3a, 0x11d0, {0x89, 0x1f, 0x00, 0xaa, 0x00, 0x4b, 0x2e, 0x24}};
+static const CLSID apartment_class = {0x49bd2028, 0x1523, 0x11d1, {0xad, 0x79, 0x00, 0xc0, 0x4f, 0xd8, 0xfd, 0xff}};
+static const IID apartment_iid = {0x1cfaba8c, 0x1523, 0x11d1, {0xad, 0x79, 0x00, 0xc0, 0x4f, 0xd8, 0xfd, 0xff}};
+static const IID sink_apartment_iid = {0x31739d04, 0x3471, 0x4cf4, {0x9a, 0x7c, 0x57, 0xa4, 0x4a, 0xe7, 0x19, 0x56}};
 static const IID path_iid = {0x3bc15af2, 0x736c, 0x477e, {0x9e, 0x51, 0x23, 0x8a, 0xf8, 0x66, 0x7d, 0xcc}};
 static const IID key_list_iid = {0x9ae62877, 0x7544, 0x4bb0, {0xaa, 0x26, 0xa1, 0x38, 0x24, 0x65, 0x9e, 0xd6}};
 static const IID locator_iid = {0xdc12a687, 0x737f, 0x11cf, {0x88, 0x4d, 0x00, 0xaa, 0x00, 0x4b, 0x2e, 0x24}};
@@ -4060,7 +4063,62 @@ static HRESULT create_locator(REFIID iid, void **out)
 	return status;
 }
 
-/* Class factories of the path parser and the locator. */
+/* The unsecured apartment. On Windows a program of its own takes the calls of the service, for clients that let nobody call them, and hands
+ * them on. Here they come from the process that asked, so that a sink is its own stand-in. */
+typedef struct apartment apartment;
+typedef struct apartment_table {
+	HRESULT (WINAPI *query)(apartment *, REFIID, void **);
+	ULONG (WINAPI *add)(apartment *);
+	ULONG (WINAPI *release)(apartment *);
+	HRESULT (WINAPI *create_object_stub)(apartment *, IUnknown *, IUnknown **);
+	HRESULT (WINAPI *create_sink_stub)(apartment *, IWbemObjectSink *, DWORD, const WCHAR *, IWbemObjectSink **);
+} apartment_table;
+struct apartment {
+	const apartment_table *calls;
+};
+
+/* It holds nothing: the one there is lives as long as the library. */
+static ULONG WINAPI apartment_add_ref(apartment *self) { return 2; }
+static ULONG WINAPI apartment_release(apartment *self) { return 1; }
+
+static HRESULT WINAPI apartment_query(apartment *self, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	if (IsEqualIID(iid, &unknown_iid) || IsEqualIID(iid, &apartment_iid) || IsEqualIID(iid, &sink_apartment_iid)) {
+		*out = self;
+		return S_OK;
+	}
+	return unanswered("unsecured apartment", iid, out);
+}
+
+static HRESULT WINAPI apartment_create_object_stub(apartment *self, IUnknown *object, IUnknown **out)
+{
+	if (!object || !out)
+		return E_POINTER;
+	return IUnknown_QueryInterface(object, &unknown_iid, (void **)out);
+}
+
+static HRESULT WINAPI apartment_create_sink_stub(apartment *self, IWbemObjectSink *sink, DWORD flags, const WCHAR *reserved, IWbemObjectSink **out)
+{
+	if (!sink || !out)
+		return E_POINTER;
+	*out = NULL;
+	if (reserved)
+		return WBEM_E_INVALID_PARAMETER;
+	*out = sink;
+	IWbemObjectSink_AddRef(sink);
+	return S_OK;
+}
+
+static HRESULT create_apartment(REFIID iid, void **out)
+{
+	static const apartment_table table = {apartment_query, apartment_add_ref, apartment_release, apartment_create_object_stub, apartment_create_sink_stub};
+	static apartment only = {&table};
+	return apartment_query(&only, iid, out);
+}
+
+/* Class factories of the path parser, the locator and the unsecured apartment. */
 typedef struct class_factory {
 	IClassFactory IClassFactory_iface;
 	HRESULT (*create)(REFIID iid, void **out);
@@ -4109,13 +4167,15 @@ static HRESULT WINAPI factory_lock(IClassFactory *iface, BOOL lock)
 static const IClassFactoryVtbl factory_vtbl = {factory_query, factory_add_ref, factory_release, factory_create, factory_lock};
 static class_factory path_factory = {{&factory_vtbl}, create_path};
 static class_factory locator_factory = {{&factory_vtbl}, create_locator};
+static class_factory apartment_factory = {{&factory_vtbl}, create_apartment};
 
 HRESULT WINAPI DllGetClassObject(REFCLSID clsid, REFIID iid, void **out)
 {
 	if (!out)
 		return E_POINTER;
 	*out = NULL;
-	class_factory *factory = IsEqualCLSID(clsid, &path_class) ? &path_factory : IsEqualCLSID(clsid, &locator_class) ? &locator_factory : NULL;
+	class_factory *factory = IsEqualCLSID(clsid, &path_class) ? &path_factory : IsEqualCLSID(clsid, &locator_class) ? &locator_factory :
+		IsEqualCLSID(clsid, &apartment_class) ? &apartment_factory : NULL;
 	if (!factory)
 		return CLASS_E_CLASSNOTAVAILABLE;
 	return factory_query(&factory->IClassFactory_iface, iid, out);
