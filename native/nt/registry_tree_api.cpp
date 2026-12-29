@@ -12,6 +12,8 @@
 #include <memory>
 #include <mutex>
 
+#include <sys/stat.h>
+
 // The registry functions that work on whole branches: copied, renamed, kept in files and loaded from them; and the shorter forms of the
 // calls on one value.
 
@@ -249,6 +251,41 @@ void register_registry_tree_api(ApiRegistry &registry, KernelContext &context, N
 				status = write_branch(hive, shown.key, branch);
 			if (!status)
 				loaded->files[place] = path;
+			call.ret(status);
+		});
+		// RegLoadAppKey(file, key, access, options, reserved): a hive only the program sees, through the key given. One that has no file yet
+		// starts empty. Loaded again while it is open, the same file gives the same hive.
+		registry.add("RegLoadAppKey" + letter, 5, [&hive, &context, text](ApiCall &call) {
+			constexpr uint32_t process_only = 1;
+			if (!call[0] || !call[1] || (call.u32(3) & ~process_only) || call.u32(4)) {
+				call.ret(error_invalid_parameter);
+				return;
+			}
+			const auto resolved = context.paths.resolve(text(call, 0));
+			if (!resolved || !resolved->parent_exists) {
+				call.ret(error_path_not_found);
+				return;
+			}
+			const auto path = resolved->host;
+			std::error_code error;
+			if ((!resolved->exists || !std::filesystem::file_size(path, error)) && !error && !write_file(path, hive_image({}))) {
+				call.ret(error_access_denied);
+				return;
+			}
+			struct stat file{};
+			if (::stat(path.c_str(), &file)) {
+				call.ret(error_file_not_found);
+				return;
+			}
+			const auto fill = [&hive, &path](uint64_t key) {
+				const auto branch = parse_hive(file_bytes(path));
+				return branch ? write_branch(hive, key, *branch) : error_bad_database;
+			};
+			const auto store = [&hive, path](uint64_t key) { (void)write_file(path, hive_image(read_branch(hive, key))); };
+			uint64_t key = 0;
+			const auto status = hive.open_private(from_utf8(std::to_string(file.st_dev) + "-" + std::to_string(file.st_ino)), fill, store, key);
+			if (!status)
+				call.store_pointer(call[1], key);
 			call.ret(status);
 		});
 		registry.add("RegUnLoadKey" + letter, 2, [&hive, loaded, text](ApiCall &call) {

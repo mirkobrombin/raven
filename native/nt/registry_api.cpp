@@ -530,6 +530,8 @@ void register_registry_api(ApiRegistry &registry, KernelContext &context, Native
 				native = std::u16string(replacement) + native.substr(root.size());
 				break;
 			}
+		if (constexpr std::u16string_view own = u"REGISTRY/A/"; native.starts_with(own))
+			native.replace(0, own.size(), u"\\REGISTRY\\A\\");
 		const std::u16string last = native.substr(native.find_last_of(u'\\') + 1);
 		const uint32_t name_size = uint32_t(last.size() * 2);
 		switch (information) {
@@ -911,7 +913,10 @@ void register_registry_api(ApiRegistry &registry, KernelContext &context, Native
 	registry.add("RegDeleteKeyExW", 4, [&hive, text_of, view](ApiCall &call) { call.ret(hive.remove_key(call[0], view(call[0], text_of(call, call[1], true), call.u32(2)))); });
 	registry.add("RegCloseKey", 1, [&hive](ApiCall &call) { call.ret(hive.close(call[0])); });
 	registry.add("RegOverridePredefKey", 2, [&hive](ApiCall &call) { call.ret(hive.override_root(call[0], call[1])); });
-	registry.add("RegFlushKey", 1, [](ApiCall &call) { call.ret(0); });
+	registry.add("RegFlushKey", 1, [&hive](ApiCall &call) {
+		hive.flush_private();
+		call.ret(0);
+	});
 	// Predefined keys are resolved for each operation; no cached handles need invalidating.
 	registry.add("RegDisablePredefinedCache", 0, [](ApiCall &call) { call.ret(0); });
 	registry.add("RegDisablePredefinedCacheEx", 0, [](ApiCall &call) { call.ret(0); });
