@@ -10420,6 +10420,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 set(linkinfo_libraries -lmpr -luser32)
                 set(msasn1_libraries -luser32)
                 set(comcat_libraries -lole32 -luuid)
+                set(imapi2_libraries -luuid)
                 set(msasn1_parts ${small_source}/msasn1_encode.c ${small_source}/msasn1_decode.c ${small_source}/msasn1_values.c ${small_source}/msasn1.h)
                 set(qwave_libraries -lws2_32)
                 set(newdev_libraries -lsetupapi)
@@ -10445,7 +10446,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 set(small_programs fontsub lz32 dhcpcsvc dhcpcsvc6 avicap32 ndfapi tdh msdmo rtutils snmpapi wlanapi qwave virtdisk newdev fltlib
                     clusapi wimgapi mprapi davclnt fwpuclnt rasdlg amsi wldp wofutil winbrand magnification cryptnet wtsapi32 powrprof
                     wing32 url winnls32 dciman32 vdmdbg nddeapi sfc_os riched32 cards ctl3d32 faultrep xolehlp twain_32 initpki rtworkq t2embed prntvpt
-                    inetmib1 mgmtapi wsnmp32 ksuser linkinfo msasn1 comcat actxprxy)
+                    inetmib1 mgmtapi wsnmp32 ksuser linkinfo msasn1 comcat actxprxy imapi2)
                 # Libraries whose functions are those of another one.
                 set(small_names cryptbase cryptsp sechost netutils srvcli wkscli samcli logoncli dsrole browcli schedcli mssip32 softpub olepro32 schannel
                     wmi icmp coml2 srclient mapistub ieframe explorerframe browseui shdocvw cryptdll mscat32 twaindsm)

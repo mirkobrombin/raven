@@ -159,3 +159,38 @@ static const disc_master_table master_table = {master_query, master_add, master_
 	master_invoke, master_enumerate, master_item, master_count, master_supported};
 static disc_master master = {&master_table};
 
+/* ---- the class ---- */
+
+static HRESULT WINAPI maker_query(IClassFactory *self, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = IsEqualIID(iid, &IID_IUnknown) || IsEqualIID(iid, &IID_IClassFactory) ? self : NULL;
+	return *out ? S_OK : E_NOINTERFACE;
+}
+
+static ULONG WINAPI maker_add(IClassFactory *self) { return 2; }
+static ULONG WINAPI maker_release(IClassFactory *self) { return 1; }
+
+static HRESULT WINAPI maker_create(IClassFactory *self, IUnknown *outer, REFIID iid, void **out)
+{
+	if (out)
+		*out = NULL;
+	return outer ? CLASS_E_NOAGGREGATION : master_query(&master, iid, out);
+}
+
+static HRESULT WINAPI maker_lock(IClassFactory *self, BOOL lock) { return S_OK; }
+
+static const IClassFactoryVtbl maker_table = {maker_query, maker_add, maker_release, maker_create, maker_lock};
+static IClassFactory maker = {(IClassFactoryVtbl *)&maker_table};
+
+EXPORT HRESULT WINAPI DllGetClassObject(REFCLSID clsid, REFIID iid, void **out)
+{
+	if (out)
+		*out = NULL;
+	return IsEqualCLSID(clsid, &master_class) ? maker_query(&maker, iid, out) : CLASS_E_CLASSNOTAVAILABLE;
+}
+
+EXPORT HRESULT WINAPI DllCanUnloadNow(void) { return S_FALSE; }
+
+BOOL WINAPI DllMain(HINSTANCE self, DWORD reason, void *reserved) { return TRUE; }
