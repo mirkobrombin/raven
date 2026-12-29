@@ -461,8 +461,8 @@ static UINT class_row(msi_record *row, void *context)
 	} else if (component->action == INSTALLSTATE_ABSENT) {
 		WCHAR sub[300];
 		wsprintfW(sub, L"%s\\%s", key, server_context);
-		RegDeleteKeyW(root, sub);
-		RegDeleteKeyW(root, key);
+		RegDeleteKeyExW(root, sub, reg_key_view(root, sub), 0);
+		RegDeleteKeyExW(root, key, reg_key_view(root, key), 0);
 	}
 	reg_set_view(0);
 	return ERROR_SUCCESS;
