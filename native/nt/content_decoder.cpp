@@ -54,7 +54,9 @@ bool ContentDecoder::feed(std::string_view bytes, std::string &out)
 	auto &stream = state->stream;
 	stream.next_in = reinterpret_cast<Bytef *>(const_cast<char *>(bytes.data()));
 	stream.avail_in = uInt(bytes.size());
-	while (stream.avail_in && !state->ended) {
+	// A full buffer means that more may come out of what has been taken in already.
+	bool full = false;
+	while ((stream.avail_in || full) && !state->ended) {
 		char buffer[16384];
 		stream.next_out = reinterpret_cast<Bytef *>(buffer);
 		stream.avail_out = sizeof buffer;
@@ -68,6 +70,7 @@ bool ContentDecoder::feed(std::string_view bytes, std::string &out)
 		if (result != Z_OK && result != Z_STREAM_END && result != Z_BUF_ERROR)
 			return false;
 		out.append(buffer, sizeof buffer - stream.avail_out);
+		full = !stream.avail_out;
 		state->ended = result == Z_STREAM_END;
 	}
 	return true;
