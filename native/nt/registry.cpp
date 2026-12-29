@@ -185,26 +185,29 @@ NativeRegistry::NativeRegistry(std::filesystem::path file) : file(std::move(file
 // PCM and floating-point sound. A type is the bytes of its major type and of its subtype.
 void NativeRegistry::register_media_transforms(const std::function<void(uint64_t, const char16_t *, std::u16string_view)> &store)
 {
-	const std::u16string transforms = u"MediaFoundation\\Transforms\\", resampler = u"f447b69e-1884-4a7e-8055-346f74d6edb3";
-	if (keys.contains(fold(u"HKEY_CLASSES_ROOT\\" + transforms + resampler)))
-		return;
-	uint64_t key = 0;
-	uint32_t disposition = 0;
-	if (create(0x80000000ULL, transforms + u"Categories\\11064c48-3648-4ed0-932e-05ce8ac811b7\\" + resampler, key, disposition))
-		return;
-	close(key);
-	if (create(0x80000000ULL, transforms + resampler, key, disposition))
-		return;
-	store(key, u"", u"Resampler MFT");
 	std::vector<uint8_t> types;
 	for (const uint8_t subtype : {uint8_t(1), uint8_t(3)})
 		for (const uint8_t first : {uint8_t(0x61), subtype}) {
 			types.insert(types.end(), {first, uint8_t(first == 0x61 ? 0x75 : 0), uint8_t(first == 0x61 ? 0x64 : 0), uint8_t(first == 0x61 ? 0x73 : 0)});
 			types.insert(types.end(), {0, 0, 0x10, 0, 0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71});
 		}
-	set(key, u"InputTypes", 3, types);
-	set(key, u"OutputTypes", 3, types);
-	close(key);
+	const std::u16string resampler = u"f447b69e-1884-4a7e-8055-346f74d6edb3";
+	for (const std::u16string view : {u"", u"Wow6432Node\\"}) {
+		const auto transforms = view + u"MediaFoundation\\Transforms\\";
+		if (keys.contains(fold(u"HKEY_CLASSES_ROOT\\" + transforms + resampler)))
+			continue;
+		uint64_t key = 0;
+		uint32_t disposition = 0;
+		if (create(0x80000000ULL, transforms + u"Categories\\11064c48-3648-4ed0-932e-05ce8ac811b7\\" + resampler, key, disposition))
+			continue;
+		close(key);
+		if (create(0x80000000ULL, transforms + resampler, key, disposition))
+			continue;
+		store(key, u"", u"Resampler MFT");
+		set(key, u"InputTypes", 3, types);
+		set(key, u"OutputTypes", 3, types);
+		close(key);
+	}
 }
 
 // The classes Windows registers in both registry views whose libraries the runtime brings: the .NET runtime's metadata dispensers, runtime
