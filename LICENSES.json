@@ -1840,6 +1840,7 @@
         "native/guest/raven-small/riched32.c",
         "native/guest/raven-small/riched32.def",
         "native/guest/raven-small/rtutils.c",
+        "native/guest/raven-small/imapi2.c",
         "native/guest/raven-small/rtworkq.c",
         "native/guest/raven-small/samcli.def",
         "native/guest/raven-small/schannel.def",
