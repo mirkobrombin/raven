@@ -1013,6 +1013,7 @@
 {"RavenInputPlace", 2},
 {"RavenInputRead", 4},
 {"RavenInputRestart", 0},
+{"RavenInternetWork", 1},
 {"RavenMetafileClose", 3},
 {"RavenMetafileCreate", 5},
 {"RavenOpenAddress", 2},

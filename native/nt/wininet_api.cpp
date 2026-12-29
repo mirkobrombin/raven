@@ -549,6 +549,7 @@ struct InternetHandle : KernelObject {
 	std::string web_socket_key;
 	std::unique_ptr<WebSocket> web_socket;
 	bool receiving = false;
+	using Work = std::function<void(ApiCall &)>;
 	// Set by WinHttpCloseHandle under the lock of the notifications: after it only HANDLE_CLOSING goes out.
 	bool closed = false;
 };
@@ -1132,6 +1133,34 @@ void register_wininet_api(ApiRegistry &registry, KernelContext &context)
 		std::memcpy(result.data(), &api, 4);
 		std::memcpy(result.data() + call.pointer_width(), &error, 4);
 		notify(call, request, call[0], 0x00200000U, result);
+	};
+	// Work for another thread of the program, whose routine is one of the runtime's functions.
+	struct InternetWorks {
+		std::mutex lock;
+		std::map<uint32_t, InternetHandle::Work> waiting;
+		uint32_t last = 0;
+	};
+	const auto internet_works = std::make_shared<InternetWorks>();
+	registry.add("RavenInternetWork", 1, [internet_works](ApiCall &call) {
+		std::unique_lock lock(internet_works->lock);
+		const auto found = internet_works->waiting.extract(call.u32(0));
+		lock.unlock();
+		call.ret(0);
+		if (found)
+			found.mapped()(call);
+	});
+	const auto run_later = [&registry, &context, internet_works](ApiCall &call, InternetHandle::Work work) {
+		std::unique_lock lock(internet_works->lock);
+		const uint32_t id = ++internet_works->last;
+		internet_works->waiting.emplace(id, std::move(work));
+		lock.unlock();
+		auto start = call.with({context.modules.resolve(PEImport{"ravenhost.dll", "RavenInternetWork", 0, false, 0}), id, 0});
+		registry.handler("QueueUserWorkItem")(start);
+		if (start.result)
+			return true;
+		lock.lock();
+		internet_works->waiting.erase(id);
+		return false;
 	};
 	winhttp("WinHttpOpen", 5, [add](ApiCall &call) {
 		auto session = std::make_shared<InternetHandle>();
