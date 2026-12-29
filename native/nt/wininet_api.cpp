@@ -534,6 +534,8 @@ struct InternetHandle : KernelObject {
 	uint64_t upload_total = 0;
 	bool waiting = false;
 	uint32_t redirect_policy = 1;
+	// Whether a redirect from HTTPS to HTTP is refused.
+	bool stays_secure = false;
 	// WINHTTP_OPTION_DECOMPRESSION: gzip 1, deflate 2.
 	uint32_t decompression = 0;
 	// Of a session, or of a request that has its own.
@@ -586,6 +588,49 @@ bool crack(std::string_view url, bool &secure, std::string &host, uint16_t &port
 	host = authority;
 	if (host.empty()) { error = internet_invalid_url; return false; }
 	return true;
+}
+
+// Points a request at what a Location names, which may be relative to the address it was sent to (RFC 3986, section 5.2).
+uint32_t follow(InternetHandle &request, std::string location)
+{
+	location.erase(std::min(location.find('#'), location.size()));
+	bool secure = request.flags & flag_secure;
+	if (location.starts_with("//"))
+		location.insert(0, secure ? "https:" : "http:");
+	if (const auto scheme = location.find("://"); scheme != location.npos && location.find_first_of("/?") > scheme) {
+		std::string host, path;
+		uint16_t port;
+		uint32_t error;
+		if (!crack(location, secure, host, port, path, error) || (request.stays_secure && (request.flags & flag_secure) && !secure))
+			return http_redirect_failed;
+		request.host = host;
+		request.port = port;
+		request.path = path;
+		request.flags = secure ? request.flags | flag_secure : request.flags & ~flag_secure;
+		return 0;
+	}
+	const std::string base = request.path.substr(0, request.path.find('?'));
+	if (location.empty() || location.starts_with('?'))
+		location.insert(0, base);
+	else if (!location.starts_with('/'))
+		location.insert(0, base.substr(0, base.rfind('/') + 1));
+	const std::string query = location.substr(std::min(location.find('?'), location.size()));
+	location.erase(location.size() - query.size());
+	std::string path;
+	for (size_t at = 0; at < location.size();) {
+		const auto end = std::min(location.find('/', at + 1), location.size());
+		const auto part = location.substr(at, end - at);
+		const bool last = end == location.size();
+		if (part == "/..")
+			path.erase(std::min(path.rfind('/'), path.size()));
+		if (part != "/.." && part != "/.")
+			path += part;
+		else if (last)
+			path += '/';
+		at = end;
+	}
+	request.path = path + query;
+	return 0;
 }
 
 // Text a guest passed with an explicit length, or up to its terminator when the length is -1.
@@ -789,14 +834,7 @@ void register_wininet_api(ApiRegistry &registry, KernelContext &context)
 			for (const auto &[name, value] : request.exchange->headers)
 				if (lower(name) == "location") location = value;
 			if (location.empty() || redirects >= 10) return redirects >= 10 ? http_redirect_failed : 0;
-			if (location.starts_with('/')) {
-				request.path = location;
-			} else {
-				bool to_secure;
-				uint32_t crack_error;
-				if (!crack(location, to_secure, request.host, request.port, request.path, crack_error)) return http_redirect_failed;
-				request.flags = to_secure ? request.flags | flag_secure : request.flags & ~flag_secure;
-			}
+			if (const auto refused = follow(request, location)) return refused;
 		}
 	};
 	const auto send_request = [handle_of, fail_handle, perform](ApiCall &call, bool wide) {
@@ -1286,11 +1324,10 @@ void register_wininet_api(ApiRegistry &registry, KernelContext &context)
 	const auto send_now = [perform](InternetHandle &request) -> uint32_t {
 		const bool never = request.redirect_policy == 0;
 		request.flags = never ? request.flags | flag_no_auto_redirect : request.flags & ~flag_no_auto_redirect;
-		const bool was_secure = request.flags & flag_secure;
+		request.stays_secure = request.redirect_policy == 1;
 		const auto error = perform(request, request.pending_headers, request.upload);
 		request.waiting = false;
 		request.upload.clear();
-		if (!error && request.redirect_policy == 1 && was_secure && !(request.flags & flag_secure)) return http_redirect_failed;
 		return error;
 	};
 	winhttp("WinHttpSendRequest", 7, [handle_of, fail_handle, send_now, notify, operate](ApiCall &call) {
