@@ -57,6 +57,7 @@ public:
 	uint32_t open_private(const std::u16string &name, const std::function<uint32_t(uint64_t)> &fill, std::function<void(uint64_t)> store, uint64_t &key);
 	// Stores the private hives that changed.
 	void flush_private();
+	~NativeRegistry();
 	// RegOverridePredefKey: a predefined root of this process stands for an open key until the override is removed with key 0.
 	uint32_t override_root(uint64_t root, uint64_t key);
 	// A hive file as it is, without what the registry of a process adds to it, to compare two by.

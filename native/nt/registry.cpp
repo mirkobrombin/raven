@@ -988,7 +988,31 @@ uint32_t NativeRegistry::close(uint64_t key)
 		return bad_handle;
 	if (release)
 		release(key);
+	if (!private_hives.empty())
+		drop_unused_private();
 	return 0;
+}
+
+uint32_t NativeRegistry::open_private(const std::u16string &name, const std::function<uint32_t(uint64_t)> &fill, std::function<void(uint64_t)> store, uint64_t &key)
+{
+	const std::lock_guard guarded(guard);
+	const auto shown = std::u16string(private_name) + name, folded = fold(shown);
+	key = new_key_handle();
+	if (!key)
+		return 8;
+	open_keys.emplace(key, folded);
+	if (private_hives.contains(folded))
+		return 0;
+	keys.emplace(folded, Key{shown, {}});
+	private_hives.emplace(folded, PrivateHive{});
+	const auto status = fill(key);
+	auto &hive = private_hives.at(folded);
+	hive.changed = false;
+	if (status)
+		close(key);
+	else
+		hive.store = std::move(store);
+	return status;
 }
 
 NativeRegistry::PrivateHive *NativeRegistry::private_hive_of(std::u16string_view folded)
@@ -997,6 +1021,43 @@ NativeRegistry::PrivateHive *NativeRegistry::private_hive_of(std::u16string_view
 		return nullptr;
 	const auto found = private_hives.find(std::u16string(folded.substr(0, folded.find(u'\\'))));
 	return found == private_hives.end() ? nullptr : &found->second;
+}
+
+void NativeRegistry::store_private(const std::u16string &root, PrivateHive &hive)
+{
+	if (!hive.changed || !hive.store)
+		return;
+	// No key a program holds has this value.
+	constexpr uint64_t whole = 1;
+	hive.changed = false;
+	open_keys.emplace(whole, root);
+	hive.store(whole);
+	open_keys.erase(whole);
+}
+
+void NativeRegistry::flush_private()
+{
+	const std::lock_guard guarded(guard);
+	for (auto &[root, hive] : private_hives)
+		store_private(root, hive);
+}
+
+void NativeRegistry::drop_unused_private()
+{
+	const auto of = [](std::u16string_view path, std::u16string_view root) {
+		return path.starts_with(root) && (path.size() == root.size() || path[root.size()] == u'\\');
+	};
+	for (auto at = private_hives.begin(); at != private_hives.end();) {
+		const auto &root = at->first;
+		if (std::any_of(open_keys.begin(), open_keys.end(), [&](const auto &key) { return of(key.second, root); })) {
+			++at;
+			continue;
+		}
+		store_private(root, at->second);
+		const auto first = keys.lower_bound(root);
+		keys.erase(first, std::find_if(first, keys.end(), [&](const auto &item) { return !of(item.first, root); }));
+		at = private_hives.erase(at);
+	}
 }
 
 void NativeRegistry::clear_shared()
@@ -1008,6 +1069,18 @@ void NativeRegistry::clear_shared()
 	keys.clear();
 	for (auto &[folded, key] : own)
 		keys.emplace(folded, std::move(key));
+}
+
+NativeRegistry::~NativeRegistry()
+{
+	// The space the keys' values came from may be gone by now.
+	allocate = {};
+	release = {};
+	open_keys.clear();
+	try {
+		flush_private();
+	} catch (const std::exception &) {
+	}
 }
 
 uint32_t NativeRegistry::query(uint64_t key, std::u16string_view name, uint32_t &type, std::vector<uint8_t> &data) const
