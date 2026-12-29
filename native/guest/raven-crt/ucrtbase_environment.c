@@ -108,10 +108,13 @@ static void *variable_value(const void *name, size_t unit)
 {
 	const size_t length = variable_length(name, unit);
 	void *value = NULL;
-	if (!length)
-		return NULL;
 	AcquireSRWLockExclusive(&variables_lock);
+	/* The first question makes the list, also one without a name: OpenColorIO asks that to have _wenviron, and then reads it. */
 	void ***const list = variables_of(unit);
+	if (!length) {
+		ReleaseSRWLockExclusive(&variables_lock);
+		return NULL;
+	}
 	size_t at = *list ? variable_place(*list, name, length, unit) : 0;
 	if (*list && !(*list)[at]) {
 		const DWORD room = unit == 1 ? GetEnvironmentVariableA(name, NULL, 0) : GetEnvironmentVariableW(name, NULL, 0);
