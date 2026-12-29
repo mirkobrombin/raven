@@ -8,7 +8,7 @@ A Windows program does not draw a window on the screen. It asks `user32.dll` for
 
 ## A window manager inside Raven
 
-Raven keeps the whole Windows window model: every window with its class, styles, parent, owner and position; the message queues of each thread; focus, activation and capture; the Z order; timers, carets and hooks. A program asks `CreateWindowExW`, `SetWindowPos` or `GetMessageW`, and Raven answers from that model, as Windows would, including the order and the content of the messages it sends.
+Raven keeps the whole Windows window model: every window with its class, styles, parent, owner and position; the message queues of each thread; focus, activation and capture; the Z order; timers, carets and hooks. A program asks `CreateWindowExW`, `SetWindowPos` or `GetMessageW`, and Raven answers from that model, as Windows would, including the order and the content of the messages it sends. A window is asked for the sizes it may take (`WM_GETMINMAXINFO`), and the compositor or window manager is told them, so dragging an edge stops where the program wants it to.
 
 Only top-level windows reach your desktop:
 

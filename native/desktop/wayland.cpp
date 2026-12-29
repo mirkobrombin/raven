@@ -272,6 +272,8 @@ struct WaylandPresentation::State {
 	};
 	std::map<uint64_t,std::unique_ptr<Overlay>> overlays;
 	std::set<uint64_t> maximized;
+	// The sizes the user may give a window, as DesktopPresentation::limits says them. They outlive a surface that is made anew.
+	std::map<uint64_t,std::array<int32_t,4>> limits;
 	// Windows that cover the screen, which the compositor shows full screen on the output instead of placing them.
 	std::set<uint64_t> full_screens;
 	// The size a program gave the screen.
@@ -1340,6 +1342,24 @@ struct WaylandPresentation::State {
 		wl_display_flush(display);
 	}
 
+	void apply_limits(uint64_t handle,const Surface &window) {
+		const auto found=limits.find(handle);
+		const auto sizes=found==limits.end() ? std::array<int32_t,4>{} : found->second;
+		const auto shown=[&](int32_t value) { return value ? std::max(zoomed(value,window.zoom),1) : 0; };
+		xdg_toplevel_set_min_size(window.role,shown(sizes[0]),shown(sizes[1]));
+		xdg_toplevel_set_max_size(window.role,shown(sizes[2]),shown(sizes[3]));
+	}
+
+	void limit(uint64_t handle,std::array<int32_t,4> sizes) {
+		if (sizes==std::array<int32_t,4>{} && !limits.contains(handle)) return;
+		limits[handle]=sizes;
+		const auto found=surfaces.find(handle);
+		// Before its first frame a window is held at the size it asked for, and takes these with that frame.
+		if (found==surfaces.end() || !found->second->role || found->second->first_frame) return;
+		apply_limits(handle,*found->second);
+		wl_surface_commit(found->second->proxy);
+	}
+
 	void maximize(uint64_t handle,bool wanted) {
 		if (wanted) maximized.insert(handle); else maximized.erase(handle);
 		const auto found=surfaces.find(handle);
@@ -1456,8 +1476,7 @@ struct WaylandPresentation::State {
 		attach_frame(window,width,height,pixels,area ? &area.mapped() : nullptr);
 		if (window.first_frame) {
 			window.first_frame=false;
-			xdg_toplevel_set_min_size(window.role,0,0);
-			xdg_toplevel_set_max_size(window.role,0,0);
+			apply_limits(handle,window);
 			wl_surface_commit(window.proxy);
 		}
 		if (!window.mapped) {
@@ -1561,6 +1580,7 @@ DesktopPresentation WaylandPresentation::callbacks()
 	}};
 	result.transient_for=[this](uint64_t handle,uint64_t owner) { state->transient_for(handle,owner); };
 	result.embed=[this](uint64_t handle,uint64_t host) { state->embed(handle,host); };
+	result.limits=[this](uint64_t handle,std::array<int32_t,4> sizes) { state->limit(handle,sizes); };
 	result.full_screen=[this](uint64_t handle,bool wanted) { state->full_screen(handle,wanted); };
 	result.screen_mode=[this](std::optional<std::pair<int32_t,int32_t>> mode) { state->mode=mode; };
 	result.shared_frames=wayland_shared_frames;
