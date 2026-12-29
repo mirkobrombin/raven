@@ -42,6 +42,8 @@ static uint32_t value(NativeProcess &process, uint64_t address)
 namespace {
 
 constexpr uint64_t shared_user_data = 0x7ffe0000;
+// NT_TIB.Version, which shares its place with FiberData and stands there in every thread that is not a fiber.
+constexpr uint32_t tib_version = 0x1e00;
 
 // A KSYSTEM_TIME: the low word and two copies of the high word. Readers take the first high copy, the low word and the second copy,
 // and read again when the copies differ, so the second copy is written first and the first copy last.
@@ -205,6 +207,7 @@ NativeEnvironment::NativeEnvironment(NativeProcess &process, uint64_t image_base
 		field(process, thread_block, UINT64_MAX, 8);
 		field(process, thread_block + 0x08, stack_base, 8);
 		field(process, thread_block + 0x10, stack_limit, 8);
+		field(process, thread_block + 0x20, tib_version, 8);
 		// DeallocationStack: the bottom of the stack's allocation, where a runtime that measures its stack finds its end.
 		// CoreCLR's threads.cpp (MIT) measures its stack through VirtualQuery and AllocationBase.
 		field(process, thread_block + 0x1478, stack_limit, 8);
@@ -320,6 +323,7 @@ void NativeEnvironment::x86_constructor(uint64_t image_base, uint32_t process_id
 		field(process, thread_block, UINT32_MAX, 4);
 		field(process, thread_block + 0x04, stack_base, 4);
 		field(process, thread_block + 0x08, stack_limit, 4);
+		field(process, thread_block + 0x10, tib_version, 4);
 		field(process, thread_block + 0xe0c, stack_limit, 4);
 		field(process, thread_block + 0x18, thread_block, 4);
 		field(process, thread_block + 0x20, process_id, 4);

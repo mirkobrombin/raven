@@ -27,6 +27,9 @@ int raven_entry(void)
 		return 1;
 	if (IsThreadAFiber())
 		return 2;
+	// A thread that is no fiber keeps the version of its block where a fiber's data would stand.
+	if (GetCurrentFiber() != (void *)0x1e00)
+		return 21;
 	main_fiber = ConvertThreadToFiber(NULL);
 	if (!main_fiber || !IsThreadAFiber() || GetCurrentFiber() != main_fiber)
 		return 3;
