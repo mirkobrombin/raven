@@ -850,6 +850,7 @@ void NativeRegistry::seed()
 		}
 		added = true;
 	}
+	added = split_classes() || added;
 	seeding = false;
 	if (added)
 		save();
@@ -877,6 +878,66 @@ std::u16string NativeRegistry::narrow_classes(uint64_t parent, std::u16string pa
 		break;
 	}
 	return path;
+}
+
+bool NativeRegistry::split_classes()
+{
+	const std::u16string marker = u"HKEY_LOCAL_MACHINE\\SOFTWARE\\RAVEN", mark = fold(u"ClassViews");
+	if (const auto known = keys.find(marker); known != keys.end() && known->second.values.contains(mark))
+		return false;
+	uint64_t key = 0;
+	uint32_t disposition = 0;
+	for (const auto part : {u"CLSID", u"Interface"})
+		if (!create(0x80000000ULL, std::u16string(u"Wow6432Node\\") + part, key, disposition))
+			close(key);
+	// What 32-bit programs once left below the software key's own 32-bit view goes where that name leads now.
+	const std::u16string stale = u"HKEY_LOCAL_MACHINE\\SOFTWARE\\WOW6432NODE\\CLASSES";
+	std::vector<std::u16string> left;
+	for (auto at = keys.lower_bound(stale); at != keys.end() && at->first.starts_with(stale); ++at)
+		if (at->first.size() == stale.size() || at->first[stale.size()] == u'\\')
+			left.push_back(at->first);
+	for (const auto &old : left) {
+		const auto source = keys.find(old);
+		const auto shown = source->second.path.substr(source->second.path.find(u'\\') + 1);
+		auto values = std::move(source->second.values);
+		keys.erase(source);
+		if (create(0x80000002ULL, shown, key, disposition))
+			continue;
+		auto &target = keys.at(open_keys.at(key)).values;
+		for (auto &[name, value] : values)
+			target.try_emplace(name, std::move(value));
+		close(key);
+	}
+	const std::u16string root = u"HKEY_CLASSES_ROOT\\", narrow = root + u"WOW6432NODE\\";
+	std::vector<std::pair<std::u16string, Key>> copies;
+	std::u16string skipped;
+	for (auto at = keys.lower_bound(root); at != keys.end() && at->first.starts_with(root); ++at) {
+		const std::u16string_view rest = std::u16string_view(at->first).substr(root.size());
+		const auto part = rest.find(u'\\');
+		if (part == rest.npos || !own_of_each_width(rest))
+			continue;
+		// A class the 32-bit view has already stays whole as it is there.
+		const std::u16string name(rest.substr(0, rest.find(u'\\', part + 1)));
+		if (name == skipped)
+			continue;
+		if (keys.contains(narrow + name)) {
+			skipped = name;
+			continue;
+		}
+		copies.emplace_back(rest, Key{u"HKEY_CLASSES_ROOT\\Wow6432Node" + at->second.path.substr(root.size() - 1), at->second.values});
+	}
+	for (auto &[rest, copy] : copies) {
+		const auto parent = narrow + rest.substr(0, rest.find(u'\\'));
+		if (!keys.contains(parent))
+			keys.emplace(parent, Key{copy.path.substr(0, parent.size()), {}});
+		keys.emplace(narrow + rest, std::move(copy));
+	}
+	if (create(0x80000002ULL, u"SOFTWARE\\Raven", key, disposition))
+		return !copies.empty();
+	const std::array<uint8_t, 4> one{1};
+	set(key, u"ClassViews", 4, one);
+	close(key);
+	return true;
 }
 
 bool NativeRegistry::resolve(uint64_t parent, std::u16string_view path, std::u16string &folded, std::u16string &display) const

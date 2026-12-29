@@ -173,6 +173,8 @@ private:
 		next += 4;
 		return value;
 	}
+	// Gives the 32-bit view its own copy of the classes of a hive from when both widths shared them; true when the hive changed.
+	bool split_classes();
 	bool resolve(uint64_t parent, std::u16string_view path, std::u16string &folded, std::u16string &display) const;
 	// The names of the immediate subkeys of a folded key path, in key order. A program lists a key by asking for one subkey after the
 	// other, so those of the last key asked for are kept until a key is added or removed.
