@@ -2,9 +2,9 @@
 #include <windows.h>
 
 /* Programs of each width have a CLSID and an Interface key of their own, whichever way they come to them; the other classes are the
-   same for both. */
+   same for both. A prefix from when both widths shared all of them gives each what was there, which a second run of this program sees. */
 
-static const WCHAR one[] = L"CLSID\\{7c0b8a51-2f4d-4c1e-8a93-1d5e6f708192}";
+static const WCHAR one[] = L"CLSID\\{7c0b8a51-2f4d-4c1e-8a93-1d5e6f708192}", old[] = L"CLSID\\{7c0b8a52-2f4d-4c1e-8a93-1d5e6f708192}";
 static const REGSAM own = sizeof(void *) == 8 ? KEY_WOW64_64KEY : KEY_WOW64_32KEY, other = sizeof(void *) == 8 ? KEY_WOW64_32KEY : KEY_WOW64_64KEY;
 
 static BOOL write_text(HKEY root, REGSAM view, const WCHAR *path, const WCHAR *text)
@@ -75,5 +75,32 @@ static int views(void)
 
 int raven_entry(void)
 {
-	return views();
+	static WCHAR command[MAX_PATH + 16];
+	static STARTUPINFOW startup = {sizeof startup};
+	PROCESS_INFORMATION process;
+	HKEY key;
+	DWORD code = 4;
+	const WCHAR *line = GetCommandLineW();
+	const int length = lstrlenW(line);
+	if (length > 6 && !lstrcmpW(line + length - 6, L" /look"))
+		return reads(HKEY_CLASSES_ROOT, KEY_WOW64_32KEY, old, L"shared") && reads(HKEY_CLASSES_ROOT, KEY_WOW64_64KEY, old, L"shared") ? 0 : 30;
+	const int failed = views();
+	if (failed)
+		return failed;
+	/* A prefix as it was before: without the mark, and with a class only where both widths looked. */
+	RegDeleteKeyExW(HKEY_CLASSES_ROOT, old, KEY_WOW64_32KEY, 0);
+	if (!write_text(HKEY_CLASSES_ROOT, KEY_WOW64_64KEY, old, L"shared"))
+		return 1;
+	if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"Software\\Raven", 0, KEY_WRITE | KEY_WOW64_64KEY, &key) || RegDeleteValueW(key, L"ClassViews") || RegCloseKey(key))
+		return 2;
+	command[0] = L'"';
+	const DWORD name = GetModuleFileNameW(NULL, command + 1, MAX_PATH);
+	lstrcpyW(command + 1 + name, L"\" /look");
+	if (!CreateProcessW(NULL, command, NULL, NULL, FALSE, 0, NULL, NULL, &startup, &process))
+		return 3;
+	WaitForSingleObject(process.hProcess, 20000);
+	GetExitCodeProcess(process.hProcess, &code);
+	CloseHandle(process.hThread);
+	CloseHandle(process.hProcess);
+	return (int)code;
 }
