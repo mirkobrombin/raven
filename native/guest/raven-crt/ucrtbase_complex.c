@@ -63,6 +63,67 @@ static DoubleComplex complex_cosh(DoubleComplex z)
 	return complex_of(cosh(RE(z)) * cos(IM(z)), sinh(RE(z)) * sin(IM(z)));
 }
 
+static DoubleComplex complex_tanh(DoubleComplex z)
+{
+	const double sine = sin(IM(z)), cosine = cos(IM(z));
+	/* Beyond this the hyperbolic tangent is 1 to the last bit. */
+	if (fabs(RE(z)) > 22)
+		return complex_of(copysign(1, RE(z)), 4 * sine * cosine * exp(-2 * fabs(RE(z))));
+	const double part = sinh(RE(z)), below = cosine * cosine + part * part;
+	return complex_of(part * cosh(RE(z)) / below, sine * cosine / below);
+}
+
+static DoubleComplex complex_asin(DoubleComplex z)
+{
+	const DoubleComplex less = complex_sqrt(complex_of(1 - RE(z), -IM(z))), more = complex_sqrt(complex_of(1 + RE(z), IM(z)));
+	return complex_of(atan2(RE(z), RE(less) * RE(more) - IM(less) * IM(more)), inverse_sinh(RE(less) * IM(more) - IM(less) * RE(more)));
+}
+
+static DoubleComplex complex_acos(DoubleComplex z)
+{
+	const DoubleComplex less = complex_sqrt(complex_of(1 - RE(z), -IM(z))), more = complex_sqrt(complex_of(1 + RE(z), IM(z)));
+	return complex_of(2 * atan2(RE(less), RE(more)), inverse_sinh(RE(more) * IM(less) - IM(more) * RE(less)));
+}
+
+static DoubleComplex complex_acosh(DoubleComplex z)
+{
+	const DoubleComplex less = complex_sqrt(complex_of(RE(z) - 1, IM(z))), more = complex_sqrt(complex_of(RE(z) + 1, IM(z)));
+	return complex_of(inverse_sinh(RE(less) * RE(more) + IM(less) * IM(more)), 2 * atan2(IM(less), RE(more)));
+}
+
+static DoubleComplex complex_atanh(DoubleComplex z)
+{
+	const double real = RE(z), imaginary = IM(z), away = (1 - real) * (1 - real) + imaginary * imaginary;
+	return complex_of(log1p(4 * real / away) / 4, atan2(2 * imaginary, (1 - real) * (1 + real) - imaginary * imaginary) / 2);
+}
+
+static DoubleComplex complex_sin(DoubleComplex z) { return times_minus_i(complex_sinh(times_i(z))); }
+static DoubleComplex complex_cos(DoubleComplex z) { return complex_cosh(times_i(z)); }
+static DoubleComplex complex_tan(DoubleComplex z) { return times_minus_i(complex_tanh(times_i(z))); }
+static DoubleComplex complex_asinh(DoubleComplex z) { return times_minus_i(complex_asin(times_i(z))); }
+static DoubleComplex complex_atan(DoubleComplex z) { return times_minus_i(complex_atanh(times_i(z))); }
+static DoubleComplex complex_conjugate(DoubleComplex z) { return complex_of(RE(z), -IM(z)); }
+
+static DoubleComplex complex_log10(DoubleComplex z)
+{
+	const DoubleComplex natural = complex_log(z);
+	return complex_of(RE(natural) / 2.30258509299404568402, IM(natural) / 2.30258509299404568402);
+}
+
+static DoubleComplex complex_pow(DoubleComplex base, DoubleComplex power)
+{
+	if (RE(base) == 0 && IM(base) == 0)
+		return complex_of(RE(power) == 0 && IM(power) == 0, 0);
+	return complex_exp(complex_product(power, complex_log(base)));
+}
+
+/* Every infinity is one point of the sphere. */
+static DoubleComplex complex_projection(DoubleComplex z)
+{
+	const double infinity = __builtin_inf();
+	return fabs(RE(z)) == infinity || fabs(IM(z)) == infinity ? complex_of(infinity, copysign(0, IM(z))) : z;
+}
+
 static DoubleComplex to_double(FloatComplex z) { return complex_of(z.value[0], z.value[1]); }
 static FloatComplex to_single(DoubleComplex z) { return (FloatComplex){{(float)RE(z), (float)IM(z)}}; }
 
@@ -73,9 +134,45 @@ static FloatComplex to_single(DoubleComplex z) { return (FloatComplex){{(float)R
 
 COMPLEX_FUNCTION(csqrt, complex_sqrt)
 COMPLEX_FUNCTION(clog, complex_log)
+COMPLEX_FUNCTION(clog10, complex_log10)
 COMPLEX_FUNCTION(cexp, complex_exp)
+COMPLEX_FUNCTION(csin, complex_sin)
+COMPLEX_FUNCTION(ccos, complex_cos)
+COMPLEX_FUNCTION(ctan, complex_tan)
+COMPLEX_FUNCTION(casin, complex_asin)
+COMPLEX_FUNCTION(cacos, complex_acos)
+COMPLEX_FUNCTION(catan, complex_atan)
 COMPLEX_FUNCTION(csinh, complex_sinh)
 COMPLEX_FUNCTION(ccosh, complex_cosh)
+COMPLEX_FUNCTION(ctanh, complex_tanh)
+COMPLEX_FUNCTION(casinh, complex_asinh)
+COMPLEX_FUNCTION(cacosh, complex_acosh)
+COMPLEX_FUNCTION(catanh, complex_atanh)
+COMPLEX_FUNCTION(conj, complex_conjugate)
+COMPLEX_FUNCTION(cproj, complex_projection)
+
+OWN(DoubleComplex, cpow)(DoubleComplex base, DoubleComplex power) { return complex_pow(base, power); }
+OWN(DoubleComplex, cpowl)(DoubleComplex base, DoubleComplex power) { return complex_pow(base, power); }
+OWN(FloatComplex, cpowf)(FloatComplex base, FloatComplex power) { return to_single(complex_pow(to_double(base), to_double(power))); }
+
+OWN(double, cabs)(DoubleComplex z) { return _hypot(RE(z), IM(z)); }
+OWN(double, cabsl)(DoubleComplex z) { return _hypot(RE(z), IM(z)); }
+OWN(float, cabsf)(FloatComplex z) { return (float)_hypot(z.value[0], z.value[1]); }
+OWN(double, cargl)(DoubleComplex z) { return atan2(IM(z), RE(z)); }
+OWN(double, creall)(DoubleComplex z) { return RE(z); }
+OWN(double, cimagl)(DoubleComplex z) { return IM(z); }
+OWN(double, norm)(DoubleComplex z) { return RE(z) * RE(z) + IM(z) * IM(z); }
+OWN(double, norml)(DoubleComplex z) { return RE(z) * RE(z) + IM(z) * IM(z); }
+OWN(float, normf)(FloatComplex z) { return z.value[0] * z.value[0] + z.value[1] * z.value[1]; }
+
+/* The products the compiler has no operator for: of two complex numbers, and of one with a real number. */
+OWN(DoubleComplex, _LCbuild)(double real, double imaginary) { return complex_of(real, imaginary); }
+OWN(DoubleComplex, _Cmulcc)(DoubleComplex x, DoubleComplex y) { return complex_product(x, y); }
+OWN(DoubleComplex, _LCmulcc)(DoubleComplex x, DoubleComplex y) { return complex_product(x, y); }
+OWN(FloatComplex, _FCmulcc)(FloatComplex x, FloatComplex y) { return to_single(complex_product(to_double(x), to_double(y))); }
+OWN(DoubleComplex, _Cmulcr)(DoubleComplex x, double y) { return complex_of(RE(x) * y, IM(x) * y); }
+OWN(DoubleComplex, _LCmulcr)(DoubleComplex x, double y) { return complex_of(RE(x) * y, IM(x) * y); }
+OWN(FloatComplex, _FCmulcr)(FloatComplex x, float y) { return (FloatComplex){{x.value[0] * y, x.value[1] * y}}; }
 
 #undef COMPLEX_FUNCTION
 #undef RE
