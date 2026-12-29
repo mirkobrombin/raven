@@ -301,7 +301,7 @@ typedef struct {
 } script_entry;
 
 // A rollback custom action is undone as the changes are: it runs, in reverse order, only when the installation fails after it.
-typedef enum { UNDO_FILE, UNDO_DIRECTORY, UNDO_REGISTRY, UNDO_ACTION } undo_kind;
+typedef enum { UNDO_FILE, UNDO_DIRECTORY, UNDO_KEY, UNDO_REGISTRY, UNDO_ACTION } undo_kind;
 
 typedef struct {
 	undo_kind kind;
@@ -312,6 +312,9 @@ typedef struct {
 	BYTE *data;
 	DWORD type, size;
 	BOOL existed;
+	// The view the change went to, and how much of the key's path was there before it.
+	REGSAM view;
+	UINT present;
 } undo_entry;
 
 typedef struct {
@@ -393,6 +396,7 @@ void script_rollback(msi_package *package);
 UINT install_run(msi_package *package);
 void undo_file(msi_package *package, const WCHAR *path, const WCHAR *backup);
 void undo_directory(msi_package *package, const WCHAR *path);
+void undo_key(msi_package *package, HKEY root, const WCHAR *key);
 void undo_registry(msi_package *package, HKEY root, const WCHAR *key, const WCHAR *name);
 void script_entry_free(script_entry *entry);
 UINT reg_write(msi_package *package, HKEY root, const WCHAR *key, const WCHAR *name, DWORD type, const void *data, DWORD size);
@@ -408,6 +412,8 @@ typedef struct {
 } extra_action;
 extern const extra_action extra_actions[];
 void reg_set_view(REGSAM view);
+// The view the current component's changes to a key go to.
+REGSAM reg_key_view(HKEY root, const WCHAR *key);
 
 // product.c: Windows Installer keeps what it knows (products, components, features, upgrade codes, patches, source lists) in the 64-bit
 // view of HKEY_LOCAL_MACHINE whatever the width of the program installing or asking; every other key opens in the view it is given.

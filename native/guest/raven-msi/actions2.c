@@ -116,8 +116,8 @@ static UINT write_registry_row(msi_record *row, void *context)
 	if (name && (!lstrcmpW(name, L"+") || !lstrcmpW(name, L"*") || !lstrcmpW(name, L"-"))) {
 		if (name[0] != '-') {
 			HKEY handle;
-			undo_registry(package, root, key, NULL);
-			if (!RegCreateKeyExW(root, key, 0, NULL, 0, KEY_WRITE, NULL, &handle, NULL))
+			undo_key(package, root, key);
+			if (!RegCreateKeyExW(root, key, 0, NULL, 0, KEY_WRITE | reg_key_view(root, key), NULL, &handle, NULL))
 				RegCloseKey(handle);
 		}
 	} else if (key)
@@ -138,8 +138,11 @@ static UINT act_write_registry(msi_package *package)
 static void delete_value_and_empty_key(msi_package *package, HKEY root, const WCHAR *key, const WCHAR *name)
 {
 	HKEY handle;
-	undo_registry(package, root, key, name);
-	if (RegOpenKeyExW(root, key, 0, KEY_READ | KEY_WRITE, &handle))
+	if (name)
+		undo_registry(package, root, key, name);
+	else
+		undo_key(package, root, key);
+	if (RegOpenKeyExW(root, key, 0, KEY_READ | KEY_WRITE | reg_key_view(root, key), &handle))
 		return;
 	if (name)
 		RegDeleteValueW(handle, name);
@@ -147,7 +150,7 @@ static void delete_value_and_empty_key(msi_package *package, HKEY root, const WC
 	RegQueryInfoKeyW(handle, NULL, NULL, NULL, &keys, NULL, NULL, &values, NULL, NULL, NULL, NULL);
 	RegCloseKey(handle);
 	if (!values && !keys)
-		RegDeleteKeyW(root, key);
+		RegDeleteKeyExW(root, key, reg_key_view(root, key), 0);
 }
 
 static UINT remove_registry_row(msi_record *row, void *context)

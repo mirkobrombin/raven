@@ -13,6 +13,11 @@ void reg_set_view(REGSAM view)
 	reg_view = view;
 }
 
+REGSAM reg_key_view(HKEY root, const WCHAR *key)
+{
+	return installer_view(root, key, reg_view);
+}
+
 static void undo_push(msi_package *package, const undo_entry *entry)
 {
 	if (package->undo_count == package->undo_room) {
@@ -31,6 +36,33 @@ void undo_file(msi_package *package, const WCHAR *path, const WCHAR *backup)
 void undo_directory(msi_package *package, const WCHAR *path)
 {
 	undo_entry entry = { .kind = UNDO_DIRECTORY, .path = msi_copy(path) };
+	undo_push(package, &entry);
+}
+
+// The length of the part of a key's path that is there already: what an installation makes begins below it.
+static UINT key_present(HKEY root, const WCHAR *key, REGSAM view)
+{
+	WCHAR *path = msi_copy(key);
+	UINT length = lstrlenW(path);
+	HKEY handle;
+	while (length && RegOpenKeyExW(root, path, 0, KEY_READ | view, &handle)) {
+		while (length && path[length - 1] != '\\')
+			length--;
+		while (length && path[length - 1] == '\\')
+			length--;
+		path[length] = 0;
+	}
+	if (length)
+		RegCloseKey(handle);
+	msi_free(path);
+	return length;
+}
+
+// Records whether a key is there before it is made or removed.
+void undo_key(msi_package *package, HKEY root, const WCHAR *key)
+{
+	const REGSAM view = reg_key_view(root, key);
+	undo_entry entry = { .kind = UNDO_KEY, .root = root, .key = msi_copy(key), .view = view, .present = key_present(root, key, view) };
 	undo_push(package, &entry);
 }
 
@@ -69,6 +101,26 @@ static void delete_key_tree(HKEY root, const WCHAR *key)
 	}
 	RegCloseKey(handle);
 	RegDeleteKeyExW(root, key, installer_view(root, key, reg_view), 0);
+}
+
+// Takes away the keys that were made for an entry, from the lowest up, as long as nothing else has come into them.
+static void remove_made_keys(undo_entry *entry)
+{
+	for (UINT length = lstrlenW(entry->key); length > entry->present;) {
+		HKEY handle;
+		if (!RegOpenKeyExW(entry->root, entry->key, 0, KEY_READ | entry->view, &handle)) {
+			DWORD values = 0, keys = 0;
+			RegQueryInfoKeyW(handle, NULL, NULL, NULL, &keys, NULL, NULL, &values, NULL, NULL, NULL, NULL);
+			RegCloseKey(handle);
+			if (values || keys || RegDeleteKeyExW(entry->root, entry->key, entry->view, 0))
+				return;
+		}
+		while (length && entry->key[length - 1] != '\\')
+			length--;
+		while (length && entry->key[length - 1] == '\\')
+			length--;
+		entry->key[length] = 0;
+	}
 }
 
 void script_entry_free(script_entry *entry)
@@ -119,6 +171,14 @@ void script_rollback(msi_package *package)
 		case UNDO_DIRECTORY:
 			RemoveDirectoryW(entry->path);
 			break;
+		case UNDO_KEY: {
+			HKEY handle;
+			if (entry->present == (UINT)lstrlenW(entry->key) &&
+				!RegCreateKeyExW(entry->root, entry->key, 0, NULL, 0, KEY_WRITE | entry->view, NULL, &handle, NULL))
+				RegCloseKey(handle);
+			remove_made_keys(entry);
+			break;
+		}
 		case UNDO_REGISTRY: {
 			HKEY handle;
 			if (entry->name && entry->existed) {
@@ -176,7 +236,7 @@ UINT reg_write(msi_package *package, HKEY root, const WCHAR *key, const WCHAR *n
 {
 	HKEY handle;
 	undo_registry(package, root, key, name);
-	LSTATUS status = RegCreateKeyExW(root, key, 0, NULL, 0, KEY_WRITE | installer_view(root, key, reg_view), NULL, &handle, NULL);
+	LSTATUS status = RegCreateKeyExW(root, key, 0, NULL, 0, KEY_WRITE | reg_key_view(root, key), NULL, &handle, NULL);
 	if (status)
 		return status;
 	status = RegSetValueExW(handle, name, 0, type, data, size);
