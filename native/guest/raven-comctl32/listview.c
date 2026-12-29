@@ -640,7 +640,9 @@ static void place_items(list_state *list, const RECT *client)
 static void refresh_list_width(list_state *list)
 {
 	int index, widest = 0;
-	if (list->custom_list_width)
+	/* Only list view lays its items out by this width. The other views do without it: measuring every item after each change makes a log
+	 * that grows line by line, such as an installer's, slower with every line. */
+	if (list->view != LV_VIEW_LIST || list->custom_list_width)
 		return;
 	if (!list->count) {
 		list->list_width = EMPTY_LIST_WIDTH;
