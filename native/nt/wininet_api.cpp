@@ -590,6 +590,26 @@ bool crack(std::string_view url, bool &secure, std::string &host, uint16_t &port
 	return true;
 }
 
+// A path without its "." and ".." parts (RFC 3986, section 5.2.4); a query after it stays as it is.
+std::string plain_path(std::string from)
+{
+	const std::string query = from.substr(std::min(from.find('?'), from.size()));
+	from.erase(from.size() - query.size());
+	std::string path;
+	for (size_t at = 0; at < from.size();) {
+		const auto end = std::min(from.find('/', at + 1), from.size());
+		const auto part = from.substr(at, end - at);
+		if (part == "/..")
+			path.erase(std::min(path.rfind('/'), path.size()));
+		if (part != "/.." && part != "/.")
+			path += part;
+		else if (end == from.size())
+			path += '/';
+		at = end;
+	}
+	return path + query;
+}
+
 // Points a request at what a Location names, which may be relative to the address it was sent to (RFC 3986, section 5.2).
 uint32_t follow(InternetHandle &request, std::string location)
 {
@@ -605,7 +625,7 @@ uint32_t follow(InternetHandle &request, std::string location)
 			return http_redirect_failed;
 		request.host = host;
 		request.port = port;
-		request.path = path;
+		request.path = plain_path(path);
 		request.flags = secure ? request.flags | flag_secure : request.flags & ~flag_secure;
 		return 0;
 	}
@@ -614,22 +634,7 @@ uint32_t follow(InternetHandle &request, std::string location)
 		location.insert(0, base);
 	else if (!location.starts_with('/'))
 		location.insert(0, base.substr(0, base.rfind('/') + 1));
-	const std::string query = location.substr(std::min(location.find('?'), location.size()));
-	location.erase(location.size() - query.size());
-	std::string path;
-	for (size_t at = 0; at < location.size();) {
-		const auto end = std::min(location.find('/', at + 1), location.size());
-		const auto part = location.substr(at, end - at);
-		const bool last = end == location.size();
-		if (part == "/..")
-			path.erase(std::min(path.rfind('/'), path.size()));
-		if (part != "/.." && part != "/.")
-			path += part;
-		else if (last)
-			path += '/';
-		at = end;
-	}
-	request.path = path + query;
+	request.path = plain_path(location);
 	return 0;
 }
 
