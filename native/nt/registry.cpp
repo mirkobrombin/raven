@@ -583,8 +583,8 @@ void NativeRegistry::register_animation_classes()
 {
 	static constexpr const char16_t *classes[] = {u"{4C1FC63A-695C-47E8-A339-1A194BE3D0B8}", u"{1D6322AD-AA85-4EF5-A828-86D71067D145}",
 		u"{BFCD4A0C-06B6-4384-B768-0DAA792C380E}", u"{8A9B1CDD-FCD7-419C-8B44-42FD17DB1887}"};
-	for (const auto *clsid : classes) {
-		const std::u16string path = std::u16string(u"CLSID\\") + clsid + u"\\InprocServer32";
+	for (const bool wow : {false, true}) for (const auto *clsid : classes) {
+		const std::u16string path = std::u16string(wow ? u"Wow6432Node\\CLSID\\" : u"CLSID\\") + clsid + u"\\InprocServer32";
 		if (keys.contains(fold(u"HKEY_CLASSES_ROOT\\" + path)))
 			continue;
 		uint64_t key = 0;
@@ -600,7 +600,7 @@ void NativeRegistry::register_animation_classes()
 			data.insert(data.end(), {0, 0});
 			set(key, name, 1, data);
 		};
-		store(u"", u"C:\\Windows\\System32\\UIAnimation.dll");
+		store(u"", wow ? u"C:\\Windows\\SysWOW64\\UIAnimation.dll" : u"C:\\Windows\\System32\\UIAnimation.dll");
 		store(u"ThreadingModel", u"Both");
 		close(key);
 	}
