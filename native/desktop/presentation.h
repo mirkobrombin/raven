@@ -176,6 +176,9 @@ struct DesktopPresentation {
 	// does not take them so. Absent where it takes no such memory.
 	std::function<std::unique_ptr<SharedFrames>(const HostSurface &surface,std::span<const SharedFrame> images,uint32_t width,uint32_t height,
 		bool red_first)> shared_frames;
+	// The least and the greatest width and height the user may give a top-level window: least width, least height, greatest width, greatest
+	// height, 0 for none. Absent where the host does not keep a window to them.
+	std::function<void(uint64_t handle,std::array<int32_t,4> sizes)> limits;
 };
 
 }

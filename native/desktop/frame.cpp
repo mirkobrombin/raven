@@ -134,7 +134,7 @@ void NativeWindows::nonclient_pointer(uint64_t handle,uint64_t hit,uint32_t mess
 			// Hit codes 10..17 are the sizing borders: left, right, top, top-left, top-right, bottom, bottom-left, bottom-right.
 			static constexpr uint32_t edges[]{4,8,1,5,9,2,6,10};
 			if (hit==2) { presentation.interactive(handle,0); return; }
-			if (hit>=10 && hit<=17) { presentation.interactive(handle,edges[hit-10]); return; }
+			if (hit>=10 && hit<=17) { tell_limits(handle); presentation.interactive(handle,edges[hit-10]); return; }
 		}
 		if (hit==menu_hit) {
 			const auto rects=menu_bar_items(*window);

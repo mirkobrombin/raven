@@ -243,7 +243,55 @@ bool NativeWindows::show_window(uint64_t handle, uint32_t command)
 		if (window)
 			send(handle, 3, 0, uint16_t(window->x) | (uint64_t(uint16_t(window->y)) << 16));
 	}
+	if (show && !previous)
+		tell_limits(handle);
 	return previous;
+}
+
+NativeWindows::SizeLimits NativeWindows::size_limits(uint64_t handle, bool by_host)
+{
+	const auto *window = std::as_const(objects).window(handle);
+	if (!window)
+		throw uint32_t(1400);
+	const auto &screen = objects.nonclient_metrics();
+	const auto *parent = window->parent ? std::as_const(objects).window(window->parent) : nullptr;
+	const auto edge = adjust_window_rect(screen, {0, 0, 0, 0}, window->style & ~ws_visible, false, window->ex_style);
+	const int32_t side = -edge.left, below = edge.bottom;
+	const auto metric = [&](int32_t index) { return int32_t(system_metric(screen, index)); };
+	// An overlapped window always has a caption, whose buttons the smallest window still shows.
+	const bool captioned = (window->style & 0x00c00000U) || !(window->style & 0xc0000000U);
+	// MINMAXINFO: a reserved point, the size and the place of the maximized window, the least and the greatest size.
+	std::array<int32_t, 10> info{0, 0, (parent ? parent->width : screen.screen_x) + 2 * side, (parent ? parent->height : screen.screen_y) + 2 * below,
+		-side, -below, captioned ? metric(34) : 2 * side, captioned ? metric(35) : 2 * below, by_host ? largest : metric(59),
+		by_host ? largest : metric(60)};
+	const auto scratch = process.lend_memory(4096);
+	try {
+		process.write_memory(scratch, {reinterpret_cast<const uint8_t *>(info.data()), sizeof(info)});
+		send(handle, 0x24, 0, scratch);
+		const auto answer = process.read_memory(scratch, sizeof(info));
+		std::memcpy(info.data(), answer.data(), sizeof(info));
+	} catch (...) {
+		process.return_memory(scratch);
+		throw;
+	}
+	process.return_memory(scratch);
+	const int32_t least_x = std::clamp(info[6], 0, largest), least_y = std::clamp(info[7], 0, largest);
+	return {least_x, least_y, std::clamp(info[8], least_x, largest), std::clamp(info[9], least_y, largest)};
+}
+
+void NativeWindows::tell_limits(uint64_t handle)
+{
+	const auto *window = std::as_const(objects).window(handle);
+	if (!presentation.limits || !window || window->parent)
+		return;
+	// The user sizes no window without a sizing border.
+	if (!(window->style & 0x40000U)) {
+		presentation.limits(handle, {});
+		return;
+	}
+	const auto sizes = size_limits(handle, true);
+	if (std::as_const(objects).window(handle))
+		presentation.limits(handle, {sizes.least_x, sizes.least_y, sizes.most_x < largest ? sizes.most_x : 0, sizes.most_y < largest ? sizes.most_y : 0});
 }
 
 void NativeWindows::place_window(uint64_t handle, DesktopRect outer, uint64_t insert_after, uint32_t flags)

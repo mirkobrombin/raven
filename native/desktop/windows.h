@@ -797,6 +797,13 @@ private:
 	bool show_window(uint64_t window,uint32_t command);
 	// Moves and resizes a window (screen coordinates for the outer rectangle) with the WM_WINDOWPOSCHANGING/CHANGED protocol.
 	void place_window(uint64_t window,DesktopRect outer,uint64_t insert_after,uint32_t flags);
+	// The sizes a window may take, as it answers WM_GETMINMAXINFO. The host sizes a window over all its outputs: where it does, a window
+	// that says nothing has no greatest size (`largest`).
+	struct SizeLimits { int32_t least_x,least_y,most_x,most_y; };
+	static constexpr int32_t largest=8192;
+	static bool limited(uint32_t style) { return (style & 0x40000U) || !(style & 0xc0000000U); }
+	SizeLimits size_limits(uint64_t window,bool by_host);
+	void tell_limits(uint64_t window);
 	void shift_window(uint64_t window,int32_t dx,int32_t dy);
 	std::vector<uint64_t> top_level_windows() const;
 	uint64_t window_at(int32_t x,int32_t y);

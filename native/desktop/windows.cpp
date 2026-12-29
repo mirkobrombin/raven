@@ -2746,6 +2746,7 @@ uint64_t NativeWindows::default_message(std::span<const uint64_t> args)
 		// SC_MOVE and SC_SIZE hand the window to the compositor, which moves or sizes host windows itself.
 		if (((uint32_t(args[2]) & 0xfff0U)==0xf010U || (uint32_t(args[2]) & 0xfff0U)==0xf000U) && presentation.interactive && !window->parent &&
 			!(window->style & 0x01000000U)) {
+			tell_limits(args[0]);
 			presentation.interactive(args[0],(uint32_t(args[2]) & 0xfff0U)==0xf010U ? 0 : 10);
 			return 0;
 		}
@@ -2760,9 +2761,22 @@ uint64_t NativeWindows::default_message(std::span<const uint64_t> args)
 		if (result.stop!=NativeStop::returned) throw result;
 		return result.value;
 	}
+	if (message==0x46) {
+		// A window that is about to change its size keeps to the sizes it may take. The host decides that of a maximized window.
+		// WINDOWPOS: two handles, the place, the size and the flags, whose lowest bit is SWP_NOSIZE.
+		const auto place=args[3]+(process.mode()==NativeMode::x86 ? 8 : 16);
+		const auto bytes=process.read_memory(place,20);
+		if ((read(bytes,16,4) & 1) || !limited(window->style) || (window->style & 0x21000000U)) return 0;
+		const auto limits=size_limits(args[0],keep_host_window);
+		std::vector<uint8_t> size(8);
+		put(size,0,uint32_t(std::clamp(int32_t(uint32_t(read(bytes,8,4))),limits.least_x,limits.most_x)),4);
+		put(size,4,uint32_t(std::clamp(int32_t(uint32_t(read(bytes,12,4))),limits.least_y,limits.most_y)),4);
+		process.write_memory(place+8,size);
+		return 0;
+	}
 	// Messages whose Windows default is "no action, result 0": activation notices, window-position notices,
 	// non-client mouse notices, capture loss, keyboard and timer/command traffic nobody consumed.
-	if (message==0x16 || message==0x1c || message==0x24 || message==0x46 || message==0x47 || message==0x4e ||
+	if (message==0x16 || message==0x1c || message==0x24 || message==0x47 || message==0x4e ||
 		message==0x7f || message==0x80 || (message>=0xa0 && message<=0xa9) || message==0x215 || (message>=0x100 && message<=0x109) ||
 		message==0x111 || message==0x113 || (message>=0x116 && message<=0x120) || message==0x211 || message==0x212) return 0;
 	// Every other message has no default action in DefWindowProc and answers zero.
@@ -2808,12 +2822,6 @@ uint64_t NativeWindows::create(std::span<const uint64_t> args)
 	height=std::max(height,0);
 	if (width>8192 || height>8192 || int64_t(x)+width>INT32_MAX || int64_t(y)+height>INT32_MAX)
 		throw uint32_t(87);
-	// An overlapped window, and any top-level one with a sizing border, starts at least at the minimum tracking size (SM_CXMINTRACK and
-	// SM_CYMINTRACK), as CreateWindowEx makes it: programs that create a window empty and size it later measure its frame from it.
-	if (!child && !message_only && (!(style & 0x80000000U) || (style & 0x40000U))) {
-		width=std::max(width,136);
-		height=std::max(height,39);
-	}
 	const auto relative_x=x,relative_y=y;
 	if (parent) {
 		const auto absolute_x=int64_t(parent->x)+x,absolute_y=int64_t(parent->y)+y;
@@ -2882,6 +2890,16 @@ uint64_t NativeWindows::create(std::span<const uint64_t> args)
 				if (std::as_const(objects).window(handle)) { release_surface(handle); erase_window(handle); }
 				process.return_memory(scratch); return 0;
 			}
+		}
+		// The window is asked for the sizes it may take before it hears of anything else.
+		if (!message_only && limited(style)) {
+			const auto limits=size_limits(handle,false);
+			auto *sized=objects.window(handle);
+			if (!sized) { process.return_memory(scratch); return 0; }
+			width=std::clamp(width,limits.least_x,limits.most_x);
+			height=std::clamp(height,limits.least_y,limits.most_y);
+			sized->width=width; sized->height=height;
+			sized->outer={sized->outer.left,sized->outer.top,sized->outer.left+width,sized->outer.top+height};
 		}
 		const auto accepted=send(handle,0x81,0,scratch);
 		if (!std::as_const(objects).window(handle)) { process.return_memory(scratch); return 0; }
