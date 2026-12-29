@@ -225,6 +225,7 @@ def package(executable, view, arch, directory, openssl, library):
     writer.add("AppxSignature.p7x", stamped, False)
     signed = writer.finish()
     (directory / "app.msix").write_bytes(signed)
+    (directory / "app.p7x").write_bytes(stamped)
     tampered = bytearray(signed)
     tampered[files[0][2]] ^= 1
     (directory / "app-tampered.msix").write_bytes(tampered)

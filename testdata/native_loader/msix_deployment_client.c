@@ -9,6 +9,7 @@
 #include <winstring.h>
 #include <windows.foundation.h>
 #include <windows.management.deployment.h>
+#include <wintrust.h>
 
 typedef __x_ABI_CWindows_CFoundation_CIUriRuntimeClass uri_class;
 typedef __x_ABI_CWindows_CFoundation_CIUriRuntimeClassFactory uri_factory;
@@ -107,6 +108,46 @@ static int install(package_manager *manager, const WCHAR *file, HRESULT expected
 #define ARCH L"x86"
 #endif
 #define FULL_NAME L"Raven.MsixTest_1.2.3.4_" ARCH L"__gh7ecn69rvjyc"
+
+/* The signature file of a package on its own, as the installers of Autodesk's programs check it: its signer is not a trusted one. */
+static LONG verify_message(BYTE *bytes, DWORD size, const GUID *kind)
+{
+	static GUID action = {0x00aac56b, 0xcd44, 0x11d0, {0x8c, 0xc2, 0x00, 0xc0, 0x4f, 0xc2, 0x95, 0xee}};
+	LONG (WINAPI *const verify)(HWND, GUID *, void *) = (void *)GetProcAddress(LoadLibraryW(L"wintrust.dll"), "WinVerifyTrust");
+	WINTRUST_BLOB_INFO blob = {sizeof blob, *kind, L"app.p7x", 0, NULL, size, bytes};
+	WINTRUST_DATA data = {sizeof data};
+	data.dwUIChoice = WTD_UI_NONE;
+	data.dwUnionChoice = WTD_CHOICE_BLOB;
+	data.pBlob = &blob;
+	return verify ? verify(NULL, &action, &data) : 1;
+}
+
+static int check_message(void)
+{
+	static const GUID package = {0x5598cff1, 0x68db, 0x4340, {0xb5, 0x7f, 0x1c, 0xac, 0xf8, 0x8c, 0x9a, 0x51}}, other = {1};
+	static BYTE bytes[65536];
+	WCHAR path[MAX_PATH];
+	DWORD length = GetModuleFileNameW(NULL, path, ARRAYSIZE(path)), size = 0;
+	while (length && path[length - 1] != L'\\')
+		--length;
+	lstrcpyW(path + length, L"app.p7x");
+	const HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+	if (file == INVALID_HANDLE_VALUE || !ReadFile(file, bytes, sizeof bytes, &size, NULL) || size < 1000 || !CloseHandle(file))
+		return 240;
+	if (verify_message(bytes, size, &other) != TRUST_E_SUBJECT_FORM_UNKNOWN)
+		return 241;
+	if (verify_message(bytes, size, &package) != CERT_E_UNTRUSTEDROOT)
+		return 242;
+	/* One digest changed: they are not what the signer signed. */
+	DWORD at = 0;
+	while (at + 4 < size && (bytes[at] != 'A' || bytes[at + 1] != 'P' || bytes[at + 2] != 'P' || bytes[at + 3] != 'X'))
+		++at;
+	bytes[at + 20] ^= 1;
+	if (verify_message(bytes, size, &package) != (LONG)0x80096004)
+		return 243;
+	bytes[0] = 0;
+	return verify_message(bytes, size, &package) == TRUST_E_NOSIGNATURE ? 0 : 244;
+}
 
 static int check_package_path(void)
 {
@@ -217,7 +258,10 @@ int raven_entry(void)
 		const int check = install(manager, L"app.msix", CERT_E_UNTRUSTEDROOT);
 		return check ? check : launch(L"shell:AppsFolder\\" FAMILY L"!Main", FALSE);
 	}
-	int check = install(manager, L"app-tampered.msix", TRUST_E_BAD_DIGEST);
+	int check = check_message();
+	if (check)
+		return check;
+	check = install(manager, L"app-tampered.msix", TRUST_E_BAD_DIGEST);
 	if (check)
 		return 10 + check;
 	check = launch(L"shell:AppsFolder\\" FAMILY L"!Main", FALSE);
