@@ -7,6 +7,10 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
+#ifndef REG_PROCESS_APPKEY
+#define REG_PROCESS_APPKEY 1
+#endif
+
 static const WCHAR base[] = L"Software\\RavenBranch";
 static WCHAR text[260];
 
@@ -55,6 +59,49 @@ static int files(HKEY key)
 	return 0;
 }
 
+/* What another run of this program leaves in its own hive without closing it. */
+static int leave(const WCHAR *path)
+{
+	HKEY own;
+	return RegLoadAppKeyW(path, &own, KEY_ALL_ACCESS, 0, 0) || RegSetKeyValueW(own, L"Left", L"Name", REG_SZ, L"left", 10) ? 1 : 0;
+}
+
+/* A hive of the program's own, which starts without a file and is seen only through its key. */
+static int own_hive(void)
+{
+	static WCHAR path[MAX_PATH], command[2 * MAX_PATH + 16];
+	HKEY own, again, below;
+	STARTUPINFOW startup = {sizeof startup};
+	PROCESS_INFORMATION child;
+	DWORD code = 1;
+	GetTempPathW(MAX_PATH, path);
+	lstrcatW(path, L"raven-own.hiv");
+	DeleteFileW(path);
+	if (RegLoadAppKeyW(path, &own, KEY_ALL_ACCESS, 0, 1) != ERROR_INVALID_PARAMETER || RegLoadAppKeyW(path, &own, KEY_ALL_ACCESS, 0, 0))
+		return 40;
+	if (RegSetKeyValueW(own, L"First\\Below", L"Name", REG_SZ, L"value", 12) || RegLoadAppKeyW(path, &again, KEY_READ, 0, 0) ||
+		read_text(again, L"First\\Below", L"Name") || lstrcmpW(text, L"value"))
+		return 41;
+	/* A key below the first keeps the hive open. */
+	if (RegCreateKeyW(own, L"First", &below) || RegCloseKey(own) || RegCloseKey(again) || read_text(below, L"Below", L"Name") || RegCloseKey(below))
+		return 42;
+	if (RegLoadAppKeyW(path, &own, KEY_ALL_ACCESS, REG_PROCESS_APPKEY, 0) || read_text(own, L"First\\Below", L"Name") || lstrcmpW(text, L"value") ||
+		RegDeleteTreeW(own, L"First") || RegCloseKey(own))
+		return 43;
+	command[0] = L'"';
+	GetModuleFileNameW(NULL, command + 1, MAX_PATH);
+	lstrcatW(command, L"\" leave");
+	if (!CreateProcessW(NULL, command, NULL, NULL, FALSE, 0, NULL, NULL, &startup, &child) || WaitForSingleObject(child.hProcess, 20000) ||
+		!GetExitCodeProcess(child.hProcess, &code) || code)
+		return 44;
+	CloseHandle(child.hThread);
+	CloseHandle(child.hProcess);
+	if (RegLoadAppKeyW(path, &own, KEY_ALL_ACCESS, 0, 0) || !read_text(own, L"First\\Below", L"Name") || read_text(own, L"Left", L"Name") ||
+		lstrcmpW(text, L"left") || RegCloseKey(own))
+		return 45;
+	return DeleteFileW(path) ? 0 : 46;
+}
+
 static int strings(HKEY key)
 {
 	static WCHAR name[MAX_PATH + 8] = L"@";
@@ -75,10 +122,17 @@ int raven_entry(void)
 {
 	HKEY key;
 	int failed;
+	const WCHAR *line = GetCommandLineW();
+	const int length = lstrlenW(line);
+	if (length > 6 && !lstrcmpW(line + length - 6, L" leave")) {
+		GetTempPathW(MAX_PATH, text);
+		lstrcatW(text, L"raven-own.hiv");
+		ExitProcess(leave(text));
+	}
 	RegDeleteTreeW(HKEY_CURRENT_USER, base);
 	if (RegCreateKeyW(HKEY_CURRENT_USER, base, &key))
 		return 1;
-	if ((failed = trees(key)) || (failed = files(key)) || (failed = strings(key)))
+	if ((failed = trees(key)) || (failed = files(key)) || (failed = strings(key)) || (failed = own_hive()))
 		return failed;
 	RegCloseKey(key);
 	return RegDeleteTreeW(HKEY_CURRENT_USER, base) ? 2 : 0;
