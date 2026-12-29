@@ -1186,6 +1186,11 @@ void register_wininet_api(ApiRegistry &registry, KernelContext &context)
 			}
 		}
 	};
+	// Whether what a call finds in the request is what its last operation left.
+	const auto settled = [works](const InternetHandle &request) {
+		std::scoped_lock lock(works->lock);
+		return !request.working;
+	};
 	// Does an operation, which answers its error and notifies its end: within the call, or later when a callback can tell the program.
 	const auto operate = [works, run_later, work_off, report](ApiCall &call, const std::shared_ptr<InternetHandle> &request, uint32_t api,
 		std::function<uint32_t(ApiCall &)> operation) {
@@ -1314,33 +1319,33 @@ void register_wininet_api(ApiRegistry &registry, KernelContext &context)
 			return 0;
 		});
 	});
-	winhttp("WinHttpWriteData", 4, [handle_of, fail_handle, notify](ApiCall &call) {
+	winhttp("WinHttpWriteData", 4, [handle_of, fail_handle, notify, operate, settled](ApiCall &call) {
 		const auto request = handle_of(call[0], 13);
 		if (!request) { fail_handle(call, call[0]); return; }
-		if (!request->waiting) { call.fail(12019); return; }
+		if (settled(*request) && !request->waiting) { call.fail(12019); return; }
 		const auto bytes = call.read(call[1], call.u32(2));
-		request->upload.append(bytes.begin(), bytes.end());
 		if (call[3]) call.store<uint32_t>(call[3], call.u32(2));
-		call.ret(1);
-		const uint32_t written = call.u32(2);
-		notify(call, *request, call[0], 0x00100000U, std::span(reinterpret_cast<const uint8_t *>(&written), 4));
+		operate(call, request, 4, [request, notify, value = call[0], bytes](ApiCall &inner) -> uint32_t {
+			if (!request->waiting)
+				return 12019;
+			request->upload.append(bytes.begin(), bytes.end());
+			const uint32_t written = uint32_t(bytes.size());
+			notify(inner, *request, value, 0x00100000U, std::span(reinterpret_cast<const uint8_t *>(&written), 4));
+			return 0;
+		});
 	});
-	winhttp("WinHttpReceiveResponse", 2, [handle_of, fail_handle, send_now, notify, report](ApiCall &call) {
+	winhttp("WinHttpReceiveResponse", 2, [handle_of, fail_handle, send_now, notify, operate](ApiCall &call) {
 		const auto request = handle_of(call[0], 13);
 		if (!request) { fail_handle(call, call[0]); return; }
-		uint32_t error = 0;
-		if (request->waiting)
-			error = send_now(*request);
-		if (!error && !request->exchange)
-			error = 12019;
-		if (error) {
-			if (!request->tells()) { call.fail(error); return; }
-			call.ret(1);
-			report(call, *request, call[0], 1, error);
-			return;
-		}
-		call.ret(1);
-		notify(call, *request, call[0], 0x00020000U, {});
+		operate(call, request, 1, [request, send_now, notify, value = call[0]](ApiCall &inner) -> uint32_t {
+			if (request->waiting)
+				if (const auto error = send_now(*request))
+					return error;
+			if (!request->exchange)
+				return 12019;
+			notify(inner, *request, value, 0x00020000U, {});
+			return 0;
+		});
 	});
 	winhttp("WinHttpQueryHeaders", 6, [handle_of, fail_handle, answer_header](ApiCall &call) {
 		const auto request = handle_of(call[0], 13);
