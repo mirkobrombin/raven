@@ -408,25 +408,21 @@ void NativeWindows::register_api(ApiRegistry &registry)
 				call.fail(1400);
 				return;
 			}
-			if (page == 1 && usage == 6) {
-				raw_keyboard = flags & 1 ? RawKeyboard{} : RawKeyboard{true, (flags & 0x30) == 0x30, target};
-				continue;
+			const auto registration = flags & 1 ? RawRegistration{} : RawRegistration{true, flags, target};
+			if (page == 1 && usage == 6)
+				raw_keyboard = registration;
+			if (page == 1 && usage == 2) {
+				if (flags & 1)
+					raw_mouse = {{}, raw_mouse.relative};
+				else
+					raw_mouse.device = registration;
 			}
-			if (page != 1 || usage != 2)
-				continue;
-			if (flags & 1) {
-				raw_mouse = {false, false, raw_mouse.relative};
-				continue;
-			}
-			raw_mouse.registered = true;
-			raw_mouse.no_legacy = (flags & 0x30) == 0x30;
-			raw_mouse.target = target;
 		}
 		call.ret(1);
 	});
 	// The devices registered, each a RAWINPUTDEVICE; without a buffer or with one too small their number alone.
 	registry.add("GetRegisteredRawInputDevices", 3, [this](ApiCall &call) {
-		constexpr uint32_t error_insufficient_buffer = 122, error_invalid_parameter = 87, no_legacy = 0x30;
+		constexpr uint32_t error_insufficient_buffer = 122, error_invalid_parameter = 87;
 		const size_t width = call.pointer_width(), size = width == 4 ? 12 : 16;
 		if (call.u32(2) != size || !call[1]) {
 			call.fail(error_invalid_parameter, UINT32_MAX);
@@ -438,10 +434,10 @@ void NativeWindows::register_api(ApiRegistry &registry)
 			uint64_t target;
 		};
 		std::vector<Device> devices;
-		if (raw_mouse.registered)
-			devices.push_back({2, raw_mouse.no_legacy ? no_legacy : 0, raw_mouse.target});
+		if (raw_mouse.device.registered)
+			devices.push_back({2, raw_mouse.device.flags, raw_mouse.device.target});
 		if (raw_keyboard.registered)
-			devices.push_back({6, raw_keyboard.no_legacy ? no_legacy : 0, raw_keyboard.target});
+			devices.push_back({6, raw_keyboard.flags, raw_keyboard.target});
 		const uint32_t room = call.load<uint32_t>(call[1]);
 		if (!call[0] || room < devices.size()) {
 			call.store<uint32_t>(call[1], uint32_t(devices.size()));

@@ -69,5 +69,28 @@ int raven_entry(void)
 	if (GetRawInputDeviceList(NULL, NULL, sizeof(devices[0])) != (UINT)-1 || GetLastError() != ERROR_INVALID_PARAMETER ||
 		GetRawInputDeviceList(NULL, &count, sizeof(devices[0]) - 1) != (UINT)-1 || GetLastError() != ERROR_INVALID_PARAMETER)
 		return 14;
+	RAWINPUTDEVICE registrations[] = {{1, 2, RIDEV_DEVNOTIFY, NULL}, {1, 6, 0, NULL}}, registered[2];
+	if (GetRegisteredRawInputDevices(registered, NULL, sizeof(registered[0])) != (UINT)-1 || GetLastError() != ERROR_INVALID_PARAMETER ||
+		GetRegisteredRawInputDevices(registered, &count, sizeof(registered[0]) - 1) != (UINT)-1 || GetLastError() != ERROR_INVALID_PARAMETER)
+		return 17;
+	count = 2;
+	if (GetRegisteredRawInputDevices(registered, &count, sizeof(registered[0])) != 0)
+		return 18;
+	count = 0;
+	if (!RegisterRawInputDevices(registrations, 2, sizeof(registrations[0])) ||
+		GetRegisteredRawInputDevices(NULL, &count, sizeof(registered[0])) != 0 || count != 2)
+		return 19;
+	count = 1;
+	if (GetRegisteredRawInputDevices(registered, &count, sizeof(registered[0])) != (UINT)-1 ||
+		GetLastError() != ERROR_INSUFFICIENT_BUFFER || count != 2)
+		return 20;
+	if (GetRegisteredRawInputDevices(registered, &count, sizeof(registered[0])) != 2 ||
+		registered[0].usUsagePage != 1 || registered[0].usUsage != 2 || registered[0].dwFlags != RIDEV_DEVNOTIFY ||
+		registered[0].hwndTarget || registered[1].usUsage != 6 || registered[1].dwFlags)
+		return 21;
+	registrations[0].dwFlags = RIDEV_REMOVE;
+	if (!RegisterRawInputDevices(registrations, 1, sizeof(registrations[0])) ||
+		GetRegisteredRawInputDevices(registered, &count, sizeof(registered[0])) != 1 || registered[0].usUsage != 6)
+		return 22;
 	return 0;
 }
