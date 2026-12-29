@@ -853,8 +853,8 @@ void register_pipe_api(ApiRegistry &registry, KernelContext &context)
 		context.threads.current().impersonation = std::move(token);
 		call.ret(1);
 	});
-	// A transaction writes a request and reads the answer in one call.
-	const auto transact = [&context](ApiCall &call, const std::shared_ptr<PipeObject> &pipe, uint64_t request, uint32_t request_size, uint64_t answer, uint32_t answer_size, uint64_t counted) {
+	// A transaction writes a request and reads the answer in one call. An overlapped one waits for the answer after the call returned.
+	const auto transact = [&context](ApiCall &call, const std::shared_ptr<PipeObject> &pipe, uint64_t request, uint32_t request_size, uint64_t answer, uint32_t answer_size, uint64_t counted, uint64_t overlapped) {
 		ensure_pipe_connected(*pipe);
 		if (!pipe->connected) {
 			call.fail(pipe->server ? error_pipe_listening : error_not_connected);
@@ -871,8 +871,15 @@ void register_pipe_api(ApiRegistry &registry, KernelContext &context)
 		in.reading = true;
 		in.buffer = answer;
 		in.size = answer_size;
-		const uint32_t error = blocking(context, *pipe, in, bytes);
-		if (counted)
+		uint32_t error = 0;
+		if (overlapped) {
+			const auto started = start_overlapped(context, call.pointer_width(), pipe, std::move(in), overlapped);
+			bytes = started.bytes;
+			error = started.pending ? error_io_pending : started.error;
+		} else {
+			error = blocking(context, *pipe, in, bytes);
+		}
+		if (counted && error != error_io_pending)
 			call.store<uint32_t>(counted, uint32_t(bytes));
 		if (error) {
 			call.fail(error);
@@ -882,11 +889,11 @@ void register_pipe_api(ApiRegistry &registry, KernelContext &context)
 	};
 	registry.add("TransactNamedPipe", 7, [pipe_of, transact](ApiCall &call) {
 		const auto pipe = pipe_of(call[0]);
-		if (!pipe || call[6]) {
-			call.fail(pipe ? error_invalid_function : 6);
+		if (!pipe) {
+			call.fail(6);
 			return;
 		}
-		transact(call, pipe, call[1], call.u32(2), call[3], call.u32(4), call[5]);
+		transact(call, pipe, call[1], call.u32(2), call[3], call.u32(4), call[5], pipe->overlapped() ? call[6] : 0);
 	});
 	registry.add("CallNamedPipeW", 7, [&context, transact](ApiCall &call) {
 		const auto name = pipe_name_of(call.wide(call[0], 260));
@@ -902,7 +909,7 @@ void register_pipe_api(ApiRegistry &registry, KernelContext &context)
 			return;
 		}
 		const auto pipe = make_client(descriptor, 0xc0000000U, 0, type, *name);
-		transact(call, pipe, call[1], call.u32(2), call[3], call.u32(4), call[5]);
+		transact(call, pipe, call[1], call.u32(2), call[3], call.u32(4), call[5], 0);
 	});
 
 	// The result of an overlapped operation is in the OVERLAPPED structure the program passed to start it.

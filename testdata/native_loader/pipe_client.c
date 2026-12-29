@@ -241,6 +241,28 @@ int raven_entry(void)
 		return 66;
 	CloseHandle(client);
 	CloseHandle(server);
+	/* An overlapped transaction sends its request, returns, and ends when the answer comes. */
+	server = CreateNamedPipeW(message_name, PIPE_ACCESS_DUPLEX, PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT, 1, 4096, 4096, 0, NULL);
+	client = CreateFileW(message_name, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL);
+	flags = PIPE_READMODE_MESSAGE;
+	if (server == INVALID_HANDLE_VALUE || client == INVALID_HANDLE_VALUE || !SetNamedPipeHandleState(client, &flags, NULL, NULL))
+		return 70;
+	{
+		OVERLAPPED asked = {0};
+		char question[8], answer[16];
+		asked.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+		if (TransactNamedPipe(client, "ask", 3, answer, sizeof answer, NULL, &asked) || GetLastError() != ERROR_IO_PENDING)
+			return 71;
+		if (!ReadFile(server, question, sizeof question, &count, NULL) || count != 3 || !same(question, "ask", 3))
+			return 72;
+		if (WaitForSingleObject(asked.hEvent, 50) != WAIT_TIMEOUT || !WriteFile(server, "answer", 6, &count, NULL))
+			return 73;
+		if (!GetOverlappedResult(client, &asked, &count, TRUE) || count != 6 || !same(answer, "answer", 6))
+			return 74;
+		CloseHandle(asked.hEvent);
+	}
+	CloseHandle(client);
+	CloseHandle(server);
 	/* A pipe nobody serves cannot be opened. */
 	error = 0;
 	if (CreateFileW(name, GENERIC_READ, 0, NULL, OPEN_EXISTING, 0, NULL) != INVALID_HANDLE_VALUE)
