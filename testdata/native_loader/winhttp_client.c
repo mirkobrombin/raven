@@ -458,6 +458,18 @@ static int allocator(void)
 	return 0;
 }
 
+/* An asynchronous request without a callback ends before its call returns, and the call says how. */
+static int untold(USHORT closed_port)
+{
+	const HINTERNET session = WinHttpOpen(L"Raven", WINHTTP_ACCESS_TYPE_NO_PROXY, NULL, NULL, WINHTTP_FLAG_ASYNC);
+	const HINTERNET connection = WinHttpConnect(session, L"127.0.0.1", closed_port, 0);
+	const HINTERNET request = WinHttpOpenRequest(connection, L"GET", L"/", NULL, NULL, NULL, 0);
+	if (!request) return 90;
+	SetLastError(0);
+	if (WinHttpSendRequest(request, NULL, 0, NULL, 0, 0, 0) || GetLastError() != ERROR_WINHTTP_CANNOT_CONNECT) return 91;
+	return WinHttpCloseHandle(request) && WinHttpCloseHandle(connection) && WinHttpCloseHandle(session) ? 0 : 92;
+}
+
 int raven_entry(void)
 {
 	int result = names();
@@ -511,6 +523,8 @@ int raven_entry(void)
 		getsockname(async_listener, (SOCKADDR *)&address, &address_size)) return 10;
 	server = CreateThread(NULL, 0, serve_async, NULL, 0, NULL);
 	if (!server) return 11;
+	result = untold(closed_port);
+	if (result) return result;
 	result = asynchronous(ntohs(address.sin_port), closed_port);
 	if (result) return result;
 	if (WaitForSingleObject(server, 10000) != WAIT_OBJECT_0) return 12;

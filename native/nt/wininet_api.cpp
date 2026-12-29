@@ -542,6 +542,8 @@ struct InternetHandle : KernelObject {
 	// receives. Children take the callback their parent had when they were made.
 	bool async = false;
 	uint64_t callback = 0, context = 0;
+	// Without a callback nothing can tell a program how an operation ended: Windows then ends it before the call returns.
+	bool tells() const { return async && callback; }
 	uint32_t notifications = 0;
 	// The key of a request that asks to become a WebSocket, and the WebSocket of a handle that is one, over its exchange's connection.
 	std::string web_socket_key;
@@ -1224,7 +1226,7 @@ void register_wininet_api(ApiRegistry &registry, KernelContext &context)
 			request->context = call[6];
 		if (request->upload.size() >= request->upload_total)
 			if (const auto error = send_now(*request)) {
-				if (!request->async) { call.fail(error); return; }
+				if (!request->tells()) { call.fail(error); return; }
 				call.ret(1);
 				report(call, *request, 5, error);
 				return;
@@ -1252,7 +1254,7 @@ void register_wininet_api(ApiRegistry &registry, KernelContext &context)
 		if (!error && !request->exchange)
 			error = 12019;
 		if (error) {
-			if (!request->async) { call.fail(error); return; }
+			if (!request->tells()) { call.fail(error); return; }
 			call.ret(1);
 			report(call, *request, 1, error);
 			return;
@@ -1272,7 +1274,7 @@ void register_wininet_api(ApiRegistry &registry, KernelContext &context)
 		auto *exchange = request->exchange.get();
 		if (exchange->body.empty() && !exchange->finished)
 			if (const auto error = offload([exchange] { return exchange->fill(1); }); error && exchange->body.empty()) {
-				if (!request->async) { call.fail(error); return; }
+				if (!request->tells()) { call.fail(error); return; }
 				call.ret(1);
 				report(call, *request, 2, error);
 				return;
@@ -1282,7 +1284,7 @@ void register_wininet_api(ApiRegistry &registry, KernelContext &context)
 			// Another thread closed the request meanwhile. An asynchronous call gets TRUE, which Windows answered when it began, and no
 			// write: HANDLE_CLOSING was its last notification and may have freed the count. A synchronous one fails as cancelled.
 			std::scoped_lock lock(notifying->lock);
-			if (request->closed) { if (request->async) call.ret(1); else call.fail(12017); return; }
+			if (request->closed) { if (request->tells()) call.ret(1); else call.fail(12017); return; }
 			if (call[1]) call.store<uint32_t>(call[1], available);
 		}
 		call.ret(1);
@@ -1297,7 +1299,7 @@ void register_wininet_api(ApiRegistry &registry, KernelContext &context)
 		auto *exchange = request->exchange.get();
 		if (exchange->body.size() < wanted && !exchange->finished)
 			if (const auto error = offload([exchange, wanted] { return exchange->fill(wanted); }); error && exchange->body.empty()) {
-				if (!request->async) { call.fail(error); return; }
+				if (!request->tells()) { call.fail(error); return; }
 				call.ret(1);
 				report(call, *request, 3, error);
 				return;
@@ -1306,7 +1308,7 @@ void register_wininet_api(ApiRegistry &registry, KernelContext &context)
 		{
 			// As in WinHttpQueryDataAvailable, for the buffer and the count.
 			std::scoped_lock lock(notifying->lock);
-			if (request->closed) { if (request->async) call.ret(1); else call.fail(12017); return; }
+			if (request->closed) { if (request->tells()) call.ret(1); else call.fail(12017); return; }
 			if (taken) call.write(call[1], std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(exchange->body.data()), taken));
 			if (call[3]) call.store<uint32_t>(call[3], uint32_t(taken));
 		}
