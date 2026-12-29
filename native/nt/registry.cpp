@@ -31,6 +31,9 @@ namespace {
 constexpr uint32_t file_not_found = 2, bad_handle = 6, invalid_parameter = 87, key_deleted = 1018;
 
 // A predefined key handle is a 32-bit value; a 64-bit program passes it sign-extended.
+// The root of the private hives' names, as shown and folded. It has no backslash, so that no key a program names is one of them.
+constexpr std::u16string_view private_name = u"REGISTRY/A/", private_root = u"registry/a/";
+
 bool predefined(uint64_t key)
 {
 	if ((key >> 32) == 0xffffffffULL)
@@ -934,7 +937,7 @@ uint32_t NativeRegistry::create(uint64_t parent, std::u16string_view path, uint6
 		return 8;
 	open_keys.emplace(key, folded);
 	// A key made where none was belongs to the program that made it, and goes to the shared hive.
-	if (!made.empty() && layer_claim && !layer_owns(made))
+	if (!made.empty() && layer_claim && !private_hive_of(folded) && !layer_owns(made))
 		layer_claim(made);
 	if (!records.empty())
 		journal(records, folded);
@@ -986,6 +989,25 @@ uint32_t NativeRegistry::close(uint64_t key)
 	if (release)
 		release(key);
 	return 0;
+}
+
+NativeRegistry::PrivateHive *NativeRegistry::private_hive_of(std::u16string_view folded)
+{
+	if (private_hives.empty() || !folded.starts_with(private_root))
+		return nullptr;
+	const auto found = private_hives.find(std::u16string(folded.substr(0, folded.find(u'\\'))));
+	return found == private_hives.end() ? nullptr : &found->second;
+}
+
+void NativeRegistry::clear_shared()
+{
+	std::vector<std::pair<std::u16string, Key>> own;
+	if (!private_hives.empty())
+		for (auto at = keys.lower_bound(private_root); at != keys.end() && at->first.starts_with(private_root); ++at)
+			own.emplace_back(at->first, std::move(at->second));
+	keys.clear();
+	for (auto &[folded, key] : own)
+		keys.emplace(folded, std::move(key));
 }
 
 uint32_t NativeRegistry::query(uint64_t key, std::u16string_view name, uint32_t &type, std::vector<uint8_t> &data) const
@@ -1225,7 +1247,7 @@ void NativeRegistry::refresh() const
 	if (now.inode == stamp.inode && now.size >= loaded && loaded > 0)
 		self.replay(loaded);
 	else {
-		self.keys.clear();
+		self.clear_shared();
 		self.load();
 		if (zones_shown)
 			self.add_time_zones();
@@ -1246,7 +1268,7 @@ void NativeRegistry::save() const
 		if (!output)
 			throw std::runtime_error("cannot write the registry hive");
 		for (const auto &[folded, key] : keys) {
-			if (key.given)
+			if (key.given || folded.starts_with(private_root))
 				continue;
 			output << "K\t" << escape(key.path) << '\n';
 			for (const auto &[value_folded, value] : key.values)
@@ -1283,6 +1305,10 @@ void NativeRegistry::Log::close()
 
 void NativeRegistry::journal(const std::string &records, std::u16string_view folded)
 {
+	if (auto *own = private_hive_of(folded)) {
+		own->changed = true;
+		return;
+	}
 	if (file.empty() || seeding)
 		return;
 	if (!layer_file.empty() && !layer_owns(folded)) {
@@ -1326,7 +1352,7 @@ void NativeRegistry::journal(const std::string &records, std::u16string_view fol
 	}
 	// A hive compacted since it was last read holds every change in a new order, so it is read again from its start.
 	if (stamp.inode && static_cast<long long>(opened.st_ino) != stamp.inode) {
-		keys.clear();
+		clear_shared();
 		loaded = 0;
 	}
 	// What the other processes appended comes first in the file and this change after it: reading their records and then these again

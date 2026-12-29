@@ -52,6 +52,11 @@ public:
 		std::u16string path;
 	};
 	uint32_t info(uint64_t key, Info &result) const;
+	// A hive only this process sees, through the keys opened from the one it gives. The first call for a name fills it; the last of its keys
+	// closed, or the end of the process, takes it away, after `store` was given its first key when anything in it changed.
+	uint32_t open_private(const std::u16string &name, const std::function<uint32_t(uint64_t)> &fill, std::function<void(uint64_t)> store, uint64_t &key);
+	// Stores the private hives that changed.
+	void flush_private();
 	// RegOverridePredefKey: a predefined root of this process stands for an open key until the override is removed with key 0.
 	uint32_t override_root(uint64_t root, uint64_t key);
 	// A hive file as it is, without what the registry of a process adds to it, to compare two by.
@@ -139,6 +144,16 @@ private:
 	KeyTable keys;
 	std::map<uint64_t, std::u16string> open_keys;
 	std::map<uint64_t, std::u16string> overrides;
+	struct PrivateHive {
+		std::function<void(uint64_t)> store;
+		bool changed = false;
+	};
+	std::map<std::u16string, PrivateHive> private_hives;
+	PrivateHive *private_hive_of(std::u16string_view folded);
+	void store_private(const std::u16string &root, PrivateHive &hive);
+	void drop_unused_private();
+	// Forgets every key but those of the private hives, which no file of the prefix holds.
+	void clear_shared();
 	uint64_t next = 0x300;
 	std::function<uint64_t()> allocate;
 	std::function<void(uint64_t)> release;
