@@ -103,8 +103,14 @@ void script_rollback(msi_package *package)
 		}
 		case UNDO_FILE:
 			if (entry->backup) {
+				const DWORD attributes = GetFileAttributesW(entry->backup);
 				SetFileAttributesW(entry->path, FILE_ATTRIBUTE_NORMAL);
-				MoveFileExW(entry->backup, entry->path, MOVEFILE_REPLACE_EXISTING);
+				SetFileAttributesW(entry->backup, FILE_ATTRIBUTE_NORMAL);
+				// The folder of temporary files may be on another drive.
+				if (!MoveFileExW(entry->backup, entry->path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED))
+					package_log(L"Cannot restore %s from %s: %u", entry->path, entry->backup, GetLastError());
+				else
+					SetFileAttributesW(entry->path, attributes);
 			} else {
 				SetFileAttributesW(entry->path, FILE_ATTRIBUTE_NORMAL);
 				DeleteFileW(entry->path);
@@ -317,9 +323,14 @@ static BOOL backup_existing(msi_package *package, const WCHAR *path)
 	GetTempPathW(MAX_PATH, folder);
 	if (!GetTempFileNameW(folder, L"msi", 0, backup))
 		return FALSE;
+	const DWORD attributes = GetFileAttributesW(path);
 	SetFileAttributesW(path, FILE_ATTRIBUTE_NORMAL);
-	if (!MoveFileExW(path, backup, MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED))
+	if (!MoveFileExW(path, backup, MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED)) {
+		SetFileAttributesW(path, attributes);
+		DeleteFileW(backup);
 		return FALSE;
+	}
+	SetFileAttributesW(backup, attributes);
 	undo_file(package, path, backup);
 	return TRUE;
 }
