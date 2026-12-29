@@ -352,11 +352,11 @@ private:
 	bool is_wanted(ApiCall &call, const std::filesystem::path &path) const
 	{
 		struct Field { uint32_t bit; size_t header, words, wanted; };
-		// Places count from the field after the device's name.
+		// Places count from the field after the device's name. The class of a device has the mark of the profiles made for it.
 		static constexpr Field fields[] = {{0x10, 4, 1, 16}, {0x20, 12, 1, 20}, {0x40, 16, 1, 24}, {0x80, 20, 1, 28}, {0x100, 36, 1, 32},
 			{0x200, 40, 1, 36}, {0x400, 44, 1, 40}, {0x800, 48, 1, 44}, {0x1000, 52, 1, 48}, {0x2000, 56, 2, 52}, {0x4000, 64, 1, 60},
-			{0x8000, 80, 1, 64}};
-		constexpr uint32_t of_devices = 0xf | 0x10000;
+			{0x8000, 80, 1, 64}, {0x10000, 12, 1, 68}};
+		constexpr uint32_t of_devices = 0xf;
 		std::array<uint8_t, header_size> header{};
 		std::ifstream file(path, std::ios::binary);
 		if (!file.read(reinterpret_cast<char *>(header.data()), std::streamsize(header.size())) || std::memcmp(header.data() + 36, "acsp", 4))
