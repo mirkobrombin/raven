@@ -1989,6 +1989,18 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
             add_dependencies(host_resize_test host_resize_fixture raven-bootstrap)
             add_test(NAME native_host_resize COMMAND host_resize_test $<TARGET_FILE:raven-bootstrap> ${HOST_RESIZE_FIXTURE})
             set_tests_properties(native_host_resize PROPERTIES TIMEOUT 40)
+            set(SIZE_LIMITS_FIXTURE ${CMAKE_CURRENT_BINARY_DIR}/size-limits.exe)
+            add_custom_command(OUTPUT ${SIZE_LIMITS_FIXTURE}
+                COMMAND ${RAVEN_MINGW64} -O2 -nostdlib -fno-stack-protector
+                    -Wl,--entry,raven_entry,--image-base,0x1a5000000,--no-insert-timestamp
+                    -o ${SIZE_LIMITS_FIXTURE} ${PROJECT_SOURCE_DIR}/testdata/native_loader/size_limits_client.c -lkernel32 -luser32
+                DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/size_limits_client.c VERBATIM)
+            add_custom_target(size_limits_fixture ALL DEPENDS ${SIZE_LIMITS_FIXTURE})
+            add_executable(size_limits_test desktop/size_limits_test.cpp)
+            target_link_libraries(size_limits_test PRIVATE raven_cpu)
+            add_dependencies(size_limits_test size_limits_fixture raven-bootstrap)
+            add_test(NAME native_size_limits COMMAND size_limits_test $<TARGET_FILE:raven-bootstrap> ${SIZE_LIMITS_FIXTURE})
+            set_tests_properties(native_size_limits PROPERTIES TIMEOUT 40)
         endif()
         set(INITIAL_MESSAGE_FIXTURES ${CMAKE_CURRENT_BINARY_DIR}/initial-message-fixtures)
         add_custom_command(OUTPUT ${INITIAL_MESSAGE_FIXTURES}/client.exe ${INITIAL_MESSAGE_FIXTURES}/exit.exe
