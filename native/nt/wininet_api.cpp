@@ -1034,10 +1034,9 @@ void register_wininet_api(ApiRegistry &registry, KernelContext &context)
 			handler(call);
 		});
 	};
-	// In the asynchronous mode each operation still completes within its call; the notification Windows would send from its own
-	// thread is then made on the calling one, before the outermost call returns TRUE, with the information a program reads in it. Only
-	// a HANDLE_CLOSING that waits for the callback of another thread (below) goes out later, on that thread. A failure is reported as
-	// WINHTTP_CALLBACK_STATUS_REQUEST_ERROR with the API that failed, as Windows does once the call has returned.
+	// In the asynchronous mode a call that needs the server returns TRUE at once and its operation goes on in another thread of the
+	// program (below), which makes the notification at its end with the information a program reads in it. A failure is reported as
+	// WINHTTP_CALLBACK_STATUS_REQUEST_ERROR with the API that failed.
 	// Windows may send a notification inside a callback of the same request or later from another thread. A notification made while
 	// the thread is in a callback for the same handle waits until that callback returns: a reader that reads again from its
 	// READ_COMPLETE or DATA_AVAILABLE would otherwise nest one callback a chunk, past what a stack holds. One for another handle is
@@ -1352,55 +1351,53 @@ void register_wininet_api(ApiRegistry &registry, KernelContext &context)
 		if (!request) { fail_handle(call, call[0]); return; }
 		answer_header(call, request, true, call[2], 3);
 	});
-	winhttp("WinHttpQueryDataAvailable", 2, [handle_of, fail_handle, offload, notify, report, notifying](ApiCall &call) {
+	// The count that an asynchronous call names may be gone when its operation ends, so that only the notification tells it.
+	winhttp("WinHttpQueryDataAvailable", 2, [handle_of, fail_handle, offload, notify, operate, settled](ApiCall &call) {
 		const auto request = handle_of(call[0], 13);
 		if (!request) { fail_handle(call, call[0]); return; }
-		if (!request->exchange) { call.fail(12019); return; }
-		auto *exchange = request->exchange.get();
-		if (exchange->body.empty() && !exchange->finished)
-			if (const auto error = offload([exchange] { return exchange->fill(1); }); error && exchange->body.empty()) {
-				if (!request->tells()) { call.fail(error); return; }
-				call.ret(1);
-				report(call, *request, call[0], 2, error);
-				return;
-			}
-		const uint32_t available = uint32_t(std::min<size_t>(exchange->body.size(), UINT32_MAX));
-		{
-			// Another thread closed the request meanwhile. An asynchronous call gets TRUE, which Windows answered when it began, and no
-			// write: HANDLE_CLOSING was its last notification and may have freed the count. A synchronous one fails as cancelled.
-			std::scoped_lock lock(notifying->lock);
-			if (request->closed) { if (request->tells()) call.ret(1); else call.fail(12017); return; }
-			if (call[1]) call.store<uint32_t>(call[1], available);
-		}
-		call.ret(1);
-		notify(call, *request, call[0], 0x00040000U, std::span(reinterpret_cast<const uint8_t *>(&available), 4));
+		if (settled(*request) && !request->exchange) { call.fail(12019); return; }
+		operate(call, request, 2, [request, offload, notify, value = call[0], count = request->tells() ? 0 : call[1]](ApiCall &inner) -> uint32_t {
+			auto *const exchange = request->exchange.get();
+			if (!exchange)
+				return 12019;
+			if (exchange->body.empty() && !exchange->finished)
+				if (const auto error = offload([exchange] { return exchange->fill(1); }); error && exchange->body.empty())
+					return error;
+			if (request->closed)
+				return 12017;
+			const uint32_t available = uint32_t(std::min<size_t>(exchange->body.size(), UINT32_MAX));
+			if (count) inner.store<uint32_t>(count, available);
+			notify(inner, *request, value, 0x00040000U, std::span(reinterpret_cast<const uint8_t *>(&available), 4));
+			return 0;
+		});
 	});
-	winhttp("WinHttpReadData", 4, [handle_of, fail_handle, offload, deliver, report, notifying](ApiCall &call) {
+	winhttp("WinHttpReadData", 4, [handle_of, fail_handle, offload, deliver, operate, settled, notifying](ApiCall &call) {
 		const auto request = handle_of(call[0], 13);
 		if (!request) { fail_handle(call, call[0]); return; }
 		if (call[3]) call.store<uint32_t>(call[3], 0);
-		if (!request->exchange) { call.fail(12019); return; }
-		const uint32_t wanted = call.u32(2);
-		auto *exchange = request->exchange.get();
-		if (exchange->body.size() < wanted && !exchange->finished)
-			if (const auto error = offload([exchange, wanted] { return exchange->fill(wanted); }); error && exchange->body.empty()) {
-				if (!request->tells()) { call.fail(error); return; }
-				call.ret(1);
-				report(call, *request, call[0], 3, error);
-				return;
+		if (settled(*request) && !request->exchange) { call.fail(12019); return; }
+		operate(call, request, 3, [request, offload, deliver, notifying, value = call[0], buffer = call[1], wanted = call.u32(2),
+			count = request->tells() ? 0 : call[3]](ApiCall &inner) -> uint32_t {
+			auto *const exchange = request->exchange.get();
+			if (!exchange)
+				return 12019;
+			if (exchange->body.size() < wanted && !exchange->finished)
+				if (const auto error = offload([exchange, wanted] { return exchange->fill(wanted); }); error && exchange->body.empty())
+					return error;
+			const size_t taken = std::min<size_t>(wanted, exchange->body.size());
+			{
+				// Another thread closed the request meanwhile: HANDLE_CLOSING was its last notification and may have freed the buffer.
+				std::scoped_lock lock(notifying->lock);
+				if (request->closed)
+					return 12017;
+				if (taken) inner.write(buffer, std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(exchange->body.data()), taken));
+				if (count) inner.store<uint32_t>(count, uint32_t(taken));
 			}
-		const size_t taken = std::min<size_t>(wanted, exchange->body.size());
-		{
-			// As in WinHttpQueryDataAvailable, for the buffer and the count.
-			std::scoped_lock lock(notifying->lock);
-			if (request->closed) { if (request->tells()) call.ret(1); else call.fail(12017); return; }
-			if (taken) call.write(call[1], std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(exchange->body.data()), taken));
-			if (call[3]) call.store<uint32_t>(call[3], uint32_t(taken));
-		}
-		exchange->body.erase(0, taken);
-		call.ret(1);
-		// READ_COMPLETE points at the caller's own buffer, with the length read.
-		deliver(*request, call[0], 0x00080000U, call[1], taken);
+			exchange->body.erase(0, taken);
+			// READ_COMPLETE points at the caller's own buffer, with the length read.
+			deliver(*request, value, 0x00080000U, buffer, taken);
+			return 0;
+		});
 	});
 	winhttp("WinHttpCloseHandle", 1, [&objects, notify, word, notifying](ApiCall &call) {
 		const auto handle = objects.object_as<InternetHandle>(call[0]);
