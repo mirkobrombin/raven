@@ -127,6 +127,48 @@ static int comes(const volatile int *count, int number)
 	return *count >= number;
 }
 
+static SOCKET redirect_listener;
+static const char *const redirect_requests[] = {"GET /start/one?x=1 ", "GET /start/two?y=2 ", "GET /three ", "GET /four/five "};
+/* 60000 times the letter a, compressed with gzip. */
+static const unsigned char many[] = {
+	0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0xff, 0xed, 0xc1, 0x31, 0x01, 0x00, 0x00, 0x00, 0xc2, 0xa0, 0xac, 0xeb, 0x5f, 0xc2, 0x1a,
+	0x1e, 0x40, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x7c, 0x19, 0x92, 0x89, 0xe2, 0xb2, 0x60, 0xea, 0x00, 0x00};
+
+/* Answers a request that is redirected three times by addresses relative to the last one, then sends the body in two pieces. */
+static DWORD WINAPI serve_redirects(void *port)
+{
+	char head[128];
+	for (int round = 0; round < 4; ++round) {
+		const SOCKET peer = accept(redirect_listener, NULL, NULL);
+		const int length = length_of(redirect_requests[round]);
+		if (peer == INVALID_SOCKET || recv(peer, head, length, MSG_WAITALL) != length || !same_bytes(head, redirect_requests[round], length)) {
+			closesocket(peer);
+			closesocket(redirect_listener);
+			return 1 + round;
+		}
+		if (!read_request(peer)) return 5;
+		if (round < 3) {
+			char number[8] = "";
+			int at = sizeof number - 1;
+			for (unsigned rest = (unsigned)(ULONG_PTR)port; rest; rest /= 10)
+				number[--at] = (char)('0' + rest % 10);
+			send_text(peer, "HTTP/1.1 302 Found\r\nContent-Length: 0\r\nConnection: close\r\nLocation: ");
+			send_text(peer, round == 2 ? "//127.0.0.1:" : round ? "../three" : "two?y=2#top");
+			if (round == 2) send_text(peer, number + at), send_text(peer, "/four/./five");
+			send_text(peer, "\r\n\r\n");
+		} else {
+			send_text(peer, "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nConnection: close\r\n\r\n");
+			send(peer, (const char *)many, 20, 0);
+			Sleep(50);
+			send(peer, (const char *)many + 20, sizeof many - 20, 0);
+		}
+		closesocket(peer);
+	}
+	return 0;
+}
+
 static SOCKET async_listener;
 
 /* Answers one request with a short body, for the asynchronous client. */
@@ -397,6 +439,22 @@ static int exchange(USHORT port)
 	return 0;
 }
 
+static int redirected(USHORT port)
+{
+	static char body[65536];
+	const HINTERNET session = WinHttpOpen(L"raven-test", WINHTTP_ACCESS_TYPE_NO_PROXY, NULL, NULL, 0);
+	const HINTERNET connection = session ? WinHttpConnect(session, L"127.0.0.1", port, 0) : NULL;
+	const HINTERNET request = connection ? WinHttpOpenRequest(connection, L"GET", L"/start/one?x=1", NULL, NULL, NULL, 0) : NULL;
+	DWORD coding = WINHTTP_DECOMPRESSION_FLAG_GZIP, total = 0;
+	if (!request || !WinHttpSetOption(request, WINHTTP_OPTION_DECOMPRESSION, &coding, sizeof coding)) return 150;
+	if (!WinHttpSendRequest(request, NULL, 0, NULL, 0, 0, 0) || !WinHttpReceiveResponse(request, NULL)) return 151;
+	if (!read_all(request, body, sizeof body, &total) || total != 60000 || body[0] != 'a' || body[59999] != 'a') return 152;
+	WinHttpCloseHandle(request);
+	WinHttpCloseHandle(connection);
+	WinHttpCloseHandle(session);
+	return 0;
+}
+
 /* Requests to one server reuse its kept connection, and one the server closed meanwhile is replaced. */
 static int kept(USHORT port)
 {
@@ -527,6 +585,18 @@ int raven_entry(void)
 	if (!GetExitCodeThread(server, &code) || code) return 100 + code;
 	if (reused) return reused;
 	closesocket(kept_listener);
+	redirect_listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+	address.sin_port = 0;
+	address_size = sizeof(address);
+	if (redirect_listener == INVALID_SOCKET || bind(redirect_listener, (SOCKADDR *)&address, sizeof(address)) || listen(redirect_listener, 4) ||
+		getsockname(redirect_listener, (SOCKADDR *)&address, &address_size)) return 16;
+	server = CreateThread(NULL, 0, serve_redirects, (void *)(ULONG_PTR)ntohs(address.sin_port), 0, NULL);
+	if (!server) return 17;
+	result = redirected(ntohs(address.sin_port));
+	if (WaitForSingleObject(server, 10000) != WAIT_OBJECT_0) return 18;
+	if (!GetExitCodeThread(server, &code) || code) return 160 + code;
+	if (result) return result;
+	closesocket(redirect_listener);
 	/* A port that was listening a moment ago and no longer is refuses the connection. */
 	SOCKET gone = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
 	address.sin_port = 0;
