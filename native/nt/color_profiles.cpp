@@ -210,7 +210,67 @@ public:
 			call.ret(1);
 	}
 
+	// The Wcs functions name whose profiles they mean first; those of the system are every user's here.
+	// WcsEnumColorProfilesSize(scope, wanted, size)
+	void size_of_list(ApiCall &call) const
+	{
+		if (!is_scope(call.u32(0)) || !call[1] || !call[2]) {
+			call.fail(error_invalid_parameter);
+			return;
+		}
+		uint32_t count = 0;
+		call.store<uint32_t>(call[2], uint32_t(wanted_names(call, count).size()));
+		call.ret(1);
+	}
+	// WcsEnumColorProfiles(scope, wanted, names, size, count)
+	void list_into(ApiCall &call) const
+	{
+		if (!is_scope(call.u32(0)) || !call[1] || !call[2]) {
+			call.fail(error_invalid_parameter);
+			return;
+		}
+		uint32_t count = 0;
+		const auto bytes = wanted_names(call, count);
+		if (call[4])
+			call.store<uint32_t>(call[4], count);
+		if (call.u32(3) < bytes.size()) {
+			call.fail(error_insufficient_buffer);
+			return;
+		}
+		call.write(call[2], bytes);
+		call.ret(1);
+	}
+	// WcsGetDefaultColorProfileSize(scope, device, type, subtype, id, size) and WcsGetDefaultColorProfile(scope, device, type, subtype, id,
+	// size, name): no device has a profile of its own, so the default is the standard one, an ICC profile.
+	void default_name(ApiCall &call, bool only_size) const
+	{
+		constexpr uint32_t icc = 0, last_type = 3;
+		const uint64_t target = only_size ? call[5] : call[6];
+		if (!is_scope(call.u32(0)) || call.u32(2) > last_type || !target) {
+			call.fail(error_invalid_parameter);
+			return;
+		}
+		if (call.u32(2) != icc) {
+			call.fail(error_file_not_found);
+			return;
+		}
+		(void)folder();
+		std::vector<uint8_t> bytes;
+		append(bytes, std::u16string(standard_name));
+		if (only_size) {
+			call.store<uint32_t>(target, uint32_t(bytes.size()));
+		} else if (call.u32(5) < bytes.size()) {
+			call.fail(error_insufficient_buffer);
+			return;
+		} else {
+			call.write(target, bytes);
+		}
+		call.ret(1);
+	}
+
 private:
+	// WCS_PROFILE_MANAGEMENT_SCOPE: the system's, the current user's.
+	static bool is_scope(uint32_t scope) { return scope <= 1; }
 	// The names of the profiles call[1] asks for, one after the other with an empty one at the end.
 	std::vector<uint8_t> wanted_names(ApiCall &call, uint32_t &count) const
 	{
@@ -334,6 +394,22 @@ void register_color_profile_api(ApiRegistry &registry, KernelContext &context)
 		registry.add("InstallColorProfile" + letter, 2, [profiles](ApiCall &call) { profiles.install(call); });
 		registry.add("UninstallColorProfile" + letter, 3, [profiles](ApiCall &call) { profiles.uninstall(call); });
 	}
+	const ColorProfiles profiles(context, true);
+	registry.add("WcsEnumColorProfilesSize", 3, [profiles](ApiCall &call) { profiles.size_of_list(call); });
+	registry.add("WcsEnumColorProfiles", 5, [profiles](ApiCall &call) { profiles.list_into(call); });
+	registry.add("WcsGetDefaultColorProfileSize", 6, [profiles](ApiCall &call) { profiles.default_name(call, true); });
+	registry.add("WcsGetDefaultColorProfile", 7, [profiles](ApiCall &call) { profiles.default_name(call, false); });
+	// WcsGetUsePerUserProfiles(device, class, answer): every device takes the system's profiles until its user chooses others.
+	registry.add("WcsGetUsePerUserProfiles", 3, [](ApiCall &call) {
+		constexpr uint32_t monitor = 0x6d6e7472, printer = 0x70727472, scanner = 0x73636e72;
+		const uint32_t kind = call.u32(1);
+		if (!call[0] || !call[2] || (kind != monitor && kind != printer && kind != scanner)) {
+			call.fail(error_invalid_parameter);
+			return;
+		}
+		call.store<uint32_t>(call[2], 0);
+		call.ret(1);
+	});
 }
 
 }
