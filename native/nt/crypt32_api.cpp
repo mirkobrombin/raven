@@ -1296,11 +1296,11 @@ void register_crypt32_api(ApiRegistry &registry, KernelContext &context, NativeR
 	registry.add("CryptCATAdminRemoveCatalog", 3, [&context](ApiCall &call) {
 		call.fail(context.objects.object_as<CatalogAdmin>(call[0]) && call[1] && !call.u32(2) ? 2 : 87);
 	});
-	// Authenticode: WinVerifyTrust checks the file a WINTRUST_FILE_INFO names. With WTD_STATEACTION_VERIFY it keeps what it found under a
+	// Authenticode: WinVerifyTrust checks the file a WINTRUST_FILE_INFO names, or the signature file of a package a WINTRUST_BLOB_INFO holds. With WTD_STATEACTION_VERIFY it keeps what it found under a
 	// state handle, from which the trust helpers build the provider data, the signer and its certificate chain; WTD_STATEACTION_CLOSE
 	// releases them.
 	registry.add("WinVerifyTrust", 3, [&context](ApiCall &call) {
-		constexpr uint32_t choice_file = 1, action_verify = 1, action_close = 2, unknown_subject = 0x800b0003U, file_not_found = 0x80070002U;
+		constexpr uint32_t choice_file = 1, choice_blob = 3, action_verify = 1, action_close = 2, unknown_subject = 0x800b0003U, file_not_found = 0x80070002U;
 		if (!call[2]) {
 			call.ret(0x80070057U);
 			return;
@@ -1329,12 +1329,44 @@ void register_crypt32_api(ApiRegistry &registry, KernelContext &context, NativeR
 			call.ret(0);
 			return;
 		}
-		if (call.load<uint32_t>(call[2] + choice_at) != choice_file || !call.load_pointer(call[2] + union_at)) {
+		const uint32_t choice = call.load<uint32_t>(call[2] + choice_at);
+		const auto subject = call.load_pointer(call[2] + union_at);
+		if ((choice != choice_file && choice != choice_blob) || !subject) {
 			call.ret(unknown_subject);
 			return;
 		}
+		const auto keep = [&](AuthenticodeResult result) {
+			const uint32_t status = result.status;
+			if (action == action_verify) {
+				auto state = std::make_shared<TrustState>();
+				state->result = std::move(result);
+				const auto made = context.objects.add_object(state);
+				call.store_pointer(call[2] + state_at, made.status ? 0 : made.value);
+			}
+			call.ret(status);
+		};
+		if (choice == choice_blob) {
+			// WINTRUST_BLOB_INFO: its size, the kind of subject, a name to show, the member's bytes and the signed message.
+			constexpr std::array<uint8_t, 16> package{0xf1, 0xcf, 0x98, 0x55, 0xdb, 0x68, 0x40, 0x43, 0xb5, 0x7f, 0x1c, 0xac, 0xf8, 0x8c, 0x9a, 0x51};
+			constexpr size_t largest = 64 << 20;
+			Layout blob(width);
+			blob.dword();
+			const auto kind_at = blob.reserve(16, 4);
+			blob.pointer();
+			blob.dword();
+			blob.pointer();
+			const auto size_at = blob.dword(), message_at = blob.pointer();
+			const auto kind = call.read(subject + kind_at, 16);
+			const auto message = call.load_pointer(subject + message_at);
+			const size_t size = call.load<uint32_t>(subject + size_at);
+			if (!std::equal(kind.begin(), kind.end(), package.begin()) || !message || size > largest)
+				call.ret(unknown_subject);
+			else
+				keep(verify_package_message(call.read(message, size)));
+			return;
+		}
 		// WINTRUST_FILE_INFO: its size, then the path.
-		const auto path = call.load_pointer(call.load_pointer(call[2] + union_at) + width);
+		const auto path = call.load_pointer(subject + width);
 		const auto resolved = path ? context.paths.resolve(call.wide(path, 32768)) : std::nullopt;
 		std::ifstream input;
 		if (resolved && resolved->exists)
@@ -1350,18 +1382,11 @@ void register_crypt32_api(ApiRegistry &registry, KernelContext &context, NativeR
 		constexpr uint32_t verify_specific = 1, count_secondary = 2;
 		const uint32_t flags = settings ? call.load<uint32_t>(settings + 8) : 0, index = flags & verify_specific ? call.load<uint32_t>(settings + 4) : 0;
 		auto result = verify_authenticode(bytes, index);
-		const uint32_t status = result.status;
 		if (flags & count_secondary)
 			call.store<uint32_t>(settings + 12, result.secondary);
-		if (settings && !status)
+		if (settings && !result.status)
 			call.store<uint32_t>(settings + 16, index);
-		if (action == action_verify) {
-			auto state = std::make_shared<TrustState>();
-			state->result = std::move(result);
-			const auto made = context.objects.add_object(state);
-			call.store_pointer(call[2] + state_at, made.status ? 0 : made.value);
-		}
-		call.ret(status);
+		keep(std::move(result));
 	});
 	// The same check, with its data declared as WINTRUST_DATA.
 	registry.add("WinVerifyTrustEx", 3, ApiHandler(registry.handler("WinVerifyTrust")));
