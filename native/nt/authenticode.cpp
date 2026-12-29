@@ -682,20 +682,18 @@ std::vector<uint8_t> subject_digest(std::span<const uint8_t> file, bool sha256)
 	return digest;
 }
 
-AuthenticodeResult verify_authenticode(std::span<const uint8_t> file, uint32_t index)
+namespace {
+
+// Judges a signature, and the content it is of when that can be hashed here.
+AuthenticodeResult judge(const Signed &found, uint32_t index)
 {
 	AuthenticodeResult result;
-	std::optional<Signed> found = signed_content(file);
-	if (!found) {
-		result.status = trust_unknown_subject;
-		return result;
-	}
-	if (found->signature.empty()) {
+	if (found.signature.empty()) {
 		result.status = trust_no_signature;
 		return result;
 	}
-	const unsigned char *at = found->signature.data();
-	std::unique_ptr<PKCS7, decltype(&PKCS7_free)> signature(d2i_PKCS7(nullptr, &at, long(found->signature.size())), PKCS7_free);
+	const unsigned char *at = found.signature.data();
+	std::unique_ptr<PKCS7, decltype(&PKCS7_free)> signature(d2i_PKCS7(nullptr, &at, long(found.signature.size())), PKCS7_free);
 	if (signature && PKCS7_type_is_signed(signature.get())) {
 		const auto nested = nested_signatures(signature.get());
 		result.secondary = uint32_t(nested.size());
@@ -738,15 +736,17 @@ AuthenticodeResult verify_authenticode(std::span<const uint8_t> file, uint32_t i
 		result.status = trust_bad_digest;
 		return result;
 	}
-	std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> hashing(EVP_MD_CTX_new(), EVP_MD_CTX_free);
-	unsigned char computed[EVP_MAX_MD_SIZE];
-	unsigned int computed_size = 0;
-	EVP_DigestInit_ex(hashing.get(), method, nullptr);
-	found->hash(hashing.get());
-	EVP_DigestFinal_ex(hashing.get(), computed, &computed_size);
-	if (int(computed_size) != ASN1_STRING_length(expected) || std::memcmp(computed, ASN1_STRING_get0_data(expected), computed_size) != 0) {
-		result.status = trust_bad_digest;
-		return result;
+	if (found.hash) {
+		std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> hashing(EVP_MD_CTX_new(), EVP_MD_CTX_free);
+		unsigned char computed[EVP_MAX_MD_SIZE];
+		unsigned int computed_size = 0;
+		EVP_DigestInit_ex(hashing.get(), method, nullptr);
+		found.hash(hashing.get());
+		EVP_DigestFinal_ex(hashing.get(), computed, &computed_size);
+		if (int(computed_size) != ASN1_STRING_length(expected) || std::memcmp(computed, ASN1_STRING_get0_data(expected), computed_size) != 0) {
+			result.status = trust_bad_digest;
+			return result;
+		}
 	}
 	// The signer's signature covers the content of SpcIndirectDataContent, without its own header.
 	std::unique_ptr<BIO, decltype(&BIO_free)> signed_data(BIO_new_mem_buf(indirect.data() + outer->first, int(indirect.size() - outer->first)), BIO_free);
@@ -794,11 +794,33 @@ AuthenticodeResult verify_authenticode(std::span<const uint8_t> file, uint32_t i
 	return result;
 }
 
+}
+
+AuthenticodeResult verify_authenticode(std::span<const uint8_t> file, uint32_t index)
+{
+	if (const auto found = signed_content(file))
+		return judge(*found, index);
+	return {trust_unknown_subject, {}, false, 0};
+}
+
+AuthenticodeResult verify_package_message(std::span<const uint8_t> p7x)
+{
+	// The file is a PKCS #7 message after four characters of its own.
+	if (p7x.size() <= 4 || std::memcmp(p7x.data(), "PKCX", 4))
+		return {trust_no_signature, {}, false, 0};
+	return judge({{p7x.begin() + 4, p7x.end()}, {}}, 0);
+}
+
 #else
 
 AuthenticodeResult verify_authenticode(std::span<const uint8_t>, uint32_t)
 {
 	// Without the cryptography library no signature can be checked: the file is reported as unsigned.
+	return {0x800b0100, {}, false, 0};
+}
+
+AuthenticodeResult verify_package_message(std::span<const uint8_t>)
+{
 	return {0x800b0100, {}, false, 0};
 }
 

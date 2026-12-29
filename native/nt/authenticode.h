@@ -27,6 +27,9 @@ struct AuthenticodeResult {
 // signer's signature over it, and the chain of the signer's certificate to a trusted root at the time the signature was stamped. The
 // index chooses the signature: zero for the first, then the secondary ones in their order.
 AuthenticodeResult verify_authenticode(std::span<const uint8_t> file, uint32_t index = 0);
+// Checks the signature file of an application package, whose digests are of parts of the package it does not hold: that the signer signed
+// those digests, and the chain of the signer's certificate. Whether the parts match is for the reader of the package to say.
+AuthenticodeResult verify_package_message(std::span<const uint8_t> p7x);
 // The PKCS #7 signature a program, cabinet or installer database carries; empty when it carries none.
 std::vector<uint8_t> embedded_signature(std::span<const uint8_t> file);
 // The digest a security catalog lists a file under: a program or library hashed as for its signature, any other file whole. Empty
