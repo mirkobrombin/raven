@@ -33,5 +33,29 @@ int raven_entry(void)
 	char narrow[MAX_PATH];
 	size = sizeof(narrow);
 	CHECK(4, GetColorDirectoryA(0, narrow, &size) && narrow[0] == 'C' && narrow[1] == ':');
+	/* What Affinity asks: whose profiles a screen takes, the default one, and the list of those for screens. */
+	const HMODULE library = LoadLibraryW(L"mscms.dll");
+	BOOL (WINAPI *const own_profiles)(const WCHAR *, DWORD, BOOL *) = (void *)GetProcAddress(library, "WcsGetUsePerUserProfiles");
+	BOOL (WINAPI *const default_size)(int, const WCHAR *, int, int, DWORD, DWORD *) = (void *)GetProcAddress(library, "WcsGetDefaultColorProfileSize");
+	BOOL (WINAPI *const default_name)(int, const WCHAR *, int, int, DWORD, DWORD, WCHAR *) = (void *)GetProcAddress(library, "WcsGetDefaultColorProfile");
+	BOOL (WINAPI *const list_size)(int, ENUMTYPEW *, DWORD *) = (void *)GetProcAddress(library, "WcsEnumColorProfilesSize");
+	BOOL (WINAPI *const list)(int, ENUMTYPEW *, BYTE *, DWORD, DWORD *) = (void *)GetProcAddress(library, "WcsEnumColorProfiles");
+	CHECK(5, own_profiles && default_size && default_name && list_size && list);
+	BOOL own = TRUE;
+	CHECK(6, own_profiles(L"\\\\.\\DISPLAY1", 0x6d6e7472, &own) && !own);
+	CHECK(7, !own_profiles(L"\\\\.\\DISPLAY1", 1, &own) && GetLastError() == ERROR_INVALID_PARAMETER);
+	size = 0;
+	CHECK(8, default_size(0, 0, 0, 4, 0, &size) && size > 2 && size <= sizeof(color));
+	CHECK(9, default_name(0, 0, 0, 4, 0, size, color) && ends_with(color, L".icm") && !color[size / 2 - 1]);
+	CHECK(10, !default_name(0, 0, 0, 4, 0, size - 2, color) && GetLastError() == ERROR_INSUFFICIENT_BUFFER);
+	static ENUMTYPEW wanted;
+	static BYTE names[4096];
+	DWORD count = 0;
+	wanted.dwSize = sizeof wanted;
+	wanted.dwVersion = ENUM_TYPE_VERSION;
+	wanted.dwFields = ET_DEVICECLASS;
+	wanted.dwDeviceClass = 0x6d6e7472;
+	CHECK(11, list_size(0, &wanted, &size) && size > 2 && size <= sizeof names && list(0, &wanted, names, size, &count) && count);
+	CHECK(12, !names[size - 1] && !names[size - 2] && !names[size - 3] && !names[size - 4]);
 	return 0;
 }
