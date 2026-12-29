@@ -2475,7 +2475,12 @@ std::future<RegistryPlace> open_registry(const NativePrefix &prefix, const std::
 {
 	return beside([prefix, runtime = std::filesystem::path(bootstrap).parent_path()] {
 		prefix.place_runtime_components(runtime);
-		return RegistryPlace(new NativeRegistry(prefix.registry_file()), [](NativeRegistry *place) { if (releasing_memory()) delete place; });
+		return RegistryPlace(new NativeRegistry(prefix.registry_file()), [](NativeRegistry *place) {
+			if (releasing_memory())
+				delete place;
+			else
+				place->leave();
+		});
 	});
 }
 

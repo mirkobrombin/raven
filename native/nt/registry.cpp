@@ -1078,7 +1078,7 @@ void NativeRegistry::clear_shared()
 		keys.emplace(folded, std::move(key));
 }
 
-NativeRegistry::~NativeRegistry()
+void NativeRegistry::leave()
 {
 	// The space the keys' values came from may be gone by now.
 	allocate = {};
