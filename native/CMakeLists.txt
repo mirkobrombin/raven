@@ -4912,6 +4912,17 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_test(NAME native_ucrt_stat_x${width} COMMAND raven --run-process --execution=native ${ucrt_stat_client})
                     set_tests_properties(native_ucrt_stat_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                         ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/ucrt-stat-prefix${width})
+                    # The complex numbers of <complex.h>.
+                    set(ucrt_complex_client ${CMAKE_CURRENT_BINARY_DIR}/ucrt-complex${width}.exe)
+                    add_custom_command(OUTPUT ${ucrt_complex_client}
+                        COMMAND ${crt_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector
+                            -Wl,--entry,${crt_entry},--no-insert-timestamp
+                            -o ${ucrt_complex_client} ${PROJECT_SOURCE_DIR}/testdata/native_loader/ucrt_complex_client.c -lkernel32
+                        DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/ucrt_complex_client.c VERBATIM)
+                    add_custom_target(ucrt_complex_fixture${width} ALL DEPENDS ${ucrt_complex_client})
+                    add_test(NAME native_ucrt_complex_x${width} COMMAND raven --run-process --execution=native ${ucrt_complex_client})
+                    set_tests_properties(native_ucrt_complex_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                        ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/ucrt-complex-prefix${width})
                     # strtoimax, strtoumax, wcstoimax and wcstoumax, as PPTXCompressor imports strtoumax.
                     set(ucrt_intmax_client ${CMAKE_CURRENT_BINARY_DIR}/ucrt-intmax${width}.exe)
                     add_custom_command(OUTPUT ${ucrt_intmax_client}
