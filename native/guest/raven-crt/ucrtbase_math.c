@@ -303,11 +303,6 @@ OWN(float, cimagf)(FloatComplex z) { return z.value[1]; }
 OWN(double, _cabs)(DoubleComplex z) { return _hypot(z.value[0], z.value[1]); }
 OWN(double, carg)(DoubleComplex z) { return atan2(z.value[1], z.value[0]); }
 OWN(float, cargf)(FloatComplex z) { return (float)atan2(z.value[1], z.value[0]); }
-OWN(DoubleComplex, cexp)(DoubleComplex z)
-{
-	const double size = exp(z.value[0]);
-	return z.value[1] == 0 ? (DoubleComplex){{size, z.value[1]}} : (DoubleComplex){{size * cos(z.value[1]), size * sin(z.value[1])}};
-}
 
 /* ---- Bessel functions ---- */
 

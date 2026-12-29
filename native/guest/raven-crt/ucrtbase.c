@@ -1353,6 +1353,7 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved)
 #include "ucrtbase_multibyte.c"
 #include "ucrtbase_process.c"
 #include "ucrtbase_math.c"
+#include "ucrtbase_complex.c"
 #include "ucrtbase_text.c"
 #include "ucrtbase_rtti.c"
 #include "ucrtbase_formats.c"

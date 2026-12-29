@@ -105,6 +105,7 @@
         "native/guest/raven-crt/ucrtbase_float.c",
         "native/guest/raven-crt/ucrtbase_io.c",
         "native/guest/raven-crt/ucrtbase_legacy.c",
+        "native/guest/raven-crt/ucrtbase_complex.c",
         "native/guest/raven-crt/ucrtbase_math.c",
         "native/guest/raven-crt/ucrtbase_more.c",
         "native/guest/raven-crt/ucrtbase_msvcrt.c",
