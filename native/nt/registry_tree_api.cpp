@@ -158,7 +158,7 @@ void register_registry_tree_api(ApiRegistry &registry, KernelContext &context, N
 		const auto text = [wide](ApiCall &call, size_t index) {
 			return !call[index] ? std::u16string() : wide ? call.wide(call[index], 16384) : from_ansi(call.narrow(call[index], 16384), system_ansi_page());
 		};
-		const auto subkey = [wow64, text](ApiCall &call, size_t index) { return registry_view(wow64, call[0], text(call, index), 0); };
+		const auto subkey = [&hive, wow64, text](ApiCall &call, size_t index) { return registry_view(hive, wow64, call[0], text(call, index), 0); };
 		// RegSetValue(key, subkey, type, text, size) keeps a text as the subkey's default value, whatever size the caller tells.
 		registry.add("RegSetValue" + letter, 5, [&hive, text, subkey](ApiCall &call) {
 			if (call.u32(2) != type_text || !call[3]) {
@@ -368,7 +368,7 @@ void register_registry_tree_api(ApiRegistry &registry, KernelContext &context, N
 	}
 	// RegRenameKey(key, subkey, name): the key and all it holds move to the new name beside the old one.
 	registry.add("RegRenameKey", 3, [&hive, wow64](ApiCall &call) {
-		const auto path = call[1] ? registry_view(wow64, call[0], call.wide(call[1], 16384), 0) : std::u16string();
+		const auto path = call[1] ? registry_view(hive, wow64, call[0], call.wide(call[1], 16384), 0) : std::u16string();
 		const auto name = call[2] ? call.wide(call[2], 256) : std::u16string();
 		if (path.empty() || name.empty() || name.find(u'\\') != name.npos) {
 			call.ret(error_invalid_parameter);

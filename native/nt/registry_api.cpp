@@ -47,10 +47,13 @@ std::vector<uint8_t> from_ansi_bytes(std::span<const uint8_t> ansi, uint32_t cod
 // A 32-bit program sees HKEY_LOCAL_MACHINE\SOFTWARE as the Wow6432Node subkey of it, except for the keys both views share; the key
 // SOFTWARE itself opens as that subkey, so that what is opened below it stays in the view. KEY_WOW64_64KEY (0x100) asks for the
 // 64-bit view from either width and KEY_WOW64_32KEY (0x200) for the 32-bit one.
-std::u16string registry_view(bool wow64, uint64_t parent, std::u16string path, uint32_t access)
+std::u16string registry_view(const NativeRegistry &hive, bool wow64, uint64_t parent, std::u16string path, uint32_t access)
 {
 	const bool redirect = (access & 0x200) || (wow64 && !(access & 0x100));
-	if (!redirect || uint32_t(parent) != 0x80000002U)
+	if (!redirect)
+		return path;
+	path = hive.narrow_classes(parent, std::move(path));
+	if (uint32_t(parent) != 0x80000002U)
 		return path;
 	const auto fold = [](std::u16string text) {
 		for (auto &character : text)
@@ -173,7 +176,7 @@ void register_registry_api(ApiRegistry &registry, KernelContext &context, Native
 		call.write(address, bytes);
 	};
 	const bool wow64 = context.process.mode() == NativeMode::x86;
-	const auto view = [wow64](uint64_t parent, std::u16string path, uint32_t access = 0) { return registry_view(wow64, parent, std::move(path), access); };
+	const auto view = [&hive, wow64](uint64_t parent, std::u16string path, uint32_t access = 0) { return registry_view(hive, wow64, parent, std::move(path), access); };
 	for (const bool wide : {true, false}) {
 		const std::string suffix = wide ? "W" : "A";
 		registry.add("RegOpenKeyEx" + suffix, 5, [&hive, text_of, put_handle, wide, view](ApiCall &call) {

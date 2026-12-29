@@ -855,6 +855,30 @@ void NativeRegistry::seed()
 		save();
 }
 
+// The parts of the classes each width has its own of; the rest, such as TypeLib and AppID, both share.
+static bool own_of_each_width(std::u16string_view folded)
+{
+	const auto part = folded.substr(0, folded.find(u'\\'));
+	return part == u"CLSID" || part == u"INTERFACE" || part == u"DIRECTSHOW" || part == u"MEDIA TYPE" || part == u"MEDIAFOUNDATION";
+}
+
+std::u16string NativeRegistry::narrow_classes(uint64_t parent, std::u16string path) const
+{
+	while (!path.empty() && path.back() == u'\\')
+		path.pop_back();
+	const auto upper = fold(path);
+	for (size_t at = 0; at < upper.size(); at = std::min(upper.find(u'\\', at), upper.size() - 1) + 1) {
+		if (!own_of_each_width(std::u16string_view(upper).substr(at)))
+			continue;
+		const std::lock_guard guarded(guard);
+		std::u16string folded, display;
+		if (resolve(parent, path, folded, display) && folded == u"HKEY_CLASSES_ROOT\\" + upper.substr(at))
+			path.insert(at, u"Wow6432Node\\");
+		break;
+	}
+	return path;
+}
+
 bool NativeRegistry::resolve(uint64_t parent, std::u16string_view path, std::u16string &folded, std::u16string &display) const
 {
 	std::u16string base;
@@ -889,6 +913,13 @@ bool NativeRegistry::resolve(uint64_t parent, std::u16string_view path, std::u16
 		display += tail;
 		folded += u'\\';
 		folded += fold(tail);
+	}
+	// The classes in the 32-bit view of the machine's software are the shared ones but for the parts each width has its own of.
+	static const std::u16string narrow = u"HKEY_LOCAL_MACHINE\\SOFTWARE\\WOW6432NODE\\CLASSES";
+	if (folded.starts_with(narrow) && (folded.size() == narrow.size() || folded[narrow.size()] == u'\\')) {
+		const bool own = folded.size() > narrow.size() && own_of_each_width(std::u16string_view(folded).substr(narrow.size() + 1));
+		folded = (own ? u"HKEY_CLASSES_ROOT\\WOW6432NODE" : u"HKEY_CLASSES_ROOT") + folded.substr(narrow.size());
+		display = (own ? u"HKEY_CLASSES_ROOT\\Wow6432Node" : u"HKEY_CLASSES_ROOT") + display.substr(narrow.size());
 	}
 	// The same keys under their other names: the classes of the machine and of the user are the classes root, and the user's own
 	// hive under HKEY_USERS is the current user.
