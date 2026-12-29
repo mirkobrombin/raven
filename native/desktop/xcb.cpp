@@ -48,10 +48,10 @@ template <typename T> struct Reply {
 constexpr const char *atom_names[]={"WM_PROTOCOLS","WM_DELETE_WINDOW","WM_NAME","WM_CLASS","_NET_WM_NAME","UTF8_STRING","STRING","TEXT",
 	"CLIPBOARD","TARGETS","RAVEN_SELECTION","INCR","_NET_WM_STATE","_NET_WM_STATE_MAXIMIZED_VERT",
 	"_NET_WM_STATE_MAXIMIZED_HORZ","_NET_WM_MOVERESIZE","_MOTIF_WM_HINTS","_NET_WM_WINDOW_TYPE","_NET_WM_WINDOW_TYPE_POPUP_MENU","ATOM","WM_CHANGE_STATE","WM_STATE",
-	"_NET_WM_STATE_FULLSCREEN","_XEMBED_INFO"};
+	"_NET_WM_STATE_FULLSCREEN","_XEMBED_INFO","_NET_WM_PID"};
 enum Atom { wm_protocols, wm_delete_window, wm_name, wm_class, net_wm_name, utf8_string, string_type, text_type, clipboard, targets,
 	raven_selection, incr, net_wm_state, maximized_vert, maximized_horz, net_wm_moveresize, motif_hints,
-	window_type, window_type_popup, atom_type, wm_change_state, wm_state, full_screen_state, xembed_info, atom_count };
+	window_type, window_type_popup, atom_type, wm_change_state, wm_state, full_screen_state, xembed_info, net_wm_pid, atom_count };
 
 }
 
@@ -503,6 +503,13 @@ struct XcbPresentation::State {
 		const std::string app=app_id && *app_id ? app_id : "raven.native";
 		const std::string name=app+'\0'+app+'\0';
 		property(id,atoms[wm_class],atoms[string_type],8,uint32_t(name.size()),name.data());
+		// The process a taskbar or a script finds the window's program by. EWMH asks for the host the number belongs to beside it.
+		char host[256]={};
+		if (!::gethostname(host,sizeof host-1) && *host) {
+			const uint32_t process=uint32_t(::getpid());
+			property(id,atoms[net_wm_pid],XCB_ATOM_CARDINAL,32,1,&process);
+			property(id,XCB_ATOM_WM_CLIENT_MACHINE,atoms[string_type],8,uint32_t(std::strlen(host)),host);
+		}
 		if (popup) property(id,atoms[window_type],atoms[atom_type],32,1,&atoms[window_type_popup]);
 		return id;
 	}
