@@ -29,12 +29,12 @@ void raven_class_key(REFCLSID clsid, const WCHAR *subkey, WCHAR *key)
 	lstrcatW(key, subkey);
 }
 
-BOOL raven_class_value(const WCHAR *key, const WCHAR *name, WCHAR *value, DWORD capacity)
+static BOOL value_in_view(REGSAM view, const WCHAR *key, const WCHAR *name, WCHAR *value, DWORD capacity)
 {
 	WCHAR raw[MAX_PATH];
 	DWORD type = 0, size = sizeof raw;
 	HKEY handle;
-	if (RegOpenKeyExW(HKEY_CLASSES_ROOT, key, 0, KEY_READ, &handle))
+	if (RegOpenKeyExW(HKEY_CLASSES_ROOT, key, 0, KEY_READ | view, &handle))
 		return FALSE;
 	const LONG status = RegQueryValueExW(handle, name, NULL, &type, (BYTE *)raw, &size);
 	RegCloseKey(handle);
@@ -45,6 +45,18 @@ BOOL raven_class_value(const WCHAR *key, const WCHAR *name, WCHAR *value, DWORD 
 		return ExpandEnvironmentStringsW(raw, value, capacity) != 0;
 	lstrcpynW(value, raw, (int)capacity);
 	return TRUE;
+}
+
+BOOL raven_class_value(const WCHAR *key, const WCHAR *name, WCHAR *value, DWORD capacity)
+{
+	return value_in_view(0, key, name, value, capacity);
+}
+
+/* A server in a process of its own serves programs of both widths, so what names one is looked for in the other width's classes too. */
+static BOOL server_value(const WCHAR *key, const WCHAR *name, WCHAR *value, DWORD capacity)
+{
+	return value_in_view(0, key, name, value, capacity) ||
+		value_in_view(sizeof(void *) == 8 ? KEY_WOW64_32KEY : KEY_WOW64_64KEY, key, name, value, capacity);
 }
 
 static BOOL class_value(const WCHAR *key, WCHAR *value, DWORD capacity)
@@ -58,7 +70,7 @@ static BOOL class_service(REFCLSID clsid, WCHAR *service, WCHAR *parameters, DWO
 {
 	WCHAR key[MAX_PATH], application[64];
 	raven_class_key(clsid, L"", key);
-	if (!raven_class_value(key, L"AppID", application, 64))
+	if (!server_value(key, L"AppID", application, 64))
 		return FALSE;
 	lstrcpyW(key, L"AppID\\");
 	lstrcatW(key, application);
@@ -356,7 +368,7 @@ static BOOL server_command(REFCLSID clsid, WCHAR *command, DWORD capacity)
 {
 	WCHAR key[MAX_PATH];
 	raven_class_key(clsid, L"\\LocalServer32", key);
-	if (!class_value(key, command, capacity - 16) || !command[0])
+	if (!server_value(key, NULL, command, capacity - 16) || !command[0])
 		return FALSE;
 	lstrcatW(command, L" -Embedding");
 	return TRUE;

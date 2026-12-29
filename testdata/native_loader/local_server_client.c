@@ -183,7 +183,9 @@ int raven_entry(void)
 	StringFromGUID2(&test_class, text, 40);
 	wsprintfW(key, L"Software\\Classes\\CLSID\\%s\\LocalServer32", text);
 	HKEY handle;
-	if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, key, 0, NULL, 0, KEY_WRITE, NULL, &handle, NULL))
+	/* The server is one of the other width's classes, where a program of this width finds it too. */
+	const REGSAM other = sizeof(void *) == 8 ? KEY_WOW64_32KEY : KEY_WOW64_64KEY;
+	if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, key, 0, NULL, 0, KEY_WRITE | other, NULL, &handle, NULL))
 		return 2;
 	RegSetValueExW(handle, NULL, 0, REG_SZ, (const BYTE *)command, (lstrlenW(command) + 1) * sizeof(WCHAR));
 	RegCloseKey(handle);
@@ -212,7 +214,7 @@ int raven_entry(void)
 	HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, server);
 	if (process && WaitForSingleObject(process, 30000) != WAIT_OBJECT_0)
 		return 9;
-	RegDeleteTreeW(HKEY_LOCAL_MACHINE, key);
+	RegDeleteKeyExW(HKEY_LOCAL_MACHINE, key, other, 0);
 
 	/* The same through a service. */
 	WCHAR image[MAX_PATH + 16];
