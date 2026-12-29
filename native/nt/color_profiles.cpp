@@ -158,20 +158,12 @@ public:
 			call.fail(error_invalid_parameter);
 			return;
 		}
-		std::vector<std::u16string> names;
-		std::error_code error;
-		for (const auto &file : std::filesystem::directory_iterator(folder(), error))
-			if (file.is_regular_file(error) && is_wanted(call, file.path()))
-				names.push_back(from_utf8(file.path().filename().string()));
-		std::sort(names.begin(), names.end());
-		std::vector<uint8_t> bytes;
-		for (const auto &name : names)
-			append(bytes, name);
-		append(bytes, u"");
+		uint32_t count = 0;
+		const auto bytes = wanted_names(call, count);
 		const uint32_t capacity = call.load<uint32_t>(call[3]);
 		call.store<uint32_t>(call[3], uint32_t(bytes.size()));
 		if (call[4])
-			call.store<uint32_t>(call[4], uint32_t(names.size()));
+			call.store<uint32_t>(call[4], count);
 		if (!call[2] || capacity < bytes.size()) {
 			call.fail(error_insufficient_buffer);
 			return;
@@ -219,6 +211,22 @@ public:
 	}
 
 private:
+	// The names of the profiles call[1] asks for, one after the other with an empty one at the end.
+	std::vector<uint8_t> wanted_names(ApiCall &call, uint32_t &count) const
+	{
+		std::vector<std::u16string> names;
+		std::error_code error;
+		for (const auto &file : std::filesystem::directory_iterator(folder(), error))
+			if (file.is_regular_file(error) && is_wanted(call, file.path()))
+				names.push_back(from_utf8(file.path().filename().string()));
+		std::sort(names.begin(), names.end());
+		std::vector<uint8_t> bytes;
+		for (const auto &name : names)
+			append(bytes, name);
+		append(bytes, u"");
+		count = uint32_t(names.size());
+		return bytes;
+	}
 	// Only the profiles of this machine are served.
 	bool here(ApiCall &call) const
 	{
