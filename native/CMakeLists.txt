@@ -1929,6 +1929,18 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
             add_dependencies(monitors_test monitors_fixture raven-bootstrap)
             add_test(NAME native_monitors COMMAND monitors_test $<TARGET_FILE:raven-bootstrap> ${MONITORS_FIXTURE})
             set_tests_properties(native_monitors PROPERTIES TIMEOUT 30)
+            set(RESOLUTION_FIXTURE ${CMAKE_CURRENT_BINARY_DIR}/resolution.exe)
+            add_custom_command(OUTPUT ${RESOLUTION_FIXTURE}
+                COMMAND ${RAVEN_MINGW64} -O2 -nostdlib -fno-builtin -fno-stack-protector
+                    -Wl,--entry,raven_entry,--no-insert-timestamp
+                    -o ${RESOLUTION_FIXTURE} ${PROJECT_SOURCE_DIR}/testdata/native_loader/resolution_client.c -lkernel32 -luser32 -lgdi32
+                DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/resolution_client.c VERBATIM)
+            add_custom_target(resolution_fixture ALL DEPENDS ${RESOLUTION_FIXTURE})
+            add_executable(resolution_test desktop/resolution_test.cpp)
+            target_link_libraries(resolution_test PRIVATE raven_cpu)
+            add_dependencies(resolution_test resolution_fixture raven-bootstrap)
+            add_test(NAME native_resolution COMMAND resolution_test $<TARGET_FILE:raven-bootstrap> ${RESOLUTION_FIXTURE})
+            set_tests_properties(native_resolution PROPERTIES TIMEOUT 30)
             set(MAXIMIZED_BORDER_FIXTURE ${CMAKE_CURRENT_BINARY_DIR}/maximized-border.exe)
             add_custom_command(OUTPUT ${MAXIMIZED_BORDER_FIXTURE}
                 COMMAND ${RAVEN_MINGW64} -O2 -nostdlib -fno-stack-protector
