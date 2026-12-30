@@ -49,3 +49,93 @@ struct stream {
 	UINT32 antialias, blend, text_antialias;
 };
 
+enum { UNSAID = 0xffffffff };
+
+/* The brush of a command, NULL when it cannot be made; `data` moves past its stops. */
+static struct brush *brush_again(IUnknown *factory, const struct record *record, float opacity, const float **data)
+{
+	const struct command *command = &record->command;
+	const D2D1_BRUSH_PROPERTIES properties = {opacity, matrix_of(command->brush_transform)};
+	const float *points = command->brush_points;
+	const D2D1_POINT_2F first = {points[0], points[1]}, second = {points[2], points[3]};
+	const int kind = command->brush == BRUSH_SOLID ? KIND_SOLID : command->brush == BRUSH_LINEAR ? KIND_LINEAR : command->brush == BRUSH_RADIAL ? KIND_RADIAL :
+		command->source[2] > 0 ? KIND_IMAGE : KIND_BITMAP;
+	struct brush *brush = make_brush(factory, kind, &properties);
+	if (!brush)
+		return NULL;
+	if (kind == KIND_SOLID) {
+		const D2D1_COLOR_F color = {command->color[0], command->color[1], command->color[2], command->color[3]};
+		brush->color = color;
+	} else if (kind == KIND_LINEAR || kind == KIND_RADIAL) {
+		/* A stop is its position and its color, five numbers as in the command. */
+		if (FAILED(make_stops(factory, (const D2D1_GRADIENT_STOP *)*data, command->stops, D2D1_GAMMA_2_2, (D2D1_EXTEND_MODE)command->extend_x,
+				(void **)&brush->stops))) {
+			object_Release(brush);
+			return NULL;
+		}
+		*data += command->stops * 5;
+		brush->start = brush->center = first;
+		brush->end = brush->offset = second;
+		brush->radius_x = points[4];
+		brush->radius_y = points[5];
+	} else {
+		D2D1_MATRIX_3X2_F scale = identity;
+		if (!record->source) {
+			object_Release(brush);
+			return NULL;
+		}
+		/* The command's matrix starts from the bitmap's pixels, the brush's from its size. */
+		scale._11 = record->source->dpi_x / 96;
+		scale._22 = record->source->dpi_y / 96;
+		brush->transform = multiply(&scale, &properties.transform);
+		brush_SetBitmap(brush, (ID2D1Bitmap *)record->source);
+		brush->extend_x = (D2D1_EXTEND_MODE)command->extend_x;
+		brush->extend_y = (D2D1_EXTEND_MODE)command->extend_y;
+		brush->interpolation = (D2D1_INTERPOLATION_MODE)command->interpolation;
+		if (kind == KIND_IMAGE) {
+			const D2D1_RECT_F source = {command->source[0], command->source[1], command->source[0] + command->source[2], command->source[1] + command->source[3]};
+			brush_SetSourceRectangle(brush, &source);
+		}
+	}
+	return brush;
+}
+
+/* The style of a stroke, NULL for a plain one; `data` moves past its dashes, which are lengths in a command and widths in a style. */
+static HRESULT stroke_again(IUnknown *factory, const struct command *command, const float **data, void **style)
+{
+	const float width = command->stroke_width > 0 ? command->stroke_width : 1;
+	const D2D1_STROKE_STYLE_PROPERTIES1 properties = {(D2D1_CAP_STYLE)command->start_cap, (D2D1_CAP_STYLE)command->end_cap,
+		(D2D1_CAP_STYLE)command->dash_cap, (D2D1_LINE_JOIN)command->line_join, command->miter_limit,
+		command->dashes ? D2D1_DASH_STYLE_CUSTOM : D2D1_DASH_STYLE_SOLID, command->dash_offset / width, D2D1_STROKE_TRANSFORM_TYPE_NORMAL};
+	float dashes[64];
+	UINT32 index;
+	*style = NULL;
+	for (index = 0; index < command->dashes && index < ARRAYSIZE(dashes); ++index)
+		dashes[index] = (*data)[index] / width;
+	*data += command->dashes;
+	if (!command->dashes && !command->start_cap && !command->end_cap && !command->dash_cap && !command->line_join && command->miter_limit == 10)
+		return S_OK;
+	return make_stroke(factory, &properties, dashes, index, style);
+}
+
+static struct geometry *geometry_again(IUnknown *factory, const struct command *command, const float *data)
+{
+	const struct path path = {(float *)data, command->path_floats, 0, command->fill_mode ? D2D1_FILL_MODE_WINDING : D2D1_FILL_MODE_ALTERNATE};
+	struct geometry *geometry = make_geometry(factory, GEOMETRY_PATH);
+	UINT32 at;
+	if (!geometry)
+		return NULL;
+	if (!path_copy(&geometry->path, &path)) {
+		object_Release(geometry);
+		return NULL;
+	}
+	geometry->state = 2;
+	/* A figure starts with a move and ends with a close, which are no segments. */
+	for (at = 0; at < path.count;) {
+		const UINT32 verb = (UINT32)data[at];
+		geometry->figures += verb == 0;
+		geometry->segments += verb != 0 && verb != 4;
+		at += verb == 4 ? 1 : verb == 3 ? 7 : verb == 2 ? 5 : 3;
+	}
+	return geometry;
+}
