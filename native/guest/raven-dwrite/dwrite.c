@@ -4602,14 +4602,46 @@ static HRESULT STDMETHODCALLTYPE factory_create_face(IDWriteFactory2 *self, DWRI
 		return E_INVALIDARG;
 	return face_from_file(files[0], index, simulations, face);
 }
+/* How the user has text smoothed on a display, kept by the ClearType tuner under the name of the display. */
+static IDWriteRenderingParams *display_params(const WCHAR *display)
+{
+	static const WCHAR *const names[] = {L"GammaLevel", L"EnhancedContrastLevel", L"ClearTypeLevel", L"PixelStructure"};
+	DWORD values[] = {1800, 50, 100, 1};
+	LSTATUS (WINAPI *read)(HKEY, const WCHAR *, const WCHAR *, DWORD, DWORD *, void *, DWORD *);
+	WCHAR key[80] = L"Software\\Microsoft\\Avalon.Graphics\\";
+	const size_t used = wlen(key);
+	size_t length = wlen(display);
+	UINT32 index;
+	*(FARPROC *)&read = GetProcAddress(LoadLibraryW(L"advapi32.dll"), "RegGetValueW");
+	if (read && used + length < 80) {
+		memcpy(key + used, display, (length + 1) * sizeof(WCHAR));
+		for (index = 0; index < 4; ++index) {
+			DWORD value, size = sizeof(value);
+			if (!read(HKEY_CURRENT_USER, key, names[index], RRF_RT_REG_DWORD, NULL, &value, &size))
+				values[index] = value;
+		}
+	}
+	values[0] = values[0] < 1000 ? 1000 : values[0] > 2200 ? 2200 : values[0];
+	return (IDWriteRenderingParams *)make_params((float)values[0] / 1000.0f, (float)min(values[1], 1000) / 100.0f, 1.0f, (float)min(values[2], 100) / 100.0f,
+		(DWRITE_PIXEL_GEOMETRY)min(values[3], DWRITE_PIXEL_GEOMETRY_BGR), DWRITE_RENDERING_MODE_DEFAULT, DWRITE_GRID_FIT_MODE_DEFAULT);
+}
+
 static HRESULT STDMETHODCALLTYPE factory_rendering_params(IDWriteFactory2 *self, IDWriteRenderingParams **params)
 {
-	*params = (IDWriteRenderingParams *)make_params(1.8f, 0.5f, 1.0f, 1.0f, DWRITE_PIXEL_GEOMETRY_RGB, DWRITE_RENDERING_MODE_DEFAULT, DWRITE_GRID_FIT_MODE_DEFAULT);
+	*params = display_params(L"DISPLAY1");
 	return *params ? S_OK : E_OUTOFMEMORY;
 }
 static HRESULT STDMETHODCALLTYPE factory_monitor_params(IDWriteFactory2 *self, HMONITOR monitor, IDWriteRenderingParams **params)
 {
-	return factory_rendering_params(self, params);
+	BOOL (WINAPI *describe)(HMONITOR, MONITORINFO *);
+	MONITORINFOEXW info;
+	info.cbSize = sizeof(info);
+	*(FARPROC *)&describe = GetProcAddress(LoadLibraryW(L"user32.dll"), "GetMonitorInfoW");
+	/* The device is called \\.\DISPLAY1, its settings DISPLAY1. */
+	if (!describe || !describe(monitor, (MONITORINFO *)&info) || info.szDevice[0] != '\\' || wlen(info.szDevice) < 5)
+		return factory_rendering_params(self, params);
+	*params = display_params(info.szDevice + 4);
+	return *params ? S_OK : E_OUTOFMEMORY;
 }
 static HRESULT STDMETHODCALLTYPE factory_custom_params(IDWriteFactory2 *self, FLOAT gamma, FLOAT contrast, FLOAT cleartype, DWRITE_PIXEL_GEOMETRY geometry,
 	DWRITE_RENDERING_MODE mode, IDWriteRenderingParams **params)
