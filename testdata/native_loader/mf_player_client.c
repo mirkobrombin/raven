@@ -133,6 +133,24 @@ static int check_playing(HWND window)
 	return 0;
 }
 
+/* A film taken away while it plays, whose source closes with the last reference to it, leaves no error to the film that follows. */
+static int check_changes(const WCHAR *path)
+{
+	IMFPMediaItem *film;
+	seen &= ~(1u << MFP_EVENT_TYPE_ERROR);
+	for (int round = 0; round < 8; ++round) {
+		CHECK(IMFPMediaPlayer_CreateMediaItemFromURL(player, path, TRUE, 0, &film) == S_OK && film);
+		CHECK(IMFPMediaPlayer_SetMediaItem(player, film) == S_OK && wait_for(MFP_EVENT_TYPE_MEDIAITEM_SET));
+		CHECK(IMFPMediaPlayer_Play(player) == S_OK && wait_for(MFP_EVENT_TYPE_PLAY));
+		/* One film goes at a call of its own, the next as another takes its place. */
+		CHECK(round % 2 || (IMFPMediaPlayer_ClearMediaItem(player) == S_OK && wait_for(MFP_EVENT_TYPE_MEDIAITEM_CLEARED)));
+		IMFPMediaItem_Release(film);
+	}
+	CHECK(IMFPMediaPlayer_ClearMediaItem(player) == S_OK && wait_for(MFP_EVENT_TYPE_MEDIAITEM_CLEARED));
+	CHECK(!(seen & 1u << MFP_EVENT_TYPE_ERROR));
+	return 0;
+}
+
 int raven_entry(void)
 {
 	const WCHAR *line = GetCommandLineW(), *path = line;
@@ -145,7 +163,7 @@ int raven_entry(void)
 	CHECK(SUCCEEDED(CoInitializeEx(NULL, COINIT_APARTMENTTHREADED)));
 	CHECK((window = CreateWindowExW(0, L"static", L"Film", WS_POPUP | WS_VISIBLE, 0, 0, 160, 120, NULL, NULL, NULL, NULL)));
 	CHECK(MFPCreateMediaPlayer(NULL, FALSE, 0, &callback, window, &player) == S_OK && player);
-	if ((failed = check_item(path)) || (failed = check_playing(window)))
+	if ((failed = check_item(path)) || (failed = check_playing(window)) || (failed = check_changes(path)))
 		return failed;
 	IMFPMediaItem_Release(made);
 	CHECK(IMFPMediaPlayer_Shutdown(player) == S_OK && IMFPMediaPlayer_Play(player) == MF_E_SHUTDOWN && !elsewhere);
