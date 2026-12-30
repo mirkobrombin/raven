@@ -207,6 +207,43 @@ static int check_mp4(const WCHAR *path)
 	return check_file(path, RATE * 2 * 9 / 10);
 }
 
+/* The encoded sound of a file goes into another as it is, with a type that says nothing of its decoder. */
+static int check_encoded(const WCHAR *from, const WCHAR *path)
+{
+	const DWORD sound = (DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM;
+	IMFMediaType *bare = audio_type(&MFAudioFormat_AAC), *stored, *pcm = audio_type(&MFAudioFormat_PCM);
+	IMFSourceReader *reader;
+	IMFSinkWriter *writer;
+	DWORD flags = 0, index, total;
+	int count = 0, failed;
+	CHECK(MFCreateSourceReaderFromURL(from, NULL, &reader) == S_OK && MFCreateSinkWriterFromURL(path, NULL, NULL, &writer) == S_OK);
+	CHECK(IMFSourceReader_GetNativeMediaType(reader, sound, 0, &stored) == S_OK);
+	CHECK(IMFSourceReader_SetCurrentMediaType(reader, sound, NULL, stored) == S_OK);
+	CHECK(IMFSinkWriter_AddStream(writer, bare, &index) == S_OK && IMFSinkWriter_SetInputMediaType(writer, index, bare, NULL) == S_OK);
+	CHECK(IMFSinkWriter_BeginWriting(writer) == S_OK);
+	while (!(flags & MF_SOURCE_READERF_ENDOFSTREAM)) {
+		IMFSample *sample = NULL;
+		CHECK(IMFSourceReader_ReadSample(reader, sound, 0, NULL, &flags, NULL, &sample) == S_OK);
+		if (!sample)
+			continue;
+		CHECK(IMFSinkWriter_WriteSample(writer, index, sample) == S_OK);
+		IMFSample_Release(sample);
+		++count;
+	}
+	CHECK(count > 30 && IMFSinkWriter_Finalize(writer) == S_OK);
+	IMFSinkWriter_Release(writer);
+	IMFSourceReader_Release(reader);
+	CHECK(MFCreateSourceReaderFromURL(path, NULL, &reader) == S_OK);
+	if ((failed = read_stream(reader, sound, pcm, &count, &total)))
+		return failed;
+	CHECK(total >= RATE * 2 * 9 / 10);
+	IMFSourceReader_Release(reader);
+	IMFMediaType_Release(stored);
+	IMFMediaType_Release(bare);
+	IMFMediaType_Release(pcm);
+	return 0;
+}
+
 /* ---- a sink of the program ---- */
 
 /* One stream, whose kind of picture or sound is kept by the handler of a stream descriptor. */
@@ -354,7 +391,7 @@ static int check_sink(void)
 int raven_entry(void)
 {
 	const WCHAR *line = GetCommandLineW(), *path = line;
-	WCHAR name[MAX_PATH];
+	WCHAR name[MAX_PATH], again[MAX_PATH];
 	IMFSinkWriter *writer;
 	int failed;
 	for (; *line; ++line)
@@ -369,6 +406,10 @@ int raven_entry(void)
 	lstrcpyW(name, path);
 	lstrcatW(name, L".mp4");
 	if ((failed = check_mp4(name)))
+		return failed;
+	lstrcpyW(again, path);
+	lstrcatW(again, L"-again.mp4");
+	if ((failed = check_encoded(name, again)))
 		return failed;
 	if ((failed = check_sink()))
 		return failed;
