@@ -93,7 +93,7 @@ jobs:
         run: |
           curl -fsSL -o /opt/ci/NDP481-x86-x64-AllOS-ENU.exe "https://go.microsoft.com/fwlink/?linkid=2203305"
           export RAVEN_TEST_RUNTIME="${XDG_RUNTIME_DIR}"
-          timeout 900 python3 scripts/probe-net-ui.py "${BUILD}/native/raven" /opt/ci/NDP481-x86-x64-AllOS-ENU.exe /opt/ci/evidence || true
+          timeout 1100 python3 scripts/probe-net-ui.py "${BUILD}/native/raven" /opt/ci/NDP481-x86-x64-AllOS-ENU.exe /opt/ci/evidence || true
           mkdir -p /opt/ci/evidence/html
           find /opt/ci/net-prefix -name '*Setup_*.html' -exec cp {} /opt/ci/evidence/html/ \; || true
           find /opt/ci/net-prefix/drive_c -maxdepth 2 -newer /opt/ci/NDP481-x86-x64-AllOS-ENU.exe | head -50

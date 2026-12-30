@@ -9,11 +9,11 @@ def tool(*a):
     return subprocess.run(a, env=env, capture_output=True, text=True, timeout=20)
 with (evidence / "labwc.log").open("wb") as log, (evidence / "setup.txt").open("wb") as out:
     compositor = labwc_session.start(log, False)
-    more = {"RAVEN_PREFIX": "/opt/ci/net-prefix", "RAVEN_TRACE_FAIL": "1", "RAVEN_TRACE_EXCEPTIONS": "1", "RAVEN_TRACE_API_ON": "/opt/ci/trace-on", "RAVEN_TRACE_STRINGS": "1"}
-    p = subprocess.Popen([str(raven), "--run-process", "--execution=native", "--timeout-ms=600000", "--desktop=wayland", str(installer)],
+    more = {"RAVEN_PREFIX": "/opt/ci/net-prefix", "RAVEN_TRACE_FAIL": "1", "RAVEN_TRACE_EXCEPTIONS": "1", "RAVEN_TRACE_X86": "2", "RAVEN_TRACE_MSG": "1"}
+    p = subprocess.Popen([str(raven), "--run-process", "--execution=native", "--timeout-ms=1200000", "--desktop=wayland", str(installer)],
                          env=env | more, stdout=out, stderr=out)
     begun = time.monotonic(); seen = ""; number = 0; since = None
-    while p.poll() is None and time.monotonic() - begun < 420:
+    while p.poll() is None and time.monotonic() - begun < 800:
         time.sleep(3)
         if time.monotonic() - begun > 20:
             Path("/opt/ci/trace-on").touch()
