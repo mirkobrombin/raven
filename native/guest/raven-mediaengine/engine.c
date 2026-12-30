@@ -330,3 +330,87 @@ static HRESULT WINAPI engine_pause(IMFMediaEngineEx *face)
 	leave(self, S_OK);
 	return stops ? asked(ask(self, DO_PAUSE, 0, 0, 0)) : S_OK;
 }
+
+static HRESULT WINAPI engine_step(IMFMediaEngineEx *face, WINBOOL forward)
+{
+	engine *const self = ENGINE(face);
+	const double place = place_now(self);
+	HRESULT status;
+	if (!self->has_video || !(self->frame > 0))
+		return self->shut ? MF_E_SHUTDOWN : MF_E_INVALIDREQUEST;
+	return FAILED(status = engine_pause(face)) ? status : seek_to(self, forward ? place + self->frame : place - self->frame, TRUE);
+}
+
+static HRESULT WINAPI engine_set_usual_rate(IMFMediaEngineEx *face, double rate)
+{
+	const HRESULT status = enter(ENGINE(face));
+	if (FAILED(status))
+		return status;
+	ENGINE(face)->usual_rate = rate;
+	leave(ENGINE(face), S_OK);
+	return asked(ask(ENGINE(face), DO_TELL, MF_MEDIA_ENGINE_EVENT_RATECHANGE, 0, 0));
+}
+
+static HRESULT WINAPI engine_set_rate(IMFMediaEngineEx *face, double rate)
+{
+	const HRESULT status = enter(ENGINE(face));
+	if (FAILED(status))
+		return status;
+	ENGINE(face)->rate = rate;
+	leave(ENGINE(face), S_OK);
+	return asked(ask(ENGINE(face), DO_RATE, 0, 0, 0));
+}
+
+static WINBOOL WINAPI engine_rate_supported(IMFMediaEngineEx *face, double rate)
+{
+	float slowest = 0, fastest = 0;
+	const double speed = rate < 0 ? -rate : rate;
+	if (ENGINE(face)->shut || FAILED(IMFPMediaPlayer_GetSupportedRates(ENGINE(face)->player, rate >= 0, &slowest, &fastest)))
+		return rate == 1;
+	slowest = slowest < 0 ? -slowest : slowest;
+	fastest = fastest < 0 ? -fastest : fastest;
+	return speed >= slowest && speed <= fastest;
+}
+
+/* ---- Sound ---- */
+
+static HRESULT WINAPI engine_set_muted(IMFMediaEngineEx *face, WINBOOL muted)
+{
+	engine *const self = ENGINE(face);
+	const HRESULT status = enter(self);
+	if (FAILED(status))
+		return status;
+	const BOOL quiet = self->priming, changed = !self->muted != !muted;
+	self->muted = muted != FALSE;
+	leave(self, S_OK);
+	if (!quiet)
+		IMFPMediaPlayer_SetMute(self->player, muted || self->flags & MF_MEDIA_ENGINE_FORCEMUTE);
+	return !changed ? S_OK : asked(ask(self, DO_TELL, MF_MEDIA_ENGINE_EVENT_VOLUMECHANGE, 0, 0));
+}
+
+static HRESULT WINAPI engine_set_volume(IMFMediaEngineEx *face, double volume)
+{
+	engine *const self = ENGINE(face);
+	const HRESULT status = !(volume >= 0 && volume <= 1) ? E_INVALIDARG : enter(self);
+	if (FAILED(status))
+		return status;
+	const BOOL changed = self->volume != volume;
+	self->volume = volume;
+	leave(self, S_OK);
+	IMFPMediaPlayer_SetVolume(self->player, (float)volume);
+	return !changed ? S_OK : asked(ask(self, DO_TELL, MF_MEDIA_ENGINE_EVENT_VOLUMECHANGE, 0, 0));
+}
+
+static HRESULT WINAPI engine_set_balance(IMFMediaEngineEx *face, double balance)
+{
+	engine *const self = ENGINE(face);
+	const HRESULT status = !(balance >= -1 && balance <= 1) ? E_INVALIDARG : enter(self);
+	if (FAILED(status))
+		return status;
+	self->balance = balance;
+	leave(self, S_OK);
+	IMFPMediaPlayer_SetBalance(self->player, (float)balance);
+	return asked(ask(self, DO_TELL, MF_MEDIA_ENGINE_EVENT_BALANCECHANGE, 0, 0));
+}
+
+/* ---- Pictures ---- */
