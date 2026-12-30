@@ -93,3 +93,88 @@ HANDLE WINAPI wglDXRegisterObjectNV(HANDLE handle, void *resource, GLuint name, 
 	InterlockedIncrement(&self->objects);
 	return made;
 }
+
+BOOL WINAPI wglDXUnregisterObjectNV(HANDLE handle, HANDLE which)
+{
+	device *const self = handle;
+	object *const gone = which;
+	if (!self || !gone || gone->owner != self)
+		return refuse(ERROR_INVALID_HANDLE);
+	if (gone->locked)
+		return refuse(ERROR_BUSY);
+	self->calls->close(gone);
+	IUnknown_Release(gone->resource);
+	FREE(gone);
+	InterlockedDecrement(&self->objects);
+	return TRUE;
+}
+
+BOOL WINAPI wglDXObjectAccessNV(HANDLE which, GLenum access)
+{
+	object *const of = which;
+	if (!of || access > WRITE_DISCARD)
+		return refuse(ERROR_INVALID_DATA);
+	if (of->locked)
+		return refuse(ERROR_BUSY);
+	of->access = access;
+	return TRUE;
+}
+
+/* Whether all are objects of the device, each named once, and in the state they must be in. */
+static BOOL agree(const device *self, GLint count, HANDLE *objects, BOOL locked)
+{
+	GLint index, before;
+	if (!self || count < 0 || (count && !objects))
+		return refuse(ERROR_INVALID_DATA);
+	for (index = 0; index < count; ++index) {
+		const object *const of = objects[index];
+		if (!of || of->owner != self)
+			return refuse(ERROR_INVALID_DATA);
+		if (of->locked != locked)
+			return refuse(locked ? ERROR_NOT_LOCKED : ERROR_BUSY);
+		for (before = 0; before < index; ++before)
+			if (objects[before] == of)
+				return refuse(locked ? ERROR_NOT_LOCKED : ERROR_BUSY);
+	}
+	return TRUE;
+}
+
+BOOL WINAPI wglDXLockObjectsNV(HANDLE handle, GLint count, HANDLE *objects)
+{
+	device *const self = handle;
+	GLint index;
+	if (!agree(self, count, objects, FALSE))
+		return FALSE;
+	for (index = 0; index < count; ++index) {
+		object *const of = objects[index];
+		if (of->access != WRITE_DISCARD && !(self->calls->fetch(of) && gl_take(of)))
+			return refuse(ERROR_LOCK_FAILED);
+	}
+	for (index = 0; index < count; ++index)
+		((object *)objects[index])->locked = TRUE;
+	return TRUE;
+}
+
+BOOL WINAPI wglDXUnlockObjectsNV(HANDLE handle, GLint count, HANDLE *objects)
+{
+	device *const self = handle;
+	GLint index;
+	if (!agree(self, count, objects, TRUE))
+		return FALSE;
+	for (index = 0; index < count; ++index) {
+		object *const of = objects[index];
+		if (of->access != READ_ONLY && !(gl_give(of) && self->calls->store(of)))
+			return refuse(ERROR_LOCK_FAILED);
+	}
+	for (index = 0; index < count; ++index)
+		((object *)objects[index])->locked = FALSE;
+	return TRUE;
+}
+
+BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, void *reserved)
+{
+	(void)reserved;
+	if (reason == DLL_PROCESS_ATTACH)
+		DisableThreadLibraryCalls(instance);
+	return TRUE;
+}
