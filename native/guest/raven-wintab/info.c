@@ -158,3 +158,94 @@ static UINT device_info(UINT device, UINT item, void *out, BOOL wide)
 	}
 	return 0;
 }
+
+static UINT cursor_info(UINT cursor, UINT item, void *out, BOOL wide)
+{
+	static const WCHAR *const names[CURSORS] = {L"Puck", L"Pressure Stylus", L"Eraser"};
+	static const WCHAR buttons[] = L"Tip\0Lower button\0Upper button\0";
+	const UINT marks[] = {0, 1}, kind = cursor % CURSORS;
+	BYTE map[32];
+	WCHAR name[RAVEN_TABLET_NAME];
+	if (!RavenTabletName(cursor / CURSORS, name))
+		return 0;
+	for (UINT index = 0; index < sizeof(map); ++index)
+		map[index] = item == 7 ? (BYTE)index : index < 3 ? (BYTE)(1 << index) : 0;
+	switch (item) {
+	case 1: return give_text(out, names[kind], wide);
+	case 2: return give_number(out, kind != 0);
+	case 3: case 17: return give_number(out, item == 3 ? PK_KNOWN : PK_X | PK_Y | PK_BUTTONS);
+	case 4: case 5: return give(out, "\3", 1);
+	case 6:
+		if (wide)
+			return give(out, buttons, sizeof(buttons));
+		return (UINT)WideCharToMultiByte(CP_ACP, 0, buttons, ARRAYSIZE(buttons), out, out ? ARRAYSIZE(buttons) : 0, NULL, NULL);
+	case 7: case 8: return give(out, map, sizeof(map));
+	case 9: return give(out, "\0", 1);
+	case 10: return give(out, marks, sizeof(marks));
+	/* No response curve but the straight one, no pressure on the side, and no number of the pen's own. */
+	case 11: case 13: case 14: return 0;
+	case 12: return give(out, "\377", 1);
+	case 15: case 16: return give_number(out, 0);
+	case 18: return give_number(out, 1);
+	/* The eraser is the pen turned over. */
+	case 19: return give_number(out, kind == 2 ? 4 : 0);
+	case 20: return give_number(out, cursor_types[kind]);
+	}
+	return 0;
+}
+
+static UINT item_info(UINT category, UINT item, void *out, BOOL wide)
+{
+	const UINT count = tablets();
+	if (!count)
+		return 0;
+	if (category == 1)
+		return interface_info(item, out, wide);
+	if (category == 2)
+		return status_info(item, out);
+	if (category == 3 || category == 4)
+		return context_info(item, out, wide, category == 4, 0);
+	if (category >= 100 && category < 100 + count)
+		return device_info(category - 100, item, out, wide);
+	if (category >= 200 && category < 200 + count * CURSORS)
+		return cursor_info(category - 200, item, out, wide);
+	if ((category >= 400 && category < 400 + count) || (category >= 500 && category < 500 + count))
+		return context_info(item, out, wide, category >= 500, (category - 400) % 100);
+	return 0;
+}
+
+static BOOL holds_context(UINT category)
+{
+	return category == 3 || category == 4 || category >= 400;
+}
+
+/* Item 0 is the whole category: a LOGCONTEXT, or every item one after the other. Category 0 only tells the room the largest one takes. */
+static UINT info(UINT category, UINT item, void *out, BOOL wide)
+{
+	UINT size = 0;
+	if (!category)
+		return tablets() ? 1024 : 0;
+	if (item)
+		return item_info(category, item, out, wide);
+	if (holds_context(category)) {
+		struct description about;
+		const UINT name = CONTEXT_NAME * (wide ? sizeof(WCHAR) : 1);
+		if (!item_info(category, 2, NULL, wide))
+			return 0;
+		default_context(&about, category == 4 || category >= 500, category >= 400 ? (category - 400) % 100 : 0);
+		if (out) {
+			ZeroMemory(out, name);
+			give_text(out, about.name, wide);
+			memcpy((BYTE *)out + name, &about.settings, sizeof(about.settings));
+		}
+		return name + sizeof(about.settings);
+	}
+	for (item = 1; item <= 20; ++item)
+		size += item_info(category, item, out ? (BYTE *)out + size : NULL, wide);
+	return size;
+}
+
+UINT WINAPI WTInfoW(UINT category, UINT item, void *out)
+{
+	return info(category, item, out, TRUE);
+}
