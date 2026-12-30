@@ -585,11 +585,16 @@ int main(int argc, char **argv)
 									"timeout.exe", "choice.exe", "whoami.exe", "hostname.exe", "tasklist.exe", "taskkill.exe", "reg.exe", "rundll32.exe", "cscript.exe",
 									"wscript.exe", "hh.exe", "mshta.exe", "sc.exe", "net.exe", "net1.exe", "netsh.exe", "icacls.exe", "cacls.exe",
 									"schtasks.exe", "wmic.exe", "ping.exe", "ipconfig.exe", "shutdown.exe", "expand.exe",
-									"notepad.exe", "explorer.exe", "winver.exe", "systeminfo.exe", "wusa.exe"}) {
+									"notepad.exe", "explorer.exe", "winver.exe", "systeminfo.exe", "wusa.exe", "svchost.exe",
+									"trustedinstaller.exe"}) {
 								std::error_code error;
 								// The 64-bit Registry Editor, help viewer and Explorer live in the Windows folder itself, and Notepad there as well.
 								const std::string_view name(program);
 								const bool notepad = name == "notepad.exe", wide = std::string_view(folder) == "system32";
+								// The Windows Modules Installer is 64-bit alone, in the folder of servicing.
+								const bool servicing = name == "trustedinstaller.exe";
+								if (servicing && !wide)
+									continue;
 								const bool windows_folder = wide && (name == "regedit.exe" || name == "hh.exe" || name == "explorer.exe");
 								const auto source_file = from / program, windows = prefix.root() / "drive_c" / "windows";
 								// Every start looks at each of these files, so each is asked about once.
@@ -605,7 +610,10 @@ int main(int argc, char **argv)
 								};
 								if (windows_folder || (notepad && wide))
 									put_back(windows / program);
-								if (!windows_folder)
+								if (servicing) {
+									std::filesystem::create_directories(windows / "servicing", error);
+									put_back(windows / "servicing" / "TrustedInstaller.exe");
+								} else if (!windows_folder)
 									put_back(windows / folder / program);
 							}
 						// The Linux programs the prefix exposes, each a bridge in C:\Program Files\Raven\Host; a bridge no longer exposed goes.

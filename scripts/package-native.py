@@ -63,7 +63,7 @@ def runtime_paths(build):
         cmd.exe control.exe regedit.exe dism.exe fondue.exe msiexec.exe regsvr32.exe
         find.exe findstr.exe more.com sort.exe where.exe xcopy.exe attrib.exe cscript.exe wscript.exe hh.exe mshta.exe
         sc.exe net.exe net1.exe netsh.exe icacls.exe cacls.exe schtasks.exe wmic.exe ping.exe ipconfig.exe shutdown.exe expand.exe
-        notepad.exe explorer.exe winver.exe systeminfo.exe wusa.exe
+        notepad.exe explorer.exe winver.exe systeminfo.exe wusa.exe svchost.exe trustedinstaller.exe
         timeout.exe choice.exe whoami.exe hostname.exe tasklist.exe taskkill.exe reg.exe rundll32.exe
         mscoree.dll ucrtbase32.dll l_intl.nls dsound.dll raven-winmm.dll raven-msacm32.dll raven-ntdll.dll""".split()
     for root in (native, native / "x86"):

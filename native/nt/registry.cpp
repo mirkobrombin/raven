@@ -755,7 +755,7 @@ void NativeRegistry::seed()
 			close(key);
 		}
 	}
-	// Services that every Windows has and that installers look for; nothing runs them here, so starting one fails as a missing file does.
+	// Services that every Windows has and that installers look for, start and wait for; svchost.exe says what runs in them.
 	for (const auto &[name, display, image] : std::initializer_list<std::tuple<std::u16string, std::u16string, std::u16string>>{
 		{u"wuauserv", u"Windows Update", u"%systemroot%\\system32\\svchost.exe -k netsvcs -p"},
 		{u"TrustedInstaller", u"Windows Modules Installer", u"%SystemRoot%\\servicing\\TrustedInstaller.exe"},

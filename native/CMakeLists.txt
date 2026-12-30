@@ -6848,11 +6848,12 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
         set(winver_libraries -lshell32)
         set(systeminfo_libraries -lole32 -loleaut32 -luuid)
         set(wusa_libraries -luser32)
-        foreach(tool notepad explorer winver wusa)
+        foreach(tool notepad explorer winver wusa svchost)
             set(${tool}_flags -mwindows)
         endforeach()
+        set(trustedinstaller_flags -mwindows -DRAVEN_TRUSTED_INSTALLER)
         foreach(tool find findstr more sort where xcopy attrib timeout choice whoami hostname tasklist taskkill reg rundll32 regsvr32
-                sc net net1 netsh icacls cacls schtasks wmic ping ipconfig shutdown expand notepad explorer winver systeminfo wusa)
+                sc net net1 netsh icacls cacls schtasks wmic ping ipconfig shutdown expand notepad explorer winver systeminfo wusa svchost trustedinstaller)
             set(tool_file ${tool}.exe)
             set(tool_source ${RAVEN_TOOLS_DIRECTORY}/${tool}.c)
             if(tool STREQUAL "more")
@@ -6861,6 +6862,8 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 set(tool_source ${RAVEN_TOOLS_DIRECTORY}/net.c)
             elseif(tool STREQUAL "cacls")
                 set(tool_source ${RAVEN_TOOLS_DIRECTORY}/icacls.c)
+            elseif(tool STREQUAL "trustedinstaller")
+                set(tool_source ${RAVEN_TOOLS_DIRECTORY}/svchost.c)
             endif()
             add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/${tool_file}
                 COMMAND ${RAVEN_MINGW64} ${RAVEN_CMD_FLAGS} ${${tool}_flags} -Wl,--entry,raven_tool_entry,--no-insert-timestamp
@@ -6916,6 +6919,32 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
         endforeach()
         add_custom_target(raven_cmd ALL DEPENDS ${RAVEN_CMD_OUTPUTS})
         add_dependencies(raven raven_cmd)
+        # The services every Windows has, started and stopped, and one of a library in the shared host. The library is 64-bit for both
+        # widths, as the service manager and the host it starts are.
+        add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/hosted-service.dll
+            COMMAND ${RAVEN_MINGW64} -O2 -nostdlib -shared -fno-stack-protector -Wl,--entry,raven_library_entry,--no-insert-timestamp
+                -o ${CMAKE_CURRENT_BINARY_DIR}/hosted-service.dll ${LOADER_SOURCES}/hosted_service.c -ladvapi32 -lkernel32
+            DEPENDS ${LOADER_SOURCES}/hosted_service.c VERBATIM)
+        set(hosted_service_outputs ${CMAKE_CURRENT_BINARY_DIR}/hosted-service.dll)
+        foreach(width 64 32)
+            set(entry raven_entry)
+            if(width EQUAL 32)
+                set(entry _raven_entry)
+            endif()
+            if(NOT RAVEN_MINGW${width})
+                continue()
+            endif()
+            set(hosted_service_client ${CMAKE_CURRENT_BINARY_DIR}/hosted-service-client${width}.exe)
+            add_custom_command(OUTPUT ${hosted_service_client}
+                COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-builtin -fno-stack-protector -Wl,--entry,${entry},--no-insert-timestamp
+                    -o ${hosted_service_client} ${LOADER_SOURCES}/hosted_service_client.c -ladvapi32 -lkernel32
+                DEPENDS ${LOADER_SOURCES}/hosted_service_client.c VERBATIM)
+            list(APPEND hosted_service_outputs ${hosted_service_client})
+            add_test(NAME native_hosted_service_x${width} COMMAND raven --run-process --execution=native --timeout-ms=100000 ${hosted_service_client})
+            set_tests_properties(native_hosted_service_x${width} PROPERTIES TIMEOUT 120 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/hosted-service-prefix${width})
+        endforeach()
+        add_custom_target(hosted_service_fixture ALL DEPENDS ${hosted_service_outputs})
         # rundll32 reaches a library's entry by name, its wide form first, with the rest of the command line.
         add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/rundll32-fixture.dll
             COMMAND ${RAVEN_MINGW64} -O2 -nostdlib -shared -fno-stack-protector -Wl,--entry,raven_library_entry,--no-insert-timestamp

@@ -3,7 +3,7 @@
 The programs a Windows command prompt has beside `cmd.exe`, one program each as Windows has them: `find`, `findstr`, `more` (a
 `.com`, as Windows names it), `sort`, `where`, `xcopy`, `attrib`, `timeout`, `choice`, `whoami`, `hostname`, `tasklist`, `taskkill`,
 `reg`, `rundll32`, `regsvr32`, `sc`, `net` (also as `net1`), `netsh`, `icacls`, `cacls`, `schtasks`, `wmic`, `ping`, `ipconfig`,
-`shutdown`, `expand`, `systeminfo`, `wusa`, the script hosts `cscript` and `wscript`, and the small windowed programs others start:
+`shutdown`, `expand`, `systeminfo`, `wusa`, `svchost`, the script hosts `cscript` and `wscript`, and the small windowed programs others start:
 `notepad`, `explorer` and `winver`. CMake builds each with MinGW for both widths, on the public Windows headers and without a C
 runtime; Raven copies them into every prefix's `System32` and `SysWOW64`, and `explorer` and `notepad` into the Windows folder.
 
@@ -42,6 +42,8 @@ What each does:
 - `wmic`: an alias or `path` and a class, `where`, `get`, `/value` and `/format:list | csv`, and `process call create`;
 - `ping`, `ipconfig` (`/all /flushdns`), `shutdown` and `expand` (cabinets with `-F:` and `-D`, and files of `compress`);
 - `systeminfo` (`/FO TABLE | LIST | CSV`, `/NH`): the machine through WMI, as `wmic` reads it;
+- `svchost` (also as `TrustedInstaller`): the host of shared services, which runs the `ServiceDll` of the service `-s` names; a service of Windows
+  that names none is there to be started and stopped;
 - `wusa`: an `.msu` update, whose cabinets go to `dism`; `/quiet`, `/norestart` and `/extract:`;
 - `notepad`: a text in the window class and edit control scripts look for, written back in the encoding and with the ends of lines it
   was read with; find, replace, go to a line, print and `/P`;
