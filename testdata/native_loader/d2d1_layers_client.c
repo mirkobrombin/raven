@@ -1,7 +1,9 @@
 /* A brush gives the opacity of what is drawn: of a layer's content, where it lies in the space the layer was pushed in, and of a shape
-   filled from a bitmap. The exit code names the first check that failed. */
+   filled from a bitmap. Masks lie in one another, and a target on a WIC bitmap draws over what the bitmap holds. The exit code names the first
+   check that failed. */
 #define INITGUID
 #define COBJMACROS
+#include <float.h>
 #include <windows.h>
 #include <d2d1.h>
 #include <wincodec.h>
@@ -36,6 +38,85 @@ static void push(ID2D1Brush *brush, float opacity)
 {
 	const D2D1_LAYER_PARAMETERS layer = {{-64, 0, 64, 8}, NULL, D2D1_ANTIALIAS_MODE_ALIASED, still, opacity, brush};
 	ID2D1RenderTarget_PushLayer(target, &layer, NULL);
+}
+
+static void push_mask(ID2D1RectangleGeometry *mask, const D2D1_MATRIX_3X2_F *transform)
+{
+	const D2D1_LAYER_PARAMETERS layer = {{-FLT_MAX, -FLT_MAX, FLT_MAX, FLT_MAX}, (ID2D1Geometry *)mask, D2D1_ANTIALIAS_MODE_ALIASED, *transform, 1, NULL};
+	ID2D1RenderTarget_PushLayer(target, &layer, NULL);
+}
+
+/* A mask from 16 to 48, and in it one so thin that nothing would be left of it but for the transform of the target, from 24 to 64. */
+static BOOL masks_meet(ID2D1RectangleGeometry *square, ID2D1Brush *paint)
+{
+	static const D2D1_MATRIX_3X2_F wide = {{{8, 0, 0, 2, 0, 0}}}, aside = {{{1, 0, 0, 1, 16, 0}}}, thin = {{{1e-4f, 0, 0, 2, 0, 0}}}, large = {{{1e5f, 0, 0, 1, 24, 0}}};
+	static const D2D1_RECT_F all = {0, 0, 64, 8};
+	for (int both = 1; both >= 0; --both) {
+		begin();
+		ID2D1RenderTarget_SetTransform(target, &aside);
+		push_mask(square, &wide);
+		ID2D1RenderTarget_SetTransform(target, &large);
+		push_mask(square, &thin);
+		ID2D1RenderTarget_SetTransform(target, &still);
+		if (both)
+			ID2D1RenderTarget_FillRectangle(target, &all, paint);
+		ID2D1RenderTarget_PopLayer(target);
+		/* Without the thin one the whole of the other shows. */
+		if (!both)
+			ID2D1RenderTarget_FillRectangle(target, &all, paint);
+		ID2D1RenderTarget_PopLayer(target);
+		if (ID2D1RenderTarget_EndDraw(target, NULL, NULL) || alpha(14, 4) || alpha(20, 4) != (both ? 0 : 255) || alpha(26, 4) != 255 || alpha(46, 7) != 255 || alpha(50, 4))
+			return FALSE;
+	}
+	return TRUE;
+}
+
+static BOOL set_pixel(IWICBitmap *bitmap, int x, int y, UINT32 color)
+{
+	const WICRect one = {x, y, 1, 1};
+	IWICBitmapLock *lock;
+	UINT size;
+	BYTE *bytes;
+	if (FAILED(IWICBitmap_Lock(bitmap, &one, WICBitmapLockWrite, &lock)))
+		return FALSE;
+	const BOOL written = SUCCEEDED(IWICBitmapLock_GetDataPointer(lock, &size, &bytes)) && size >= 4;
+	if (written)
+		*(UINT32 *)bytes = color;
+	IWICBitmapLock_Release(lock);
+	return written;
+}
+
+static UINT32 pixel_of(IWICBitmap *bitmap, int x, int y)
+{
+	const WICRect one = {x, y, 1, 1};
+	UINT32 color = 0;
+	IWICBitmap_CopyPixels(bitmap, &one, 4, 4, (BYTE *)&color);
+	return color;
+}
+
+/* What the bitmap holds before the target is made, and what the program writes to it between two drawings, stays where nothing is drawn. */
+static BOOL keeps_pixels(IWICImagingFactory *imaging, ID2D1Factory *factory, const D2D1_RENDER_TARGET_PROPERTIES *properties)
+{
+	static const D2D1_RECT_F left = {0, 0, 4, 4};
+	static const D2D1_COLOR_F red = {1, 0, 0, 1};
+	ID2D1RenderTarget *over;
+	ID2D1SolidColorBrush *paint;
+	IWICBitmap *held;
+	if (FAILED(IWICImagingFactory_CreateBitmap(imaging, 8, 4, &GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, &held)) || !set_pixel(held, 6, 1, 0xff102030) ||
+		!set_pixel(held, 2, 2, 0xff00ff00) || FAILED(ID2D1Factory_CreateWicBitmapRenderTarget(factory, held, properties, &over)) ||
+		FAILED(ID2D1RenderTarget_CreateSolidColorBrush(over, &red, NULL, &paint)))
+		return FALSE;
+	for (int round = 0; round < 2; ++round) {
+		ID2D1RenderTarget_BeginDraw(over);
+		ID2D1RenderTarget_FillRectangle(over, &left, (ID2D1Brush *)paint);
+		if (ID2D1RenderTarget_EndDraw(over, NULL, NULL) || pixel_of(held, 6, 1) != 0xff102030 || pixel_of(held, 2, 2) != 0xffff0000 ||
+			pixel_of(held, 5, 3) != (round ? 0x80400000 : 0) || !set_pixel(held, 5, 3, 0x80400000))
+			return FALSE;
+	}
+	ID2D1SolidColorBrush_Release(paint);
+	ID2D1RenderTarget_Release(over);
+	IWICBitmap_Release(held);
+	return TRUE;
 }
 
 /* Whether a transformed geometry and a group made while a path is being written take on what it holds once closed. */
@@ -99,6 +180,10 @@ int raven_entry(void)
 		return 2;
 	if (!follows_path(factory))
 		return 7;
+	if (!masks_meet(shape, (ID2D1Brush *)paint))
+		return 8;
+	if (!keeps_pixels(imaging, factory, &properties))
+		return 9;
 	/* The alpha of the brush, not its color, times the opacity of the layer. What is drawn after the layer is as it always is. */
 	begin();
 	push((ID2D1Brush *)veil, 0.5f);
