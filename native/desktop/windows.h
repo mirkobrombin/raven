@@ -268,6 +268,12 @@ private:
 	// The dots per inch a window is drawn at, and the sizes of the parts of its frame, which only follow where the program lets them.
 	uint32_t window_dpi(const DesktopWindow &window) const;
 	DesktopMetrics metrics_of(const DesktopWindow &window) const;
+	// Draws a top-level window at another resolution and tells it, with the place it had better take.
+	void rescale_window(uint64_t handle,uint32_t dpi,DesktopRect place);
+	// Does so when the window lies on a monitor of another resolution now. `foreign` leaves it to the window's thread.
+	void follow_resolution(uint64_t handle,bool foreign);
+	// The window whose resolution changes: where it goes meanwhile is its answer.
+	uint64_t rescaling=0;
 	std::vector<DesktopMonitor> other_screens() const;
 	// The dots per inch of the primary output for a program that draws for each output, else 0.
 	uint32_t primary_resolution() const;

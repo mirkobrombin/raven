@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cstring>
+#include <span>
 #include <string>
 
 namespace raven {
@@ -166,6 +168,85 @@ DesktopMetrics NativeWindows::metrics_of(const DesktopWindow &window) const
 	if (window.scaled_frame || window.dpi_context == dpi_context::per_monitor_second)
 		metrics.dpi = window_dpi(window);
 	return metrics;
+}
+
+void NativeWindows::rescale_window(uint64_t handle, uint32_t dpi, DesktopRect place)
+{
+	constexpr uint32_t dpi_changed = 0x2e0, before_parent = 0x2e2, after_parent = 0x2e3, scaled_size = 0x2e4;
+	auto *window = objects.window(handle);
+	if (!window || rescaling)
+		return;
+	const bool second = window->dpi_context == dpi_context::per_monitor_second;
+	const struct Rescaling {
+		uint64_t &of;
+		~Rescaling() { of = 0; }
+	} rescaled{rescaling};
+	rescaling = handle;
+	const auto scratch = process.lend_memory(4096);
+	const struct Lent {
+		NativeProcess &process;
+		uint64_t address;
+		~Lent() { process.return_memory(address); }
+	} lent{process, scratch};
+	const auto put = [&](std::span<const int32_t> values) {
+		process.write_memory(scratch, std::span(reinterpret_cast<const uint8_t *>(values.data()), values.size_bytes()));
+	};
+	// The second version of the awareness lets the window choose a size that is not in proportion, and tells the windows in it too.
+	if (second) {
+		const int32_t size[2] = {place.right - place.left, place.bottom - place.top};
+		put(size);
+		if (send(handle, scaled_size, dpi, scratch)) {
+			const auto chosen = process.read_memory(scratch, 8);
+			int32_t values[2];
+			std::memcpy(values, chosen.data(), 8);
+			place.right = place.left + values[0];
+			place.bottom = place.top + values[1];
+		}
+	}
+	if (!(window = objects.window(handle)))
+		return;
+	window->dpi = dpi;
+	const auto tell = [&](const auto &self, uint64_t parent, uint32_t message, bool first) -> void {
+		for (const auto child : objects.child_windows(parent)) {
+			if (first)
+				send(child, message, 0, 0);
+			self(self, child, message, first);
+			if (!first)
+				send(child, message, 0, 0);
+		}
+	};
+	if (second)
+		tell(tell, handle, before_parent, false);
+	const int32_t suggested[4] = {place.left, place.top, place.right, place.bottom};
+	put(suggested);
+	send(handle, dpi_changed, dpi | dpi << 16, scratch);
+	if (second)
+		tell(tell, handle, after_parent, true);
+	// Its frame has other sizes now, which the client area must follow also where the window kept its own.
+	if (const auto *now = std::as_const(objects).window(handle))
+		place_window(handle, now->outer, 0, 0x37);
+}
+
+void NativeWindows::follow_resolution(uint64_t handle, bool foreign)
+{
+	const auto *window = std::as_const(objects).window(handle);
+	const auto &metrics = objects.nonclient_metrics();
+	if (dpi_context::awareness(process_context) != 2 || rescaling || !window || window->parent || window->message_only ||
+		window->style & 0x20000000U || !metrics.on_a_monitor(window->outer))
+		return;
+	const auto monitor = metrics.monitor(metrics.nearest_monitor(window->outer));
+	const auto before = window_dpi(*window);
+	if (monitor.dpi == before)
+		return;
+	if (foreign) {
+		pending_events.push_back({handle, 0, 0, 0, DesktopEventKind::moved, monitor.area.left, monitor.area.top});
+		queue_changed(window->thread, 0);
+		return;
+	}
+	auto place = window->outer;
+	place.right = place.left + int32_t(int64_t(place.right - place.left) * monitor.dpi / before);
+	place.bottom = place.top + int32_t(int64_t(place.bottom - place.top) * monitor.dpi / before);
+	rescale_window(handle, monitor.dpi, place);
 }
 
 uint32_t NativeWindows::context_of_new_window() const { return current_context() & ~dpi_context::of_process; }
