@@ -65,19 +65,74 @@ std::vector<uint8_t> for_program(Parameters &given, uint32_t what, std::vector<u
 	return converted;
 }
 
-// The extensions without those that need the drawing libraries of Windows or functions this library does not have.
-std::vector<uint8_t> extensions(std::string_view text)
+// The extensions raven-clinterop.dll has the functions of.
+constexpr std::string_view shared_extensions[]{"cl_khr_d3d10_sharing", "cl_khr_d3d11_sharing"};
+
+// Whether an extension needs neither the drawing libraries of Windows nor functions this library does not have.
+bool offered(std::string_view name)
 {
 	static constexpr std::string_view left_out[]{"_gl_", "_d3d", "_dx9", "_egl", "command_buffer", "external", "terminate_context", "create_command_queue",
 		"suggested_local", "unified_shared_memory", "va_api", "accelerator", "simultaneous_sharing", "_svm", "_icd", "_il_program", "p2p"};
+	return std::none_of(std::begin(left_out), std::end(left_out), [&](std::string_view part) { return name.find(part) != name.npos; });
+}
+
+// Whether something is shared with Direct3D: a card or the processor, or a platform with one.
+bool draws(const State &state, Kind kind, uint64_t object)
+{
+	constexpr uint32_t device_type = 0x1000;
+	constexpr uint64_t processor_or_card = 2 | 4;
+	uint32_t count = 0;
+	if (kind == Kind::device)
+		return host_number<uint64_t>(state, "clGetDeviceInfo", object, device_type) & processor_or_card;
+	return !state.library.status("clGetDeviceIDs", object, processor_or_card, 0, 0, at(&count)) && count;
+}
+
+std::vector<uint8_t> extensions(std::string_view text, bool sharing)
+{
 	std::string kept;
 	while (!text.empty()) {
 		const auto name = text.substr(0, text.find(' '));
 		text.remove_prefix(std::min(text.size(), name.size() + 1));
-		if (!name.empty() && name.front() && std::none_of(std::begin(left_out), std::end(left_out), [&](std::string_view part) { return name.find(part) != name.npos; }))
+		if (!name.empty() && name.front() && offered(name))
 			kept += std::string(kept.empty() ? "" : " ") + std::string(name.substr(0, name.find('\0')));
 	}
+	for (const auto name : shared_extensions)
+		if (sharing)
+			kept += std::string(kept.empty() ? "" : " ") + std::string(name);
 	return {kept.c_str(), kept.c_str() + kept.size() + 1};
+}
+
+// The same as the entries OpenCL 3 lists them in: a version, and a name of 64 bytes.
+std::vector<uint8_t> extension_entries(const std::vector<uint8_t> &listed, bool sharing)
+{
+	constexpr size_t room = 64, entry = 4 + room;
+	constexpr uint32_t first_version = 1U << 22;
+	std::vector<uint8_t> kept;
+	for (size_t place = 0; place + entry <= listed.size(); place += entry) {
+		const auto *const name = reinterpret_cast<const char *>(listed.data() + place + 4);
+		if (offered({name, strnlen(name, room)}))
+			kept.insert(kept.end(), listed.begin() + ptrdiff_t(place), listed.begin() + ptrdiff_t(place + entry));
+	}
+	for (const auto name : shared_extensions)
+		if (sharing) {
+			kept.resize(kept.size() + entry);
+			std::memcpy(kept.data() + kept.size() - entry, &first_version, 4);
+			std::memcpy(kept.data() + kept.size() - room, name.data(), name.size());
+		}
+	return kept;
+}
+
+// The properties a context was made with, the device of Direct3D again among them.
+std::vector<uint8_t> shared_properties(Parameters &given, uint64_t context, std::vector<uint8_t> bytes)
+{
+	const auto with = given.state.shares(Kind::context, context);
+	if (!with)
+		return bytes;
+	const uint64_t pair[3]{with->version == 10 ? 0x4014U : 0x401dU, with->resource, 0};
+	bytes.resize(bytes.size() < given.width ? 0 : bytes.size() - given.width);
+	for (const auto value : pair)
+		bytes.insert(bytes.end(), reinterpret_cast<const uint8_t *>(&value), reinterpret_cast<const uint8_t *>(&value) + given.width);
+	return bytes;
 }
 
 // Puts an answer where the program wants it: its room, the address and where its size goes are the last three parameters.
@@ -129,7 +184,8 @@ struct Question {
 
 void ask(Parameters &given, const Question &question)
 {
-	constexpr uint32_t platform_extensions = 0x904, device_extensions = 0x1030, shared_memory = 0x1053, host_pointer = 0x1103, memory_flags = 0x1101,
+	constexpr uint32_t platform_extensions = 0x904, device_extensions = 0x1030, platform_entries = 0x907, device_entries = 0x1060,
+		shared_memory = 0x1053, host_pointer = 0x1103, memory_flags = 0x1101,
 		program_binaries = 0x1166;
 	constexpr uint64_t use_host_pointer = 8, copy_host_pointer = 32;
 	const auto object = given.object(question.kind);
@@ -149,7 +205,9 @@ void ask(Parameters &given, const Question &question)
 	if (error)
 		return given.done(error);
 	if (what == platform_extensions || what == device_extensions)
-		bytes = extensions(std::string_view(reinterpret_cast<const char *>(bytes.data()), bytes.size()));
+		bytes = extensions(std::string_view(reinterpret_cast<const char *>(bytes.data()), bytes.size()), draws(given.state, question.kind, object));
+	else if (what == platform_entries || what == device_entries)
+		bytes = extension_entries(bytes, draws(given.state, question.kind, object));
 	else if (what == shared_memory)
 		std::fill(bytes.begin(), bytes.end(), uint8_t(0));
 	else if (question.kind == Kind::memory && (what == host_pointer || what == memory_flags)) {
@@ -166,7 +224,10 @@ void ask(Parameters &given, const Question &question)
 		bytes.resize(what == memory_flags ? 8 : given.width);
 		std::memcpy(bytes.data(), &number, bytes.size());
 	}
-	answer(given, for_program(given, what, std::move(bytes)), room, value, needed);
+	bytes = for_program(given, what, std::move(bytes));
+	if (question.kind == Kind::context && what == context_properties)
+		bytes = shared_properties(given, object, std::move(bytes));
+	answer(given, bytes, room, value, needed);
 }
 
 // Every value of a question about sub-groups, asked with or answered, is a size.
