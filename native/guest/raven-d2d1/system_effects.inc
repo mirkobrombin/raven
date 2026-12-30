@@ -282,3 +282,83 @@ static float blend_channel(D2D1_BLEND_MODE mode, float s, float d)
 	default: return s;
 	}
 }
+
+/* Those that look at the whole color: they take its hue, saturation or luminosity from one side and the rest from the other. */
+static void blend_color(D2D1_BLEND_MODE mode, const float *s, const float *d, float *out)
+{
+	const float *hue = mode == D2D1_BLEND_MODE_SATURATION || mode == D2D1_BLEND_MODE_LUMINOSITY ? d : s;
+	if (mode == D2D1_BLEND_MODE_DARKER_COLOR || mode == D2D1_BLEND_MODE_LIGHTER_COLOR)
+		hue = (luminosity(s) < luminosity(d)) == (mode == D2D1_BLEND_MODE_DARKER_COLOR) ? s : d;
+	memcpy(out, hue, 3 * sizeof(float));
+	if (mode == D2D1_BLEND_MODE_HUE || mode == D2D1_BLEND_MODE_SATURATION)
+		set_saturation(out, saturation(mode == D2D1_BLEND_MODE_HUE ? d : s));
+	if (mode == D2D1_BLEND_MODE_HUE || mode == D2D1_BLEND_MODE_SATURATION || mode == D2D1_BLEND_MODE_COLOR)
+		set_luminosity(out, luminosity(d));
+	if (mode == D2D1_BLEND_MODE_LUMINOSITY)
+		set_luminosity(out, luminosity(s));
+}
+
+/* Where both are, the blend of their colors; where one is alone, that one. */
+static void blend_effect_pixels(D2D1_BLEND_MODE mode, const float *source, float *destination, size_t count)
+{
+	size_t at;
+	int channel;
+	for (at = 0; at < count; ++at, source += 4, destination += 4) {
+		float s[4], d[4], mixed[3];
+		const float both = source[3] * destination[3], above = source[3], below = destination[3];
+		memcpy(s, source, sizeof(s));
+		memcpy(d, destination, sizeof(d));
+		unpremultiply(s);
+		unpremultiply(d);
+		if (mode == D2D1_BLEND_MODE_DARKER_COLOR || mode == D2D1_BLEND_MODE_LIGHTER_COLOR || (mode >= D2D1_BLEND_MODE_HUE && mode <= D2D1_BLEND_MODE_LUMINOSITY))
+			blend_color(mode, s, d, mixed);
+		else
+			for (channel = 0; channel < 3; ++channel)
+				mixed[channel] = blend_channel(mode, s[channel], d[channel]);
+		for (channel = 0; channel < 3; ++channel)
+			destination[channel] = source[channel] * (1 - below) + destination[channel] * (1 - above) + both * mixed[channel];
+		destination[3] = above + below - both;
+	}
+}
+
+/* Whether an effect puts images together here, each on what those before it made. */
+static BOOL mixes_inputs(const CLSID *clsid)
+{
+	return same_guid(clsid, &CLSID_D2D1Composite) || same_guid(clsid, &CLSID_D2D1Blend) || same_guid(clsid, &CLSID_D2D1ArithmeticComposite) ||
+		same_guid(clsid, &CLSID_D2D1CrossFade) || same_guid(clsid, &CLSID_D2D1AlphaMask);
+}
+
+static void mix_pixels(struct effect *effect, const float *source, float *destination, size_t count)
+{
+	const CLSID *clsid = &effect->clsid;
+	UINT32 mode = 0;
+	size_t at;
+	int channel;
+	if (same_guid(clsid, &CLSID_D2D1Composite)) {
+		effect_property(effect, D2D1_COMPOSITE_PROP_MODE, &mode, sizeof(mode));
+		composite_pixels((D2D1_COMPOSITE_MODE)mode, source, destination, count);
+	} else if (same_guid(clsid, &CLSID_D2D1Blend)) {
+		effect_property(effect, D2D1_BLEND_PROP_MODE, &mode, sizeof(mode));
+		blend_effect_pixels((D2D1_BLEND_MODE)mode, source, destination, count);
+	} else if (same_guid(clsid, &CLSID_D2D1ArithmeticComposite)) {
+		D2D1_VECTOR_4F c = {1, 0, 0, 0};
+		BOOL clamp = FALSE;
+		effect_property(effect, D2D1_ARITHMETICCOMPOSITE_PROP_COEFFICIENTS, &c, sizeof(c));
+		effect_property(effect, D2D1_ARITHMETICCOMPOSITE_PROP_CLAMP_OUTPUT, &clamp, sizeof(clamp));
+		for (at = 0; at < count * 4; ++at) {
+			destination[at] = c.x * source[at] * destination[at] + c.y * source[at] + c.z * destination[at] + c.w;
+			if (clamp)
+				destination[at] = clamp01(destination[at]);
+		}
+	} else if (same_guid(clsid, &CLSID_D2D1CrossFade)) {
+		float weight = 0.5f;
+		effect_property(effect, 0, &weight, sizeof(weight));
+		for (at = 0; at < count * 4; ++at)
+			destination[at] = weight * destination[at] + (1 - weight) * source[at];
+	} else {
+		/* The second input's alpha is how much of the first is left. */
+		for (at = 0; at < count; ++at)
+			for (channel = 0; channel < 4; ++channel)
+				destination[at * 4 + channel] *= source[at * 4 + 3];
+	}
+}
