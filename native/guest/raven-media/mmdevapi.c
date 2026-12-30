@@ -45,6 +45,9 @@
 #define E_INVALID_SIZE ((HRESULT)0x88890009L)
 #define E_NOT_STOPPED ((HRESULT)0x88890005L)
 #define E_BUFFER_PENDING ((HRESULT)0x8889000BL)
+#define E_DEVICE_IN_USE ((HRESULT)0x8889000AL)
+#define E_BUFDURATION_PERIOD_NOT_EQUAL ((HRESULT)0x88890013L)
+#define E_BUFFER_SIZE_ERROR ((HRESULT)0x88890016L)
 #define E_EVENTHANDLE_NOT_EXPECTED ((HRESULT)0x88890011L)
 #define E_EXCLUSIVE_NOT_ALLOWED ((HRESULT)0x8889000EL)
 #define E_EVENTHANDLE_NOT_SET ((HRESULT)0x88890014L)
@@ -637,6 +640,14 @@ struct stream {
 	WAVEHDR *packets;
 	UINT32 packet_count, packet_frames, head;
 	UINT64 released;
+	/* A stream that has its endpoint for itself. With an event it has a period, and its worker beats once in each (exclusive.inc): the
+	 * frames the device took, the silence laid ahead of them, all the wave output played, the last beat and the first after a start, how
+	 * far the wave output drifts from the beat, the clock's last answer; of a microphone the packets the program may read, and whether
+	 * the one it holds is silence. */
+	BOOL exclusive, holds_silence;
+	UINT32 period_frames, exposed;
+	UINT64 consumed, silence, sounded, told;
+	double beat, first_beat, drift;
 };
 
 static HRESULT capture_open(struct stream *self);
@@ -670,6 +681,7 @@ static UINT64 stream_taken(struct stream *self)
 		const DWORD sample = time.wType == TIME_SAMPLES ? time.u.sample : time.u.cb / self->format->nBlockAlign;
 		/* The wave output counts in 32 bits: the clock adds what moved since it last asked. */
 		self->speaker += (DWORD)(sample - self->last_sample);
+		self->sounded += (DWORD)(sample - self->last_sample);
 		self->last_sample = sample;
 	}
 	if (self->speaker > self->written)
