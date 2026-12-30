@@ -152,3 +152,82 @@ static int check_buffer(void)
 	ID3D11Buffer_Release(buffer);
 	return 0;
 }
+
+/* The second level of a picture, there and back. */
+static int check_texture(void)
+{
+	D3D11_TEXTURE2D_DESC about = {WIDTH * 2, HEIGHT * 2, 2, 1, DXGI_FORMAT_R8G8B8A8_UNORM, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE};
+	const share_texture make = extension(share_texture, clCreateFromD3D11Texture2DKHR);
+	const SIZE_T origin[3] = {0, 0, 0}, region[3] = {WIDTH, HEIGHT, 1};
+	D3D11_MAPPED_SUBRESOURCE mapped;
+	ID3D11Texture2D *texture, *copy;
+	SIZE_T width = 0;
+	object shared;
+	UINT index, row, part = 0;
+	int error = 1;
+	for (index = 0; index < sizeof pixels; ++index)
+		pixels[index] = (BYTE)(index * 7);
+	CHECK(SUCCEEDED(ID3D11Device_CreateTexture2D(direct, &about, NULL, &texture)));
+	ID3D11DeviceContext_UpdateSubresource(immediate, (ID3D11Resource *)texture, 1, NULL, pixels, WIDTH * 4, 0);
+	CHECK(!make(context, 1, texture, 2, &error) && error == -30);
+	CHECK((shared = make(context, 1, texture, 1, &error)) && !error);
+	CHECK(!call(ask, clGetImageInfo)(shared, 0x1114, sizeof width, &width, NULL) && width == WIDTH);
+	CHECK(!call(ask, clGetImageInfo)(shared, 0x401f, sizeof part, &part, NULL) && part == 1);
+	CHECK(!acquire(queue, 1, &shared, 0, NULL, NULL));
+	CHECK(!call(move_image, clEnqueueReadImage)(queue, shared, 1, origin, region, 0, 0, seen, 0, NULL, NULL));
+	for (index = 0; index < sizeof seen; ++index)
+		CHECK(seen[index] == pixels[index]);
+	for (index = 0; index < sizeof seen; ++index)
+		seen[index] = (BYTE)(255 - index * 5);
+	CHECK(!call(move_image, clEnqueueWriteImage)(queue, shared, 1, origin, region, 0, 0, seen, 0, NULL, NULL));
+	CHECK(!release(queue, 1, &shared, 0, NULL, NULL));
+	about.Usage = D3D11_USAGE_STAGING;
+	about.BindFlags = 0;
+	about.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+	CHECK(SUCCEEDED(ID3D11Device_CreateTexture2D(direct, &about, NULL, &copy)));
+	ID3D11DeviceContext_CopyResource(immediate, (ID3D11Resource *)copy, (ID3D11Resource *)texture);
+	CHECK(SUCCEEDED(ID3D11DeviceContext_Map(immediate, (ID3D11Resource *)copy, 1, D3D11_MAP_READ, 0, &mapped)));
+	for (row = 0; row < HEIGHT; ++row)
+		for (index = 0; index < WIDTH * 4; ++index)
+			CHECK(((const BYTE *)mapped.pData)[row * mapped.RowPitch + index] == seen[row * WIDTH * 4 + index]);
+	ID3D11DeviceContext_Unmap(immediate, (ID3D11Resource *)copy, 1);
+	CHECK(!call(on_one, clReleaseMemObject)(shared));
+	ID3D11Texture2D_Release(copy);
+	ID3D11Texture2D_Release(texture);
+	/* A format with no image for it. */
+	about.Usage = D3D11_USAGE_DEFAULT;
+	about.CPUAccessFlags = 0;
+	about.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+	about.Format = DXGI_FORMAT_R10G10B10A2_UNORM;
+	CHECK(SUCCEEDED(ID3D11Device_CreateTexture2D(direct, &about, NULL, &texture)));
+	CHECK(!make(context, 1, texture, 0, &error) && error == -39);
+	ID3D11Texture2D_Release(texture);
+	return 0;
+}
+
+/* A context that names no device of Direct3D shares nothing. */
+static int check_plain_context(void)
+{
+	const D3D11_BUFFER_DESC about = {64, D3D11_USAGE_DEFAULT, D3D11_BIND_VERTEX_BUFFER};
+	const ULONG held = references(direct);
+	ID3D11Buffer *buffer;
+	object plain;
+	int error = 1;
+	CHECK((plain = call(make_context, clCreateContext)(NULL, 1, &device, NULL, NULL, &error)) && !error);
+	CHECK(SUCCEEDED(ID3D11Device_CreateBuffer(direct, &about, NULL, &buffer)));
+	CHECK(!extension(share_buffer, clCreateFromD3D11BufferKHR)(plain, 1, buffer, &error) && error == -34);
+	ID3D11Buffer_Release(buffer);
+	call(on_one, clReleaseContext)(plain);
+	CHECK(!call(on_one, clReleaseCommandQueue)(queue) && !call(on_one, clReleaseContext)(context) && references(direct) < held);
+	return 0;
+}
+
+int raven_entry(void)
+{
+	int failed = open_all();
+	if (!failed)
+		failed = check_buffer();
+	if (!failed)
+		failed = check_texture();
+	return failed ? failed : check_plain_context();
+}
