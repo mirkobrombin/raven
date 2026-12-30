@@ -97,8 +97,9 @@ jobs:
           curl -fsSL -o "/opt/ci/setup/Affinity x64.exe" "https://downloads.affinity.studio/Affinity%20x64.exe" &
           wait
           RAVEN_PREFIX=$P timeout 1200 "$R" --run-process --execution=native --timeout-ms=1200000 /opt/ci/setup/NDP481-x86-x64-AllOS-ENU.exe -- /q /norestart > "$E/net.txt" 2>&1; echo "net $?"
-          [ $SHARD = 1 ] || export RAVEN_TRACE_X86=1
-          timeout 1500 python3 scripts/probe-app.py "$R" $P "$E/install" 900 "/opt/ci/setup/Affinity x64.exe" || true
+          G=$(find /opt/ci -path '*dxvk/pe32/d3d9.dll' -printf '%h\n' | head -1); echo "graphics $G"; ls /usr/share/vulkan/icd.d
+          export RAVEN_D3D_DIRECTORY=$G; [ $SHARD = 1 ] || export RAVEN_TRACE_X86=1
+          timeout 1500 python3 scripts/probe-app.py "$R" $P "$E/install" 300 "/opt/ci/setup/Affinity x64.exe" || true
           tail -c 60000000 "$E/install/out.txt" | gzip > "$E/install/out.gz"; rm "$E/install/out.txt"
           find $P/drive_c -iname '*affinity*' -maxdepth 6 | head -40; find $P -iname '*.log' -newer "$E/net.txt" -size -20M -exec cp {} "$E/install/" \; || true
           df -h /opt/ci | tail -1

@@ -13,6 +13,7 @@ def tool(*a):
 with (evidence / "labwc.log").open("ab") as log, (evidence / "out.txt").open("wb") as out:
     labwc_session.start(log, False)
     more = {"RAVEN_PREFIX": prefix, "RAVEN_TRACE_FAIL": "1", "RAVEN_TRACE_EXCEPTIONS": "1"}
+    more |= {name: value for name, value in os.environ.items() if name.startswith("RAVEN_") and name != "RAVEN_PREFIX"}
     p = subprocess.Popen([str(raven), "--run-process", "--execution=native", f"--timeout-ms={seconds * 1000 + 60000}", "--desktop=wayland", program],
                          env=env | more, stdout=out, stderr=out)
     begun = time.monotonic(); seen = None; last = -100
