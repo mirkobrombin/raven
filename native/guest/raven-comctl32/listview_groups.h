@@ -35,6 +35,8 @@ void groups_release(list_groups *groups);
 
 /* The height of a header over a list with letters of the given height, themed or classic. */
 int group_header_height(int font_height, BOOL themed);
+/* Where the name goes in a header, for a name that wide in the list's own font. */
+RECT group_label(const RECT *area, int width, int font_height);
 /* The square at the right end of a header that folds and unfolds a collapsible group. */
 RECT group_fold_box(const RECT *area);
 void group_draw(const list_group *group, HDC dc, const RECT *area, HFONT font, int font_height, BOOL themed, COLORREF back);

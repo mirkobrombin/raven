@@ -1103,6 +1103,36 @@ static void compute_rects(list_state *list, int index, int indent, item_rects *r
 	}
 }
 
+/* The header of a group in the window, or where the header of one that does not show would begin. */
+static RECT header_of(list_state *list, const list_group *group)
+{
+	const int top = header_height(list) + group->top - list->origin.y;
+	RECT area;
+	GetClientRect(list->window, &area);
+	area.top = top;
+	area.bottom = top + (group->state & LVGS_NOHEADER ? 0 : group_header_height(list->font_height, list->themed));
+	return area;
+}
+
+/* Folds or unfolds the group whose arrow is at a point; FALSE when there is none there. */
+static BOOL turn_fold(list_state *list, POINT at)
+{
+	int index;
+	for (index = 0; grouped(list) && at.y >= header_height(list) && index < list->groups.count; index++) {
+		list_group *group = &list->groups.at[index];
+		const RECT area = header_of(list, group);
+		RECT box = group_fold_box(&area);
+		InflateRect(&box, 4, 4);
+		if (!group->shown || !(group->state & LVGS_COLLAPSIBLE) || (group->state & LVGS_NOHEADER) || !PtInRect(&box, at))
+			continue;
+		group->state ^= LVGS_COLLAPSED;
+		mark_dirty(list);
+		repaint(list);
+		return TRUE;
+	}
+	return FALSE;
+}
+
 static void invalidate_item(list_state *list, int index)
 {
 	item_rects rects;
@@ -2971,7 +3001,7 @@ static void draw_grid(list_state *list, HDC dc, const RECT *client)
 	HPEN pen = CreatePen(PS_SOLID, 1, GetSysColor(COLOR_3DFACE));
 	HGDIOBJ old = SelectObject(dc, pen);
 	int top = header_height(list), y, column;
-	if (list->item_height > 0) {
+	if (list->item_height > 0 && !grouped(list)) {
 		for (y = top + list->item_height - 1; y < client->bottom; y += list->item_height) {
 			MoveToEx(dc, 0, y, NULL);
 			LineTo(dc, client->right, y);
@@ -3003,6 +3033,28 @@ static void visible_span(list_state *list, const RECT *client, int *first, int *
 	}
 	if (*last > list->count - 1)
 		*last = list->count - 1;
+}
+
+/* Whether a grouped item may be in sight, so that the parent is not asked for the texts of all the others. */
+static BOOL on_screen(list_state *list, int index, const RECT *client)
+{
+	const int tall = list->view == LV_VIEW_ICON ? list->spacing_cy + 8 * list->font_height : list->item_height;
+	int top;
+	if (!grouped(list))
+		return TRUE;
+	top = report_row_top(list, index);
+	return shows(list, index) && top < client->bottom && top + tall > client->top;
+}
+
+static void draw_group_headers(list_state *list, HDC dc, const RECT *client)
+{
+	int index;
+	for (index = 0; index < list->groups.count; index++) {
+		const list_group *group = &list->groups.at[index];
+		const RECT area = header_of(list, group);
+		if (group->shown && !(group->state & LVGS_NOHEADER) && area.bottom > client->top && area.top < client->bottom)
+			group_draw(group, dc, &area, font_of(list), list->font_height, list->themed, list->back_color == CLR_NONE ? GetSysColor(COLOR_WINDOW) : list->back_color);
+	}
 }
 
 static void draw_items(list_state *list, HDC dc, const RECT *clip)
@@ -3042,8 +3094,11 @@ static void draw_items(list_state *list, HDC dc, const RECT *clip)
 		}
 		if (list->view == LV_VIEW_DETAILS && (list->extended & LVS_EX_GRIDLINES))
 			draw_grid(list, dc, &client);
+		if (grouped(list))
+			draw_group_headers(list, dc, &client);
 		for (index = first; index <= last && index < list->count && !list->dead; index++)
-			draw_item(list, dc, index, clip, answer);
+			if (on_screen(list, index, &client))
+				draw_item(list, dc, index, clip, answer);
 		if (!list->dead && list->band_active)
 			DrawFocusRect(dc, &list->band);
 		if (!list->dead && (answer & CDRF_NOTIFYPOSTPAINT))
@@ -3231,6 +3286,8 @@ static void button_down(list_state *list, int button, POINT at, UINT keys)
 	if (list->dead)
 		return;
 	index = hit_test(list, at, &flags, &sub);
+	if (index == NO_ITEM && button == VK_LBUTTON && turn_fold(list, at))
+		return;
 	list->press_item = index;
 	list->press_button = button;
 	list->press_at = at;
@@ -3923,6 +3980,27 @@ static BOOL set_item_position(list_state *list, int index, int x, int y)
 	return TRUE;
 }
 
+static LRESULT group_rect(list_state *list, int index, RECT *target)
+{
+	const list_group *group;
+	int kind;
+	RECT area;
+	if (!target || index < 0)
+		return FALSE;
+	ensure_layout(list);
+	group = &list->groups.at[index];
+	kind = target->top;
+	area = header_of(list, group);
+	if (kind == LVGGR_GROUP && group->shown)
+		area.bottom = area.top + group->bottom - group->top;
+	else if (kind == LVGGR_LABEL)
+		area = group_label(&area, measure(list, group->header ? group->header : L""), list->font_height);
+	else if (kind != LVGGR_GROUP && kind != LVGGR_HEADER)
+		return FALSE;
+	*target = area;
+	return TRUE;
+}
+
 static LRESULT change_group(list_state *list, int index, const LVGROUP *source)
 {
 	list_group *group = &list->groups.at[index];
@@ -4018,6 +4096,9 @@ static BOOL group_message(list_state *list, UINT message, WPARAM wparam, LPARAM 
 	switch (message) {
 	case LVM_ISGROUPVIEWENABLED:
 		*answer = list->group_view;
+		return TRUE;
+	case LVM_GETGROUPRECT:
+		*answer = group_rect(list, index, (RECT *)lparam);
 		return TRUE;
 	case LVM_HASGROUP:
 		*answer = index >= 0;

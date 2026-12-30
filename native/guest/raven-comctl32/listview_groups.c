@@ -144,6 +144,12 @@ int group_header_height(int font_height, BOOL themed)
 	return label_top + font_height + (themed ? 4 : 12);
 }
 
+RECT group_label(const RECT *area, int width, int font_height)
+{
+	RECT label = {area->left + label_left, area->top + label_top, area->left + label_left + width, area->top + label_top + font_height};
+	return label;
+}
+
 RECT group_fold_box(const RECT *area)
 {
 	int middle = (area->top + area->bottom) / 2;
