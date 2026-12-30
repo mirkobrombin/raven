@@ -161,3 +161,37 @@ def move_branches(image, out, move):
                     at += opcode + 4
                     continue
             at += 1
+
+
+def move_relocations(image, out, move):
+    """The table is written again in the order of the new addresses, over what follows it in its section when it grew."""
+    rva, size = image.directory(5)
+    if not size:
+        return
+    pages, table = {}, b""
+    for site in sorted(move(site) for site in image.relocations()):
+        pages.setdefault(site & ~0xFFF, []).append(HIGHLOW << 12 | site & 0xFFF)
+    for page, entries in pages.items():
+        entries += [0] * (len(entries) & 1)
+        table += struct.pack(f"<II{len(entries)}H", page, 8 + 2 * len(entries), *entries)
+    at = image.offset(rva)
+    room = next(raw + raw_size for _, start, raw_size, raw, _ in image.sections if start <= rva < start + raw_size) - at
+    table = table.ljust(size, b"\0")[:room]
+    out[at:at + len(table)] = table
+
+
+def rewritten(data, rifts):
+    if not rifts:
+        return bytes(data)
+    image, out, move = Image(data), bytearray(data), mover(rifts)
+    for rva in image.relocations():
+        at = image.offset(rva)
+        value = image.u32(at) - image.base
+        if 0 <= value < image.top:
+            put(out, at, move(value) + image.base)
+    move_imports(image, out, move)
+    move_exports(image, out, move)
+    move_resources(image, out, move)
+    move_branches(image, out, move)
+    move_relocations(image, out, move)
+    return bytes(out)
