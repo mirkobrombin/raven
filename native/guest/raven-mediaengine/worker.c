@@ -581,3 +581,85 @@ static BOOL loads_again(engine *self)
 	LeaveCriticalSection(&self->guard);
 	return again;
 }
+
+static void carry_out(engine *self, const job *wanted)
+{
+	switch (wanted->what) {
+	case DO_LOAD:
+		if (!loads_again(self))
+			load(self);
+		return;
+	case DO_PLAY:
+		play(self);
+		return;
+	case DO_PAUSE:
+		halt(self);
+		return;
+	case DO_SEEK:
+		seek(self);
+		return;
+	case DO_RATE:
+		if (self->item && self->rate != 0)
+			IMFPMediaPlayer_SetRate(self->player, (float)self->rate);
+		tell(self, MF_MEDIA_ENGINE_EVENT_RATECHANGE, 0, 0);
+		return;
+	case DO_PICTURE:
+		if (self->waiting && self->landed)
+			arrived(self);
+		return;
+	case DO_TELL:
+		tell(self, wanted->number, wanted->first, wanted->second);
+		return;
+	case DO_HEAR:
+		hear(self, wanted->number, (HRESULT)wanted->second);
+		return;
+	}
+}
+
+/* While the film runs the program hears of its place four times a second, and once of the place it marked. */
+static void tick(engine *self, DWORD *last)
+{
+	const double place = place_now(self);
+	EnterCriticalSection(&self->guard);
+	const BOOL marked = self->marker >= 0 && place >= self->marker;
+	if (marked)
+		self->marker = -1;
+	LeaveCriticalSection(&self->guard);
+	if (marked)
+		tell(self, MF_MEDIA_ENGINE_EVENT_TIMELINE_MARKER, 0, 0);
+	if (self->ticks && GetTickCount() - *last >= TICK) {
+		*last = GetTickCount();
+		tell(self, MF_MEDIA_ENGINE_EVENT_TIMEUPDATE, 0, 0);
+	}
+}
+
+DWORD WINAPI work(void *parameter)
+{
+	engine *const self = parameter;
+	const HRESULT com = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+	const HANDLE either[2] = {self->bell, self->closing};
+	DWORD last = GetTickCount();
+	job next;
+	while (!self->shut) {
+		const BOOL runs = self->item && !self->paused && !self->ended && !self->waiting;
+		WaitForMultipleObjects(2, either, FALSE, !runs ? INFINITE : self->marker >= 0 ? 10 : TICK);
+		while (!self->shut && take(self, &next))
+			carry_out(self, &next);
+		if (!self->shut && self->item && !self->paused && !self->ended && !self->waiting)
+			tick(self, &last);
+	}
+	IMFPMediaPlayer_Shutdown(self->player);
+	while (take(self, &next))
+		;
+	/* The film holds the sink, which holds the engine. */
+	EnterCriticalSection(&self->guard);
+	IMFPMediaItem *const film = self->item;
+	self->item = NULL;
+	LeaveCriticalSection(&self->guard);
+	if (film)
+		IMFPMediaItem_Release(film);
+	if (SUCCEEDED(com))
+		CoUninitialize();
+	leave_engine(self);
+	return 0;
+}
