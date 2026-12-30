@@ -182,32 +182,47 @@ NativeRegistry::NativeRegistry(std::filesystem::path file) : file(std::move(file
 }
 
 // The transforms the runtime brings, which programs find through MFTEnumEx: the audio resampler, an audio effect that takes and makes
-// PCM and floating-point sound. A type is the bytes of its major type and of its subtype.
+// PCM and floating-point sound, and the encoders that make H.264 and HEVC from pictures. A type is the bytes of its major type and of its
+// subtype, and those differ from each other in the first four.
 void NativeRegistry::register_media_transforms(const std::function<void(uint64_t, const char16_t *, std::u16string_view)> &store)
 {
-	std::vector<uint8_t> types;
-	for (const uint8_t subtype : {uint8_t(1), uint8_t(3)})
-		for (const uint8_t first : {uint8_t(0x61), subtype}) {
-			types.insert(types.end(), {first, uint8_t(first == 0x61 ? 0x75 : 0), uint8_t(first == 0x61 ? 0x64 : 0), uint8_t(first == 0x61 ? 0x73 : 0)});
-			types.insert(types.end(), {0, 0, 0x10, 0, 0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71});
+	const auto types = [](std::string_view major, std::initializer_list<std::string_view> subtypes) {
+		std::vector<uint8_t> bytes;
+		for (const auto subtype : subtypes)
+			for (const auto first : {major, subtype}) {
+				bytes.insert(bytes.end(), first.begin(), first.end());
+				bytes.insert(bytes.end(), {0, 0, 0x10, 0, 0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71});
+			}
+		return bytes;
+	};
+	const std::string_view pcm("\1\0\0\0", 4), floats("\3\0\0\0", 4);
+	const auto sound = types("auds", {pcm, floats}), pictures = types("vids", {"IYUV", "YV12", "NV12", "YUY2", "I420"});
+	const std::u16string effect = u"11064c48-3648-4ed0-932e-05ce8ac811b7", encoder = u"f79eac7d-e545-4387-bdee-d647d7bde42a";
+	const struct {
+		std::u16string id, category;
+		std::u16string_view name;
+		std::vector<uint8_t> takes, makes;
+	} transforms[] = {
+		{u"f447b69e-1884-4a7e-8055-346f74d6edb3", effect, u"Resampler MFT", sound, sound},
+		{u"6ca50344-051a-4ded-9779-a43305165e35", encoder, u"H264 Encoder MFT", pictures, types("vids", {"H264"})},
+		{u"f2f84074-8bca-40bd-9159-e880f673dd3b", encoder, u"HEVC Encoder MFT", pictures, types("vids", {"HEVC"})},
+	};
+	for (const std::u16string view : {u"", u"Wow6432Node\\"})
+		for (const auto &transform : transforms) {
+			const auto root = view + u"MediaFoundation\\Transforms\\";
+			uint64_t key = 0;
+			uint32_t disposition = 0;
+			if (keys.contains(fold(u"HKEY_CLASSES_ROOT\\" + root + transform.id)) ||
+				create(0x80000000ULL, root + u"Categories\\" + transform.category + u"\\" + transform.id, key, disposition))
+				continue;
+			close(key);
+			if (create(0x80000000ULL, root + transform.id, key, disposition))
+				continue;
+			store(key, u"", transform.name);
+			set(key, u"InputTypes", 3, transform.takes);
+			set(key, u"OutputTypes", 3, transform.makes);
+			close(key);
 		}
-	const std::u16string resampler = u"f447b69e-1884-4a7e-8055-346f74d6edb3";
-	for (const std::u16string view : {u"", u"Wow6432Node\\"}) {
-		const auto transforms = view + u"MediaFoundation\\Transforms\\";
-		if (keys.contains(fold(u"HKEY_CLASSES_ROOT\\" + transforms + resampler)))
-			continue;
-		uint64_t key = 0;
-		uint32_t disposition = 0;
-		if (create(0x80000000ULL, transforms + u"Categories\\11064c48-3648-4ed0-932e-05ce8ac811b7\\" + resampler, key, disposition))
-			continue;
-		close(key);
-		if (create(0x80000000ULL, transforms + resampler, key, disposition))
-			continue;
-		store(key, u"", u"Resampler MFT");
-		set(key, u"InputTypes", 3, types);
-		set(key, u"OutputTypes", 3, types);
-		close(key);
-	}
 }
 
 // The classes Windows registers in both registry views whose libraries the runtime brings: the .NET runtime's metadata dispensers, runtime
@@ -245,6 +260,7 @@ void NativeRegistry::register_runtime_classes()
 		{u"{0E59F1D5-1FBE-11D0-8FF2-00A0D10038BC}", u"msscript.ocx"}, {u"{F935DC22-1CF0-11D0-ADB9-00C04FD58A0B}", u"wshom.ocx"}, {u"{F935DC26-1CF0-11D0-ADB9-00C04FD58A0B}", u"wshom.ocx"},
 		{u"{F414C260-6AC0-11CF-B6D1-00AA00BBBB58}", u"jscript.dll"}, {u"{00020424-0000-0000-C000-000000000046}", u"oleaut32.dll"},
 		{u"{BCDE0395-E52F-467C-8E3D-C4579291692E}", u"mmdevapi.dll"}, {u"{B44392DA-499B-446B-A4CB-005FEAD0E6D5}", u"mfmediaengine.dll"},
+		{u"{6CA50344-051A-4DED-9779-A43305165E35}", u"mfh264enc.dll"}, {u"{F2F84074-8BCA-40BD-9159-E880F673DD3B}", u"mfh264enc.dll"},
 		{u"{F447B69E-1884-4A7E-8055-346F74D6EDB3}", u"resampledmo.dll"},
 		{u"{47D4D946-62E8-11CF-93BC-444553540000}", u"dsound.dll"},
 		{u"{3901CC3F-84B5-4FA4-BA35-AA8172B8A09B}", u"dsound.dll"}, {u"{B0210780-89CD-11D0-AF08-00A0C925CD16}", u"dsound.dll"},
