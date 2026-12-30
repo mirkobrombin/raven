@@ -191,7 +191,7 @@ static WAVEHDR **render_step(wave *wave)
 }
 
 /* Moves what was recorded into the queued buffers and returns how many at the front of the queue it has filled; what arrives with no
- * buffer queued is lost, as on Windows. */
+ * buffer queued waits in the ring, so a program that is late with its buffers loses nothing until the ring is full. */
 static UINT32 capture_step(wave *wave)
 {
 	RavenAudioShared *shared = wave->shared;
@@ -200,10 +200,8 @@ static UINT32 capture_step(wave *wave)
 	WAVEHDR *header = wave->first;
 	UINT32 filled = 0;
 	while (read < written) {
-		if (!header) {
-			read = written;
+		if (!header)
 			break;
-		}
 		const DWORD capacity = header->dwBufferLength / wave->frame_bytes * wave->frame_bytes;
 		UINT32 frames = (capacity - header->dwBytesRecorded) / wave->frame_bytes;
 		if (frames > written - read)
@@ -293,7 +291,7 @@ static MMRESULT wave_open(void **out, UINT id, const WAVEFORMATEX *format, DWORD
 	made->wake = CreateEventW(NULL, FALSE, FALSE, NULL);
 	const BOOL events = made->period && made->wake;
 	if (events)
-		made->stream = RavenAudioOpen(format, capture ? RAVEN_AUDIO_CAPTURE : 0, 0, 0, made->period, &made->shared);
+		made->stream = RavenAudioOpen(format, capture ? RAVEN_AUDIO_CAPTURE : 0, capture ? format->nSamplesPerSec : 0, 0, made->period, &made->shared);
 	if (!made->stream) {
 		if (made->period)
 			CloseHandle(made->period);
@@ -776,8 +774,11 @@ EXPORT MMRESULT WINAPI waveInStart(HWAVEIN handle)
 	wave *wave = wave_of(handle, TRUE);
 	if (!wave)
 		return MMSYSERR_INVALHANDLE;
-	if (!wave->started)
+	if (!wave->started) {
+		/* What a stopped recording left without a buffer is not part of this one. */
+		store64(&wave->shared->read_frames, load64(&wave->shared->write_frames));
 		wave->started = RavenAudioStart(wave->stream);
+	}
 	const BOOL started = wave->started;
 	SetEvent(wave->wake);
 	LeaveCriticalSection(&wave->lock);
