@@ -1211,6 +1211,33 @@ static HRESULT WINAPI render_buffer(IAudioRenderClient *iface, UINT32 frames, BY
 	return result;
 }
 
+/* Hands frames to the wave output, at the stream's volume, or silence without any. */
+static HRESULT queue_block(struct stream *self, const BYTE *from, UINT32 frames)
+{
+	const UINT32 size = frames * self->format->nBlockAlign;
+	struct block *block = ALLOC(sizeof(*block) + size);
+	if (!block)
+		return E_OUTOFMEMORY;
+	BYTE *samples = (BYTE *)(block + 1);
+	if (from)
+		scale_into(self, samples, from, frames);
+	else
+		memset(samples, self->kind == SAMPLE_U8 ? 0x80 : 0, size);
+	block->header.lpData = (LPSTR)samples;
+	block->header.dwBufferLength = size;
+	block->frames = frames;
+	block->generation = self->generation;
+	waveOutPrepareHeader(self->wave, &block->header, sizeof(block->header));
+	if (waveOutWrite(self->wave, &block->header, sizeof(block->header)) != MMSYSERR_NOERROR) {
+		waveOutUnprepareHeader(self->wave, &block->header, sizeof(block->header));
+		FREE(block);
+		return E_OUTOFMEMORY;
+	}
+	block->next = self->blocks;
+	self->blocks = block;
+	return S_OK;
+}
+
 static HRESULT WINAPI render_commit(IAudioRenderClient *iface, UINT32 frames, DWORD flags)
 {
 	struct stream *self = OWNER(struct stream, render, iface);
@@ -1218,33 +1245,8 @@ static HRESULT WINAPI render_commit(IAudioRenderClient *iface, UINT32 frames, DW
 	HRESULT result = S_OK;
 	if (frames > self->pending)
 		result = self->pending ? E_INVALID_SIZE : E_OUT_OF_ORDER;
-	else if (frames) {
-		const UINT32 size = frames * self->format->nBlockAlign;
-		struct block *block = ALLOC(sizeof(*block) + size);
-		if (!block)
-			result = E_OUTOFMEMORY;
-		else {
-			BYTE *samples = (BYTE *)(block + 1);
-			if (flags & AUDCLNT_BUFFERFLAGS_SILENT)
-				memset(samples, self->kind == SAMPLE_U8 ? 0x80 : 0, size);
-			else
-				scale_into(self, samples, self->staging, frames);
-			block->header.lpData = (LPSTR)samples;
-			block->header.dwBufferLength = size;
-			block->frames = frames;
-			block->generation = self->generation;
-			waveOutPrepareHeader(self->wave, &block->header, sizeof(block->header));
-			if (waveOutWrite(self->wave, &block->header, sizeof(block->header)) != MMSYSERR_NOERROR) {
-				waveOutUnprepareHeader(self->wave, &block->header, sizeof(block->header));
-				FREE(block);
-				result = E_OUTOFMEMORY;
-			} else {
-				block->next = self->blocks;
-				self->blocks = block;
-				self->written += frames;
-			}
-		}
-	}
+	else if (frames && SUCCEEDED(result = queue_block(self, flags & AUDCLNT_BUFFERFLAGS_SILENT ? NULL : self->staging, frames)))
+		self->written += frames;
 	/* A size that is too large leaves the buffer with the program, which may release it again. */
 	if (result != E_INVALID_SIZE)
 		self->pending = 0;
