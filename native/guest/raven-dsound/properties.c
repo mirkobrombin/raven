@@ -83,3 +83,93 @@ static HRESULT describe(ULONG property, void *data)
 		FILL(wide, endpoint, wide);
 	return DS_OK;
 }
+
+static HRESULT enumerate(ULONG property, const void *data)
+{
+	const DSPROPERTY_DIRECTSOUNDDEVICE_ENUMERATE_W_DATA *call = data;
+	BOOL more = TRUE;
+	if (!call->Callback)
+		return DSERR_INVALIDPARAM;
+	for (size_t index = 0; index < ENDPOINTS && more; ++index) {
+		union {
+			DSPROPERTY_DIRECTSOUNDDEVICE_DESCRIPTION_1_DATA first;
+			DSPROPERTY_DIRECTSOUNDDEVICE_DESCRIPTION_A_DATA narrow;
+			DSPROPERTY_DIRECTSOUNDDEVICE_DESCRIPTION_W_DATA wide;
+		} about;
+		if (property == DSPROPERTY_DIRECTSOUNDDEVICE_ENUMERATE_1) {
+			fill_first(&about.first, &endpoints[index]);
+			more = ((const DSPROPERTY_DIRECTSOUNDDEVICE_ENUMERATE_1_DATA *)data)->Callback(&about.first, call->Context);
+		} else if (property == DSPROPERTY_DIRECTSOUNDDEVICE_ENUMERATE_A) {
+			FILL(&about.narrow, &endpoints[index], narrow);
+			more = ((const DSPROPERTY_DIRECTSOUNDDEVICE_ENUMERATE_A_DATA *)data)->Callback(&about.narrow, call->Context);
+		} else {
+			FILL(&about.wide, &endpoints[index], wide);
+			more = call->Callback(&about.wide, call->Context);
+		}
+	}
+	return DS_OK;
+}
+
+/* The DirectSound device of a wave device, by the name waveOutGetDevCaps gives. */
+static HRESULT map_name(ULONG property, void *data)
+{
+	DSPROPERTY_DIRECTSOUNDDEVICE_WAVEDEVICEMAPPING_W_DATA *wide = data;
+	const char *narrow = ((DSPROPERTY_DIRECTSOUNDDEVICE_WAVEDEVICEMAPPING_A_DATA *)data)->DeviceName;
+	if (!narrow)
+		return DSERR_INVALIDPARAM;
+	for (size_t index = 0; index < ENDPOINTS; ++index)
+		if (endpoints[index].flow == wide->DataFlow && !(property == DSPROPERTY_DIRECTSOUNDDEVICE_WAVEDEVICEMAPPING_W
+				? lstrcmpW(wide->DeviceName, endpoints[index].name.wide) : lstrcmpA(narrow, endpoints[index].name.narrow))) {
+			wide->DeviceId = *endpoints[index].guid;
+			return DS_OK;
+		}
+	return DSERR_INVALIDPARAM;
+}
+
+static ULONG size_of(ULONG property)
+{
+	switch (property) {
+	case DSPROPERTY_DIRECTSOUNDDEVICE_WAVEDEVICEMAPPING_A:
+	case DSPROPERTY_DIRECTSOUNDDEVICE_WAVEDEVICEMAPPING_W:
+		return sizeof(DSPROPERTY_DIRECTSOUNDDEVICE_WAVEDEVICEMAPPING_W_DATA);
+	case DSPROPERTY_DIRECTSOUNDDEVICE_DESCRIPTION_1:
+		return sizeof(DSPROPERTY_DIRECTSOUNDDEVICE_DESCRIPTION_1_DATA);
+	case DSPROPERTY_DIRECTSOUNDDEVICE_DESCRIPTION_A:
+	case DSPROPERTY_DIRECTSOUNDDEVICE_DESCRIPTION_W:
+		return sizeof(DSPROPERTY_DIRECTSOUNDDEVICE_DESCRIPTION_W_DATA);
+	case DSPROPERTY_DIRECTSOUNDDEVICE_ENUMERATE_1:
+	case DSPROPERTY_DIRECTSOUNDDEVICE_ENUMERATE_A:
+	case DSPROPERTY_DIRECTSOUNDDEVICE_ENUMERATE_W:
+		return sizeof(DSPROPERTY_DIRECTSOUNDDEVICE_ENUMERATE_W_DATA);
+	default:
+		return 0;
+	}
+}
+
+/* ---- The object ---- */
+
+typedef struct properties {
+	IKsPropertySet IKsPropertySet_iface;
+	LONG ref;
+} properties;
+
+static HRESULT WINAPI properties_QueryInterface(IKsPropertySet *iface, REFIID riid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = same_guid(riid, &IID_IUnknown) || same_guid(riid, &IID_IKsPropertySet) ? iface : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	IKsPropertySet_AddRef(iface);
+	return S_OK;
+}
+
+static ULONG WINAPI properties_AddRef(IKsPropertySet *iface) { return InterlockedIncrement(&((properties *)iface)->ref); }
+
+static ULONG WINAPI properties_Release(IKsPropertySet *iface)
+{
+	const ULONG left = InterlockedDecrement(&((properties *)iface)->ref);
+	if (!left)
+		FREE(iface);
+	return left;
+}
