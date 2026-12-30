@@ -4954,18 +4954,56 @@ static BOOL glyph_mask(const DWRITE_GLYPH_RUN *run, D2D1_POINT_2F baseline, cons
 	return made;
 }
 
+static void *copy_of(const void *from, size_t size)
+{
+	void *copy = from ? ALLOC_UNSET(size) : NULL;
+	if (copy)
+		memcpy(copy, from, size);
+	return copy;
+}
+
+static DWRITE_GLYPH_RUN *run_copy(const DWRITE_GLYPH_RUN *run)
+{
+	DWRITE_GLYPH_RUN *copy = copy_of(run, sizeof(*run));
+	if (!copy)
+		return NULL;
+	if (copy->fontFace)
+		IDWriteFontFace_AddRef(copy->fontFace);
+	copy->glyphIndices = copy_of(run->glyphIndices, run->glyphCount * sizeof(*run->glyphIndices));
+	copy->glyphAdvances = copy_of(run->glyphAdvances, run->glyphCount * sizeof(*run->glyphAdvances));
+	copy->glyphOffsets = copy_of(run->glyphOffsets, run->glyphCount * sizeof(*run->glyphOffsets));
+	if (!copy->glyphIndices || !copy->glyphAdvances != !run->glyphAdvances || !copy->glyphOffsets != !run->glyphOffsets) {
+		run_free(copy);
+		return NULL;
+	}
+	return copy;
+}
+
 static void draw_glyph_run(struct target *self, D2D1_POINT_2F baseline, const DWRITE_GLYPH_RUN *run, ID2D1Brush *brush, DWRITE_MEASURING_MODE measuring)
 {
 	const D2D1_MATRIX_3X2_F m = world(self);
 	const BOOL aliased = self->text_antialias == D2D1_TEXT_ANTIALIAS_MODE_ALIASED;
-	struct command command;
+	struct command command, painted;
 	struct bytes data = {0};
+	size_t brush_size;
 	if (!run || !run->glyphCount || !run->glyphIndices)
 		return;
 	command_start(self, &command, OP_FILL_MASK);
 	if (put_brush(&command, &data, (struct brush *)brush)) {
+		painted = command;
+		brush_size = data.size;
 		if (glyph_mask(run, baseline, &m, aliased, measuring, &command, &data)) {
-			send(self, &command, &data);
+			struct record *record = self->list ? record_command(self, &command, &data) : NULL;
+			/* A list keeps the glyphs in place of the pixels they give here. */
+			if (record && (record->run = run_copy(run))) {
+				painted.mask_width = painted.mask_height = 0;
+				record->command = painted;
+				record->size = brush_size;
+				record->baseline = baseline;
+				record->measuring = measuring;
+				record->aliased = aliased;
+			}
+			send_unrecorded(self, &command, &data);
 		}
 	}
 	FREE(data.data);
