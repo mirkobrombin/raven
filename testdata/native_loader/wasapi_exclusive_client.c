@@ -104,10 +104,55 @@ static int check_output(void)
 	return 0;
 }
 
+static int check_both(void)
+{
+	IAudioClient *speaker = open_client(eRender), *microphone = open_client(eCapture);
+	IAudioRenderClient *render = NULL;
+	IAudioCaptureClient *capture = NULL;
+	HANDLE played = CreateEventW(NULL, FALSE, FALSE, NULL), recorded = CreateEventW(NULL, FALSE, FALSE, NULL);
+	if (!speaker || !microphone || start_exclusive(speaker, PERIOD, PERIOD) != S_OK || start_exclusive(microphone, PERIOD, PERIOD) != S_OK)
+		return 30;
+	if (IAudioClient_SetEventHandle(speaker, played) != S_OK || IAudioClient_SetEventHandle(microphone, recorded) != S_OK ||
+		IAudioClient_GetService(speaker, &IID_IAudioRenderClient, (void **)&render) != S_OK ||
+		IAudioClient_GetService(microphone, &IID_IAudioCaptureClient, (void **)&capture) != S_OK)
+		return 31;
+	BYTE *data;
+	if (IAudioRenderClient_GetBuffer(render, FRAMES, &data) != S_OK ||
+		IAudioRenderClient_ReleaseBuffer(render, FRAMES, AUDCLNT_BUFFERFLAGS_SILENT) != S_OK ||
+		IAudioClient_Start(microphone) != S_OK || IAudioClient_Start(speaker) != S_OK)
+		return 32;
+	if (WaitForSingleObject(recorded, 2000) != WAIT_OBJECT_0)
+		return 33;
+	UINT64 next = 0, position;
+	UINT32 empty = 0;
+	for (int period = 0; period < PERIODS; ++period) {
+		if (WaitForSingleObject(played, 2000) != WAIT_OBJECT_0)
+			return 34;
+		UINT32 frames = 0;
+		DWORD flags;
+		const HRESULT result = IAudioCaptureClient_GetBuffer(capture, &data, &frames, &flags, &position, NULL);
+		if (result == AUDCLNT_S_BUFFER_EMPTY)
+			++empty;
+		else if (result != S_OK || frames != FRAMES || position != next || IAudioCaptureClient_ReleaseBuffer(capture, frames) != S_OK)
+			return 35;
+		next += frames;
+		if (IAudioRenderClient_GetBuffer(render, FRAMES, &data) != S_OK ||
+			IAudioRenderClient_ReleaseBuffer(render, FRAMES, AUDCLNT_BUFFERFLAGS_SILENT) != S_OK)
+			return 36;
+	}
+	/* Both follow one clock: a late thread of a busy machine is allowed for, a microphone that drifts is not. */
+	if (empty > PERIODS / 10)
+		return 37;
+	IAudioClient_Stop(speaker);
+	IAudioClient_Stop(microphone);
+	return 0;
+}
+
 int raven_entry(void)
 {
 	if (FAILED(CoInitializeEx(NULL, COINIT_MULTITHREADED)) ||
 		FAILED(CoCreateInstance(&CLSID_MMDeviceEnumerator, NULL, CLSCTX_ALL, &IID_IMMDeviceEnumerator, (void **)&enumerator)))
 		return 1;
-	return check_output();
+	const int failed = check_output();
+	return failed ? failed : check_both();
 }

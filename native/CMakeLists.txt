@@ -10046,7 +10046,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         ${layer3_object_sources} -lmsdmo -lole32 -luuid -lkernel32 -lgcc
                     COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--kill-at,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/x86/mp3dmod.dll
                         ${layer3_object_sources} -lmsdmo -lole32 -luuid -lkernel32 -lgcc
-                    DEPENDS ${layer3_object_sources} ${media_source}/avrt.c ${msacm_sources} ${msacm_source}/manager.h ${msacm_source}/driver.h ${mfplat_sources} ${media_source}/mfplat.h ${media_source}/mfactivate.h ${media_source}/mfattributes.h ${media_source}/mfclock.h ${media_source}/mfformats.h ${media_source}/mfsource.h ${media_source}/ravenhost64.def ${media_source}/ravenhost32.def ${PROJECT_SOURCE_DIR}/native/nt/raven_media.h ${media_source}/mmdevapi.c ${PROJECT_SOURCE_DIR}/native/guest/raven-media/endpoint_path.h ${media_source}/mmdevapi64.def ${media_source}/mmdevapi32.def ${media_source}/resampledmo.c
+                    DEPENDS ${layer3_object_sources} ${media_source}/avrt.c ${msacm_sources} ${msacm_source}/manager.h ${msacm_source}/driver.h ${mfplat_sources} ${media_source}/mfplat.h ${media_source}/mfactivate.h ${media_source}/mfattributes.h ${media_source}/mfclock.h ${media_source}/mfformats.h ${media_source}/mfsource.h ${media_source}/ravenhost64.def ${media_source}/ravenhost32.def ${PROJECT_SOURCE_DIR}/native/nt/raven_media.h ${media_source}/mmdevapi.c ${media_source}/exclusive.inc ${PROJECT_SOURCE_DIR}/native/guest/raven-media/endpoint_path.h ${media_source}/mmdevapi64.def ${media_source}/mmdevapi32.def ${media_source}/resampledmo.c
                         ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
                 add_custom_target(media_component ALL DEPENDS ${media_components})
                 set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${media_components})
@@ -10279,6 +10279,25 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         add_custom_target(wasapi_capture_fixture${width} ALL DEPENDS ${capture_client} media_component)
                         add_test(NAME native_wasapi_capture_x${width} COMMAND raven --run-process --execution=native ${capture_client})
                         set_tests_properties(native_wasapi_capture_x${width} PROPERTIES TIMEOUT 30 ENVIRONMENT RAVEN_AUDIO=null
+                            PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                    endforeach()
+                endif()
+                # Exclusive streams: whole buffers of one period, paced by the event, one stream to an endpoint.
+                if(RAVEN_CONTROLS_COMPONENT_DIR)
+                    foreach(width 64 32)
+                        set(exclusive_compiler ${RAVEN_MINGW${width}})
+                        set(exclusive_entry raven_entry)
+                        if(width EQUAL 32)
+                            set(exclusive_entry _raven_entry)
+                        endif()
+                        set(exclusive_client ${CMAKE_CURRENT_BINARY_DIR}/wasapi-exclusive${width}.exe)
+                        add_custom_command(OUTPUT ${exclusive_client}
+                            COMMAND ${exclusive_compiler} -O2 -nostdlib -fno-stack-protector -fno-builtin -Wl,--entry,${exclusive_entry},--no-insert-timestamp
+                                -o ${exclusive_client} ${LOADER_SOURCES}/wasapi_exclusive_client.c -lole32 -luuid -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/wasapi_exclusive_client.c VERBATIM)
+                        add_custom_target(wasapi_exclusive_fixture${width} ALL DEPENDS ${exclusive_client} media_component)
+                        add_test(NAME native_wasapi_exclusive_x${width} COMMAND raven --run-process --execution=native ${exclusive_client})
+                        set_tests_properties(native_wasapi_exclusive_x${width} PROPERTIES TIMEOUT 30 ENVIRONMENT RAVEN_AUDIO=null
                             PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                     endforeach()
                 endif()
