@@ -1749,6 +1749,7 @@ void NativeWindows::receive(const DesktopEvent &event)
 	if (event.kind==DesktopEventKind::key) focus_leaving=false;
 	else if (event.kind!=DesktopEventKind::keyboard_focus) settle_focus_leave(false);
 	if (event.kind==DesktopEventKind::pen) { receive_pen(event); return; }
+	if (event.kind==DesktopEventKind::keyboard_focus) trace_focus("the keyboard comes to",event.window);
 	if (menu_event(event) || guest_keyboard(event) || guest_event(event)) return;
 	if (event.kind==DesktopEventKind::message) { post(event.window,event.message,event.wparam,event.lparam); return; }
 	if (event.kind==DesktopEventKind::keymap) {
@@ -2649,11 +2650,21 @@ void NativeWindows::activate(uint64_t handle)
 	}
 }
 
+// RAVEN_TRACE_ACTIVATION follows the keyboard too: what happens to it, the window it is about, and who had it before.
+void NativeWindows::trace_focus(const char *what,uint64_t window) const
+{
+	static const bool traced=std::getenv("RAVEN_TRACE_ACTIVATION")!=nullptr;
+	if (traced)
+		fprintf(stderr,"raven: %s %llx in process %d, focus %llx active %llx guest %llx\n",what,(unsigned long long)window,int(getpid()),
+			(unsigned long long)focus,(unsigned long long)active,(unsigned long long)guest_focus);
+}
+
 uint64_t NativeWindows::set_focus(uint64_t handle)
 {
 	if (handle!=focus) menu_key=0;
 	if (handle && (!std::as_const(objects).window(handle) || std::as_const(objects).window(handle)->destroying)) throw uint32_t(1400);
 	// The keyboard for a window of another process that holds windows of this one is given there.
+	trace_focus("focus",handle);
 	if (handle && !own_window(handle)) {
 		tell_focus(handle);
 		handle=0;

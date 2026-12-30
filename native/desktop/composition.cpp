@@ -59,6 +59,7 @@ void NativeWindows::tell_text_place(bool restart)
 	if (place == text_input.told && !restart)
 		return;
 	text_input.told = place;
+	trace_focus(place ? "text goes to" : "no text for", place ? place->window : focus);
 	if (const auto holder = guest ? holder_of(guest) : text_input.holder) {
 		tell_guest_text(holder, guest ? place : std::nullopt, restart);
 		text_input.holder = guest ? holder : 0;

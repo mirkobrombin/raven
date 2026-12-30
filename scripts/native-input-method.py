@@ -24,7 +24,8 @@ def main():
     work.mkdir(parents=True, exist_ok=True)
     runtime = Path(tempfile.mkdtemp(prefix="wl-", dir=os.environ.get("TMPDIR", str(work))))
     env = os.environ | {"XDG_RUNTIME_DIR": str(runtime), "WAYLAND_DISPLAY": "wayland-0", "WLR_BACKENDS": "headless",
-                        "WLR_RENDERER": "pixman", "WLR_HEADLESS_OUTPUTS": "1", "RAVEN_PREFIX": str(work / "prefix")}
+                        "WLR_RENDERER": "pixman", "WLR_HEADLESS_OUTPUTS": "1", "RAVEN_PREFIX": str(work / "prefix"),
+                        "RAVEN_TRACE_ACTIVATION": "1"}
     for key in ("MANGOHUD", "LD_PRELOAD"):
         env.pop(key, None)
     processes = []

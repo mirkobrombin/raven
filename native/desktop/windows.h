@@ -464,6 +464,7 @@ private:
 	// procedures hear of it.
 	bool guests_ended() const;
 	void destroy_ended_guests();
+	void trace_focus(const char *what,uint64_t window) const;
 	void focus_guest(uint64_t holder,uint64_t guest);
 	void tell_guest_text(uint64_t holder,const std::optional<TextPlace> &place,bool restart);
 	void take_guest_text(uint32_t process_id,const std::vector<uint8_t> &data);

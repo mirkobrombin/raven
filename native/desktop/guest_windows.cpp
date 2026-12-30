@@ -880,6 +880,7 @@ void NativeWindows::tell_focus(uint64_t handle)
 
 void NativeWindows::focus_guest(uint64_t holder, uint64_t guest)
 {
+	trace_focus("the keyboard is asked for by the guest", guest);
 	if (guest_focus == guest || !own_window(holder))
 		return;
 	const auto root = objects.window_root(holder);
