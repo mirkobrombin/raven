@@ -597,6 +597,10 @@ private:
 	bool menu_tracking=false;
 	// An ALT that closed a menu and has not gone up yet.
 	bool menu_key_spent=false;
+	// ALT or F10, pressed with nothing after it yet, and the window it was pressed in: let go there, it leads to the menu bar.
+	uint32_t menu_key=0;
+	uint64_t menu_key_root=0;
+	void default_key(uint64_t window,uint32_t message,uint64_t key,uint64_t lparam);
 	uint64_t tracked_command=0;
 	uint64_t track_popup_menu(uint64_t menu,uint32_t flags,int32_t x,int32_t y,uint64_t window);
 	void nonclient_pointer(uint64_t window,uint64_t hit,uint32_t message,int32_t x,int32_t y);

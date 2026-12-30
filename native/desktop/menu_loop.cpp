@@ -724,6 +724,43 @@ void NativeWindows::system_menu_open(uint64_t, int32_t, int32_t) {}
 
 #endif
 
+// What the default window procedure makes of a key: ALT or F10 by itself leads to the menu bar, ALT+F4 closes, and SHIFT+F10 and the menu
+// key ask for the shortcut menu.
+void NativeWindows::default_key(uint64_t window, uint32_t message, uint64_t key, uint64_t lparam)
+{
+	const auto root = objects.window_root(window);
+	const bool f10 = key == 0x79, alt = key == 0x12;
+	// -1 says that the keyboard asked for the shortcut menu, not a place.
+	const uint64_t nowhere = process.mode() == NativeMode::x86 ? UINT32_MAX : UINT64_MAX;
+	if (message == 0x100 || message == 0x104) {
+		// The repeats of a key held down are no new presses.
+		if ((alt || f10) && lparam & 0x40000000)
+			return;
+		const bool shift = vk_state[0x10] & 0x80;
+		menu_key = (alt && message == 0x104) || (f10 && !shift) ? uint32_t(key) : 0;
+		menu_key_root = root;
+		if (f10 && shift) {
+			send(window, 0x7b, window, nowhere);
+		} else if (message == 0x104 && key == 0x73) {
+			const auto *top = std::as_const(objects).window(root);
+			const auto *type = top ? objects.window_class(top->class_id) : nullptr;
+			if (top && !(type && type->style & 0x200) && messages.size() < 10000)
+				queue({root, 0xf060, 0, 0x112, message_time(), cursor_x, cursor_y});
+		}
+		return;
+	}
+	if (key == 0x5d)
+		send(window, 0x7b, window, nowhere);
+	if (!alt && !f10)
+		return;
+	const bool leads = menu_key == key && menu_key_root == root && !(alt && menu_key_spent);
+	menu_key = 0;
+	if (alt)
+		menu_key_spent = false;
+	if (leads && root)
+		send(root, 0x112, 0xf100, 0);
+}
+
 uint64_t NativeWindows::system_menu(uint64_t window)
 {
 	if (!std::as_const(objects).window(window))

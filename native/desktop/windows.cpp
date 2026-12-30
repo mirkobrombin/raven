@@ -2063,6 +2063,9 @@ uint64_t NativeWindows::retrieve(std::span<const uint64_t> args,bool blocking,
 			// The buttons seen by GetKeyState likewise follow the pointer messages retrieved.
 			if ((flags & 1U) && ((value.message>=0x200 && value.message<=0x20e) || (value.message>=0x2a0 && value.message<=0x2a3)))
 				mouse_keys(vk_state,value.wparam);
+			// A click takes the menu bar away from an ALT that is still held; so does the keyboard going elsewhere.
+			if ((flags & 1U) && (value.message==0x201 || value.message==0x204 || value.message==0x207 || value.message==0x20b ||
+				value.message==0xa1 || value.message==0xa4 || value.message==0xa7 || value.message==0xab)) menu_key=0;
 			if (flags & 1U) retrieved[me]={value.time,value.x,value.y};
 			if (flags & 1U) { if (found!=messages.end()) messages.erase(found); else quits.erase(me); }
 			if (value.message!=0x12) {
@@ -2489,6 +2492,7 @@ void NativeWindows::activate(uint64_t handle)
 
 uint64_t NativeWindows::set_focus(uint64_t handle)
 {
+	if (handle!=focus) menu_key=0;
 	if (handle && (!std::as_const(objects).window(handle) || std::as_const(objects).window(handle)->destroying)) throw uint32_t(1400);
 	if (handle) activate(handle);
 	const auto previous=focus;
@@ -2730,6 +2734,10 @@ uint64_t NativeWindows::default_message(std::span<const uint64_t> args)
 		process.write_memory(args[3],rect);
 		return 0;
 	}
+	if (message==0x100 || message==0x101 || message==0x104 || message==0x105) {
+		default_key(args[0],message,args[2],args[3]);
+		return 0;
+	}
 	if (message==0x106) {
 		// A system character reaches the menu through the top-level window, whichever child had the focus.
 		const auto root=objects.window_root(args[0]);
@@ -2737,12 +2745,15 @@ uint64_t NativeWindows::default_message(std::span<const uint64_t> args)
 		return 0;
 	}
 	if (message==0x112) {
+		// While the mouse is captured the keyboard starts no menu.
+		if ((uint32_t(args[2]) & 0xfff0U)==0xf100U && capture) return 0;
 		if ((uint32_t(args[2]) & 0xfff0U)==0xf100U && args[3]==' ' && !window->parent) {
 			// SC_KEYMENU with a space is Alt+Space: the window menu opens under the caption icon.
 			const auto layout=frame_layout(*window);
 			system_menu_open(args[0],layout.icon.left,layout.caption.bottom+1);
 			return 0;
 		}
+		if ((uint32_t(args[2]) & 0xfff0U)==0xf100U && !args[3]) { menu_enter_bar(args[0]); return 0; }
 		if ((uint32_t(args[2]) & 0xfff0U)==0xf100U && window->menu) {
 			// SC_KEYMENU: Alt plus a menu bar mnemonic opens that menu.
 			if (const auto index=menu_bar_mnemonic(args[0],uint32_t(args[3]))) menu_open_bar(args[0],*index);
