@@ -269,3 +269,28 @@ BOOL WINAPI WTSave(HANDLE handle, void *saved)
 {
 	return WTGetW(handle, saved);
 }
+
+HANDLE WINAPI WTRestore(HWND window, const void *saved, BOOL enable)
+{
+	struct description about;
+	if (!saved)
+		return NULL;
+	memcpy(&about, saved, sizeof(about));
+	return WTOpenW(window, &about, enable);
+}
+
+/* The dialog where a user would change the context: there is none, which is the answer to one that is cancelled. */
+BOOL WINAPI WTConfig(HANDLE handle, HWND window)
+{
+	return FALSE;
+}
+
+BOOL WINAPI WTExtGet(HANDLE handle, UINT extension, void *value)
+{
+	return FALSE;
+}
+
+BOOL WINAPI WTExtSet(HANDLE handle, UINT extension, void *value)
+{
+	return FALSE;
+}
