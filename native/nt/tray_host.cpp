@@ -63,7 +63,7 @@ std::optional<Order> read_order(const std::string &bytes)
 		const auto entry = parts.record<TrayMenuEntry>();
 		if (entry.owner > index)
 			return std::nullopt;
-		order.entries.push_back({entry.owner, entry.flags, tray_label(bus_text(parts.take(entry.length)))});
+		order.entries.push_back({entry.owner, entry.flags, bus_text(tray_label(parts.take(entry.length)))});
 	}
 	return parts.whole ? std::optional(std::move(order)) : std::nullopt;
 }
