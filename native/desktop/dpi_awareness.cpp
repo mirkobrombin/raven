@@ -260,6 +260,30 @@ void NativeWindows::register_dpi_awareness(ApiRegistry &registry)
 		else
 			call.fail(1400);
 	});
+	registry.add("GetDpiForSystem", 0, [this](ApiCall &call) { call.ret(objects.nonclient_metrics().dpi); });
+	registry.add("GetSystemDpiForProcess", 1, [this](ApiCall &call) { call.ret(objects.nonclient_metrics().dpi); });
+	// Every monitor has the scale the program draws at.
+	registry.add("GetDpiForMonitor", 4, [this](ApiCall &call) {
+		if (!call[2] || !call[3]) {
+			call.ret(0x80070057U);
+			return;
+		}
+		call.store<uint32_t>(call[2], objects.nonclient_metrics().dpi);
+		call.store<uint32_t>(call[3], objects.nonclient_metrics().dpi);
+		call.ret(0);
+	});
+	// The scale of a monitor in percent, which for 96 dots per inch is SCALE_100_PERCENT.
+	const auto percent = [this] { return (objects.nonclient_metrics().dpi * 100 + 48) / 96; };
+	registry.add("GetScaleFactorForMonitor", 2, [percent](ApiCall &call) {
+		if (!call[1]) {
+			call.ret(0x80070057U);
+			return;
+		}
+		call.store<uint32_t>(call[1], percent());
+		call.ret(0);
+	});
+	// The same for a kind of device, the primary display or one that is held in a hand: the scale itself is the answer.
+	registry.add("GetScaleFactorForDevice", 1, [percent](ApiCall &call) { call.ret(percent()); });
 	registry.add("GetDpiForWindow", 1, [this](ApiCall &call) {
 		if (!call[0])
 			call.fail(87);

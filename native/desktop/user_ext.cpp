@@ -255,8 +255,6 @@ void NativeWindows::register_ext_api(ApiRegistry &registry)
 		call.store<uint32_t>(call[0], 0x10);
 		call.ret(1);
 	});
-	registry.add("GetDpiForSystem", 0, [](ApiCall &call) { call.ret(96); });
-	registry.add("GetSystemDpiForProcess", 1, [](ApiCall &call) { call.ret(96); });
 	// The cursor position and the time of the message the thread last took from its queue, not those of now: a program that handles
 	// its input late still learns where and when each event happened.
 	registry.add("GetMessagePos", 0, [this](ApiCall &call) {

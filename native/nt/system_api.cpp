@@ -1280,27 +1280,6 @@ void register_system_api(ApiRegistry &registry, KernelContext &context)
 		call.store<uint32_t>(call[4], 0x30);
 		call.ret(1);
 	});
-	// One display scale: every monitor reports the standard 96 dots per inch.
-	registry.add("GetDpiForMonitor", 4, [](ApiCall &call) {
-		if (!call[2] || !call[3]) {
-			call.ret(0x80070057U);
-			return;
-		}
-		call.store<uint32_t>(call[2], 96);
-		call.store<uint32_t>(call[3], 96);
-		call.ret(0);
-	});
-	// The scale factor that goes with those 96 dots per inch: SCALE_100_PERCENT, on every monitor.
-	registry.add("GetScaleFactorForMonitor", 2, [](ApiCall &call) {
-		if (!call[1]) {
-			call.ret(0x80070057U);
-			return;
-		}
-		call.store<uint32_t>(call[1], 100);
-		call.ret(0);
-	});
-	// The same for a kind of device, the primary display or one that is held in a hand: the scale itself is the answer.
-	registry.add("GetScaleFactorForDevice", 1, [](ApiCall &call) { call.ret(100); });
 	registry.add("VerSetConditionMask", 3, [](ApiCall &call) {
 		uint64_t mask = call[0];
 		const uint32_t types = call.u32(1);
