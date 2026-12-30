@@ -345,6 +345,86 @@ private:
 	// title; 0 when none.
 	uint64_t foreign_child(uint64_t parent, const std::u16string &class_name, bool titled, const std::u16string &title) const;
 	std::map<uint64_t,uint32_t> foreign_frames;
+	// Windows of one process inside, or owned by, a window of another (guest_windows.cpp). In the guest's process: the windows of other
+	// processes that hold its own, with what they were last told, and the popups they show for it.
+	struct GuestPlace {
+		uint64_t window=0;
+		DesktopRect place{};
+		bool operator==(const GuestPlace &) const=default;
+	};
+	struct Holder { std::vector<GuestPlace> told; std::shared_ptr<ForeignSurface> surface; };
+	std::map<uint64_t,Holder> holders;
+	struct LentPopup { std::shared_ptr<ForeignSurface> surface; uint64_t holder=0; DesktopRect place{}; bool clear=false; };
+	std::map<uint64_t,LentPopup> lent_popups;
+	// The windows whose pixels carry their own alpha, as UpdateLayeredWindow gives them.
+	std::set<uint64_t> clear_windows;
+	// The guests whose holder was destroyed, for their threads to destroy.
+	std::set<uint64_t> ended_guests;
+	// The holder the pointer is over a guest of, what it was told of the pointer's shape, and of the guest that captured the pointer.
+	uint64_t pointer_holder=0,told_capture=0,capture_holder=0;
+	std::vector<uint8_t> told_cursor;
+	// In the holder's process: the guests shown, inside the client area of `holder` or as popups at their place on the screen; what each
+	// process drew over a holder, and where it was last told the holder is.
+	struct Guest { uint64_t holder; uint32_t process; DesktopRect place; bool popup=false; uint32_t seen=0; };
+	std::map<uint64_t,Guest> guests;
+	struct GuestDrawing { uint32_t seen=0; DesktopRect told{}; bool shown=false; };
+	std::map<std::pair<uint64_t,uint32_t>,GuestDrawing> guest_drawings;
+	// The guests under the pointer, holding its buttons, that captured it, and that have the keyboard in the host window `guest_focus_root`.
+	uint64_t guest_pointer=0,guest_pressed=0,guest_capture=0,guest_focus=0,guest_focus_root=0;
+	uint32_t guest_buttons=0;
+	std::string host_keymap;
+	std::optional<DesktopEvent> host_modifiers;
+	std::chrono::steady_clock::time_point guests_checked{};
+	// A window of this process, not one of another that stands in here.
+	const DesktopWindow *own_window(uint64_t handle) const;
+	uint64_t outer_root(uint64_t handle) const;
+	// IsChild, for a window of another process too.
+	bool inside_window(uint64_t parent,uint64_t handle) const;
+	// Makes a window of another process stand in here, when there is one; false when there is no such window.
+	bool stand_in_for(uint64_t handle);
+	void drop_stand_in(uint64_t handle);
+	void place_stand_in(uint64_t handle,const DesktopRect &place,bool shown);
+	void present_stand_in(uint64_t handle);
+	bool lend_frame(uint64_t handle,std::shared_ptr<ForeignSurface> &surface,const DesktopBitmap &bitmap,std::span<const uint8_t> pixels,
+		std::optional<DesktopRect> part);
+	void present_guest_popup(uint64_t handle,uint64_t holder,const DesktopBitmap &bitmap,std::span<const uint8_t> pixels);
+	void hide_guest_popup(uint64_t handle);
+	void tell_places(uint64_t handle,Holder &holder);
+	void tell_guest(uint64_t window,uint64_t news,const std::vector<uint8_t> &data);
+	void tell_focus(uint64_t handle);
+	void tell_cursor(uint32_t shape,const CursorPicture *picture);
+	uint64_t guest_of(uint64_t handle) const;
+	uint64_t holder_of(uint64_t guest) const;
+	bool guest_keyboard(const DesktopEvent &event);
+	void take_guest_event(uint64_t guest,const std::vector<uint8_t> &data);
+	void lay_guest(uint64_t holder,const DesktopRect &place,const uint8_t *pixels,uint32_t width,uint32_t height);
+	void import_guest_frames(bool poll);
+	void take_places(uint64_t holder,uint32_t process_id,const std::vector<uint8_t> &data);
+	void take_popup(uint64_t holder,uint32_t process_id,const std::vector<uint8_t> &data);
+	void take_guest_cursor(uint32_t process_id,const std::vector<uint8_t> &data);
+	void forget_guest(uint64_t handle);
+	void drop_guests(uint64_t holder,uint32_t process_id);
+	void end_guests(uint64_t holder);
+	// Whether a message is one the processes send each other about guests, and what becomes of one sent or posted.
+	static bool guest_question(uint32_t message);
+	uint64_t answer_guest(uint64_t window,uint64_t news,uint64_t value);
+	bool place_foreign(uint64_t handle,const DesktopRect &outer,uint64_t after,uint32_t flags);
+	bool show_foreign(uint64_t handle,uint32_t command);
+	uint64_t adopt_foreign(uint64_t handle,uint64_t parent);
+	std::optional<DesktopRect> guest_place(uint64_t handle) const;
+	// SetParent of a window of this process: the parent it had; throws the error it fails with.
+	uint64_t set_parent(uint64_t handle,uint64_t parent);
+	void take_guest_news(uint64_t window,uint64_t news,uint64_t sender,const std::vector<uint8_t> &data);
+	void tend_guests();
+	void tend_holders(bool look);
+	void focus_guest(uint64_t holder,uint64_t guest);
+	void give_guest_keyboard();
+	void leave_guest_keyboard();
+	void type_guest_key(uint32_t vk,uint32_t scan,uint32_t flags);
+	bool guest_key(const DesktopEvent &event);
+	bool guest_event(const DesktopEvent &event);
+	uint64_t guest_at(uint64_t root,int32_t x,int32_t y);
+	void send_guest_event(uint64_t guest,const DesktopEvent &event);
 	// Windows that received a frame from another process with something other than black on it.
 	std::set<uint64_t> foreign_content;
 	// Since when each window has been receiving frames of plain black.
