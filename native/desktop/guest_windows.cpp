@@ -836,3 +836,54 @@ bool NativeWindows::guest_event(const DesktopEvent &event)
 	send_guest_event(target, handed);
 	return true;
 }
+
+// The guest at a point of the screen in a host window, when no window of this process lies over it there.
+uint64_t NativeWindows::guest_at(uint64_t root, int32_t x, int32_t y)
+{
+	for (const auto &[handle, guest] : guests) {
+		const auto *holder = own_window(guest.holder);
+		if (guest.popup || !holder || objects.window_root(guest.holder) != root || !objects.window_visible(guest.holder))
+			continue;
+		const auto place = common(moved(guest.place, holder->x, holder->y), client_of(*holder));
+		if (x < place.left || y < place.top || x >= place.right || y >= place.bottom)
+			continue;
+		const auto wanted = handle, outer = guest.holder;
+		return pointer_child(root, x, y) == outer && guests.contains(wanted) ? wanted : 0;
+	}
+	return 0;
+}
+
+// The pointer over a guest has the shape its process chose, which the holder's host window shows.
+void NativeWindows::tell_cursor(uint32_t shape, const CursorPicture *picture)
+{
+	if (!pointer_holder || !holders.contains(pointer_holder))
+		return;
+	std::vector<uint8_t> data;
+	pack(data, shape);
+	if (picture && !picture->frames.empty()) {
+		const auto &frame = picture->frames.front();
+		pack(data, std::array<uint32_t, 4>{frame.width, frame.height, frame.hotspot_x, frame.hotspot_y});
+		data.insert(data.end(), frame.pixels.begin(), frame.pixels.end());
+	}
+	if (data == told_cursor)
+		return;
+	tell_guest(pointer_holder, news_cursor, data);
+	told_cursor = std::move(data);
+}
+
+void NativeWindows::take_guest_cursor(uint32_t process_id, const std::vector<uint8_t> &data)
+{
+	const auto guest = guests.find(guest_pointer);
+	Unpacker reader{data};
+	uint32_t shape = 0;
+	if (guest == guests.end() || guest->second.process != process_id || !presentation.cursor || !reader.take(shape))
+		return;
+	std::shared_ptr<CursorPicture> picture;
+	if (std::array<uint32_t, 4> size{}; reader.take(size) && size[0] <= 1024 && size[1] <= 1024 && reader.left() == size_t(size[0]) * size[1] * 4) {
+		picture = std::make_shared<CursorPicture>();
+		picture->frames.push_back({size[0], size[1], size[2], size[3], {data.begin() + ptrdiff_t(reader.at), data.end()}, 0});
+	}
+	presentation.cursor(shape, std::move(picture));
+}
+
+}
