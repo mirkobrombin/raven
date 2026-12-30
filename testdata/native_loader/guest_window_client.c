@@ -119,6 +119,13 @@ static int wait_color(int x, int y, COLORREF wanted)
 	return shown(x, y) == wanted;
 }
 
+/* A menu says it is about to open before the holder shows it: a press before that would reach the window under it. */
+static void wait_menu(void)
+{
+	for (int rounds = 0; rounds < 100; ++rounds)
+		pump();
+}
+
 /* Asks the guest until it answers with what is wanted. */
 static int wait_answer(HWND window, UINT question, LRESULT wanted)
 {
@@ -197,6 +204,7 @@ static int run_outer(HANDLE process)
 		return 26;
 	if (!SendMessageW(inside, WM_APP + 5, 0, 0) || !wait_answer(inside, WM_APP + 7, 1))
 		return 27;
+	wait_menu();
 	click(150, 80);
 	if (!wait_answer(inside, WM_APP + 8, 0) || pressed)
 		return 28;
