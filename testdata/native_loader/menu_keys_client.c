@@ -125,6 +125,20 @@ int raven_entry(void)
 	if (chosen != 200)
 		return 11;
 
+	// ESC takes the drop-down away and stays on the bar, from where the arrows go on; one more leaves the menu.
+	const int ends = left;
+	tap(VK_MENU);
+	tap(VK_DOWN);
+	tap(VK_ESCAPE);
+	if (left != ends || !in_menu())
+		return 15;
+	tap(VK_RIGHT);
+	tap(VK_DOWN);
+	tap(VK_ESCAPE);
+	tap(VK_ESCAPE);
+	if (left != ends + 1 || in_menu())
+		return 16;
+
 	turn(VK_SHIFT, 0);
 	tap(VK_F10);
 	turn(VK_SHIFT, KEYEVENTF_KEYUP);

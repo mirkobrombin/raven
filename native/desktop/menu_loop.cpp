@@ -668,11 +668,14 @@ void NativeWindows::menu_typed(const KeyboardKey &key)
 		}
 	};
 	if (key.code == 0x1b) {
-		if (popups.size() > 1) {
+		// A drop-down of the menu bar goes and leaves its item highlighted; the next ESC leaves the bar.
+		if (popups.size() > 1 || (open_menu_item && !menu_tracking)) {
 			const auto handle = popups.back().handle;
 			popups.pop_back();
 			if (presentation.remove)
 				presentation.remove(handle);
+			if (popups.empty())
+				menu_bar_highlight(*open_menu_item);
 		} else {
 			menu_close();
 		}
