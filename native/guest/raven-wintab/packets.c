@@ -79,3 +79,94 @@ static BYTE *put(BYTE *out, const void *value, UINT size)
 	memcpy(out, value, size);
 	return out + size;
 }
+
+static void write_packet(const struct context *context, const RavenTabletSample *sample, const RavenTabletSample *previous, BYTE *out)
+{
+	const struct settings *settings = &context->about.settings;
+	const UINT items = settings->items, relative = settings->relative;
+	const HANDLE handle = (HANDLE)(ULONG_PTR)context->id;
+	struct packet now, before;
+	int numbers[6] = {0};
+	shape(settings, sample, &now);
+	shape(settings, previous, &before);
+	now.changed = changes(&now, &before);
+	ZeroMemory(out, packet_size(items));
+	if (items & PK_CONTEXT)
+		out = put(out, &handle, sizeof(handle));
+	for (UINT item = PK_STATUS, index = 0; item <= PK_CURSOR; item <<= 1, ++index)
+		if (items & item)
+			out = put(out, (const UINT *)&now + index, 4);
+	if (relative & PK_BUTTONS)
+		now.buttons = button_change(now.buttons, before.buttons);
+	numbers[0] = now.x - (relative & PK_X ? before.x : 0);
+	numbers[1] = now.y - (relative & PK_Y ? before.y : 0);
+	numbers[3] = (int)now.pressure - (relative & PK_PRESSURE ? (int)before.pressure : 0);
+	if (items & PK_BUTTONS)
+		out = put(out, &now.buttons, 4);
+	for (UINT item = PK_X, index = 0; item <= PK_BARREL_PRESSURE; item <<= 1, ++index)
+		if (items & item)
+			out = put(out, &numbers[index], 4);
+	for (int index = 0; relative & PK_ORIENTATION && index < 3; ++index)
+		now.directions[index] -= before.directions[index];
+	if (items & PK_ORIENTATION)
+		put(out, now.directions, sizeof(now.directions));
+}
+
+/* The packets with serial numbers from `first` to `last` that are still in the queue, at most `room` of them written to `out`; with `take`
+ * they leave it, together with those before them. Returns how many were written, and in `all` how many there are. */
+static int read_packets(HANDLE handle, UINT first, UINT last, int room, BYTE *out, BOOL take, int *all)
+{
+	RavenTabletSample chunk[CHUNK], previous;
+	int written = 0;
+	UINT read, after;
+	*all = 0;
+	EnterCriticalSection(&contexts_lock);
+	struct context *context = find_context(handle);
+	if (context) {
+		const UINT size = packet_size(context->about.settings.items);
+		after = context->taken;
+		previous = context->last;
+		while (after < last && (read = RavenTabletRead(context->id, after, chunk, CHUNK)) != 0) {
+			for (UINT index = 0; index < read; ++index) {
+				const RavenTabletSample *sample = &chunk[index];
+				if (sample->serial > last || (take && written >= room && sample->serial >= first))
+					goto done;
+				if (sample->serial >= first) {
+					++*all;
+					if (written < room) {
+						if (out)
+							write_packet(context, sample, &previous, out + (size_t)written * size);
+						++written;
+					}
+				}
+				previous = *sample;
+				if (take) {
+					context->taken = sample->serial;
+					context->last = *sample;
+				}
+			}
+			after = chunk[read - 1].serial;
+		}
+	}
+done:
+	LeaveCriticalSection(&contexts_lock);
+	return written;
+}
+
+int WINAPI WTPacketsGet(HANDLE context, int room, void *packets)
+{
+	int all;
+	return read_packets(context, 0, 0xffffffff, room, packets, TRUE, &all);
+}
+
+int WINAPI WTPacketsPeek(HANDLE context, int room, void *packets)
+{
+	int all;
+	return read_packets(context, 0, 0xffffffff, room, packets, FALSE, &all);
+}
+
+BOOL WINAPI WTPacket(HANDLE context, UINT serial, void *packet)
+{
+	int all;
+	return serial && read_packets(context, serial, serial, 1, packet, TRUE, &all) == 1;
+}
