@@ -7001,18 +7001,6 @@ static void blend_pixels(const D2D1_BLEND_DESCRIPTION *blend, const float *sourc
 	}
 }
 
-static void source_over(const float *source, float *destination, size_t count)
-{
-	size_t at;
-	for (at = 0; at < count; ++at, source += 4, destination += 4) {
-		const float keep = 1 - source[3];
-		destination[0] = source[0] + destination[0] * keep;
-		destination[1] = source[1] + destination[1] * keep;
-		destination[2] = source[2] + destination[2] * keep;
-		destination[3] = source[3] + destination[3] * keep;
-	}
-}
-
 /* A draw transform: it says which rectangle of each input the area reads, those are rendered, and its pixel shader runs over them. */
 static void draw_node_render(struct effect_graph *graph, INT32 index, const struct link *outer, UINT32 outer_count, const D2D1_RECT_L *area,
 	float *out, int depth)
@@ -7626,6 +7614,7 @@ static void system_pixels(struct effect *effect, float *pixels, size_t count)
 /* What a system effect covers: a crop its rectangle of its input, a flood everything, one that puts images together all of them, any other its input. */
 static BOOL system_bounds(struct effect *effect, const struct link *inputs, UINT32 count, D2D1_RECT_L *bounds, int depth)
 {
+	struct placement placed;
 	UINT32 input;
 	*bounds = nothing;
 	if (same_guid(&effect->clsid, &CLSID_D2D1Flood)) {
@@ -7642,6 +7631,8 @@ static BOOL system_bounds(struct effect *effect, const struct link *inputs, UINT
 	}
 	if (!count || !link_bounds(&inputs[0], bounds, depth))
 		return FALSE;
+	if (placement_of(effect, &placed))
+		return placement_bounds(&placed, bounds);
 	if (same_guid(&effect->clsid, &CLSID_D2D1GaussianBlur) || same_guid(&effect->clsid, &CLSID_D2D1Shadow)) {
 		struct blur_plan plan;
 		blur_plan_of(effect, &plan);
@@ -7664,6 +7655,7 @@ static BOOL system_bounds(struct effect *effect, const struct link *inputs, UINT
 static void system_render(struct effect *effect, const struct link *inputs, UINT32 count, const D2D1_RECT_L *area, float *out, int depth)
 {
 	const size_t pixels = (size_t)rect_width(area) * rect_height(area);
+	struct placement placed;
 	D2D1_RECT_L covered;
 	if (same_guid(&effect->clsid, &CLSID_D2D1Flood)) {
 		D2D1_VECTOR_4F color = {0, 0, 0, 1};
@@ -7692,6 +7684,10 @@ static void system_render(struct effect *effect, const struct link *inputs, UINT
 	}
 	if (!count)
 		return;
+	if (placement_of(effect, &placed)) {
+		placement_render(&placed, &inputs[0], area, out, depth);
+		return;
+	}
 	if (same_guid(&effect->clsid, &CLSID_D2D1GaussianBlur) || same_guid(&effect->clsid, &CLSID_D2D1Shadow)) {
 		blur_draw(effect, inputs, area, out, depth);
 		return;

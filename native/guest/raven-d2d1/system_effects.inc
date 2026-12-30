@@ -493,3 +493,45 @@ static void sample_plane(const float *pixels, const D2D1_RECT_L *held, const str
 			sum[channel] += pixel[channel] * weight;
 	}
 }
+
+static void placement_render(const struct placement *placed, const struct link *input, const D2D1_RECT_L *area, float *out, int depth)
+{
+	const float *m = placed->m;
+	const float inverse[9] = {m[4] * m[8] - m[5] * m[7], m[2] * m[7] - m[1] * m[8], m[1] * m[5] - m[2] * m[4], m[5] * m[6] - m[3] * m[8],
+		m[0] * m[8] - m[2] * m[6], m[2] * m[3] - m[0] * m[5], m[3] * m[7] - m[4] * m[6], m[1] * m[6] - m[0] * m[7], m[0] * m[4] - m[1] * m[3]};
+	const float determinant = m[0] * inverse[0] + m[1] * inverse[3] + m[2] * inverse[6];
+	const float shrunk = fsqrt(determinant < 0 ? -determinant : determinant);
+	/* The finer modes read an image made smaller at several places of each pixel. */
+	const int fine = placed->interpolation > SAMPLE_LINEAR && shrunk > 0 && shrunk < 1 ? (int)min(float_edge(1 / shrunk, TRUE), 8) : 1;
+	D2D1_RECT_L held, covered;
+	float *pixels;
+	LONG x, y;
+	int part, channel;
+	if (!link_bounds(input, &held, depth) || determinant == 0)
+		return;
+	covered = held;
+	if (!placement_bounds(placed, &covered))
+		return;
+	covered = rect_intersect(&covered, area);
+	/* An image without an end, as a flood is, is the same everywhere. */
+	if (held.left == INFINITE_LEFT || held.top == INFINITE_LEFT || held.right == INFINITE_RIGHT || held.bottom == INFINITE_RIGHT)
+		held = covered;
+	held = rect_held(held);
+	if (rect_empty(&covered) || rect_empty(&held) || !(pixels = plane_alloc(&held)))
+		return;
+	link_render(input, &held, pixels, depth);
+	for (y = covered.top; y < covered.bottom; ++y)
+		for (x = covered.left; x < covered.right; ++x) {
+			float *pixel = out + ((size_t)(y - area->top) * rect_width(area) + (x - area->left)) * 4, sum[4] = {0, 0, 0, 0};
+			for (part = 0; part < fine * fine; ++part) {
+				const float px = (float)x + ((float)(part % fine) + 0.5f) / (float)fine, py = (float)y + ((float)(part / fine) + 0.5f) / (float)fine;
+				const float w = inverse[6] * px + inverse[7] * py + inverse[8];
+				if (w * determinant > 0)
+					sample_plane(pixels, &held, placed, (inverse[0] * px + inverse[1] * py + inverse[2]) / w,
+						(inverse[3] * px + inverse[4] * py + inverse[5]) / w, sum);
+			}
+			for (channel = 0; channel < 4; ++channel)
+				pixel[channel] = sum[channel] / (float)(fine * fine);
+		}
+	FREE(pixels);
+}
