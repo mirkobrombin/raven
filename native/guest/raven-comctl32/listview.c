@@ -2223,6 +2223,7 @@ static int sorted_position(list_state *list, const WCHAR *text)
 }
 
 static BOOL set_tile_columns(item_record *item, UINT count, const UINT *columns);
+static void tell_tile_columns(const item_record *item, UINT *count, UINT *columns);
 
 static int insert_item(list_state *list, const LVITEMW *source)
 {
