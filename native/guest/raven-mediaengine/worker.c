@@ -87,3 +87,88 @@ static HRESULT WINAPI opened_invoke(IMFAsyncCallback *face, IMFAsyncResult *resu
 	return S_OK;
 }
 static IMFAsyncCallbackVtbl opened_table = {opened_query, opened_reference, opened_release, opened_parameters, opened_invoke};
+
+/* What the program's own opener makes of an address, or NULL. */
+static IUnknown *from_extension(engine *self, BSTR url)
+{
+	IUnknown *made = NULL, *cookie = NULL;
+	opened *wait;
+	if (!self->extension || !(wait = grab(sizeof *wait)))
+		return NULL;
+	wait->face.lpVtbl = &opened_table;
+	wait->references = 1;
+	wait->done = CreateEventW(NULL, TRUE, FALSE, NULL);
+	if (SUCCEEDED(IMFMediaEngineExtension_BeginCreateObject(self->extension, url, NULL, MF_OBJECT_MEDIASOURCE, &cookie, &wait->face, NULL))) {
+		const HANDLE either[2] = {wait->done, self->closing};
+		if (WaitForMultipleObjects(2, either, FALSE, INFINITE) == WAIT_OBJECT_0)
+			IMFMediaEngineExtension_EndCreateObject(self->extension, wait->result, &made);
+		else if (cookie)
+			IMFMediaEngineExtension_CancelObjectCreation(self->extension, cookie);
+		if (cookie)
+			IUnknown_Release(cookie);
+	}
+	IMFAsyncCallback_Release(&wait->face);
+	return made;
+}
+
+static HRESULT open_url(engine *self, BSTR url, IMFPMediaItem **out)
+{
+	IUnknown *const made = from_extension(self, url);
+	HRESULT status;
+	if (!made)
+		return IMFPMediaPlayer_CreateMediaItemFromURL(self->player, url, TRUE, 0, out);
+	status = IMFPMediaPlayer_CreateMediaItemFromObject(self->player, made, TRUE, 0, out);
+	IUnknown_Release(made);
+	return status;
+}
+
+/* The first of the program's choices that can be opened. */
+static HRESULT open_film(engine *self, IMFPMediaItem **out)
+{
+	IMFMediaEngineSrcElements *choices;
+	IMFByteStream *stream;
+	BSTR url = NULL;
+	HRESULT status = MF_E_UNSUPPORTED_BYTESTREAM_TYPE;
+	EnterCriticalSection(&self->guard);
+	if ((choices = self->choices))
+		IMFMediaEngineSrcElements_AddRef(choices);
+	if ((stream = self->stream))
+		IMFByteStream_AddRef(stream);
+	if (self->url)
+		url = SysAllocString(self->url);
+	LeaveCriticalSection(&self->guard);
+	if (stream) {
+		status = IMFPMediaPlayer_CreateMediaItemFromObject(self->player, (IUnknown *)stream, TRUE, 0, out);
+		IMFByteStream_Release(stream);
+	} else if (url)
+		status = open_url(self, url, out);
+	else if (choices)
+		for (DWORD index = 0, count = IMFMediaEngineSrcElements_GetLength(choices); index < count && FAILED(status); ++index) {
+			BSTR each = NULL;
+			if (SUCCEEDED(IMFMediaEngineSrcElements_GetURL(choices, index, &each)) && each && SUCCEEDED(status = open_url(self, each, out))) {
+				EnterCriticalSection(&self->guard);
+				self->url = each;
+				LeaveCriticalSection(&self->guard);
+				each = NULL;
+			}
+			SysFreeString(each);
+		}
+	if (choices)
+		IMFMediaEngineSrcElements_Release(choices);
+	SysFreeString(url);
+	return status;
+}
+
+/* A sink that hands over each picture when it is due, as rows of blue, green and red. */
+static HRESULT make_taker(engine *self, IMFActivate **out)
+{
+	IMFMediaType *type;
+	HRESULT status = MFCreateMediaType(&type);
+	if (FAILED(status))
+		return status;
+	IMFMediaType_SetGUID(type, &MF_MT_MAJOR_TYPE, &MFMediaType_Video);
+	IMFMediaType_SetGUID(type, &MF_MT_SUBTYPE, self->picture.alpha ? &MFVideoFormat_ARGB32 : &MFVideoFormat_RGB32);
+	status = MFCreateSampleGrabberSinkActivate(type, &self->taker, out);
+	IMFMediaType_Release(type);
+	return status;
+}
