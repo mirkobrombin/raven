@@ -1117,6 +1117,7 @@ void NativeWindows::register_ext_api(ApiRegistry &registry)
 	});
 	// EndMenu closes the menu that shows, a shortcut menu's loop as well, which then ends with no command chosen.
 	registry.add("EndMenu", 0, [=, this](ApiCall &call) {
+		tray_tracking = false;
 		if (menu_active())
 			menu_close();
 		call.ret(1);

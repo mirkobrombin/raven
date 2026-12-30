@@ -1,6 +1,7 @@
 #include "windows.h"
 #include "canvas.h"
 #include "shapes.h"
+#include "nt/tray_protocol.h"
 
 #include <algorithm>
 #include <chrono>
@@ -416,6 +417,53 @@ uint64_t NativeWindows::menu_answer(uint32_t flags, uint64_t command, uint64_t w
 	return command ? 1 : 0;
 }
 
+// The menu of an icon in the notification area: the tray draws it beside the icon, whose place no other program knows, and tells what
+// was chosen. The program hears of the menu and of its submenus as it does of one drawn here.
+uint64_t NativeWindows::track_tray_menu(uint64_t menu, uint32_t flags, uint64_t window)
+{
+	std::vector<TrayMenuItem> items;
+	const auto fill = [&](auto &&self, uint64_t handle, uint16_t owner, size_t depth) -> void {
+		for (size_t index = 0;; ++index) {
+			// The program may change its menus whenever it hears of one.
+			const auto *held = objects.menu(handle);
+			if (!held || index >= held->items.size() || items.size() >= 500)
+				return;
+			const auto item = held->items[index];
+			const bool separator = item.type & type_separator;
+			items.push_back({owner, uint16_t((separator ? tray_separator : 0) | (is_enabled(item) ? 0 : tray_disabled) |
+				((item.state & item_checked) ? tray_checked : 0) | ((item.type & type_radio) ? tray_radio : 0) | (item.submenu ? tray_submenu : 0)),
+				item.text, item.id});
+			const auto number = uint16_t(items.size());
+			if (!item.submenu || !is_enabled(item) || depth == 8)
+				continue;
+			if (!(flags & 0x80))
+				send(window, 0x117, item.submenu, index);
+			self(self, item.submenu, number, depth + 1);
+		}
+	};
+	const struct Tracking {
+		NativeWindows &windows;
+		~Tracking()
+		{
+			windows.menu_tracking = windows.tray_tracking = false;
+			windows.open_menu_window = 0;
+		}
+	} tracking{*this};
+	menu_tracking = tray_tracking = true;
+	fill(fill, menu, 0, 0);
+	tray.show(items);
+	std::optional<uint32_t> answer;
+	while (tray_tracking && std::as_const(objects).window(window) && !(answer = tray.answer()))
+		serve_menu_loop();
+	// The program closed the menu itself: the tray lets go of its entries.
+	if (!answer)
+		tray.show({});
+	for (const auto &[message, first] : {std::pair{0x11fU, 0xffff0000U}, std::pair{0x212U, 1U}})
+		if (std::as_const(objects).window(window))
+			send(window, message, first, 0);
+	return menu_answer(flags, answer && *answer && *answer <= items.size() ? items[*answer - 1].command : 0, window);
+}
+
 uint64_t NativeWindows::track_popup_menu(uint64_t menu, uint32_t flags, int32_t x, int32_t y, uint64_t window)
 {
 	const auto root = objects.window_root(window);
@@ -430,6 +478,8 @@ uint64_t NativeWindows::track_popup_menu(uint64_t menu, uint32_t flags, int32_t 
 	send(window, 0x211, 1, 0);
 	if (!(flags & 0x80))
 		send(window, 0x117, menu, 0);
+	if (std::as_const(objects).window(window) && objects.menu(menu) && tray.wanted && tray.wanted())
+		return track_tray_menu(menu, flags, window);
 	top = objects.window(root);
 	if (!top || !objects.menu(menu)) {
 		open_menu_window = 0;

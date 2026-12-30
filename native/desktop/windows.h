@@ -6,6 +6,7 @@
 #include "objects.h"
 #include "foreign_surface.h"
 #include "presentation.h"
+#include "tray_link.h"
 #include "keyboard.h"
 #include <poll.h>
 #include <array>
@@ -111,6 +112,8 @@ public:
 	// The scaling context the program's manifest asks for, before the program runs.
 	void start_process_context(std::optional<uint32_t> asked);
 	static constexpr size_t process_context_at = 0x760;
+	// The desktop's tray, which draws the menus the program opens for its icons there.
+	void set_tray(TrayLink link) { tray = std::move(link); }
 	void set_menu_loader(std::function<uint64_t(uint64_t,uint64_t)> loader) { menu_loader = std::move(loader); }
 	bool dispatch(std::string_view name);
 	// Does what the call left for after the desktop lock, with the lock let go, before the call returns: unmapping the surfaces released
@@ -602,6 +605,9 @@ private:
 	uint64_t menu_key_root=0;
 	void default_key(uint64_t window,uint32_t message,uint64_t key,uint64_t lparam);
 	uint64_t tracked_command=0;
+	TrayLink tray;
+	bool tray_tracking=false;
+	uint64_t track_tray_menu(uint64_t menu,uint32_t flags,uint64_t window);
 	void serve_menu_loop();
 	uint64_t menu_answer(uint32_t flags,uint64_t command,uint64_t window);
 	uint64_t track_popup_menu(uint64_t menu,uint32_t flags,int32_t x,int32_t y,uint64_t window);
