@@ -5,6 +5,9 @@
 #include <windows.h>
 #include <commctrl.h>
 #include <uxtheme.h>
+#include <shlwapi.h>
+
+#include "listview_groups.h"
 
 /* The list view. Items are kept as records in display order and every view maps a record index to rectangles through one
  * geometry function, so hit testing, painting and scrolling cannot disagree. Owner data lists keep no records: selection
@@ -49,7 +52,8 @@ typedef struct {
 
 typedef struct {
 	WCHAR *text;
-	int image, indent, id, group;
+	/* The group it is in and how many had joined one before it: a group shows its items in that order. */
+	int image, indent, id, group, joined;
 	UINT state;
 	LPARAM param;
 	POINT at;
@@ -124,7 +128,11 @@ typedef struct {
 	UINT press_keys;
 	RECT work_areas[LV_MAX_WORKAREAS];
 	int work_area_count;
-	BOOL group_view;
+	/* Groups belong to the sixth version of the controls. */
+	BOOL sixth, group_view;
+	list_groups groups;
+	LVGROUPMETRICS group_metrics;
+	int next_join;
 	WCHAR tip_text[TEXT_LIMIT];
 } list_state;
 
@@ -234,6 +242,31 @@ static void repaint(list_state *list)
 {
 	if (list->redraw)
 		InvalidateRect(list->window, NULL, TRUE);
+}
+
+/* Groups */
+
+/* A group that is not there yet does not get the item later on either. */
+static void join_group(list_state *list, item_record *item, int id)
+{
+	const int group = group_index(&list->groups, id) >= 0 ? id : I_GROUPIDNONE;
+	if (group == item->group)
+		return;
+	item->group = group;
+	item->joined = list->next_join++;
+	if (list->group_view) {
+		mark_dirty(list);
+		repaint(list);
+	}
+}
+
+/* Gives the items of one group to another, or to none. */
+static void hand_over(list_state *list, int from, int to)
+{
+	int index;
+	for (index = 0; index < list->count && !list->owner_data; index++)
+		if (list->items[index]->group == from)
+			list->items[index]->group = to;
 }
 
 /* Owner data selection */
@@ -1917,7 +1950,7 @@ static int insert_item(list_state *list, const LVITEMW *source)
 		item->param = source->lParam;
 	item->group = I_GROUPIDNONE;
 	if (source->mask & LVIF_GROUPID)
-		item->group = source->iGroupId;
+		join_group(list, item, source->iGroupId);
 	item->id = list->next_id++;
 	item->state = wanted & ~(LVIS_FOCUSED | LVIS_SELECTED);
 	if (list->extended & LVS_EX_CHECKBOXES)
@@ -2001,7 +2034,7 @@ static BOOL set_item(list_state *list, const LVITEMW *source)
 	if ((source->mask & LVIF_INDENT) && source->iIndent != item->indent)
 		changed |= LVIF_INDENT;
 	if (source->mask & LVIF_GROUPID)
-		item->group = source->iGroupId;
+		join_group(list, item, source->iGroupId);
 
 	if (changed) {
 		LPARAM param = (changed & LVIF_PARAM) ? source->lParam : item->param;
@@ -3793,6 +3826,7 @@ static LRESULT list_create(list_state *list, HWND window, const CREATESTRUCTW *c
 
 static void free_state(list_state *list)
 {
+	groups_release(&list->groups);
 	release(list->items);
 	release(list->columns);
 	release(list->ranges);
@@ -4524,6 +4558,12 @@ static LRESULT list_message(list_state *list, HWND window, UINT message, WPARAM 
 	return DefWindowProcW(window, message, wparam, lparam);
 }
 
+static BOOL made_by_sixth(void)
+{
+	DLLVERSIONINFO version = {sizeof(version)};
+	return SUCCEEDED(DllGetVersion(&version)) && version.dwMajorVersion >= 6;
+}
+
 static LRESULT CALLBACK list_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
 	list_state *list = state_of(window);
@@ -4536,6 +4576,7 @@ static LRESULT CALLBACK list_proc(HWND window, UINT message, WPARAM wparam, LPAR
 			return FALSE;
 		list->window = window;
 		list->parent = create->hwndParent;
+		list->sixth = made_by_sixth();
 		list->focus = list->mark = list->hot = list->tip_item = NO_ITEM;
 		list->edit_item = NO_ITEM;
 		list->selected_column = NO_ITEM;
