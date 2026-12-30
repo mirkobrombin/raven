@@ -93,3 +93,56 @@ SINK(PushLayer, me self, const D2D1_LAYER_PARAMETERS1 *layer, ID2D1Layer *kept)
 }
 SINK(PopAxisAlignedClip, me self) { ID2D1RenderTarget_PopAxisAlignedClip(target); return S_OK; }
 SINK(PopLayer, me self) { ID2D1RenderTarget_PopLayer(target); return S_OK; }
+
+static void *const methods[] = {sink_QueryInterface, sink_count, sink_count, sink_BeginDraw, sink_EndDraw, sink_SetAntialiasMode, sink_SetTags,
+	sink_SetTextAntialiasMode, sink_SetTextRenderingParams, sink_SetTransform, sink_SetPrimitiveBlend, sink_SetUnitMode, sink_Clear, sink_DrawGlyphRun,
+	sink_DrawLine, sink_DrawGeometry, sink_DrawRectangle, sink_DrawBitmap, sink_DrawImage, sink_DrawGdiMetafile, sink_FillMesh, sink_FillOpacityMask,
+	sink_FillGeometry, sink_FillRectangle, sink_PushAxisAlignedClip, sink_PushLayer, sink_PopAxisAlignedClip, sink_PopLayer};
+static void *const *const sink = methods;
+
+static HRESULT stream(ID2D1CommandList *list)
+{
+	return ((HRESULT (STDMETHODCALLTYPE *)(void *, const void *))(*(void ***)list)[4])(list, &sink);
+}
+
+static const D2D1_MATRIX_3X2_F still = {{{1, 0, 0, 1, 0, 0}}}, moved = {{{1.5f, 0.25f, 0, 1, 6, 2}}};
+
+/* Rectangles, a dashed line, an ellipse with a gradient, a bitmap, and all of it again in a clip and in a layer. */
+static BOOL draw(ID2D1Factory *factory, ID2D1Bitmap *bitmap)
+{
+	static const D2D1_COLOR_F red = {1, 0, 0, 1}, blue = {0, 0, 1, 0.5f};
+	static const D2D1_RECT_F square = {4, 4, 20, 12}, clip = {8, 20, 40, 60}, place = {24, 30, 40, 46};
+	static const D2D1_GRADIENT_STOP colors[] = {{0, {0, 1, 0, 1}}, {1, {0, 0, 1, 1}}};
+	static const D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES span = {{10, 20}, {40, 50}};
+	static const D2D1_ELLIPSE ellipse = {{26, 36}, 14, 10};
+	static const D2D1_POINT_2F from = {2, 50}, to = {60, 54};
+	const D2D1_STROKE_STYLE_PROPERTIES dashed = {D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_FLAT, D2D1_LINE_JOIN_BEVEL, 4,
+		D2D1_DASH_STYLE_DASH, 1};
+	const D2D1_LAYER_PARAMETERS faint = {{0, 0, 64, 40}, NULL, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, still, 0.5f, NULL};
+	ID2D1SolidColorBrush *paint, *glass;
+	ID2D1GradientStopCollection *stops;
+	ID2D1LinearGradientBrush *gradient;
+	ID2D1StrokeStyle *style;
+	if (FAILED(ID2D1RenderTarget_CreateSolidColorBrush(target, &red, NULL, &paint)) || FAILED(ID2D1RenderTarget_CreateSolidColorBrush(target, &blue, NULL, &glass)) ||
+		FAILED(ID2D1RenderTarget_CreateGradientStopCollection(target, colors, 2, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_MIRROR, &stops)) ||
+		FAILED(ID2D1RenderTarget_CreateLinearGradientBrush(target, &span, NULL, stops, &gradient)) ||
+		FAILED(ID2D1Factory_CreateStrokeStyle(factory, &dashed, NULL, 0, &style)))
+		return FALSE;
+	ID2D1RenderTarget_FillRectangle(target, &square, (ID2D1Brush *)paint);
+	ID2D1RenderTarget_SetTransform(target, &moved);
+	ID2D1RenderTarget_DrawRectangle(target, &square, (ID2D1Brush *)glass, 3, NULL);
+	ID2D1RenderTarget_SetTransform(target, &still);
+	ID2D1RenderTarget_DrawLine(target, from, to, (ID2D1Brush *)paint, 4, style);
+	ID2D1RenderTarget_PushAxisAlignedClip(target, &clip, D2D1_ANTIALIAS_MODE_ALIASED);
+	ID2D1RenderTarget_FillEllipse(target, &ellipse, (ID2D1Brush *)gradient);
+	ID2D1RenderTarget_PushLayer(target, &faint, NULL);
+	ID2D1RenderTarget_DrawBitmap(target, bitmap, &place, 0.75f, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, NULL);
+	ID2D1RenderTarget_PopLayer(target);
+	ID2D1RenderTarget_PopAxisAlignedClip(target);
+	ID2D1StrokeStyle_Release(style);
+	ID2D1LinearGradientBrush_Release(gradient);
+	ID2D1GradientStopCollection_Release(stops);
+	ID2D1SolidColorBrush_Release(glass);
+	ID2D1SolidColorBrush_Release(paint);
+	return TRUE;
+}
