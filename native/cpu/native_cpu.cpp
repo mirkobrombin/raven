@@ -1,5 +1,6 @@
 #include "native_cpu.h"
 #include "cpu/linux_side.h"
+#include "cpu/side_memory.h"
 #include "agent.h"
 #include "agent_tasks.h"
 #include "served_queue.h"
@@ -960,6 +961,8 @@ struct NativeProcess::State {
 	void require_stopped() const;
 	void require_memory() const;
 	bool covers(uint64_t address, size_t size, int protection) const;
+	// Whether the range is none of the guest's own mappings, in a guest whose Linux side makes mappings the runtime does not see.
+	bool beyond(uint64_t address, size_t size) const;
 	uint8_t *shared_memory(uint64_t address, size_t &size) const;
 	// The served block of the thread whose TEB is at `teb`, where it stamps its system calls with RAVEN_CYCLES; null for one without.
 	uint64_t *served_block_of(uint64_t teb) const
@@ -1097,6 +1100,18 @@ bool NativeProcess::State::covers(uint64_t address, size_t size, int protection)
 		address = std::min(end, mapping.address + mapping.size);
 	}
 	return true;
+}
+
+bool NativeProcess::State::beyond(uint64_t address, size_t size) const
+{
+	std::lock_guard memory(memory_lock);
+	if (!child->linux_side || size > UINT64_MAX - address)
+		return false;
+	const auto after = mappings.lower_bound(address + size);
+	if (after == mappings.begin())
+		return true;
+	const auto &last = std::prev(after)->second;
+	return last.address + last.size <= address;
 }
 
 // Empties the x87 and vector registers of an extended state, as Windows starts a thread; the control words and the memory keys stay.
@@ -1371,8 +1386,12 @@ std::vector<uint8_t> NativeProcess::read_memory(uint64_t address, size_t size) c
 {
 	std::lock_guard memory(state->memory_lock);
 	state->require_memory();
-	if (!state->covers(address, size, PROT_READ))
+	if (!state->covers(address, size, PROT_READ)) {
+		if (std::vector<uint8_t> result(state->beyond(address, size) ? size : 0);
+			!result.empty() && read_side_memory(state->memory_reader(), address, result.data(), size))
+			return result;
 		throw std::runtime_error("native read exceeds readable guest memory" + (std::getenv("RAVEN_TRACE_API") ? " at " + std::to_string(address) + "+" + std::to_string(size) : std::string()));
+	}
 	std::vector<uint8_t> result(size);
 	for (size_t offset = 0; offset < size;) {
 		size_t count = size - offset;
@@ -1571,6 +1590,11 @@ void NativeProcess::write_memory(uint64_t address, std::span<const uint8_t> byte
 	std::lock_guard memory(state->memory_lock);
 	state->trap_page.clear();
 	validate_write_memory(address,bytes.size());
+	if (!bytes.empty() && state->beyond(address, bytes.size())) {
+		if (!write_side_memory(state->memory_reader(), address, bytes.data(), bytes.size()))
+			throw std::runtime_error("native write exceeds writable guest memory");
+		return;
+	}
 	for (size_t offset = 0; offset < bytes.size();) {
 		size_t count = bytes.size() - offset;
 		if (auto *shared = state->shared_memory(address + offset, count)) {
@@ -1593,7 +1617,8 @@ void NativeProcess::validate_write_memory(uint64_t address,size_t size) const
 {
 	std::lock_guard memory(state->memory_lock);
 	state->require_memory();
-	if (!state->covers(address,size,PROT_WRITE)) throw std::runtime_error("native write exceeds writable guest memory");
+	if (!state->covers(address,size,PROT_WRITE) &&
+		!(state->beyond(address,size) && side_memory_open(state->memory_reader(),address,size,true))) throw std::runtime_error("native write exceeds writable guest memory");
 }
 
 uint64_t NativeProcess::compare_exchange(uint64_t address, uint64_t expected, uint64_t desired, size_t size)
