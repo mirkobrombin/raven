@@ -188,6 +188,26 @@ HRESULT winrt_stream_read_all(void *stream, BYTE **bytes, UINT32 *length);
 /* A new stream over what a stream of this file is over, from the start, with a content type: IRandomAccessStreamWithContentType.
  * E_NOTIMPL for a stream of another component. */
 HRESULT winrt_stream_typed(void *stream, const WCHAR *content_type, void **out);
+/* Windows.Storage.Streams.IRandomAccessStream {905a0fe1-bc53-11df-8c49-001e4fc686da} of any object, which the headers of some MinGW
+ * releases only name. */
+typedef struct winrt_random_stream {
+	const struct winrt_random_stream_table *lpVtbl;
+} winrt_random_stream;
+struct winrt_random_stream_table {
+	HRESULT(STDMETHODCALLTYPE *QueryInterface)(winrt_random_stream *self, REFIID iid, void **out);
+	ULONG(STDMETHODCALLTYPE *AddRef)(winrt_random_stream *self);
+	ULONG(STDMETHODCALLTYPE *Release)(winrt_random_stream *self);
+	void *inspectable[3];
+	HRESULT(STDMETHODCALLTYPE *get_Size)(winrt_random_stream *self, UINT64 *size);
+	HRESULT(STDMETHODCALLTYPE *put_Size)(winrt_random_stream *self, UINT64 size);
+	HRESULT(STDMETHODCALLTYPE *GetInputStreamAt)(winrt_random_stream *self, UINT64 position, void **stream);
+	HRESULT(STDMETHODCALLTYPE *GetOutputStreamAt)(winrt_random_stream *self, UINT64 position, void **stream);
+	HRESULT(STDMETHODCALLTYPE *get_Position)(winrt_random_stream *self, UINT64 *position);
+	HRESULT(STDMETHODCALLTYPE *Seek)(winrt_random_stream *self, UINT64 position);
+	HRESULT(STDMETHODCALLTYPE *CloneStream)(winrt_random_stream *self, winrt_random_stream **copy);
+	HRESULT(STDMETHODCALLTYPE *get_CanRead)(winrt_random_stream *self, boolean *can);
+	HRESULT(STDMETHODCALLTYPE *get_CanWrite)(winrt_random_stream *self, boolean *can);
+};
 /* An IStream over any IRandomAccessStream, from istream.c: it moves the position of that stream. */
 HRESULT winrt_istream_over(void *stream, REFIID iid, void **out);
 

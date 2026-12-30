@@ -7,10 +7,12 @@
 #define INITGUID
 #include "winrt.h"
 
-typedef __x_ABI_CWindows_CStorage_CStreams_CIRandomAccessStream random_type;
+typedef winrt_random_stream random_type;
 typedef __x_ABI_CWindows_CStorage_CStreams_CIInputStream input_type;
 typedef __x_ABI_CWindows_CStorage_CStreams_CIOutputStream output_type;
 typedef __x_ABI_CWindows_CStorage_CStreams_CIBuffer buffer_type;
+
+static const IID iid_random_stream = {0x905a0fe1, 0xbc53, 0x11df, {0x8c, 0x49, 0x00, 0x1e, 0x4f, 0xc6, 0x86, 0xda}};
 
 #define PIECE (1u << 20)
 
@@ -226,7 +228,7 @@ HRESULT winrt_istream_over(void *stream, REFIID iid, void **out)
 		return E_OUTOFMEMORY;
 	self->table = &over_table;
 	self->refs = 1;
-	HRESULT result = ((IUnknown *)stream)->lpVtbl->QueryInterface((IUnknown *)stream, &IID___x_ABI_CWindows_CStorage_CStreams_CIRandomAccessStream,
+	HRESULT result = ((IUnknown *)stream)->lpVtbl->QueryInterface((IUnknown *)stream, &iid_random_stream,
 		(void **)&self->stream);
 	if (SUCCEEDED(result) && SUCCEEDED(self->stream->lpVtbl->get_CanRead(self->stream, &can)) && can)
 		result = self->stream->lpVtbl->QueryInterface(self->stream, &IID___x_ABI_CWindows_CStorage_CStreams_CIInputStream, (void **)&self->input);

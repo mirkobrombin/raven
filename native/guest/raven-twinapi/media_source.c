@@ -17,8 +17,9 @@
 #endif
 
 typedef __x_ABI_CWindows_CFoundation_CIUriRuntimeClass uri_type;
-typedef __x_ABI_CWindows_CStorage_CStreams_CIRandomAccessStream random_type;
+typedef winrt_random_stream random_type;
 
+static const IID iid_random_stream = {0x905a0fe1, 0xbc53, 0x11df, {0x8c, 0x49, 0x00, 0x1e, 0x4f, 0xc6, 0x86, 0xda}};
 static const IID iid_source2 = {0x2eb61048, 0x655f, 0x4c37, {0xb8, 0x13, 0xb4, 0xe4, 0x5d, 0xfa, 0x0a, 0xbe}};
 static const IID iid_source3 = {0xb59f0d9b, 0x4b6e, 0x41ed, {0xbb, 0xb4, 0x7c, 0x75, 0x09, 0xa9, 0x94, 0xad}};
 static const IID iid_source4 = {0xbdafad57, 0x8eff, 0x4c63, {0x85, 0xa6, 0x84, 0xde, 0x0a, 0xe3, 0xe4, 0xf2}};
@@ -456,7 +457,7 @@ HRESULT media_source_from_stream(void *stream, void **out)
 	struct media_source *self = new_source();
 	if (!self)
 		return E_OUTOFMEMORY;
-	return give(self, ((IUnknown *)stream)->lpVtbl->QueryInterface((IUnknown *)stream, &IID___x_ABI_CWindows_CStorage_CStreams_CIRandomAccessStream,
+	return give(self, ((IUnknown *)stream)->lpVtbl->QueryInterface((IUnknown *)stream, &iid_random_stream,
 		(void **)&self->stream), out);
 }
 
