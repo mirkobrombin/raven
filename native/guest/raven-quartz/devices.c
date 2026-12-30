@@ -6,6 +6,7 @@
 #include "devices.h"
 #include "filter_data.h"
 #include <olectl.h>
+#include <vfw.h>
 
 /* A filter that names itself, and one that the class of a category or the older registration names. */
 static const WCHAR scheme[] = L"@device:sw:", managed_scheme[] = L"@device:cm:";
@@ -52,6 +53,8 @@ typedef struct {
 	const known_filter *known;
 	/* It was registered through the older interface, and the instance is its class. */
 	BOOL older;
+	/* It is a codec of Video for Windows that packs pictures, and the instance is its code of four characters. */
+	BOOL codec;
 	WCHAR instance[160];
 } device;
 
@@ -164,6 +167,33 @@ static HRESULT older_value(const device *self, const WCHAR *name, VARIANT *out)
 	return status;
 }
 
+/* The codec tells its name when it is asked itself; what is installed is a file. */
+static BOOL about_codec(const WCHAR *instance, ICINFO *out)
+{
+	DWORD handler = mmioFOURCC(' ', ' ', ' ', ' ');
+	for (UINT at = 0; at < 4 && instance[at]; ++at)
+		((char *)&handler)[at] = (char)instance[at];
+	const HIC codec = ICOpen(ICTYPE_VIDEO, handler, ICMODE_COMPRESS);
+	if (!codec)
+		return FALSE;
+	const BOOL told = ICGetInfo(codec, out, sizeof *out) != 0;
+	ICClose(codec);
+	return told;
+}
+
+static HRESULT codec_value(const device *self, const WCHAR *name, VARIANT *out)
+{
+	WCHAR text[40];
+	ICINFO about;
+	if (!lstrcmpiW(name, L"FccHandler"))
+		return give_text(self->instance, out);
+	if (!lstrcmpiW(name, L"CLSID"))
+		return StringFromGUID2(&CLSID_AVICo, text, ARRAYSIZE(text)), give_text(text, out);
+	if (lstrcmpiW(name, L"FriendlyName"))
+		return HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+	return give_text(about_codec(self->instance, &about) && *about.szDescription ? about.szDescription : self->instance, out);
+}
+
 static HRESULT value_of(const device *self, const WCHAR *name, VARIANT *out)
 {
 	WCHAR path[256];
@@ -173,6 +203,8 @@ static HRESULT value_of(const device *self, const WCHAR *name, VARIANT *out)
 		return known_value(self->known, name, out);
 	if (self->older)
 		return older_value(self, name, out);
+	if (self->codec)
+		return codec_value(self, name, out);
 	key_of(&self->category, self->instance, path);
 	if (FAILED(status = registry_result(RegOpenKeyExW(HKEY_CLASSES_ROOT, path, 0, KEY_READ, &key))))
 		return status;
@@ -215,7 +247,7 @@ static HRESULT WINAPI bag_write(IPropertyBag *self, LPCOLESTR name, VARIANT *val
 	HKEY key;
 	if (!name || !value)
 		return E_POINTER;
-	if (mine->known || mine->older)
+	if (mine->known || mine->older || mine->codec)
 		return E_ACCESSDENIED;
 	key_of(&mine->category, mine->instance, path);
 	if (FAILED(status = registry_result(RegCreateKeyExW(HKEY_CLASSES_ROOT, path, 0, NULL, 0, KEY_WRITE, NULL, &key, NULL))))
@@ -313,7 +345,7 @@ static HRESULT WINAPI face_name(IMoniker *self, IBindCtx *context, IMoniker *lef
 		return E_POINTER;
 	if (!(*out = CoTaskMemAlloc((ARRAYSIZE(scheme) + 40 + lstrlenW(mine->instance)) * sizeof **out)))
 		return E_OUTOFMEMORY;
-	lstrcpyW(*out, mine->older ? managed_scheme : scheme);
+	lstrcpyW(*out, mine->older || mine->codec ? managed_scheme : scheme);
 	StringFromGUID2(&mine->category, *out + lstrlenW(*out), 40);
 	lstrcatW(*out, L"\\");
 	lstrcatW(*out, mine->instance);
@@ -400,6 +432,14 @@ static HRESULT make_older(const WCHAR *instance, IMoniker **out)
 	return status;
 }
 
+static HRESULT make_codec(const WCHAR *instance, IMoniker **out)
+{
+	const HRESULT status = make_moniker(&CLSID_VideoCompressorCategory, instance, NULL, out);
+	if (SUCCEEDED(status))
+		of_face(*out)->codec = TRUE;
+	return status;
+}
+
 HRESULT parse_moniker(const WCHAR *text, IMoniker **out)
 {
 	const WCHAR *at = text + ARRAYSIZE(scheme) - 1;
@@ -416,6 +456,8 @@ HRESULT parse_moniker(const WCHAR *text, IMoniker **out)
 	at += 39;
 	if (text[8] == managed_scheme[8] && same(&identity, &CLSID_LegacyAmFilterCategory))
 		return make_older(at, out);
+	if (text[8] == managed_scheme[8] && same(&identity, &CLSID_VideoCompressorCategory))
+		return make_codec(at, out);
 	for (index = 0; index < ARRAYSIZE(known); ++index)
 		if (same(known[index].category, &identity) && !lstrcmpiW(known[index].instance, at))
 			return make_moniker(&identity, at, &known[index], out);
@@ -529,19 +571,39 @@ HRESULT list_monikers(IMoniker **monikers, ULONG count, IEnumMoniker **out)
 	return S_OK;
 }
 
+/* The installed codecs that pack pictures: how many there may be, or those there are. */
+static ULONG gather_codecs(IMoniker **out)
+{
+	ULONG count = 0;
+	ICINFO about;
+	for (DWORD index = 0; index < 256 && ICInfo(ICTYPE_VIDEO, index, &about); ++index) {
+		WCHAR instance[5] = {0};
+		if (!out) {
+			++count;
+			continue;
+		}
+		for (UINT at = 0; at < 4; ++at)
+			instance[at] = ((const BYTE *)&about.fccHandler)[at];
+		if (about_codec(instance, &about) && SUCCEEDED(make_codec(instance, &out[count])))
+			++count;
+	}
+	return count;
+}
+
 HRESULT gather(REFGUID category, IMoniker ***out, ULONG *count)
 {
 	WCHAR path[256], instance[160];
 	DWORD kept = 0, older = 0, index;
 	HKEY key = NULL, older_key = NULL;
 	IMoniker **found;
+	const BOOL codecs = same(category, &CLSID_VideoCompressorCategory);
 	*count = 0;
 	key_of(category, NULL, path);
 	if (!RegOpenKeyExW(HKEY_CLASSES_ROOT, path, 0, KEY_READ, &key))
 		RegQueryInfoKeyW(key, NULL, NULL, NULL, &kept, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
 	if (same(category, &CLSID_LegacyAmFilterCategory) && !RegOpenKeyExW(HKEY_CLASSES_ROOT, L"Filter", 0, KEY_READ, &older_key))
 		RegQueryInfoKeyW(older_key, NULL, NULL, NULL, &older, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
-	if ((*out = found = LocalAlloc(LPTR, (ARRAYSIZE(known) + kept + older + 1) * sizeof *found))) {
+	if ((*out = found = LocalAlloc(LPTR, (ARRAYSIZE(known) + kept + older + (codecs ? gather_codecs(NULL) : 0) + 1) * sizeof *found))) {
 		for (index = 0; index < ARRAYSIZE(known); ++index)
 			if (same(known[index].category, category) && SUCCEEDED(make_moniker(category, known[index].instance, &known[index], &found[*count])))
 				++*count;
@@ -557,6 +619,8 @@ HRESULT gather(REFGUID category, IMoniker ***out, ULONG *count)
 				SUCCEEDED(make_older(instance, &found[*count])))
 				++*count;
 		}
+		if (codecs)
+			*count += gather_codecs(found + *count);
 	}
 	if (older_key)
 		RegCloseKey(older_key);
