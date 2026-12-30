@@ -272,3 +272,84 @@ static HRESULT WINAPI transform_input_info(IMFTransform *face, DWORD stream, MFT
 	LeaveCriticalSection(&self->lock);
 	return S_OK;
 }
+
+/* An encoded sample is never larger than the picture, but for the smallest ones. */
+static HRESULT WINAPI transform_output_info(IMFTransform *face, DWORD stream, MFT_OUTPUT_STREAM_INFO *info)
+{
+	encoder *const self = owner(face);
+	if (!info)
+		return E_POINTER;
+	if (stream)
+		return MF_E_INVALIDSTREAMNUMBER;
+	ZeroMemory(info, sizeof *info);
+	info->dwFlags = MFT_OUTPUT_STREAM_WHOLE_SAMPLES | MFT_OUTPUT_STREAM_SINGLE_SAMPLE_PER_BUFFER;
+	EnterCriticalSection(&self->lock);
+	info->cbSize = self->types[MAKES] ? max(picture_size(&self->track.kept), SMALLEST_ROOM) : 0;
+	LeaveCriticalSection(&self->lock);
+	return S_OK;
+}
+
+static HRESULT WINAPI transform_attributes(IMFTransform *face, IMFAttributes **out)
+{
+	if (!out)
+		return E_POINTER;
+	IMFAttributes_AddRef(*out = owner(face)->attributes);
+	return S_OK;
+}
+
+static HRESULT WINAPI transform_stream_attributes(IMFTransform *face, DWORD stream, IMFAttributes **out) { return E_NOTIMPL; }
+static HRESULT WINAPI transform_delete_input(IMFTransform *face, DWORD stream) { return E_NOTIMPL; }
+static HRESULT WINAPI transform_add_inputs(IMFTransform *face, DWORD count, DWORD *ids) { return E_NOTIMPL; }
+
+/* The pictures the output is made from have its size and its rate. */
+static HRESULT WINAPI transform_offer_input(IMFTransform *face, DWORD stream, DWORD index, IMFMediaType **out)
+{
+	encoder *const self = owner(face);
+	IMFMediaType *made = NULL;
+	HRESULT status;
+	UINT64 both;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (stream)
+		return MF_E_INVALIDSTREAMNUMBER;
+	EnterCriticalSection(&self->lock);
+	status = !self->types[MAKES] ? MF_E_TRANSFORM_TYPE_NOT_SET : index >= OFFERED ? MF_E_NO_MORE_TYPES : MFCreateMediaType(&made);
+	if (SUCCEEDED(status) && SUCCEEDED(status = IMFMediaType_SetGUID(made, &MF_MT_MAJOR_TYPE, &MFMediaType_Video)) &&
+		SUCCEEDED(status = IMFMediaType_SetGUID(made, &MF_MT_SUBTYPE, pictures[index].subtype)) &&
+		SUCCEEDED(status = IMFMediaType_SetUINT32(made, &MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive))) {
+		if (SUCCEEDED(IMFMediaType_GetUINT64(self->types[MAKES], &MF_MT_FRAME_SIZE, &both)))
+			IMFMediaType_SetUINT64(made, &MF_MT_FRAME_SIZE, both);
+		if (SUCCEEDED(IMFMediaType_GetUINT64(self->types[MAKES], &MF_MT_FRAME_RATE, &both)))
+			IMFMediaType_SetUINT64(made, &MF_MT_FRAME_RATE, both);
+	}
+	LeaveCriticalSection(&self->lock);
+	if (SUCCEEDED(status))
+		*out = made;
+	else if (made)
+		IMFMediaType_Release(made);
+	return status;
+}
+
+/* Size, rate and bitrate are the program's to add. */
+static HRESULT WINAPI transform_offer_output(IMFTransform *face, DWORD stream, DWORD index, IMFMediaType **out)
+{
+	encoder *const self = owner(face);
+	HRESULT status;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (stream)
+		return MF_E_INVALIDSTREAMNUMBER;
+	if (index)
+		return MF_E_NO_MORE_TYPES;
+	if (FAILED(status = MFCreateMediaType(out)))
+		return status;
+	if (FAILED(status = IMFMediaType_SetGUID(*out, &MF_MT_MAJOR_TYPE, &MFMediaType_Video)) ||
+		FAILED(status = IMFMediaType_SetGUID(*out, &MF_MT_SUBTYPE, self->hevc ? &MFVideoFormat_HEVC : &MFVideoFormat_H264)) ||
+		FAILED(status = IMFMediaType_SetUINT32(*out, &MF_MT_MPEG2_PROFILE, self->hevc ? HEVC_MAIN : H264_MAIN))) {
+		IMFMediaType_Release(*out);
+		*out = NULL;
+	}
+	return status;
+}
