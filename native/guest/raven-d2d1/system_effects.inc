@@ -617,3 +617,53 @@ static void transfer_pixels(struct effect *effect, enum transfer kind, float *pi
 		premultiply(pixels + at * 4);
 	}
 }
+
+/* Works on the pixels if the effect is one of these. */
+static BOOL color_pixels(struct effect *effect, float *pixels, size_t count)
+{
+	const CLSID *clsid = &effect->clsid;
+	const enum transfer kind = transfer_of(clsid);
+	float m[3][3];
+	size_t at;
+	int channel;
+	if (kind != TRANSFER_NONE) {
+		transfer_pixels(effect, kind, pixels, count);
+	} else if (color_matrix_of(effect, m)) {
+		for (at = 0; at < count; ++at) {
+			float *pixel = pixels + at * 4;
+			const float red = pixel[0], green = pixel[1], blue = pixel[2];
+			for (channel = 0; channel < 3; ++channel)
+				pixel[channel] = m[channel][0] * red + m[channel][1] * green + m[channel][2] * blue;
+		}
+	} else if (same_guid(clsid, &CLSID_D2D1LuminanceToAlpha)) {
+		for (at = 0; at < count; ++at) {
+			float *pixel = pixels + at * 4;
+			pixel[3] = 0.2125f * pixel[0] + 0.7154f * pixel[1] + 0.0721f * pixel[2];
+			pixel[0] = pixel[1] = pixel[2] = 0;
+		}
+	} else if (same_guid(clsid, &CLSID_D2D1Exposure)) {
+		float stops = 0, scale;
+		effect_property(effect, 0, &stops, sizeof(stops));
+		scale = fpow(2, stops);
+		for (at = 0; at < count; ++at)
+			for (channel = 0; channel < 3; ++channel)
+				pixels[at * 4 + channel] *= scale;
+	} else if (same_guid(clsid, &CLSID_D2D1Tint)) {
+		D2D1_VECTOR_4F color = {1, 1, 1, 1};
+		BOOL clamp = FALSE;
+		effect_property(effect, 0, &color, sizeof(color));
+		effect_property(effect, 1, &clamp, sizeof(clamp));
+		for (at = 0; at < count; ++at) {
+			float *pixel = pixels + at * 4;
+			pixel[0] *= color.x * color.w;
+			pixel[1] *= color.y * color.w;
+			pixel[2] *= color.z * color.w;
+			pixel[3] *= color.w;
+			for (channel = 0; clamp && channel < 4; ++channel)
+				pixel[channel] = clamp01(pixel[channel]);
+		}
+	} else
+		/* What an image says of its opacity changes no pixel, and neither does the resolution it is meant for at the one kept here. */
+		return same_guid(clsid, &CLSID_D2D1OpacityMetadata) || same_guid(clsid, &CLSID_D2D1DpiCompensation);
+	return TRUE;
+}

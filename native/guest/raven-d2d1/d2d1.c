@@ -7217,6 +7217,7 @@ static void link_render(const struct link *link, const D2D1_RECT_L *area, float 
  * Each works on its input's pixels in place. Those that change colors work on them unpremultiplied, as Direct2D's own do. */
 static float fpow(float x, float y);
 static float fexp(float x);
+void WINAPI D2D1SinCos(FLOAT angle, FLOAT *s, FLOAT *c);
 
 /* Properties of system effects the headers here leave out, by their documented indices and values. */
 enum {
@@ -7499,6 +7500,8 @@ static void premultiply(float *pixel)
 
 static float clamp01(float value) { return value < 0 ? 0 : value > 1 ? 1 : value; }
 
+static BOOL color_pixels(struct effect *effect, float *pixels, size_t count);
+
 static void system_pixels(struct effect *effect, float *pixels, size_t count)
 {
 	const CLSID *clsid = &effect->clsid;
@@ -7593,7 +7596,7 @@ static void system_pixels(struct effect *effect, float *pixels, size_t count)
 			pixel[2] = 1 - pixel[2];
 			premultiply(pixel);
 		}
-	} else {
+	} else if (!color_pixels(effect, pixels, count)) {
 		/* Each such effect is named once, by the first part of its CLSID. */
 		static DWORD told[16];
 		static LONG told_count;
