@@ -303,6 +303,29 @@ int raven_entry(void)
 		return 36;
 	if ((drawn[9 * 16 + 9] & 0xffffff) != 0x0000ff || (drawn[1 * 16 + 1] & 0xffffff) != 0xffffff || (drawn[13 * 16 + 13] & 0xffffff) != 0xffffff)
 		return 37;
+	/* A list recorded with no target before it keeps all that is drawn, and is drawn anew at the size it is asked for: an edge between two
+	   pixels of the list lies on a whole one at twice the size. */
+	ID2D1CommandList *free_list = NULL;
+	D2D1_RECT_F between = {4.5f, 4.5f, 8, 8};
+	D2D1_MATRIX_3X2_F doubled = {2.0f, 0, 0, 2.0f, 0, 0}, plain = {1.0f, 0, 0, 1.0f, 0, 0};
+	if (FAILED(ID2D1DeviceContext_CreateCommandList(drawing, &free_list)))
+		return 60;
+	ID2D1RenderTarget_BeginDraw(target);
+	ID2D1DeviceContext_SetTarget(drawing, NULL);
+	ID2D1DeviceContext_SetTarget(drawing, (ID2D1Image *)free_list);
+	ID2D1RenderTarget_FillRectangle(target, &between, (ID2D1Brush *)brush);
+	ID2D1DeviceContext_SetTarget(drawing, previous);
+	if (FAILED(((close_list)(*(void ***)free_list)[5])(free_list)))
+		return 61;
+	ID2D1RenderTarget_Clear(target, &white);
+	ID2D1RenderTarget_SetTransform(target, &doubled);
+	ID2D1DeviceContext_DrawImage(drawing, (ID2D1Image *)free_list, NULL, NULL, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
+	ID2D1RenderTarget_SetTransform(target, &plain);
+	if (FAILED(ID2D1RenderTarget_EndDraw(target, NULL, NULL)) || FAILED(IWICBitmap_CopyPixels(pixels, &whole, 64, sizeof drawn, (BYTE *)drawn)))
+		return 62;
+	if ((drawn[8 * 16 + 8] & 0xffffff) != 0xffffff || (drawn[9 * 16 + 9] & 0xffffff) != 0x0000ff || (drawn[15 * 16 + 15] & 0xffffff) != 0x0000ff)
+		return 63;
+	IUnknown_Release((IUnknown *)free_list);
 	IUnknown_Release((IUnknown *)previous);
 	IUnknown_Release((IUnknown *)brush);
 	IUnknown_Release((IUnknown *)list);
