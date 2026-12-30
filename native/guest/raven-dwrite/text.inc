@@ -34,6 +34,9 @@ typedef struct {
 	float width, height, baseline;
 	TextRun *runs;
 	UINT32 run_count;
+	/* A line too wide for the layout shows its characters up to `cut` and from `resumed`, with the trimming sign between them. */
+	BOOL trimmed;
+	UINT32 cut, resumed;
 } TextLine;
 
 typedef struct {
@@ -723,6 +726,59 @@ static void measure_line(const TextLayout *layout, TextLine *line, UINT32 conten
 	*with_space = pen;
 }
 
+/* The advance a character of a line adds, which is that of its cluster for the first one alone. */
+static float unit_advance(const TextRun *run, UINT32 unit)
+{
+	return unit && run->cluster_map[unit] == run->cluster_map[unit - 1] ? 0 : run->advances[run->cluster_map[unit]];
+}
+
+static float width_between(const TextLine *line, UINT32 from, UINT32 to)
+{
+	float width = 0;
+	UINT32 index, unit;
+	for (index = 0; index < line->run_count; ++index)
+		for (unit = 0; unit < line->runs[index].length; ++unit)
+			if (line->runs[index].start + unit >= from && line->runs[index].start + unit < to)
+				width += unit_advance(&line->runs[index], unit);
+	return width;
+}
+
+/* Shortens a line that is too wide so that it fits with the trimming sign. With a delimiter the text from the last ones on stays, as the
+ * name at the end of a path. */
+static void trim_line(const TextLayout *layout, TextLine *line, UINT32 content_end)
+{
+	DWRITE_INLINE_OBJECT_METRICS sign = {0};
+	UINT32 index, unit, left = layout->trimming.delimiterCount;
+	float room, pen = 0;
+	if (layout->sign && FAILED(IDWriteInlineObject_GetMetrics(layout->sign, &sign)))
+		sign.width = 0;
+	line->trimmed = TRUE;
+	line->cut = line->start;
+	line->resumed = content_end;
+	while (layout->trimming.delimiter && left && line->resumed > line->start)
+		if (layout->text[--line->resumed] == layout->trimming.delimiter)
+			--left;
+	room = layout->max_width - sign.width - width_between(line, line->resumed, content_end);
+	if (left || room < 0) {
+		line->resumed = content_end;
+		room = layout->max_width - sign.width;
+	}
+	for (index = 0; index < line->run_count; ++index) {
+		const TextRun *run = &line->runs[index];
+		for (unit = 0; unit < run->length && run->start + unit < line->resumed; ++unit) {
+			if ((pen += unit_advance(run, unit)) > room)
+				break;
+			if (layout->trimming.granularity == DWRITE_TRIMMING_GRANULARITY_CHARACTER || line_may_end(layout, run->start + unit))
+				line->cut = run->start + unit + 1;
+		}
+		if (pen > room)
+			break;
+	}
+	if (line->cut < line->resumed && layout->text[line->cut] >= 0xdc00 && layout->text[line->cut] < 0xe000 && line->cut > line->start)
+		--line->cut;
+	line->width = width_between(line, line->start, line->cut) + sign.width + width_between(line, line->resumed, content_end);
+}
+
 /* Asks the objects for their size again: a program lays the same text out again after what an object stands for has grown. */
 static BOOL objects_changed(TextLayout *layout)
 {
@@ -865,6 +921,10 @@ static void relayout(TextLayout *layout)
 		{
 			float with_space;
 			measure_line(layout, line, content_end, &with_space);
+			if (layout->trimming.granularity != DWRITE_TRIMMING_GRANULARITY_NONE && line->width > layout->max_width) {
+				trim_line(layout, line, content_end);
+				with_space = line->width;
+			}
 			if (with_space > layout->widest_with_space)
 				layout->widest_with_space = with_space;
 		}
@@ -895,7 +955,7 @@ static HRESULT STDMETHODCALLTYPE tl_line_metrics(IDWriteTextLayout *self, DWRITE
 		metrics[index].newlineLength = line->newline;
 		metrics[index].height = line->height;
 		metrics[index].baseline = line->baseline;
-		metrics[index].isTrimmed = FALSE;
+		metrics[index].isTrimmed = line->trimmed;
 	}
 	return S_OK;
 }
@@ -1206,6 +1266,7 @@ static HRESULT draw_run(const TextLayout *layout, const TextLine *line, const Te
 static HRESULT STDMETHODCALLTYPE tl_draw(IDWriteTextLayout *self, void *context, IDWriteTextRenderer *renderer, FLOAT origin_x, FLOAT origin_y)
 {
 	TextLayout *layout = LAYOUT_OF(self);
+	DWRITE_INLINE_OBJECT_METRICS sign;
 	UINT32 line_index, run_index;
 	HRESULT result = S_OK;
 	float top;
@@ -1216,7 +1277,17 @@ static HRESULT STDMETHODCALLTYPE tl_draw(IDWriteTextLayout *self, void *context,
 		float pen = origin_x + alignment_offset(layout, line->width);
 		for (run_index = 0; SUCCEEDED(result) && run_index < line->run_count; ++run_index) {
 			const TextRun *run = &line->runs[run_index];
-			result = draw_run(layout, line, run, 0, run->length, context, renderer, &pen, top + line->baseline);
+			const UINT32 end = run->start + run->length, cut = line->trimmed ? line->cut : end;
+			if (run->start < cut)
+				result = draw_run(layout, line, run, 0, min(end, cut) - run->start, context, renderer, &pen, top + line->baseline);
+			if (SUCCEEDED(result) && line->trimmed && layout->sign && cut >= run->start && cut < end &&
+				SUCCEEDED(result = IDWriteInlineObject_GetMetrics(layout->sign, &sign))) {
+				result = renderer->lpVtbl->DrawInlineObject(renderer, context, pen, top + line->baseline - sign.baseline, layout->sign, FALSE, FALSE,
+					layout->effects[cut]);
+				pen += sign.width;
+			}
+			if (SUCCEEDED(result) && line->trimmed && end > line->resumed)
+				result = draw_run(layout, line, run, max(run->start, line->resumed) - run->start, run->length, context, renderer, &pen, top + line->baseline);
 		}
 		top += line->height;
 	}
@@ -1649,6 +1720,9 @@ static ULONG STDMETHODCALLTYPE sign_release(IDWriteInlineObject *self)
 static HRESULT STDMETHODCALLTYPE sign_draw(IDWriteInlineObject *self, void *context, IDWriteTextRenderer *renderer, FLOAT x, FLOAT y, WINBOOL sideways,
 	WINBOOL rtl, IUnknown *effect)
 {
+	const DWRITE_TEXT_RANGE whole = {0, 1};
+	/* The sign is drawn as the text it stands for. */
+	IDWriteTextLayout_SetDrawingEffect(SIGN_OF(self)->layout, effect, whole);
 	return IDWriteTextLayout_Draw(SIGN_OF(self)->layout, context, renderer, x, y);
 }
 static HRESULT STDMETHODCALLTYPE sign_metrics(IDWriteInlineObject *self, DWRITE_INLINE_OBJECT_METRICS *metrics)
