@@ -71,6 +71,9 @@ struct PackedEvent {
 	int32_t x = 0, y = 0;
 	// The menu the event is for, by its number.
 	uint64_t menu = 0;
+	// The lengths of the two texts of a composition, which follow the keymap, and its cursor.
+	uint32_t committed = 0, preedit = 0;
+	int32_t cursor_begin = -1, cursor_end = -1;
 };
 
 DesktopRect client_of(const DesktopWindow &window)
@@ -780,11 +783,18 @@ void NativeWindows::send_guest_event(uint64_t guest, const DesktopEvent &event)
 	const auto found = guests.find(guest);
 	const bool menu = found != guests.end() && found->second.menu;
 	std::vector<uint8_t> data;
-	pack(data, PackedEvent{event.wparam, event.lparam, uint32_t(event.kind), event.message, uint32_t(event.held_keys.size()),
-		uint32_t(event.keymap.size()), event.x, event.y, menu ? uint64_t(uint32_t(guest)) : 0});
+	PackedEvent packed{event.wparam, event.lparam, uint32_t(event.kind), event.message, uint32_t(event.held_keys.size()),
+		uint32_t(event.keymap.size()), event.x, event.y, menu ? uint64_t(uint32_t(guest)) : 0};
+	const TextComposition text = event.composition ? *event.composition : TextComposition{};
+	packed.committed = uint32_t(text.committed.size());
+	packed.preedit = uint32_t(text.preedit.size());
+	packed.cursor_begin = text.cursor_begin;
+	packed.cursor_end = text.cursor_end;
+	pack(data, packed);
 	for (const auto key : event.held_keys)
 		pack(data, key);
-	data.insert(data.end(), event.keymap.begin(), event.keymap.end());
+	for (const auto *part : {&event.keymap, &text.committed, &text.preedit})
+		data.insert(data.end(), part->begin(), part->end());
 	tell_guest(menu ? found->second.menu : guest, news_event, data);
 }
 
@@ -794,16 +804,28 @@ void NativeWindows::take_guest_event(uint64_t guest, const std::vector<uint8_t> 
 {
 	Unpacker reader{data};
 	PackedEvent packed;
-	if (!reader.take(packed) || packed.kind > uint32_t(DesktopEventKind::moved) || reader.left() < size_t(packed.held) * 4 + packed.keymap)
+	if (!reader.take(packed) || packed.kind > uint32_t(DesktopEventKind::moved) ||
+		reader.left() < size_t(packed.held) * 4 + packed.keymap + packed.committed + packed.preedit)
 		return;
 	DesktopEvent event{objects.window_root(guest), packed.message, packed.wparam, packed.lparam, DesktopEventKind(packed.kind), packed.x, packed.y};
 	event.held_keys.resize(packed.held);
 	for (auto &key : event.held_keys)
 		reader.take(key);
-	event.keymap.assign(data.begin() + ptrdiff_t(reader.at), data.begin() + ptrdiff_t(reader.at + packed.keymap));
+	const auto text = [&](uint32_t length) {
+		const auto from = data.begin() + ptrdiff_t(reader.at);
+		reader.at += length;
+		return std::string(from, from + ptrdiff_t(length));
+	};
+	event.keymap = text(packed.keymap);
+	if (event.kind == DesktopEventKind::composition) {
+		auto committed = text(packed.committed), preedit = text(packed.preedit);
+		event.composition = std::make_shared<TextComposition>(TextComposition{std::move(committed), std::move(preedit), packed.cursor_begin,
+			packed.cursor_end});
+	}
 	if (event.kind == DesktopEventKind::keyboard_focus)
 		event.window = event.lparam ? event.window : 0;
-	else if (event.kind == DesktopEventKind::key || event.kind == DesktopEventKind::modifiers || event.kind == DesktopEventKind::keymap)
+	else if (event.kind == DesktopEventKind::key || event.kind == DesktopEventKind::modifiers || event.kind == DesktopEventKind::keymap ||
+		event.kind == DesktopEventKind::composition)
 		event.window = 0;
 	else if (packed.menu) {
 		// The menu may have closed since.
@@ -915,6 +937,10 @@ bool NativeWindows::guest_key(const DesktopEvent &event)
 			key_down[event.message] = event.wparam != 0;
 			send_guest_event(taker, event);
 		}
+		return taker != 0;
+	case DesktopEventKind::composition:
+		if (guest_focus && !menu)
+			send_guest_event(guest_focus, event);
 		return taker != 0;
 	case DesktopEventKind::keyboard_focus:
 		// A menu takes the keyboard from the host window under it for as long as it is open.
