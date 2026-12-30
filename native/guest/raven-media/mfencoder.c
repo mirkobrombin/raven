@@ -353,3 +353,94 @@ static HRESULT WINAPI transform_offer_output(IMFTransform *face, DWORD stream, D
 	}
 	return status;
 }
+
+static HRESULT set_input(encoder *self, IMFMediaType *type, BOOL test)
+{
+	RavenMediaStreamAbout about;
+	unsigned index = 0;
+	GUID subtype;
+	if (!self->types[MAKES])
+		return MF_E_TRANSFORM_TYPE_NOT_SET;
+	if (!about_picture(type, &about, &subtype))
+		return MF_E_INVALIDMEDIATYPE;
+	while (index < PICTURES && !IsEqualGUID(pictures[index].subtype, &subtype))
+		++index;
+	if (index == PICTURES || about.width != self->track.kept.width || about.height != self->track.kept.height)
+		return MF_E_INVALIDMEDIATYPE;
+	about.format = pictures[index].format;
+	if (!about.rate_numerator || !about.rate_denominator) {
+		about.rate_numerator = self->track.kept.rate_numerator;
+		about.rate_denominator = self->track.kept.rate_denominator;
+	}
+	if (test)
+		return S_OK;
+	drop_type(self, TAKES);
+	self->track.given = about;
+	return copy_type(type, &self->types[TAKES]);
+}
+
+static HRESULT set_output(encoder *self, IMFMediaType *type, BOOL test)
+{
+	RavenMediaTrack track;
+	IMFMediaType *made;
+	UINT32 profile;
+	HRESULT status;
+	HANDLE media;
+	GUID subtype;
+	if (!about_picture(type, &track.kept, &subtype) || !IsEqualGUID(&subtype, self->hevc ? &MFVideoFormat_HEVC : &MFVideoFormat_H264) ||
+		!track.kept.width || !track.kept.height || !track.kept.rate_numerator || !track.kept.rate_denominator)
+		return MF_E_INVALIDMEDIATYPE;
+	if (!track.kept.bits_per_second && !self->settings[MEAN_RATE] && self->settings[RATE_CONTROL] != 3)
+		return MF_E_INVALIDMEDIATYPE;
+	track.kept.format = self->hevc ? RAVEN_MEDIA_H265 : RAVEN_MEDIA_H264;
+	track.given = track.kept;
+	track.given.format = RAVEN_MEDIA_NV12;
+	if (!(profile = number(type, &MF_MT_MPEG2_PROFILE)))
+		profile = self->hevc ? HEVC_MAIN : H264_MAIN;
+	/* Only the host knows what its encoder can do. */
+	if (!(media = open_stream(self, &track, profile)))
+		return MF_E_INVALIDMEDIATYPE;
+	RavenMediaClose(media);
+	if (test)
+		return S_OK;
+	if (FAILED(status = copy_type(type, &made)))
+		return status;
+	IMFMediaType_SetUINT32(made, &MF_MT_MPEG2_PROFILE, profile);
+	drop_type(self, MAKES);
+	if (track.kept.width != self->track.kept.width || track.kept.height != self->track.kept.height)
+		drop_type(self, TAKES);
+	self->types[MAKES] = made;
+	self->track.kept = track.kept;
+	self->profile = profile;
+	return S_OK;
+}
+
+static HRESULT set_type(IMFTransform *face, DWORD stream, IMFMediaType *type, DWORD flags, unsigned side)
+{
+	encoder *const self = owner(face);
+	const BOOL test = flags & MFT_SET_TYPE_TEST_ONLY;
+	HRESULT status = S_OK;
+	if (stream)
+		return MF_E_INVALIDSTREAMNUMBER;
+	if (flags & ~MFT_SET_TYPE_TEST_ONLY)
+		return E_INVALIDARG;
+	EnterCriticalSection(&self->lock);
+	if (self->media && !test)
+		status = MF_E_TRANSFORM_CANNOT_CHANGE_MEDIATYPE_WHILE_PROCESSING;
+	else if (type)
+		status = side == TAKES ? set_input(self, type, test) : set_output(self, type, test);
+	else if (!test) {
+		drop_type(self, TAKES);
+		if (side == MAKES)
+			drop_type(self, MAKES);
+	}
+	if (SUCCEEDED(status) && !test)
+		forget_header(self);
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
+
+static HRESULT WINAPI transform_set_input(IMFTransform *face, DWORD stream, IMFMediaType *type, DWORD flags)
+{
+	return set_type(face, stream, type, flags, TAKES);
+}
