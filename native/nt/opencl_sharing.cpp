@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <cstring>
 
-// The host's side of cl_khr_d3d10_sharing and cl_khr_d3d11_sharing: it remembers what the program shares, and answers for it. The
+// The host's side of cl_khr_d3d10_sharing, cl_khr_d3d11_sharing and cl_khr_gl_sharing: it remembers what the program shares, and answers for it. The
 // functions of the extensions themselves run in the program, in raven-clinterop.dll.
 
 namespace raven::opencl {
@@ -13,7 +13,7 @@ namespace {
 constexpr std::string_view functions[]{"clCreateFromD3D10BufferKHR", "clCreateFromD3D10Texture2DKHR", "clCreateFromD3D10Texture3DKHR",
 	"clCreateFromD3D11BufferKHR", "clCreateFromD3D11Texture2DKHR", "clCreateFromD3D11Texture3DKHR", "clEnqueueAcquireD3D10ObjectsKHR",
 	"clEnqueueAcquireD3D11ObjectsKHR", "clEnqueueReleaseD3D10ObjectsKHR", "clEnqueueReleaseD3D11ObjectsKHR", "clGetDeviceIDsFromD3D10KHR",
-	"clGetDeviceIDsFromD3D11KHR"};
+	"clGetDeviceIDsFromD3D11KHR", "clGetGLContextInfoKHR"};
 
 template<typename T> std::vector<uint8_t> bytes_of(const T &value, size_t size = sizeof(T))
 {
@@ -48,17 +48,17 @@ bool State::count_shared(Kind kind, uint64_t host, bool more)
 	return true;
 }
 
-uint32_t State::share(std::string_view function, std::vector<uint64_t> arguments)
+uint64_t State::share(std::string_view function, std::vector<uint64_t> arguments)
 {
 	const auto address = sharing.find(context.process, context.modules, context.call, function);
-	return address ? uint32_t(context.call(address, arguments).value) : uint32_t(invalid_operation);
+	return address ? context.call(address, arguments).value : uint32_t(invalid_operation);
 }
 
 void made_context(Parameters &given, uint64_t context, const Shared &with, uint64_t error_at, int32_t error)
 {
 	auto &state = given.state;
 	if (!error && context && with.resource) {
-		error = int32_t(state.share("RavenShareContext", {state.handles.give(context, Kind::context), with.version, with.resource}));
+		error = int32_t(state.share("RavenShareContext", {state.handles.give(context, Kind::context), with.version, with.resource, with.surface}));
 		if (error) {
 			state.handles.forget(context, Kind::context);
 			state.library.status("clReleaseContext", context);
@@ -100,6 +100,20 @@ bool answer_shared(Parameters &given, Kind kind, uint64_t object, uint32_t what,
 
 void add_sharing(const Adder &add)
 {
+	// The functions of cl_khr_gl_sharing are the library's own: the words of each go to the component's as they are.
+	static constexpr struct {
+		std::string_view name;
+		uint32_t parameters, wide;
+	} drawn[]{{"clCreateFromGLBuffer", 4, 1}, {"clCreateFromGLRenderbuffer", 4, 1}, {"clCreateFromGLTexture", 6, 1}, {"clCreateFromGLTexture2D", 6, 1},
+		{"clCreateFromGLTexture3D", 6, 1}, {"clEnqueueAcquireGLObjects", 6, 0}, {"clEnqueueReleaseGLObjects", 6, 0}, {"clGetGLObjectInfo", 3, 0},
+		{"clGetGLTextureInfo", 5, 0}};
+	for (const auto &one : drawn)
+		add(one.name, one.parameters, one.wide, [&one](Parameters &given) {
+			std::vector<uint64_t> words;
+			for (uint32_t index = 0; index < one.parameters + (given.width == 4 ? one.wide : 0); ++index)
+				words.push_back(given.call[index]);
+			given.call.ret(given.state.share(one.name, std::move(words)));
+		});
 	add.registry.add("RavenComputeShare", 4, [state = add.state](ApiCall &call) {
 		if (const auto memory = state->handles.take(call[0], Kind::memory)) {
 			std::lock_guard guard(state->lock);

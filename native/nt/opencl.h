@@ -109,12 +109,15 @@ struct EventCallback {
 	int32_t wanted = 0;
 };
 
-// What a program made to share with Direct3D: a context over a device of it, or an object over a resource. The version is 10 or 11.
+// What a program made to share with a drawing library: a context over a device of Direct3D or a context of OpenGL, or an object over one
+// of theirs. The version is that of Direct3D, 10 or 11, or 0 for OpenGL.
 struct Shared {
 	uint64_t resource = 0;
 	uint32_t part = 0, version = 0;
 	// The references the program holds itself: the host's objects hold some to each other too.
 	uint32_t holds = 1;
+	// The device context that goes with a context of OpenGL.
+	uint64_t surface = 0;
 };
 
 struct State {
@@ -148,8 +151,8 @@ struct State {
 	std::optional<Shared> shares(Kind kind, uint64_t host);
 	// Counts a reference the program took to or gave up on what it shares; true when that was the last.
 	bool count_shared(Kind kind, uint64_t host, bool more);
-	// Calls the component that shares with Direct3D.
-	uint32_t share(std::string_view function, std::vector<uint64_t> arguments);
+	// Calls the component that shares with the drawing libraries.
+	uint64_t share(std::string_view function, std::vector<uint64_t> arguments);
 };
 
 // The parameters of a call, with the objects and lists among them.

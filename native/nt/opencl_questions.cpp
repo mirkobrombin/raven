@@ -66,7 +66,7 @@ std::vector<uint8_t> for_program(Parameters &given, uint32_t what, std::vector<u
 }
 
 // The extensions raven-clinterop.dll has the functions of.
-constexpr std::string_view shared_extensions[]{"cl_khr_d3d10_sharing", "cl_khr_d3d11_sharing"};
+constexpr std::string_view shared_extensions[]{"cl_khr_d3d10_sharing", "cl_khr_d3d11_sharing", "cl_khr_gl_sharing"};
 
 // Whether an extension needs neither the drawing libraries of Windows nor functions this library does not have.
 bool offered(std::string_view name)
@@ -76,7 +76,7 @@ bool offered(std::string_view name)
 	return std::none_of(std::begin(left_out), std::end(left_out), [&](std::string_view part) { return name.find(part) != name.npos; });
 }
 
-// Whether something is shared with Direct3D: a card or the processor, or a platform with one.
+// Whether something is shared with the drawing libraries: a card or the processor, or a platform with one.
 bool draws(const State &state, Kind kind, uint64_t object)
 {
 	constexpr uint32_t device_type = 0x1000;
@@ -122,15 +122,18 @@ std::vector<uint8_t> extension_entries(const std::vector<uint8_t> &listed, bool 
 	return kept;
 }
 
-// The properties a context was made with, the device of Direct3D again among them.
+// The properties a context was made with, what is shared again among them.
 std::vector<uint8_t> shared_properties(Parameters &given, uint64_t context, std::vector<uint8_t> bytes)
 {
 	const auto with = given.state.shares(Kind::context, context);
 	if (!with)
 		return bytes;
-	const uint64_t pair[3]{with->version == 10 ? 0x4014U : 0x401dU, with->resource, 0};
+	std::vector<uint64_t> values{with->version == 10 ? 0x4014U : with->version ? 0x401dU : 0x2008U, with->resource};
+	if (with->surface)
+		values.insert(values.end(), {0x200b, with->surface});
+	values.push_back(0);
 	bytes.resize(bytes.size() < given.width ? 0 : bytes.size() - given.width);
-	for (const auto value : pair)
+	for (const auto value : values)
 		bytes.insert(bytes.end(), reinterpret_cast<const uint8_t *>(&value), reinterpret_cast<const uint8_t *>(&value) + given.width);
 	return bytes;
 }

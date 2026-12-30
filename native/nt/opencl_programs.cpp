@@ -6,19 +6,24 @@ namespace raven::opencl {
 
 namespace {
 
-// The properties of a context: names and values as wide as a pointer, up to a zero. The host has none for a device of Direct3D.
+// The properties of a context: names and values as wide as a pointer, up to a zero. The host has none for what the component shares.
 std::vector<uint64_t> context_properties(Parameters &given, uint64_t list, Shared &with)
 {
-	constexpr uint64_t platform = 0x1084, device_10 = 0x4014, device_11 = 0x401d;
+	constexpr uint64_t platform = 0x1084, device_10 = 0x4014, device_11 = 0x401d, drawing = 0x2008, surface = 0x200b, user_sync = 0x1085;
+	constexpr int32_t invalid_property = -64;
 	std::vector<uint64_t> properties;
 	for (uint64_t place = list; place && properties.size() < 32; place += 2 * given.width) {
 		const auto name = given.call.load_pointer(place);
-		if (name == device_10 || name == device_11) {
+		if (name == device_10 || name == device_11 || name == drawing) {
 			const auto device = given.call.load_pointer(place + given.width);
 			if (device && with.resource)
 				given.refuse(invalid_operation);
 			if (device)
-				with = {device, 0, name == device_10 ? 10U : 11U};
+				with = {device, 0, name == device_10 ? 10U : name == device_11 ? 11U : 0U, 1, with.surface};
+			continue;
+		}
+		if (name == surface) {
+			with.surface = given.call.load_pointer(place + given.width);
 			continue;
 		}
 		properties.push_back(name);
@@ -36,6 +41,8 @@ std::vector<uint64_t> context_properties(Parameters &given, uint64_t list, Share
 		}
 		properties.push_back(value);
 	}
+	if (with.resource && !with.version && std::find(properties.begin(), properties.end(), user_sync) != properties.end())
+		given.refuse(invalid_property);
 	return properties;
 }
 
@@ -339,25 +346,20 @@ void register_opencl_api(ApiRegistry &registry, KernelContext &context)
 		given.object(Kind::platform);
 		by_name(given, given.pointer());
 	});
-	// Memory shared by address, the program's own functions as commands, pipes, and objects of the drawing libraries of Windows, none of
-	// which the devices are said to have.
+	// Memory shared by address, the program's own functions as commands, and pipes, none of which the devices are said to have.
 	static constexpr std::pair<std::string_view, uint32_t> refused[]{{"clEnqueueNativeKernel", 10}, {"clEnqueueSVMFree", 8}, {"clEnqueueSVMMap", 9},
 		{"clEnqueueSVMMemFill", 8}, {"clEnqueueSVMMemcpy", 8}, {"clEnqueueSVMMigrateMem", 9}, {"clEnqueueSVMUnmap", 5}, {"clSetKernelArgSVMPointer", 3},
 		{"clSetKernelExecInfo", 4}, {"clSetMemObjectDestructorCallback", 3}, {"clSetProgramReleaseCallback", 3},
-		{"clSetContextDestructorCallback", 3}, {"clSetDefaultDeviceCommandQueue", 3}, {"clEnqueueAcquireGLObjects", 6}, {"clEnqueueReleaseGLObjects", 6},
-		{"clGetGLObjectInfo", 3}, {"clGetGLTextureInfo", 5}, {"clSetCommandQueueProperty", 5}};
+		{"clSetContextDestructorCallback", 3}, {"clSetDefaultDeviceCommandQueue", 3}, {"clSetCommandQueueProperty", 5}};
 	for (const auto &[name, words] : refused)
 		add(name, words, 0, [](Parameters &given) { given.done(invalid_operation); });
 	add("clSVMAlloc", 4, 1, [](Parameters &given) { given.call.ret(0); });
 	add("clSVMFree", 2, 0, [](Parameters &given) { given.call.ret(0); });
 	// The error comes last: after a context, flags and what each names.
-	static constexpr std::pair<std::string_view, uint32_t> none_made[]{{"clCreateFromGLBuffer", 4}, {"clCreateFromGLRenderbuffer", 4}, {"clCreateFromGLTexture", 6},
-		{"clCreateFromGLTexture2D", 6}, {"clCreateFromGLTexture3D", 6}, {"clCreatePipe", 6}};
-	for (const auto &[name, parameters] : none_made)
-		add(name, parameters, 1, [parameters](Parameters &given) {
-			given.store_error(given.call[parameters - 1 + (given.width == 4 ? 1 : 0)], invalid_operation);
-			given.call.ret(0);
-		});
+	add("clCreatePipe", 6, 1, [](Parameters &given) {
+		given.store_error(given.call[given.width == 4 ? 6 : 5], invalid_operation);
+		given.call.ret(0);
+	});
 }
 
 }
