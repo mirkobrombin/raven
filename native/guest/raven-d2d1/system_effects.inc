@@ -188,3 +188,36 @@ static void blur_draw(struct effect *effect, const struct link *inputs, const D2
 	FREE(rows);
 	FREE(blurred);
 }
+
+/* ---- effects that put two images together ----
+ * All on premultiplied colors. The first input is what lies below, the destination, and the second what is put on it, the source. */
+static void composite_pixels(D2D1_COMPOSITE_MODE mode, const float *source, float *destination, size_t count)
+{
+	size_t at;
+	int channel;
+	for (at = 0; at < count; ++at, source += 4, destination += 4) {
+		const float above = source[3], below = destination[3];
+		float take = 1, keep = 1 - above;
+		switch (mode) {
+		case D2D1_COMPOSITE_MODE_DESTINATION_OVER: take = 1 - below; keep = 1; break;
+		case D2D1_COMPOSITE_MODE_SOURCE_IN: take = below; keep = 0; break;
+		case D2D1_COMPOSITE_MODE_DESTINATION_IN: take = 0; keep = above; break;
+		case D2D1_COMPOSITE_MODE_SOURCE_OUT: take = 1 - below; keep = 0; break;
+		case D2D1_COMPOSITE_MODE_DESTINATION_OUT: take = 0; break;
+		case D2D1_COMPOSITE_MODE_SOURCE_ATOP: take = below; break;
+		case D2D1_COMPOSITE_MODE_DESTINATION_ATOP: take = 1 - below; keep = above; break;
+		case D2D1_COMPOSITE_MODE_XOR: take = 1 - below; break;
+		case D2D1_COMPOSITE_MODE_PLUS: keep = 1; break;
+		case D2D1_COMPOSITE_MODE_SOURCE_COPY:
+		case D2D1_COMPOSITE_MODE_BOUNDED_SOURCE_COPY: keep = 0; break;
+		case D2D1_COMPOSITE_MODE_MASK_INVERT:
+			/* The colors below are turned over where the source is, and the alpha below stays. */
+			for (channel = 0; channel < 3; ++channel)
+				destination[channel] = source[channel] * (1 - destination[channel]) + destination[channel] * (1 - source[channel]);
+			continue;
+		default: break;
+		}
+		for (channel = 0; channel < 4; ++channel)
+			destination[channel] = source[channel] * take + destination[channel] * keep;
+	}
+}
