@@ -86,14 +86,15 @@ DesktopRect adjust_window_rect(const DesktopMetrics &metrics,DesktopRect rect,ui
 		across+=int64_t(metrics.get(32))-metrics.get(7);
 		down+=int64_t(metrics.get(33))-metrics.get(8);
 	}
-	across*=metrics.get(5);
-	down*=metrics.get(6);
+	// The frame is scaled as a whole: its lines alone would round away from it.
+	across=metrics.scaled(across*metrics.get(5));
+	down=metrics.scaled(down*metrics.get(6));
 	// Wide intermediates avoid signed overflow; the public RECT is serialized modulo 32 bits.
 	int64_t top=rect.top;
 	if (menu)
-		top-=metrics.get(15);
+		top-=metrics.scaled(metrics.get(15));
 	if ((style&caption_bits)==caption_bits)
-		top-=metrics.get((ex_style&tool_window) ? 51 : 4);
+		top-=metrics.scaled(metrics.get((ex_style&tool_window) ? 51 : 4));
 	return {int32_t(uint32_t(rect.left-across)),int32_t(uint32_t(top-down)),int32_t(uint32_t(rect.right+across)),int32_t(uint32_t(rect.bottom+down))};
 }
 

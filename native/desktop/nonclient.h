@@ -12,6 +12,8 @@ struct DesktopMonitor {
 };
 
 struct DesktopMetrics {
+	// The resolution the interface is drawn at. The sizes of its parts below are those at 96 dots per inch.
+	uint32_t dpi=96;
 	int32_t border_x=1,border_y=1,dialog_x=3,dialog_y=3,frame_x=4,frame_y=4;
 	int32_t caption=26,small_caption=18,menu=19;
 	int32_t button_x=18,button_y=25,small_button_x=17,small_button_y=17;
@@ -25,6 +27,8 @@ struct DesktopMetrics {
 	// How far the presses of a double click, and the pointer before a drag begins, may be apart, and where minimized windows go.
 	int32_t double_click_x=4,double_click_y=4,drag_x=4,drag_y=4,arrange=8;
 	bool swapped_buttons=false,menus_to_the_left=false,show_sounds=false;
+	// A size at 96 dots per inch in the pixels of this resolution.
+	int32_t scaled(int64_t size) const { return int32_t(dpi==96 ? size : (size*dpi+(size<0 ? -48 : 48))/96); }
 	// The monitors beside the primary one.
 	std::array<DesktopMonitor,15> others{};
 	size_t other_count=0;

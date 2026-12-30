@@ -24,7 +24,16 @@ uint64_t extra_access(std::vector<uint8_t> &bytes, int32_t index, size_t width, 
 
 }
 
-uint32_t system_metric(const DesktopMetrics &screen, int32_t index)
+// The metrics that are sizes of the interface's parts, which the resolution scales. Counts, flags and what follows from the size of the
+// screen are not among them.
+static bool part_size(int32_t index)
+{
+	constexpr int32_t sizes[] = {2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 18, 20, 21, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 45, 46, 47,
+		48, 49, 50, 51, 52, 53, 54, 55, 57, 58, 68, 69, 71, 72, 83, 84, 92};
+	return std::find(std::begin(sizes), std::end(sizes), index) != std::end(sizes);
+}
+
+static uint32_t plain_metric(const DesktopMetrics &screen, int32_t index)
 {
 	switch (index) {
 	case 0: return uint32_t(screen.screen_x);
@@ -38,7 +47,7 @@ uint32_t system_metric(const DesktopMetrics &screen, int32_t index)
 	case 11: case 12: case 13: case 14: return 32;
 	case 15: return uint32_t(screen.menu);
 	case 16: return uint32_t(screen.screen_x);
-	case 17: return uint32_t(screen.screen_y - screen.caption);
+	case 17: return uint32_t(screen.screen_y - screen.scaled(screen.caption));
 	case 19: return 1;
 	case 23: return screen.swapped_buttons;
 	case 22: case 41: case 44: case 63: case 67: case 73: case 74: case 82: case 86: case 87: case 88: case 89: return 0;
@@ -70,10 +79,10 @@ uint32_t system_metric(const DesktopMetrics &screen, int32_t index)
 	case 57: return 160;
 	case 58: return 24;
 	// The largest size a window can be dragged to spans every monitor; a maximized one fills the primary one.
-	case 59: return uint32_t(screen.virtual_screen().right - screen.virtual_screen().left + 8);
-	case 60: return uint32_t(screen.virtual_screen().bottom - screen.virtual_screen().top + 8);
-	case 61: return uint32_t(screen.screen_x + 8);
-	case 62: return uint32_t(screen.screen_y + 8);
+	case 59: return uint32_t(screen.virtual_screen().right - screen.virtual_screen().left + screen.scaled(8));
+	case 60: return uint32_t(screen.virtual_screen().bottom - screen.virtual_screen().top + screen.scaled(8));
+	case 61: return uint32_t(screen.screen_x + screen.scaled(8));
+	case 62: return uint32_t(screen.screen_y + screen.scaled(8));
 	case 71: case 72: return 15;
 	case 75: case 91: return 1;
 	case 76: return uint32_t(screen.virtual_screen().left);
@@ -88,6 +97,12 @@ uint32_t system_metric(const DesktopMetrics &screen, int32_t index)
 	case 0x1000: case 0x2000: case 0x2001: return 0;
 	default: return 0;
 	}
+}
+
+uint32_t system_metric(const DesktopMetrics &screen, int32_t index)
+{
+	const auto value = plain_metric(screen, index);
+	return part_size(index) ? uint32_t(screen.scaled(int32_t(value))) : value;
 }
 
 // Window and class data access: every documented index, for both widths and both character sets.
@@ -334,7 +349,7 @@ void NativeWindows::register_long_api(ApiRegistry &registry)
 	});
 
 	// System metrics: the classic desktop values; the frame values come from the nonclient metrics in use.
-	// The frame a style adds around a client rectangle, at a given DPI: the frame of 96 DPI scaled by the ratio.
+	// The frame a style adds around a client rectangle, at a given DPI.
 	registry.add("AdjustWindowRectExForDpi", 5, [this](ApiCall &call) {
 		const uint32_t dpi = call.u32(4);
 		if (!call[0] || !dpi) {
@@ -344,9 +359,10 @@ void NativeWindows::register_long_api(ApiRegistry &registry)
 		const auto bytes = call.read(call[0], 16);
 		int32_t value[4];
 		std::memcpy(value, bytes.data(), 16);
-		const auto frame = adjust_window_rect(objects.nonclient_metrics(), {0, 0, 0, 0}, call.u32(1), call.u32(2) != 0, call.u32(3));
-		const auto scale = [dpi](int32_t extent) { return int32_t((int64_t(extent) * dpi + (extent < 0 ? -48 : 48)) / 96); };
-		const int32_t adjusted[4] = {value[0] + scale(frame.left), value[1] + scale(frame.top), value[2] + scale(frame.right), value[3] + scale(frame.bottom)};
+		auto metrics = objects.nonclient_metrics();
+		metrics.dpi = dpi;
+		const auto frame = adjust_window_rect(metrics, {value[0], value[1], value[2], value[3]}, call.u32(1), call.u32(2) != 0, call.u32(3));
+		const int32_t adjusted[4] = {frame.left, frame.top, frame.right, frame.bottom};
 		call.write(call[0], std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(adjusted), 16));
 		call.ret(1);
 	});
@@ -419,7 +435,7 @@ void NativeWindows::register_long_api(ApiRegistry &registry)
 	registry.add("SetWindowFeedbackSetting", 5, [](ApiCall &call) { call.ret(1); });
 	registry.add("SetGestureConfig", 5, [](ApiCall &call) { call.ret(1); });
 	registry.add("GetSystemMetrics", 1, [this](ApiCall &call) { call.ret(system_metric(objects.nonclient_metrics(), call.i32(0))); });
-	// The metrics at another DPI: sizes of interface parts scale from the 96 dpi screen, counts, flags and screen sizes do not.
+	// The metrics at another DPI: sizes of interface parts scale, counts, flags and screen sizes do not.
 	registry.add("GetSystemMetricsForDpi", 2, [this](ApiCall &call) {
 		const int32_t index = call.i32(0);
 		const uint32_t dpi = call.u32(1);
@@ -427,11 +443,9 @@ void NativeWindows::register_long_api(ApiRegistry &registry)
 			call.fail(87);
 			return;
 		}
-		constexpr int32_t sizes[] = {2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 18, 20, 21, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 45, 46, 47,
-			48, 49, 50, 51, 52, 53, 54, 55, 57, 58, 59, 60, 61, 62, 68, 69, 71, 72, 83, 84, 92};
-		const auto value = int32_t(system_metric(objects.nonclient_metrics(), index));
-		const bool size = std::find(std::begin(sizes), std::end(sizes), index) != std::end(sizes);
-		call.ret(uint32_t(size && dpi != 96 ? int32_t((int64_t(value) * dpi + 48) / 96) : value));
+		auto metrics = objects.nonclient_metrics();
+		metrics.dpi = dpi;
+		call.ret(system_metric(metrics, index));
 	});
 }
 
