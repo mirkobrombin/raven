@@ -232,4 +232,65 @@ void TrayItem::menu_event(BusPosition &position)
 	}
 }
 
+// Whether the message is kept, or already let go.
+bool TrayItem::ask(DBusMessage *message, const std::string &member)
+{
+	BusPosition position{};
+	const bool any = bus.read(message, &position);
+	const auto number = [&] {
+		int32_t value = 0;
+		if (any && bus.kind(&position) == 'i') {
+			bus.get(&position, &value);
+			bus.next(&position);
+		}
+		return value;
+	};
+	const std::string of = kept(bus.interface(message));
+	if (of == item_interface) {
+		const int32_t x = number(), y = number();
+		if (member == "Activate")
+			tell(TrayTold::activated, x, y, 0);
+		else if (member == "SecondaryActivate")
+			tell(TrayTold::middle, x, y, 0);
+		else if (member == "ContextMenu")
+			want_menu(x, y);
+		reply(bus.new_reply(message));
+		return false;
+	}
+	if (member == "AboutToShow" || member == "AboutToShowGroup") {
+		bool whole = member == "AboutToShow" && !number();
+		BusPosition list{};
+		if (member == "AboutToShowGroup" && any && bus.kind(&position) == 'a')
+			for (bus.enter(&position, &list); bus.kind(&list) == 'i'; bus.next(&list)) {
+				int32_t entry = 1;
+				bus.get(&list, &entry);
+				whole = whole || !entry;
+			}
+		waiting.push_back(message);
+		// Trays read the menu once as the icon arrives: nobody opens it then.
+		if (!whole || Clock::now() - made < 1s) {
+			answer_waiting(false);
+			return true;
+		}
+		if (waiting.size() == 1)
+			want_menu(tray_drawn, tray_drawn);
+		waits_until = Clock::now() + 1s;
+		return true;
+	}
+	if (member == "Event" && any) {
+		menu_event(position);
+	} else if (member == "EventGroup" && any && bus.kind(&position) == 'a') {
+		BusPosition list{}, event{};
+		for (bus.enter(&position, &list); bus.kind(&list) == 'r'; bus.next(&list)) {
+			bus.enter(&list, &event);
+			menu_event(event);
+		}
+	}
+	auto *const answer = bus.new_reply(message);
+	if (answer && member == "EventGroup")
+		BusWriter(bus, answer).inside('a', "i", [](BusWriter &) {});
+	reply(answer);
+	return false;
+}
+
 }
