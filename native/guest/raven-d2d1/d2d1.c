@@ -3523,6 +3523,80 @@ static ID2D1Image *effect_drawn_input(struct effect *effect);
 static void draw_effect(struct target *self, struct effect *effect, const D2D1_POINT_2F *offset, const D2D1_RECT_F *rect,
 	D2D1_INTERPOLATION_MODE interpolation);
 
+/* Draws a command list by playing its commands at the size it is drawn at, on pixels of their own that are then drawn as an image is, with
+ * the composite mode asked for. FALSE when the list's own pixels are what that gives: drawn at their size on whole pixels. */
+static BOOL draw_list(struct target *self, struct command_list *list, const D2D1_POINT_2F *offset, const D2D1_RECT_F *rect)
+{
+	const D2D1_PIXEL_FORMAT format = {DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED};
+	const D2D1_MATRIX_3X2_F before = self->transform, onto = world(self);
+	const D2D1_UNIT_MODE unit = self->unit;
+	D2D1_MATRIX_3X2_F place = identity;
+	D2D1_RECT_F box, shown, target;
+	D2D1_SIZE_U size;
+	struct bitmap *played;
+	if (!list->record_count || !list->bitmap || !self->bitmap)
+		return FALSE;
+	place._11 = 96.0f / list->bitmap->dpi_x;
+	place._22 = 96.0f / list->bitmap->dpi_y;
+	place._31 = (offset ? offset->x : 0) - (rect ? rect->left : 0);
+	place._32 = (offset ? offset->y : 0) - (rect ? rect->top : 0);
+	place = multiply(&place, &onto);
+	if (!list->outside && list->reach.left >= 0 && list->reach.top >= 0 && place._11 > 0.9999f && place._11 < 1.0001f && place._22 > 0.9999f &&
+		place._22 < 1.0001f && place._12 > -1e-5f && place._12 < 1e-5f && place._21 > -1e-5f && place._21 < 1e-5f &&
+		place._31 == (float)float_edge(place._31, FALSE) && place._32 == (float)float_edge(place._32, FALSE))
+		return FALSE;
+	target.left = target.top = self->list ? -8192.0f : 0;
+	target.right = self->list ? 8192.0f : (float)self->bitmap->pixels.width;
+	target.bottom = self->list ? 8192.0f : (float)self->bitmap->pixels.height;
+	box = list->flooded ? target : box_after(&list->reach, &place);
+	box_meet(&box, &target);
+	if (rect) {
+		/* The part asked for, whose corner lies at the offset. */
+		const D2D1_RECT_F part = {offset ? offset->x : 0, offset ? offset->y : 0, (offset ? offset->x : 0) + rect->right - rect->left,
+			(offset ? offset->y : 0) + rect->bottom - rect->top};
+		shown = box_after(&part, &onto);
+		box_meet(&box, &shown);
+	}
+	if (!(box.left < box.right) || !(box.top < box.bottom))
+		return TRUE;
+	box.left = (float)float_edge(box.left, FALSE);
+	box.top = (float)float_edge(box.top, FALSE);
+	box.right = (float)float_edge(box.right, TRUE);
+	box.bottom = (float)float_edge(box.bottom, TRUE);
+	size.width = (UINT32)(box.right - box.left);
+	size.height = (UINT32)(box.bottom - box.top);
+	if (!(played = make_bitmap(self->factory, size, format, 96, 96, D2D1_BITMAP_OPTIONS_NONE)))
+		return TRUE;
+	place._31 -= box.left;
+	place._32 -= box.top;
+	if (rect) {
+		D2D1_MATRIX_3X2_F moved = onto;
+		struct command clip;
+		command_start(self, &clip, OP_PUSH_CLIP);
+		moved._31 -= box.left;
+		moved._32 -= box.top;
+		put_matrix(clip.transform, &moved);
+		clip.rect[0] = offset ? offset->x : 0;
+		clip.rect[1] = offset ? offset->y : 0;
+		clip.rect[2] = clip.rect[0] + rect->right - rect->left;
+		clip.rect[3] = clip.rect[1] + rect->bottom - rect->top;
+		queue_command(self, played->surface, &clip, NULL, 0);
+	}
+	list_play(self, list, played->surface, &place);
+	if (rect) {
+		struct command end;
+		command_start(self, &end, OP_POP);
+		queue_command(self, played->surface, &end, NULL, 0);
+	}
+	self->transform = identity;
+	self->unit = D2D1_UNIT_MODE_PIXELS;
+	draw_bitmap(self, played, &box, 1, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, NULL);
+	self->transform = before;
+	self->unit = unit;
+	object_Release(played);
+	return TRUE;
+}
+
 /* DrawImage of a bitmap, or of what a command list drew, at an offset; an effect draws the input it passes through. */
 static void draw_image(struct target *self, ID2D1Image *image, const D2D1_POINT_2F *offset, const D2D1_RECT_F *rect,
 	D2D1_INTERPOLATION_MODE interpolation)
@@ -3530,6 +3604,8 @@ static void draw_image(struct target *self, ID2D1Image *image, const D2D1_POINT_
 	ID2D1Bitmap *bitmap = NULL;
 	struct bitmap *b;
 	D2D1_RECT_F destination, source;
+	if (command_list_of(image) && draw_list(self, command_list_of(image), offset, rect))
+		return;
 	if (!(bitmap = image_bitmap(image))) {
 		struct effect *effect = effect_of_image(image);
 		ID2D1Image *input = effect ? effect_drawn_input(effect) : NULL;
@@ -8390,6 +8466,13 @@ static void draw_effect(struct target *self, struct effect *effect, const D2D1_P
 	area.right = (LONG)min(right + 2, 1e9f);
 	area.bottom = (LONG)min(bottom + 2, 1e9f);
 	if (rect) {
+		const D2D1_RECT_L asked = {float_edge(rect->left, 0), float_edge(rect->top, 0), float_edge(rect->right, 1), float_edge(rect->bottom, 1)};
+		area = rect_intersect(&area, &asked);
+	}
+	/* A list recorded with no target before it has no size to cut an effect at. */
+	if (self->list && self->list->unbounded && covered.left > -8192 && covered.top > -8192 && covered.right < 8192 && covered.bottom < 8192)
+		area = covered;
+	if (self->list && self->list->unbounded && rect) {
 		const D2D1_RECT_L asked = {float_edge(rect->left, 0), float_edge(rect->top, 0), float_edge(rect->right, 1), float_edge(rect->bottom, 1)};
 		area = rect_intersect(&area, &asked);
 	}
