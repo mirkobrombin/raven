@@ -69,3 +69,97 @@ static WINBOOL WINAPI range_contains(IMFMediaTimeRange *face, double time)
 			return TRUE;
 	return FALSE;
 }
+
+/* Spans that touch the new one become part of it. */
+static HRESULT WINAPI range_add(IMFMediaTimeRange *face, double start, double end)
+{
+	range *const self = RANGE(face);
+	DWORD first = 0, after;
+	if (!(start <= end))
+		return E_INVALIDARG;
+	if (self->count == self->room) {
+		span *const more = grab((self->room + 8) * sizeof *more);
+		if (!more)
+			return E_OUTOFMEMORY;
+		CopyMemory(more, self->spans, self->count * sizeof *more);
+		drop(self->spans);
+		self->spans = more;
+		self->room += 8;
+	}
+	while (first < self->count && self->spans[first].end < start)
+		++first;
+	for (after = first; after < self->count && self->spans[after].start <= end; ++after) {
+		start = min(start, self->spans[after].start);
+		end = max(end, self->spans[after].end);
+	}
+	MoveMemory(self->spans + first + 1, self->spans + after, (self->count - after) * sizeof *self->spans);
+	self->spans[first] = (span){start, end};
+	self->count += 1 - (after - first);
+	return S_OK;
+}
+static HRESULT WINAPI range_clear(IMFMediaTimeRange *face)
+{
+	RANGE(face)->count = 0;
+	return S_OK;
+}
+
+static IMFMediaTimeRangeVtbl range_table = {range_query, range_reference, range_release, range_length, range_start, range_end, range_contains,
+	range_add, range_clear};
+
+HRESULT make_range(IMFMediaTimeRange **out)
+{
+	range *const self = grab(sizeof *self);
+	if (!self)
+		return E_OUTOFMEMORY;
+	self->face.lpVtbl = &range_table;
+	self->references = 1;
+	InterlockedIncrement(&objects);
+	*out = &self->face;
+	return S_OK;
+}
+
+/* ---- Errors ---- */
+
+typedef struct {
+	IMFMediaError face;
+	LONG references;
+	MF_MEDIA_ENGINE_ERR code;
+	HRESULT cause;
+} failure;
+
+#define FAILURE(face) ((failure *)(face))
+
+static HRESULT WINAPI failure_query(IMFMediaError *face, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = IsEqualIID(iid, &IID_IUnknown) || IsEqualIID(iid, &IID_IMFMediaError) ? face : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	IMFMediaError_AddRef(face);
+	return S_OK;
+}
+static ULONG WINAPI failure_reference(IMFMediaError *face) { return InterlockedIncrement(&FAILURE(face)->references); }
+static ULONG WINAPI failure_release(IMFMediaError *face)
+{
+	const LONG left = InterlockedDecrement(&FAILURE(face)->references);
+	if (!left) {
+		drop(face);
+		InterlockedDecrement(&objects);
+	}
+	return left;
+}
+static USHORT WINAPI failure_code(IMFMediaError *face) { return FAILURE(face)->code; }
+static HRESULT WINAPI failure_cause(IMFMediaError *face) { return FAILURE(face)->cause; }
+static HRESULT WINAPI failure_set_code(IMFMediaError *face, MF_MEDIA_ENGINE_ERR code)
+{
+	if ((unsigned)code > MF_MEDIA_ENGINE_ERR_ENCRYPTED)
+		return E_INVALIDARG;
+	FAILURE(face)->code = code;
+	return S_OK;
+}
+static HRESULT WINAPI failure_set_cause(IMFMediaError *face, HRESULT cause)
+{
+	FAILURE(face)->cause = cause;
+	return S_OK;
+}
