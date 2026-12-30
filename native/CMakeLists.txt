@@ -13144,6 +13144,24 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         set_tests_properties(native_opengl_contexts_x${width} PROPERTIES TIMEOUT 90
                             PASS_REGULAR_EXPRESSION "checks passed" FAIL_REGULAR_EXPRESSION "FAIL "
                             ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/opengl-contexts-x${width}-prefix)
+                        if(RAVEN_DXVK_PE${width}_DIR AND EXISTS ${RAVEN_DXVK_PE${width}_DIR}/d3d11.dll)
+                            set(gl_direct3d ${CMAKE_CURRENT_BINARY_DIR}/gl-direct3d-x${width}.exe)
+                            add_custom_command(OUTPUT ${gl_direct3d}
+                                COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-builtin -fno-stack-protector
+                                    -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp -o ${gl_direct3d}
+                                    ${LOADER_SOURCES}/gl_direct3d_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                                    -ld3d11 -ld3d9 -lopengl32 -lgdi32 -luser32 -lkernel32 -lgcc
+                                DEPENDS ${LOADER_SOURCES}/gl_direct3d_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                            add_custom_target(gl_direct3d_x${width}_fixture ALL DEPENDS ${gl_direct3d})
+                            set(gl_direct3d_environment RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/gl-direct3d-x${width}-prefix
+                                RAVEN_D3D_DIRECTORY=${RAVEN_DXVK_PE${width}_DIR})
+                            if(RAVEN_LAVAPIPE_ICD)
+                                list(APPEND gl_direct3d_environment VK_DRIVER_FILES=${RAVEN_LAVAPIPE_ICD})
+                            endif()
+                            add_test(NAME native_gl_direct3d_x${width} COMMAND raven --run-process --execution=native --timeout-ms=90000 ${gl_direct3d})
+                            set_tests_properties(native_gl_direct3d_x${width} PROPERTIES TIMEOUT 120 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                                ENVIRONMENT "${gl_direct3d_environment}")
+                        endif()
                     endif()
                 endforeach()
             endif()

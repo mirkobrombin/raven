@@ -242,3 +242,28 @@ static int share_nine(HWND window)
 	IDirect3D9_Release(nine);
 	return 0;
 }
+
+int raven_entry(void)
+{
+	PIXELFORMATDESCRIPTOR format = {sizeof format, 1, PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER, PFD_TYPE_RGBA, 32};
+	const HWND window = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 64, 64, NULL, NULL, NULL, NULL);
+	const HDC dc = GetDC(window);
+	HGLRC drawing;
+	HANDLE shared;
+	int failed;
+	CHECK(SetPixelFormat(dc, ChoosePixelFormat(dc, &format), &format));
+	CHECK((drawing = wglCreateContext(dc)) && wglMakeCurrent(dc, drawing));
+	if ((failed = find_calls(dc)))
+		return failed;
+	CHECK(SUCCEEDED(D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, D3D11_CREATE_DEVICE_BGRA_SUPPORT, NULL, 0, D3D11_SDK_VERSION, &device,
+		NULL, &context)));
+	CHECK(!open_device(NULL) && GetLastError() == ERROR_OPEN_FAILED);
+	CHECK((shared = open_device(device)));
+	if ((failed = share_pictures(shared, GL_TEXTURE_2D)) || (failed = share_pictures(shared, GL_RENDERBUFFER)) || (failed = share_buffer(shared)))
+		return failed;
+	CHECK(close_device(shared));
+	if ((failed = share_nine(window)))
+		return failed;
+	CHECK(glGetError() == GL_NO_ERROR);
+	return 0;
+}
