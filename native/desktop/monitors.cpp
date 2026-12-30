@@ -1,4 +1,5 @@
 #include "windows.h"
+#include "nt/text.h"
 
 #include <algorithm>
 #include <cstring>
@@ -30,6 +31,20 @@ uint64_t monitor_from(const DesktopMetrics &metrics, const DesktopRect &rect, ui
 	return !otherwise ? 0 : otherwise & primary ? handle_of(0) : handle_of(metrics.nearest_monitor(rect));
 }
 
+}
+
+std::string NativeWindows::display_name(size_t monitor)
+{
+	return "\\\\.\\DISPLAY" + std::to_string(handle_of(monitor));
+}
+
+std::optional<size_t> NativeWindows::display_number(ApiCall &call, uint64_t name, bool ansi) const
+{
+	const auto asked = ansi ? from_utf8(call.narrow(name, 32)) : call.wide(name, 64);
+	for (size_t index = 0; index < std::as_const(objects).nonclient_metrics().monitor_count(); ++index)
+		if (equal_fold(asked, from_utf8(display_name(index))))
+			return index;
+	return std::nullopt;
 }
 
 void NativeWindows::register_monitors(ApiRegistry &registry)
@@ -87,7 +102,7 @@ void NativeWindows::register_monitors(ApiRegistry &registry)
 				call[0] == handle_of(0)};
 			std::memcpy(bytes.data(), values, 40);
 			if (size > 40) {
-				const auto device = "\\\\.\\DISPLAY" + std::to_string(call[0]);
+				const auto device = display_name(size_t(call[0] - 1));
 				for (size_t index = 0; index < device.size(); ++index)
 					bytes[40 + index * (wide ? 2 : 1)] = uint8_t(device[index]);
 			}

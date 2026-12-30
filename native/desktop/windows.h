@@ -633,6 +633,9 @@ private:
 	void register_long_api(ApiRegistry &registry);
 	void register_state_api(ApiRegistry &registry);
 	void register_monitors(ApiRegistry &registry);
+	// The name of the display of a monitor, and the number of the monitor a caller names; none for a name no monitor has.
+	static std::string display_name(size_t monitor);
+	std::optional<size_t> display_number(ApiCall &call, uint64_t name, bool ansi) const;
 	void register_screen_modes(ApiRegistry &registry);
 	struct ScreenMode { int32_t width, height, bits; };
 	std::vector<ScreenMode> screen_modes() const;

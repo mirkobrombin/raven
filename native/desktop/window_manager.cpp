@@ -178,7 +178,7 @@ bool NativeWindows::show_window(uint64_t handle, uint32_t command)
 				window->restore = window->outer;
 			window->style = (window->style & ~ws_minimize) | ws_maximize;
 			// The window hears of its new place as of any other: WM_WINDOWPOSCHANGED, which a program may lay its content out from.
-			place_window(handle, screen.work_area(), 0, 0x14);
+			place_window(handle, screen.monitor(screen.nearest_monitor(window->restore)).work, 0, 0x14);
 		} else if (minimize && !is_min) {
 			if (!is_max)
 				window->restore = window->outer;
@@ -1512,11 +1512,12 @@ void NativeWindows::register_manager_api(ApiRegistry &registry)
 		call.ret(1);
 	});
 	register_monitors(registry);
-	// Where a popup of the given size goes next to an anchor point: the TPM_ alignment flags place it, the screen keeps it whole, and
+	// Where a popup of the given size goes next to an anchor point: the TPM_ alignment flags place it, the anchor's monitor keeps it whole, and
 	// the rectangle to keep clear pushes it aside, to the right or left of it, or below or above it with TPM_VERTICAL.
 	registry.add("CalculatePopupWindowPosition", 5, [this](ApiCall &call) {
-		const auto &metrics = objects.nonclient_metrics();
 		const int32_t x = call.load<int32_t>(call[0]), y = call.load<int32_t>(call[0] + 4);
+		const auto &metrics = objects.nonclient_metrics();
+		const auto screen = metrics.monitor(metrics.nearest_monitor({x, y, x, y})).area;
 		const int32_t width = call.load<int32_t>(call[1]), height = call.load<int32_t>(call[1] + 4);
 		const uint32_t flags = call.u32(2);
 		if (width < 0 || height < 0 || !call[4]) {
@@ -1525,30 +1526,30 @@ void NativeWindows::register_manager_api(ApiRegistry &registry)
 		}
 		int32_t left = (flags & 8) ? x - width : (flags & 4) ? x - width / 2 : x;
 		int32_t top = (flags & 0x20) ? y - height : (flags & 0x10) ? y - height / 2 : y;
-		const auto fit = [](int32_t start, int32_t length, int32_t limit) { return std::max(0, std::min(start, limit - length)); };
+		const auto fit = [](int32_t start, int32_t length, int32_t first, int32_t limit) { return std::max(first, std::min(start, limit - length)); };
 		if (call[3]) {
 			const int32_t ex_left = call.load<int32_t>(call[3]), ex_top = call.load<int32_t>(call[3] + 4);
 			const int32_t ex_right = call.load<int32_t>(call[3] + 8), ex_bottom = call.load<int32_t>(call[3] + 12);
 			const bool overlaps = left < ex_right && left + width > ex_left && top < ex_bottom && top + height > ex_top;
 			if (overlaps && (flags & 0x40))
-				top = ex_bottom + height <= metrics.screen_y || ex_top - height < 0 ? ex_bottom : ex_top - height;
+				top = ex_bottom + height <= screen.bottom || ex_top - height < screen.top ? ex_bottom : ex_top - height;
 			else if (overlaps)
-				left = ex_right + width <= metrics.screen_x || ex_left - width < 0 ? ex_right : ex_left - width;
+				left = ex_right + width <= screen.right || ex_left - width < screen.left ? ex_right : ex_left - width;
 			if (flags & 0x40)
-				left = fit(left, width, metrics.screen_x);
+				left = fit(left, width, screen.left, screen.right);
 			else
-				top = fit(top, height, metrics.screen_y);
+				top = fit(top, height, screen.top, screen.bottom);
 		} else {
-			left = fit(left, width, metrics.screen_x);
-			top = fit(top, height, metrics.screen_y);
+			left = fit(left, width, screen.left, screen.right);
+			top = fit(top, height, screen.top, screen.bottom);
 		}
 		const int32_t rect[4] = {left, top, left + width, top + height};
 		call.write(call[4], std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(rect), sizeof(rect)));
 		call.ret(1);
 	});
 	register_screen_modes(registry);
-	// One adapter, and one monitor on it, for programs that ask which display they are on. The adapter is the first of the devices the
-	// configuration manager lists, so that a program finds the same one there.
+	// A display for each monitor, all of the one adapter, and the monitor on it, for programs that ask which display they are on. The
+	// adapter is the first of the devices the configuration manager lists, so that a program finds the same one there.
 	// Read when a program first asks: the names come from a list of tens of thousands of lines.
 	static const auto adapter = []() -> const auto & {
 		static const auto known = [] {
@@ -1564,13 +1565,14 @@ void NativeWindows::register_manager_api(ApiRegistry &registry)
 		}();
 		return known;
 	};
-	const auto display_device = [](ApiCall &call, bool wide) {
+	const auto display_device = [this](ApiCall &call, bool wide) {
 		const size_t size = wide ? 840 : 424;
-		if (call.u32(1) != 0 || !call[2] || call.load<uint32_t>(call[2]) != size) {
+		const bool monitor = call[0] != 0;
+		const auto number = !monitor ? std::optional<size_t>(call.u32(1)) : call.u32(1) ? std::nullopt : display_number(call, call[0], !wide);
+		if (!number || *number >= objects.nonclient_metrics().monitor_count() || !call[2] || call.load<uint32_t>(call[2]) != size) {
 			call.ret(0);
 			return;
 		}
-		const bool monitor = call[0] != 0;
 		std::vector<uint8_t> record(size);
 		const auto put = [&](size_t offset, std::string_view text) {
 			for (size_t index = 0; index < text.size(); ++index) {
@@ -1580,17 +1582,18 @@ void NativeWindows::register_manager_api(ApiRegistry &registry)
 		record[0] = uint8_t(size & 0xff);
 		record[1] = uint8_t(size >> 8);
 		const size_t name = 4, description = wide ? 68 : 36, flags = wide ? 324 : 164, identifier = wide ? 328 : 168;
-		put(name, monitor ? "\\\\.\\DISPLAY1\\Monitor0" : "\\\\.\\DISPLAY1");
+		put(name, display_name(*number) + (monitor ? "\\Monitor0" : ""));
 		put(description, monitor ? "Raven Monitor" : adapter().name);
-		record[flags] = monitor ? 3 : 5;
+		// Active and attached for the monitor; attached to the desktop, and the primary one, for the display.
+		record[flags] = monitor ? 3 : *number ? 1 : 5;
 		put(identifier, monitor ? "MONITOR\\RAVEN0000" : adapter().identifier);
 		if (!monitor)
 			put(identifier + (wide ? 256 : 128), adapter().key);
 		call.write(call[2], record);
 		call.ret(1);
 	};
-	registry.add("EnumDisplayDevicesA", 4, [=](ApiCall &call) { display_device(call, false); });
-	registry.add("EnumDisplayDevicesW", 4, [=](ApiCall &call) { display_device(call, true); });
+	registry.add("EnumDisplayDevicesA", 4, [=, this](ApiCall &call) { display_device(call, false); });
+	registry.add("EnumDisplayDevicesW", 4, [=, this](ApiCall &call) { display_device(call, true); });
 	// The mouse as a pointer is a choice the process makes once; asking again for the other one is refused.
 	registry.add("EnableMouseInPointer", 1, [this](ApiCall &call) {
 		const bool enable = call.u32(0) != 0;
