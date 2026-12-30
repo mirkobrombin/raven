@@ -7431,6 +7431,20 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
                 add_custom_target(dxcore_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/dxcore.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/dxcore.dll)
                 set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/dxcore.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/dxcore.dll)
+                # raven-dxinterop.dll, the functions wglGetProcAddress gives for WGL_NV_DX_interop, for each width: Raven code on public headers.
+                set(interop_source ${PROJECT_SOURCE_DIR}/native/guest/raven-dxinterop)
+                set(interop_files ${interop_source}/dxinterop.def ${interop_source}/interop.c ${interop_source}/direct11.c ${interop_source}/direct9.c ${interop_source}/gl.c
+                    ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c)
+                add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/raven-dxinterop.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-dxinterop.dll
+                    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
+                    COMMAND ${RAVEN_MINGW64} ${dxcore_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/raven-dxinterop.dll
+                        ${interop_files} -lopengl32 -luuid -lkernel32 -lgcc
+                    COMMAND ${RAVEN_MINGW32} ${dxcore_flags} -Wl,--entry,_DllMain@12,--kill-at,--enable-stdcall-fixup,--no-insert-timestamp
+                        -o ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-dxinterop.dll ${interop_files} -lopengl32 -luuid -lkernel32 -lgcc
+                    DEPENDS ${interop_files} ${interop_source}/interop.h VERBATIM)
+                add_custom_target(dxinterop_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/raven-dxinterop.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-dxinterop.dll)
+                set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/raven-dxinterop.dll
+                    ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-dxinterop.dll)
                 # webservices.dll, the XML reading of the Web Services API, for each width: Raven code on the public headers.
                 set(webservices_source ${PROJECT_SOURCE_DIR}/native/guest/raven-webservices)
                 set(webservices_flags -O2 -Wall -Wno-unused-parameter -ffreestanding -fno-builtin -shared -nostdlib -ffile-prefix-map=${PROJECT_SOURCE_DIR}=raven)
