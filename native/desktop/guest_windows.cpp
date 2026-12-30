@@ -1023,6 +1023,10 @@ bool NativeWindows::guest_key(const DesktopEvent &event)
 // The pointer over a guest, or pressed or captured by one, is the guest's; true when the event went there.
 bool NativeWindows::guest_event(const DesktopEvent &event)
 {
+	// A menu its process closed already may still count as open here: what was posted is heard first, so that the press or the key
+	// goes where it belongs by now.
+	if (open_guest_menu() && (event.kind == DesktopEventKind::pointer_button || event.kind == DesktopEventKind::key))
+		import_foreign_posts();
 	if (guest_key(event))
 		return true;
 	const auto menu = open_guest_menu();
