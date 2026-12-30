@@ -362,3 +362,91 @@ static HRESULT WINAPI source_close(void *iface)
 	set_state(source_at(iface), CLOSED);
 	return S_OK;
 }
+
+TABLE(source2_table, 0, INSPECTABLE, (const void *)add_opened, (const void *)remove_opened, (const void *)source_properties,
+	(const void *)source_length, (const void *)source_is_open, (const void *)source_texts, (const void *)source_metadata);
+TABLE(source3_table, 1, INSPECTABLE, (const void *)add_changed, (const void *)remove_changed, (const void *)source_state,
+	(const void *)source_reset);
+TABLE(source4_table, 2, INSPECTABLE, (const void *)no_object, (const void *)no_object, (const void *)no_object, (const void *)source_uri,
+	(const void *)source_open);
+TABLE(source5_table, 3, INSPECTABLE, (const void *)no_object);
+TABLE(source_playback_table, 4, INSPECTABLE);
+TABLE(source_closable_table, 5, INSPECTABLE, (const void *)source_close);
+static const struct face_iid source_iids[] = {{&iid_source2, 0}, {&iid_source3, 1}, {&iid_source4, 2}, {&iid_source5, 3},
+	{&iid_playback_source, 4}, {&iid_closable, 5}, {NULL, 0}};
+static const struct kind source_kind = {"MediaSource", L"Windows.Media.Core.MediaSource", source_iids, free_source};
+
+static struct media_source *new_source(void)
+{
+	static const void *const *const tables[] = {source2_table.slots, source3_table.slots, source4_table.slots, source5_table.slots,
+		source_playback_table.slots, source_closable_table.slots};
+	return make(sizeof(struct media_source), &source_kind, tables, ARRAYSIZE(tables));
+}
+
+struct media_source *media_source_of(void *iface)
+{
+	void *face = NULL;
+	if (!iface || FAILED(((IUnknown *)iface)->lpVtbl->QueryInterface((IUnknown *)iface, &iid_source4, &face)))
+		return NULL;
+	if (*(const void *const **)face == source4_table.slots)
+		return source_at(face);
+	release(face);
+	return NULL;
+}
+
+void media_source_drop(struct media_source *self)
+{
+	if (self)
+		release(face_of(&self->base, 0));
+}
+
+/* ---- The class ---- */
+
+static WCHAR *copy_text(const WCHAR *text)
+{
+	const SIZE_T size = (lstrlenW(text) + 1) * sizeof *text;
+	WCHAR *const made = ALLOC(size);
+	if (made)
+		CopyMemory(made, text, size);
+	return made;
+}
+
+static HRESULT give(struct media_source *self, HRESULT result, void **out)
+{
+	if (SUCCEEDED(result))
+		*out = face_of(&self->base, 0);
+	else
+		media_source_drop(self);
+	return result;
+}
+
+/* A file of the machine or of the package is opened by its path, everything else by its address. */
+HRESULT media_source_from_uri(void *iface, void **out)
+{
+	uri_type *uri = iface;
+	WCHAR path[MAX_PATH];
+	HSTRING address = NULL;
+	struct media_source *self = new_source();
+	if (!self)
+		return E_OUTOFMEMORY;
+	HRESULT result = uri_file_path(uri, path);
+	if (result == S_FALSE && SUCCEEDED(result = uri->lpVtbl->get_AbsoluteUri(uri, &address)))
+		self->address = copy_text(WindowsGetStringRawBuffer(address, NULL));
+	else if (result == S_OK)
+		self->address = copy_text(path);
+	WindowsDeleteString(address);
+	reference(self->uri = (IUnknown *)uri);
+	return give(self, SUCCEEDED(result) && !self->address ? E_OUTOFMEMORY : result, out);
+}
+
+HRESULT media_source_from_file(void *file, void **out)
+{
+	WCHAR path[MAX_PATH];
+	struct media_source *self = new_source();
+	if (!self)
+		return E_OUTOFMEMORY;
+	const HRESULT result = path_of_any(file, path);
+	if (SUCCEEDED(result))
+		self->address = copy_text(path);
+	return give(self, SUCCEEDED(result) && !self->address ? E_OUTOFMEMORY : result, out);
+}
