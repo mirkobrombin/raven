@@ -2231,6 +2231,18 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
             add_dependencies(pointer_leave_test pointer_leave_fixture raven-bootstrap)
             add_test(NAME native_pointer_leave COMMAND pointer_leave_test $<TARGET_FILE:raven-bootstrap> ${POINTER_LEAVE_FIXTURE})
             set_tests_properties(native_pointer_leave PROPERTIES TIMEOUT 20)
+            add_executable(tablet_pen_test desktop/tablet_pen_test.cpp)
+            target_link_libraries(tablet_pen_test PRIVATE raven_cpu)
+            set(TABLET_PEN_FIXTURE ${CMAKE_CURRENT_BINARY_DIR}/tablet-pen.exe)
+            add_custom_command(OUTPUT ${TABLET_PEN_FIXTURE}
+                COMMAND ${RAVEN_MINGW64} -O2 -nostdlib -fno-stack-protector
+                    -Wl,--entry,raven_entry,--image-base,0x1a4000000,--no-insert-timestamp
+                    -o ${TABLET_PEN_FIXTURE} ${PROJECT_SOURCE_DIR}/testdata/native_loader/tablet_pen_client.c -lkernel32 -luser32
+                DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/tablet_pen_client.c VERBATIM)
+            add_custom_target(tablet_pen_fixture ALL DEPENDS ${TABLET_PEN_FIXTURE})
+            add_dependencies(tablet_pen_test tablet_pen_fixture raven-bootstrap)
+            add_test(NAME native_tablet_pen COMMAND tablet_pen_test $<TARGET_FILE:raven-bootstrap> ${TABLET_PEN_FIXTURE})
+            set_tests_properties(native_tablet_pen PROPERTIES TIMEOUT 20)
             add_executable(input_thread_test desktop/input_thread_test.cpp)
             target_link_libraries(input_thread_test PRIVATE raven_cpu)
             set(INPUT_THREAD_FIXTURE ${CMAKE_CURRENT_BINARY_DIR}/input-thread.exe)
