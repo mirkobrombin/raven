@@ -1392,8 +1392,11 @@ static BOOL scroll_view(list_state *list, int dx, int dy)
 		clamp_scroll(list, &client);
 	}
 	else {
-		list->origin.x += dx;
-		list->origin.y += dy;
+		/* Up to where the items end, and no further back than the list already was. */
+		SIZE extent;
+		view_extent(list, &extent);
+		list->origin.x = max(min(list->origin.x + dx, extent.cx - client.right), min(list->origin.x, 0));
+		list->origin.y = max(min(list->origin.y + dy, extent.cy - client.bottom), min(list->origin.y, 0));
 	}
 	scrolled(list);
 	return TRUE;

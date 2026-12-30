@@ -143,6 +143,16 @@ int raven_entry(void)
 	if (turn(list, -120, MK_CONTROL) || wheels != 1 || SendMessageW(list, LVM_GETTOPINDEX, 0, 0) != (int)lines)
 		return 11;
 
+	/* Icons that all fit stay where they are. */
+	POINT icon, turned;
+	HWND icons = child(panel, WC_LISTVIEWW, LVS_ICON);
+	item.iItem = 0;
+	SendMessageW(icons, LVM_INSERTITEMW, 0, (LPARAM)&item);
+	SetWindowPos(icons, NULL, 0, 0, 280, 190, SWP_NOZORDER);
+	SendMessageW(icons, LVM_GETITEMPOSITION, 0, (LPARAM)&icon);
+	if (turn(icons, -120, 0) != 1 || !SendMessageW(icons, LVM_GETITEMPOSITION, 0, (LPARAM)&turned) || turned.x != icon.x || turned.y != icon.y)
+		return 13;
+
 	int failed = check_trackbars(panel, 1);
 	if (failed)
 		return 20 + failed;
