@@ -22,7 +22,7 @@ NativeWindows::FrameLayout NativeWindows::frame_layout(const DesktopWindow &wind
 	const auto adjusted = adjust_window_rect(metrics, {0, 0, 0, 0}, style, false, window.ex_style);
 	layout.border = -adjusted.left;
 	layout.caption_height = (style & 0xc00000U) == 0xc00000U ? metrics.scaled(metrics.caption) : 0;
-	layout.menu_height = window.menu ? metrics.scaled(metrics.menu) : 0;
+	layout.menu_height = menu_bar_height(window);
 	layout.edge = (style & 0x40000U) || (style & 0xc00000U) == 0x400000U || (style & 0xc00000U) == 0xc00000U;
 	const int32_t border = layout.border;
 	layout.caption = {border, border, width - border, border + std::max(layout.caption_height - 1, 0)};
@@ -167,6 +167,8 @@ std::vector<DesktopRect> NativeWindows::menu_bar_items(const DesktopWindow &wind
 	std::vector<int32_t> widths;
 	for (const auto &item : menu->items)
 		widths.push_back(text_width(renderer, font, menu_label(item.text).first) + 2 * screen.scaled(8));
+	for (size_t index = 0; window.menu_sizes.size() == widths.size() && index < widths.size(); ++index)
+		widths[index] = window.menu_sizes[index].first;
 	// The first right-justified item and every item after it sit against the right edge of the bar.
 	size_t split = menu->items.size();
 	int32_t trailing = 0;
@@ -245,6 +247,8 @@ void NativeWindows::paint_nonclient(uint64_t handle)
 	if (themed()) {
 		paint_modern_frame(handle, *window, layout, canvas, is_active, width, height);
 		restore();
+		if (layout.menu_height && !over_frame)
+			draw_menu_bar(handle);
 		return;
 	}
 	if (layout.border) {
@@ -425,30 +429,41 @@ void NativeWindows::paint_modern_frame(uint64_t handle, const DesktopWindow &win
 			ink, std::nullopt, text_right - text_left);
 		paint_caption_buttons(handle, window, layout, canvas, is_active);
 	}
-	if (layout.menu_height) {
-		auto &renderer = objects.text();
-		const auto font = interface_font(screen);
-		const auto metrics = renderer.metrics(font);
-		const auto *menu = objects.menu(window.menu);
-		const auto rects = menu_bar_items(window);
-		for (size_t index = 0; menu && index < rects.size() && index < menu->items.size(); ++index) {
-			const auto &rect = rects[index];
-			if (rect.right > layout.menu_bar.right)
-				break;
-			const auto [label, mnemonic] = menu_label(menu->items[index].text);
-			if (open_menu_item && open_menu_window == handle && *open_menu_item == index)
-				shapes.rounded(rect.left + 1, rect.top + 2, rect.right - 1, rect.bottom - 2, screen.scaled(4), dark ? shade(0x3a, 0x3a, 0x3a) : shade(0xe0, 0xe4, 0xea),
-					std::nullopt);
-			draw_text(renderer, font, canvas, label, rect.left + screen.scaled(8), rect.top + (rect.bottom - rect.top - metrics.height) / 2,
-				(menu->items[index].state & 3) ? (dark ? shade(0x6e, 0x6e, 0x6e) : shade(0xa0, 0xa0, 0xa0)) : dark ? shade(0xff, 0xff, 0xff)
-				: shade(0x1a, 0x1a, 0x1a), mnemonic);
-		}
-	}
+	const auto items = layout.menu_height ? menu_bar_items(window) : std::vector<DesktopRect>();
+	for (size_t index = 0; index < items.size() && items[index].right <= layout.menu_bar.right; ++index)
+		paint_menu_item(handle, window, canvas, index, items[index]);
+}
+
+// One item of the menu bar, over what is there.
+void NativeWindows::paint_menu_item(uint64_t handle, const DesktopWindow &window, Canvas &canvas, size_t index, const DesktopRect &rect)
+{
+	const auto *menu = objects.menu(window.menu);
+	if (!menu || index >= menu->items.size())
+		return;
+	CanvasSurface surface{canvas};
+	shapes::Shapes<CanvasSurface> shapes{surface};
+	const bool dark = window.dark_frame;
+	const auto screen = metrics_of(window);
+	auto &renderer = objects.text();
+	const auto font = interface_font(screen);
+	const auto metrics = renderer.metrics(font);
+	const auto [label, mnemonic] = menu_label(menu->items[index].text);
+	if (open_menu_item && open_menu_window == handle && *open_menu_item == index)
+		shapes.rounded(rect.left + 1, rect.top + 2, rect.right - 1, rect.bottom - 2, screen.scaled(4), dark ? shade(0x3a, 0x3a, 0x3a) : shade(0xe0, 0xe4, 0xea),
+			std::nullopt);
+	const uint32_t ink = (menu->items[index].state & 3) ? (dark ? shade(0x6e, 0x6e, 0x6e) : shade(0xa0, 0xa0, 0xa0)) : dark ? shade(0xff, 0xff, 0xff)
+		: shade(0x1a, 0x1a, 0x1a);
+	draw_text(renderer, font, canvas, label, rect.left + (rect.right - rect.left - text_width(renderer, font, label)) / 2,
+		rect.top + (rect.bottom - rect.top - metrics.height) / 2, ink, mnemonic);
 }
 #else
 void NativeWindows::paint_nonclient(uint64_t)
 {
 	// Without the text engine, nonclient text cannot be drawn; the window keeps its unpainted frame.
+}
+
+void NativeWindows::paint_menu_item(uint64_t, const DesktopWindow &, Canvas &, size_t, const DesktopRect &)
+{
 }
 
 std::vector<DesktopRect> NativeWindows::menu_bar_items(const DesktopWindow &)

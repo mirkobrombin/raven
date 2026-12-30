@@ -2836,6 +2836,7 @@ uint64_t NativeWindows::default_message(std::span<const uint64_t> args)
 		else if (objects.window_visible(args[0])) present(args[0]);
 		return 0;
 	}
+	if (message>=0x91 && message<=0x94) { default_menu_bar(args[0],message); return 0; }
 	if (message==0x84 && !window->parent && (frame_layout(*window).border || frame_layout(*window).caption_height || window->menu))
 		return nonclient_hit(*window,int16_t(uint16_t(args[3])),int16_t(uint16_t(args[3]>>16)));
 	if (message==0x84) {
@@ -2892,7 +2893,14 @@ uint64_t NativeWindows::default_message(std::span<const uint64_t> args)
 		// The client area is the window rectangle minus what AdjustWindowRectEx adds for this style.
 		const auto metrics=metrics_of(*window);
 		const auto frame=adjust_window_rect(metrics,{0,0,0,0},window->style & ~0x10000000U,window->menu!=0,window->ex_style);
-		const int32_t edges[4]={frame.left,frame.top,frame.right,frame.bottom};
+		// The menu bar may be as high as the program asked for.
+		if (window->menu) {
+			measure_menu_bar(args[0]);
+			window=std::as_const(objects).window(args[0]);
+			if (!window) return 0;
+		}
+		const int32_t higher=window->menu ? menu_bar_height(*window)-metrics.scaled(metrics.menu) : 0;
+		const int32_t edges[4]={frame.left,frame.top-higher,frame.right,frame.bottom};
 		for (size_t index=0;index<4;++index)
 			put(rect,index*4,uint32_t(int32_t(read(rect,index*4,4))-edges[index]),4);
 		// Scroll bars sit between the edge and the client area on the right and bottom.

@@ -1268,6 +1268,14 @@ void NativeWindows::register_manager_api(ApiRegistry &registry)
 			call.fail(1400);
 			return;
 		}
+		// The program sizes and draws the bar again, with what it changed in its menu or in the way it draws it.
+		const auto height = menu_bar_height(*window);
+		painted_frames.erase(call[0]);
+		objects.window(call[0])->menu_measured.clear();
+		measure_menu_bar(call[0]);
+		window = std::as_const(objects).window(call[0]);
+		if (window && menu_bar_height(*window) != height)
+			recalculate_client(call[0]);
 		if (objects.window_visible(call[0]))
 			present(call[0]);
 		call.ret(1);
