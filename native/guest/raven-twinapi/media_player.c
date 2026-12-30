@@ -258,3 +258,97 @@ static void opened(struct core *self)
 		set_state(self, IMFMediaEngineEx_IsPaused(engine) ? PAUSED : BUFFERING);
 	announce(self, MEDIA_OPENED, NULL);
 }
+
+/* An item may end before its film does. */
+static void moved(struct core *self)
+{
+	INT64 start = 0, limit = 0;
+	struct media_item *item;
+	struct media_source *const source = film_now(self, &item);
+	if (item)
+		media_item_part(item, &start, &limit);
+	film_done(source, item);
+	if (limit && self->state == PLAYING && units(IMFMediaEngineEx_GetCurrentTime(self->engine)) >= start + limit) {
+		if (IMFMediaEngineEx_GetLoop(self->engine))
+			IMFMediaEngineEx_SetCurrentTime(self->engine, start / 10000000.0);
+		else {
+			IMFMediaEngineEx_Pause(self->engine);
+			announce(self, MEDIA_ENDED, NULL);
+		}
+	}
+	announce(self, SESSION_POSITION, NULL);
+}
+
+static void heard(struct core *self)
+{
+	const double volume = IMFMediaEngineEx_GetVolume(self->engine);
+	const BOOL muted = IMFMediaEngineEx_GetMuted(self->engine) != 0;
+	const BOOL louder = volume != self->volume, other = muted != self->muted;
+	self->volume = volume;
+	self->muted = muted;
+	if (louder)
+		announce(self, VOLUME_CHANGED, NULL);
+	if (other)
+		announce(self, MUTED_CHANGED, NULL);
+}
+
+static void hear(struct core *self, DWORD event, DWORD_PTR first, DWORD second)
+{
+	if (self->closed || !self->engine || !self->given)
+		return;
+	switch (event) {
+	case MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA:
+		opened(self);
+		break;
+	case MF_MEDIA_ENGINE_EVENT_PLAYING:
+		set_state(self, PLAYING);
+		break;
+	case MF_MEDIA_ENGINE_EVENT_PAUSE:
+		set_state(self, PAUSED);
+		break;
+	case MF_MEDIA_ENGINE_EVENT_WAITING:
+		if (self->state == PLAYING)
+			set_state(self, BUFFERING);
+		break;
+	case MF_MEDIA_ENGINE_EVENT_ENDED:
+		set_state(self, PAUSED);
+		announce(self, MEDIA_ENDED, NULL);
+		break;
+	case MF_MEDIA_ENGINE_EVENT_SEEKED:
+		announce(self, SEEK_COMPLETED, NULL);
+		announce(self, SESSION_SEEK, NULL);
+		break;
+	case MF_MEDIA_ENGINE_EVENT_TIMEUPDATE:
+		moved(self);
+		break;
+	case MF_MEDIA_ENGINE_EVENT_RATECHANGE:
+		announce(self, RATE_CHANGED, NULL);
+		announce(self, SESSION_RATE, NULL);
+		break;
+	case MF_MEDIA_ENGINE_EVENT_VOLUMECHANGE:
+		heard(self);
+		break;
+	case MF_MEDIA_ENGINE_EVENT_ERROR:
+		fail(self, (INT32)first, (HRESULT)second);
+		break;
+	}
+}
+
+static HRESULT WINAPI ear_event(IMFMediaEngineNotify *face, DWORD event, DWORD_PTR first, DWORD second)
+{
+	struct ear *const self = (struct ear *)face;
+	if (event == MF_MEDIA_ENGINE_EVENT_NOTIFYSTABLESTATE) {
+		SetEvent((HANDLE)first);
+		return S_OK;
+	}
+	AcquireSRWLockShared(&self->lock);
+	struct core *const core = self->core && hold_known(&self->core->refs) ? self->core : NULL;
+	ReleaseSRWLockShared(&self->lock);
+	if (core) {
+		hear(core, event, first, second);
+		core_release(core);
+	}
+	return S_OK;
+}
+
+static IMFMediaEngineNotifyVtbl ear_table = {ear_query, ear_reference, ear_release, ear_event};
