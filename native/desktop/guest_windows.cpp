@@ -372,3 +372,99 @@ void NativeWindows::forget_guest(uint64_t handle)
 	if (guest_focus == handle)
 		guest_focus = 0;
 }
+
+uint64_t NativeWindows::answer_guest(uint64_t window, uint64_t news, uint64_t value)
+{
+	if (news == news_adopt)
+		return set_parent(window, value);
+	const auto *record = std::as_const(objects).window(window);
+	if (news != news_enter || !record)
+		return 0;
+	return uint32_t(record->x) | (uint64_t(uint32_t(record->y)) << 32);
+}
+
+bool NativeWindows::guest_question(uint32_t message) { return message == guest_message; }
+
+void NativeWindows::take_guest_news(uint64_t window, uint64_t news, uint64_t sender, const std::vector<uint8_t> &data)
+{
+	const auto process_id = uint32_t(sender);
+	Unpacker reader{data};
+	switch (news) {
+	case news_places: take_places(window, process_id, data); break;
+	case news_popup: take_popup(window, process_id, data); break;
+	case news_focus:
+		if (uint64_t guest = 0; reader.take(guest))
+			focus_guest(window, guest);
+		break;
+	case news_focus_holder: set_focus(window); break;
+	case news_cursor: take_guest_cursor(process_id, data); break;
+	case news_capture:
+		if (uint64_t guest = 0; reader.take(guest))
+			guest_capture = guests.contains(guest) ? guest : 0;
+		break;
+	case news_holder: {
+		uint64_t holder = 0;
+		DesktopRect place;
+		uint32_t shown = 0;
+		if (reader.take(holder) && reader.take(place) && reader.take(shown))
+			place_stand_in(holder, place, shown != 0);
+		break;
+	}
+	case news_event: take_guest_event(window, data); break;
+	case news_typed:
+		if (std::array<uint32_t, 3> key{}; reader.take(key))
+			type_key(key[0], key[1], key[2]);
+		break;
+	case news_place: {
+		DesktopRect outer;
+		uint64_t after = 0;
+		uint32_t flags = 0;
+		if (reader.take(outer) && reader.take(after) && reader.take(flags)) {
+			const auto *parent = std::as_const(objects).window(std::as_const(objects).window(window)->parent);
+			place_window(window, parent ? moved(outer, parent->x, parent->y) : outer, after, flags);
+		}
+		break;
+	}
+	case news_show:
+		if (uint32_t command = 0; reader.take(command))
+			show_window(window, command);
+		break;
+	case news_ended:
+		ended_guests.insert(window);
+		queue_changed(owner(window), 0x8);
+		break;
+	default: break;
+	}
+}
+
+// Moves, sizes or shows a window of another process, which does it when it reads its messages: this process waits for that a moment, as
+// Windows does. The place is relative to the window's parent. False when there is no such window.
+bool NativeWindows::place_foreign(uint64_t handle, const DesktopRect &outer, uint64_t after, uint32_t flags)
+{
+	if (own_window(handle) || !foreign_window_size(handle))
+		return false;
+	std::vector<uint8_t> data;
+	pack(data, outer);
+	pack(data, after);
+	pack(data, flags);
+	tell_guest(handle, news_place, data);
+	send_foreign(handle, guest_message, news_enter, 0, std::chrono::seconds(1));
+	return true;
+}
+
+bool NativeWindows::show_foreign(uint64_t handle, uint32_t command)
+{
+	if (own_window(handle) || !foreign_window_size(handle))
+		return false;
+	std::vector<uint8_t> data;
+	pack(data, command);
+	tell_guest(handle, news_show, data);
+	send_foreign(handle, guest_message, news_enter, 0, std::chrono::seconds(1));
+	return true;
+}
+
+// SetParent of a window of another process: that process puts it into its new parent, a window of this one as a rule.
+uint64_t NativeWindows::adopt_foreign(uint64_t handle, uint64_t parent)
+{
+	return send_foreign(handle, guest_message, news_adopt, parent, std::chrono::seconds(5)).value_or(0);
+}
