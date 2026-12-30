@@ -202,3 +202,70 @@ void NativeWindows::register_pen_api(ApiRegistry &registry)
 		call.ret(1);
 	});
 }
+
+void NativeWindows::register_tablet_api(ApiRegistry &registry)
+{
+	registry.add("GetPointerDevices", 2, [this](ApiCall &call) {
+		if (!call[0]) {
+			call.fail(error_invalid_parameter);
+			return;
+		}
+		const auto names = presentation.tablets ? presentation.tablets() : std::vector<std::string>();
+		const auto present = uint32_t(std::count_if(names.begin(), names.end(), [](const auto &name) { return !name.empty(); }));
+		const auto room = call.load<uint32_t>(call[0]);
+		call.store<uint32_t>(call[0], present);
+		if (call[1] && room < present) {
+			call.fail(error_insufficient_buffer);
+			return;
+		}
+		uint32_t written = 0;
+		for (size_t index = 0; call[1] && index < names.size(); ++index)
+			if (!names[index].empty())
+				write_device(call, call[1] + written++ * device_size(call), index + 1, names[index]);
+		call.ret(1);
+	});
+	registry.add("GetPointerDevice", 2, [this](ApiCall &call) {
+		if (const auto number = tablet_of(call)) {
+			write_device(call, call[1], number, presentation.tablets()[number - 1]);
+			call.ret(1);
+		}
+	});
+	// The tablet stands for all the screens, in hundredths of a millimetre, as ptHimetricLocation counts.
+	registry.add("GetPointerDeviceRects", 3, [this](ApiCall &call) {
+		if (!tablet_of(call))
+			return;
+		const auto &metrics = objects.nonclient_metrics();
+		const auto screen = metrics.virtual_screen();
+		const int32_t shown[] = {screen.left, screen.top, screen.right, screen.bottom};
+		for (size_t side = 0; side < 4; ++side) {
+			call.store<int32_t>(call[1] + side * 4, himetric(shown[side], metrics.dpi));
+			call.store<int32_t>(call[2] + side * 4, shown[side]);
+		}
+		call.ret(1);
+	});
+	registry.add("GetPointerDeviceCursors", 3, [this](ApiCall &call) {
+		if (tablet_of(call))
+			write_list(call, 2, [&call](uint32_t index) {
+				call.store<uint32_t>(call[2] + index * 8, index + 1);
+				call.store<uint32_t>(call[2] + index * 8 + 4, index + 1);
+			});
+	});
+	registry.add("GetPointerDeviceProperties", 3, [this](ApiCall &call) {
+		if (!tablet_of(call))
+			return;
+		const auto &metrics = objects.nonclient_metrics();
+		const auto screen = metrics.virtual_screen();
+		write_list(call, uint32_t(std::size(properties)), [&](uint32_t index) {
+			const auto &property = properties[index];
+			const bool across = property.usage == 0x30, place = property.page == 1;
+			const int32_t least = place ? himetric(across ? screen.left : screen.top, metrics.dpi) : property.least;
+			const int32_t most = place ? himetric(across ? screen.right : screen.bottom, metrics.dpi) : property.most;
+			const uint32_t fields[] = {uint32_t(least), uint32_t(most), uint32_t(least), uint32_t(most), property.unit, 0,
+				property.page | uint32_t(property.usage) << 16};
+			for (size_t field = 0; field < std::size(fields); ++field)
+				call.store<uint32_t>(call[2] + index * 28 + field * 4, fields[field]);
+		});
+	});
+}
+
+}
