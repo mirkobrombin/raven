@@ -515,6 +515,7 @@ static MMRESULT message(UINT_PTR handle, UINT message, DWORD_PTR first, DWORD_PT
 {
 	if (!device_id_valid(handle) && !wave_known((void *)handle, capture))
 		return MMSYSERR_INVALHANDLE;
+	const ULONG size = capture ? sizeof L"" RAVEN_MICROPHONE_ID : sizeof L"" RAVEN_SPEAKERS_ID;
 	switch (message) {
 	/* The preferred device is the only one, and not only for the console's voice. */
 	case DRVM_MAPPER_PREFERRED_GET:
@@ -523,6 +524,17 @@ static MMRESULT message(UINT_PTR handle, UINT message, DWORD_PTR first, DWORD_PT
 			return MMSYSERR_INVALPARAM;
 		*(DWORD *)first = 0;
 		*(DWORD *)second = 0;
+		return MMSYSERR_NOERROR;
+	/* The identifier of the endpoint in mmdevapi.dll and its size in bytes, a ULONG in both widths. */
+	case DRV_QUERYFUNCTIONINSTANCEIDSIZE:
+		if (!first)
+			return MMSYSERR_INVALPARAM;
+		*(ULONG *)first = size;
+		return MMSYSERR_NOERROR;
+	case DRV_QUERYFUNCTIONINSTANCEID:
+		if (!first || second < size)
+			return MMSYSERR_INVALPARAM;
+		memcpy((void *)first, capture ? L"" RAVEN_MICROPHONE_ID : L"" RAVEN_SPEAKERS_ID, size);
 		return MMSYSERR_NOERROR;
 	default:
 		return MMSYSERR_NOTSUPPORTED;

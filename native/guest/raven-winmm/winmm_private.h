@@ -25,6 +25,11 @@
 #define ALLOC(size) LocalAlloc(LPTR, (size))
 #define FREE(block) LocalFree(block)
 
+/* Of mmddk.h, which declares the driver's side of every call as well. */
+#ifndef DRV_QUERYFUNCTIONINSTANCEID
+#define DRV_QUERYFUNCTIONINSTANCEID 0x0811
+#define DRV_QUERYFUNCTIONINSTANCEIDSIZE 0x0812
+#endif
 #ifndef DRVM_MAPPER_PREFERRED_GET
 #define DRVM_MAPPER_PREFERRED_GET 0x2015
 #endif

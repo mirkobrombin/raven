@@ -10,7 +10,8 @@
  * - a looped buffer plays its loops before it comes back, and waveOutBreakLoop ends a long loop;
  * - buffers come back at the pace of the format, pause holds the position, reset hands every buffer back before it returns, and a
  *   buffer the program frees once it is done is not touched again; the common errors come back from an output and an input alike;
- * - a wave input fills its buffers at the pace of the format;
+ * - a wave input fills its buffers at the pace of the format, keeps what it records while no buffer is queued, and both directions give
+ *   the identifier of their endpoint;
  * - the mixer's speakers line has volume and mute controls whose changes are posted to an open mixer's window;
  * - PlaySound plays a RIFF image from memory and from a file synchronously, loops asynchronously, refuses SND_NOSTOP while it does,
  *   and stops on purge; a malformed image fails. */
@@ -550,6 +551,37 @@ static int input(void)
 	return 0;
 }
 
+/* Ten buffers of 20 ms each, queued after the program was away for a third of a second, are full at once: that sound waited. */
+static int late_input(void)
+{
+	static short recording[11][160];
+	static WAVEHDR headers[11];
+	const WAVEFORMATEX format = format_8k();
+	HWAVEIN device;
+	if (waveInOpen(&device, 0, &format, 0, 0, CALLBACK_NULL) != MMSYSERR_NOERROR) return 61;
+	for (int index = 0; index < 11; index++) {
+		headers[index].lpData = (LPSTR)recording[index];
+		headers[index].dwBufferLength = sizeof recording[index];
+		if (waveInPrepareHeader(device, &headers[index], sizeof headers[index])) return 62;
+	}
+	if (waveInAddBuffer(device, &headers[0], sizeof headers[0]) || waveInStart(device) || wait_done(&headers[0].dwFlags, 2000)) return 63;
+	Sleep(330);
+	const DWORD late = GetTickCount();
+	for (int index = 1; index < 11; index++)
+		if (waveInAddBuffer(device, &headers[index], sizeof headers[index])) return 64;
+	if (wait_done(&headers[10].dwFlags, 2000) || GetTickCount() - late > 120) return 65;
+	if (waveInReset(device) || waveInClose(device)) return 66;
+
+	/* A 32-bit size, whatever stands behind it. */
+	ULONG size[2] = {0, 0x5a5a5a5a};
+	WCHAR identifier[128];
+	if (waveInMessage((HWAVEIN)0, 0x0812, (DWORD_PTR)size, 0) || size[1] != 0x5a5a5a5a || size[0] < 40 || size[0] > sizeof identifier) return 67;
+	if (waveInMessage((HWAVEIN)0, 0x0811, (DWORD_PTR)identifier, size[0] - 2) != MMSYSERR_INVALPARAM) return 68;
+	if (waveInMessage((HWAVEIN)0, 0x0811, (DWORD_PTR)identifier, size[0]) || lstrlenW(identifier) * 2 + 2 != (int)size[0] ||
+		identifier[5] != L'1') return 69;
+	return 0;
+}
+
 /* ----- Mixer ----- */
 
 static int mixer(void)
@@ -699,6 +731,8 @@ int raven_entry(void)
 		failed = pace();
 	if (!failed)
 		failed = input();
+	if (!failed)
+		failed = late_input();
 	if (!failed)
 		failed = mixer();
 	if (!failed)
