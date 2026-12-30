@@ -576,11 +576,24 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 list(APPEND RAVEN_WAYLAND_PROTOCOL_SOURCES ${CMAKE_CURRENT_BINARY_DIR}/viewporter-client-protocol.h
                     ${CMAKE_CURRENT_BINARY_DIR}/viewporter-protocol.c)
             endif()
-            # Pointer shapes by name; the protocol refers to tablet tools, so their interfaces are generated with it.
+            # Graphics tablets; older releases of the protocols have the same one under its unstable name.
+            set(TABLET_XML ${WAYLAND_PROTOCOLS_DATA}/stable/tablet/tablet-v2.xml)
+            if(NOT EXISTS "${TABLET_XML}")
+                set(TABLET_XML ${WAYLAND_PROTOCOLS_DATA}/unstable/tablet/tablet-unstable-v2.xml)
+            endif()
+            set(TABLET_PROTOCOL ${CMAKE_CURRENT_BINARY_DIR}/tablet-v2)
+            if(EXISTS "${TABLET_XML}")
+                add_custom_command(OUTPUT ${TABLET_PROTOCOL}-client-protocol.h ${TABLET_PROTOCOL}-protocol.c
+                    COMMAND ${WAYLAND_SCANNER} client-header ${TABLET_XML} ${TABLET_PROTOCOL}-client-protocol.h
+                    COMMAND ${WAYLAND_SCANNER} private-code ${TABLET_XML} ${TABLET_PROTOCOL}-protocol.c
+                    DEPENDS ${TABLET_XML} VERBATIM)
+                list(APPEND RAVEN_WAYLAND_PROTOCOL_SOURCES ${TABLET_PROTOCOL}-client-protocol.h ${TABLET_PROTOCOL}-protocol.c desktop/wayland_tablets.cpp)
+            endif()
+            # Pointer shapes by name; the protocol refers to tablet tools, whose interfaces come from the protocol above.
             set(RAVEN_WAYLAND_CURSOR_SHAPE OFF)
-            if(EXISTS "${WAYLAND_PROTOCOLS_DATA}/staging/cursor-shape/cursor-shape-v1.xml" AND EXISTS "${WAYLAND_PROTOCOLS_DATA}/stable/tablet/tablet-v2.xml")
+            if(EXISTS "${WAYLAND_PROTOCOLS_DATA}/staging/cursor-shape/cursor-shape-v1.xml" AND EXISTS "${TABLET_XML}")
                 set(RAVEN_WAYLAND_CURSOR_SHAPE ON)
-                foreach(protocol staging/cursor-shape/cursor-shape-v1 stable/tablet/tablet-v2)
+                foreach(protocol staging/cursor-shape/cursor-shape-v1)
                     get_filename_component(protocol_name ${protocol} NAME)
                     set(PROTOCOL_XML ${WAYLAND_PROTOCOLS_DATA}/${protocol}.xml)
                     add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/${protocol_name}-client-protocol.h
@@ -598,6 +611,9 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 ${RAVEN_WAYLAND_PROTOCOL_SOURCES})
             if(RAVEN_WAYLAND_CURSOR_SHAPE)
                 target_compile_definitions(raven_wayland PRIVATE RAVEN_WAYLAND_CURSOR_SHAPE=1)
+            endif()
+            if(EXISTS "${TABLET_XML}")
+                target_compile_definitions(raven_wayland PRIVATE RAVEN_WAYLAND_TABLET=1)
             endif()
             if(RAVEN_WAYLAND_VIEWPORTER)
                 target_compile_definitions(raven_wayland PRIVATE RAVEN_WAYLAND_VIEWPORTER=1)

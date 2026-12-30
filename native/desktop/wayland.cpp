@@ -2,6 +2,9 @@
 #include "output_layout.h"
 #include "wayland_cursor.h"
 #include "wayland_frames.h"
+#ifdef RAVEN_WAYLAND_TABLET
+#include "wayland_tablets.h"
+#endif
 #include "wayland_text_input.h"
 #include "xdg-shell-client-protocol.h"
 #include "relative-pointer-unstable-v1-client-protocol.h"
@@ -223,6 +226,19 @@ struct WaylandPresentation::State {
 		keyboard_event(std::move(event));
 	}};
 	int32_t pointer_x=0,pointer_y=0;
+#ifdef RAVEN_WAYLAND_TABLET
+	std::optional<WaylandTablets> tablets{std::in_place,WaylandTablets::Host{
+		[this](wl_surface *surface) {
+			for (const auto &[handle,window] : surfaces) if (window->proxy==surface) return std::pair{handle,window->zoom};
+			return std::pair{uint64_t(0),1.0};
+		},
+		[this](DesktopEvent event) { keyboard_event(std::move(event)); },
+		[this](uint32_t serial,bool pressed) {
+			last_serial=serial;
+			if (pressed) press_serial=serial;
+			else show_cursor();
+		}}};
+#endif
 	bool input_failed=false;
 	// Serial of the newest input event, and of the newest button or key press: a compositor grants a popup grab only for a press.
 	uint32_t last_serial=0,press_serial=0;
@@ -313,6 +329,9 @@ struct WaylandPresentation::State {
 
 	~State() {
 		picture_cursor.reset();
+#ifdef RAVEN_WAYLAND_TABLET
+		tablets.reset();
+#endif
 		text_input.reset();
 		release_constraint();
 		if (relative) zwp_relative_pointer_v1_destroy(relative);
@@ -403,6 +422,9 @@ struct WaylandPresentation::State {
 	}
 
 	void show_cursor() {
+#ifdef RAVEN_WAYLAND_TABLET
+		show_pen_cursor();
+#endif
 		if (!pointer || !pointer_inside) return;
 		if (cursor_picture) {
 			if (!picture_cursor) picture_cursor=std::make_unique<WaylandCursor>(display,compositor,shm);
@@ -420,6 +442,25 @@ struct WaylandPresentation::State {
 #endif
 		if (display) wl_display_flush(display);
 	}
+
+#ifdef RAVEN_WAYLAND_TABLET
+	void show_pen_cursor() {
+		wp_cursor_shape_manager_v1 *shapes=nullptr;
+		uint32_t shape=cursor;
+#ifdef RAVEN_WAYLAND_CURSOR_SHAPE
+		shapes=shape_manager;
+		if (cursor) shape=cursor_shape(cursor);
+#endif
+		tablets->show_cursor(shape,cursor_picture,shapes,[this] {
+			auto shown=std::make_unique<WaylandCursor>(display,compositor,shm);
+#ifdef RAVEN_WAYLAND_VIEWPORTER
+			shown->shrink(viewporter,density);
+#endif
+			return shown;
+		});
+		if (display) wl_display_flush(display);
+	}
+#endif
 
 	// The end of a pointer frame. When it moved the pointer only relatively, the cursor moves by that much within the window it is on;
 	// a held (locked) pointer stays put, as a cursor clipped to a point does.
@@ -947,6 +988,9 @@ struct WaylandPresentation::State {
 			wl_seat_add_listener(state.seat,&listener,&state);
 			state.make_data_device();
 			state.text_input->use_seat(state.seat);
+#ifdef RAVEN_WAYLAND_TABLET
+			state.tablets->use_seat(state.seat);
+#endif
 		}
 		else if (!std::strcmp(interface,"wl_data_device_manager")) {
 			state.data_manager=static_cast<wl_data_device_manager *>(wl_registry_bind(registry,name,&wl_data_device_manager_interface,std::min(version,3U)));
@@ -967,6 +1011,9 @@ struct WaylandPresentation::State {
 		}
 #endif
 		else if (!std::strcmp(interface,"zwp_text_input_manager_v3")) state.text_input->bind(registry,name);
+#ifdef RAVEN_WAYLAND_TABLET
+		else if (!std::strcmp(interface,"zwp_tablet_manager_v2")) state.tablets->bind(registry,name);
+#endif
 		else if (!std::strcmp(interface,"zwp_pointer_constraints_v1"))
 			state.constraints=static_cast<zwp_pointer_constraints_v1 *>(wl_registry_bind(registry,name,&zwp_pointer_constraints_v1_interface,1));
 		else if (!std::strcmp(interface,"xdg_wm_base")) {
@@ -1795,6 +1842,9 @@ DesktopPresentation WaylandPresentation::callbacks()
 		if (state->display) wl_display_flush(state->display);
 	};
 	result.minimize=[this](uint64_t handle) { state->minimize(handle); };
+#ifdef RAVEN_WAYLAND_TABLET
+	result.tablets=[this] { return state->tablets->names(); };
+#endif
 	result.changed_within=[this](uint64_t handle,std::array<int32_t,4> area) { state->within[handle]=area; };
 	result.shown_within=[this](uint64_t handle,std::array<int32_t,4> area) { state->on_screen[handle]=area; };
 	result.translucent=[this](uint64_t handle,bool alpha) {
