@@ -70,6 +70,7 @@ struct CryptState {
 	// The provider each hash was made from, and the key pair a provider holds for signing (2) and for exchange (1); the pair stays
 	// with the provider after the handle the import gave is destroyed.
 	std::map<uint64_t, uint64_t> hash_provider;
+	std::map<uint64_t, uint32_t> hash_algorithm;
 	std::map<std::pair<uint64_t, uint32_t>, Key> user_keys;
 	// The container of each provider that opened one.
 	KeyContainers containers;
@@ -103,6 +104,42 @@ const SessionAlgorithm *session_algorithm(uint32_t id)
 		if (algorithm.id == id)
 			return &algorithm;
 	return nullptr;
+}
+
+// The length in bytes of a new session key, from the bits the high word of the caller's flags asks for; zero when it cannot be that long.
+size_t session_key_length(const SessionAlgorithm &algorithm, uint32_t flags)
+{
+	const size_t bits = flags >> 16, length = algorithm.fixed ? algorithm.fixed : bits ? bits / 8 : algorithm.fallback;
+	const bool wrong = (algorithm.fixed && bits && bits / 8 != algorithm.fixed) || (algorithm.block == 16 && length != 16 && length != 24 && length != 32);
+	return wrong || length < 5 || length > 256 || bits % 8 ? 0 : length;
+}
+
+// The algorithm a session key is of: AES of no given length is that of the length it got.
+uint32_t session_key_algorithm(const SessionAlgorithm &algorithm, size_t length)
+{
+	return algorithm.id == 0x6611 ? (length == 16 ? 0x660e : length == 24 ? 0x660f : 0x6610) : algorithm.id;
+}
+
+// The secret CryptDeriveKey takes from a hash value: its first bytes, or, for AES and triple DES from a hash older than SHA-2 and where
+// the value is too short, those of the hashes of two blocks the value is mixed into.
+std::vector<uint8_t> derived_secret(const SessionAlgorithm &algorithm, size_t length, std::vector<uint8_t> value, uint32_t hash)
+{
+	const bool strong = hash == 0x800c || hash == 0x800d || hash == 0x800e, long_key = algorithm.block == 16 || algorithm.id == 0x6603 || algorithm.id == 0x6609;
+	if ((long_key && !strong) || value.size() < length) {
+		std::vector<uint8_t> mixed;
+		for (const uint8_t pad : {uint8_t(0x36), uint8_t(0x5c)}) {
+			std::vector<uint8_t> block(64, pad);
+			for (size_t at = 0; at < std::min(block.size(), value.size()); ++at)
+				block[at] ^= value[at];
+			const auto digest = make_digest(hash);
+			digest->update(block);
+			const auto half = digest->finish();
+			mixed.insert(mixed.end(), half.begin(), half.end());
+		}
+		value = std::move(mixed);
+	}
+	value.resize(std::min(value.size(), length));
+	return value;
 }
 
 #ifdef RAVEN_OPENSSL
@@ -2473,6 +2510,7 @@ void register_platform_api(ApiRegistry &registry, KernelContext &context, Native
 		const auto handle = crypt->next++;
 		crypt->hashes[handle] = std::move(digest);
 		crypt->hash_provider[handle] = call[0];
+		crypt->hash_algorithm[handle] = call.u32(1);
 		call.store_pointer(call[4], handle);
 		call.ret(1);
 	});
@@ -2488,6 +2526,7 @@ void register_platform_api(ApiRegistry &registry, KernelContext &context, Native
 		if (const auto fixed = crypt->hash_values.find(call[0]); fixed != crypt->hash_values.end())
 			crypt->hash_values[handle] = fixed->second;
 		crypt->hash_provider[handle] = crypt->hash_provider[call[0]];
+		crypt->hash_algorithm[handle] = crypt->hash_algorithm[call[0]];
 		call.store_pointer(call[3], handle);
 		call.ret(1);
 	});
@@ -2702,14 +2741,13 @@ void register_platform_api(ApiRegistry &registry, KernelContext &context, Native
 			call.fail(crypt->providers.contains(call[0]) ? 0x80090008U : 6);
 			return;
 		}
-		const size_t bits = call.u32(2) >> 16, length = algorithm->fixed ? algorithm->fixed : bits ? bits / 8 : algorithm->fallback;
-		if ((algorithm->fixed && bits && bits / 8 != algorithm->fixed) || (algorithm->block == 16 && length != 16 && length != 24 && length != 32) ||
-			length < 5 || length > 256 || bits % 8) {
+		const size_t length = session_key_length(*algorithm, call.u32(2));
+		if (!length) {
 			call.fail(0x80090009U);
 			return;
 		}
 		CryptState::Key key{};
-		key.algorithm = algorithm->id == 0x6611 ? (length == 16 ? 0x660e : length == 24 ? 0x660f : 0x6610) : algorithm->id;
+		key.algorithm = session_key_algorithm(*algorithm, length);
 		key.secret.resize(length);
 		for (size_t done = 0; done < length;) {
 			const auto got = ::getrandom(key.secret.data() + done, length - done, 0);
@@ -2722,6 +2760,30 @@ void register_platform_api(ApiRegistry &registry, KernelContext &context, Native
 		const auto handle = crypt->next++;
 		crypt->keys[handle] = std::move(key);
 		call.store_pointer(call[3], handle);
+		call.ret(1);
+	});
+	// CryptDeriveKey(provider, algorithm, hash, flags, key): the session key a hash gives, always the same one for the same data.
+	registry.add("CryptDeriveKey", 5, [crypt](ApiCall &call) {
+		const auto *algorithm = session_algorithm(call.u32(1));
+		const auto hash = crypt->hashes.find(call[2]);
+		if (!crypt->providers.contains(call[0]) || !algorithm || hash == crypt->hashes.end() || !call[4]) {
+			call.fail(!crypt->providers.contains(call[0]) ? 6 : !algorithm ? 0x80090008U : hash == crypt->hashes.end() ? 0x80090002U : 87);
+			return;
+		}
+		const size_t length = session_key_length(*algorithm, call.u32(3));
+		const auto fixed = crypt->hash_values.find(call[2]);
+		auto value = fixed != crypt->hash_values.end() ? fixed->second : hash->second->clone()->finish();
+		CryptState::Key key{};
+		key.algorithm = session_key_algorithm(*algorithm, length);
+		if (length)
+			key.secret = derived_secret(*algorithm, length, std::move(value), crypt->hash_algorithm.at(call[2]));
+		if (!length || key.secret.size() != length) {
+			call.fail(0x80090009U);
+			return;
+		}
+		const auto handle = crypt->next++;
+		crypt->keys[handle] = std::move(key);
+		call.store_pointer(call[4], handle);
 		call.ret(1);
 	});
 	registry.add("CryptDuplicateKey", 4, [crypt](ApiCall &call) {
@@ -3206,6 +3268,7 @@ void register_platform_api(ApiRegistry &registry, KernelContext &context, Native
 	registry.add("CryptDestroyHash", 1, [crypt](ApiCall &call) {
 		crypt->hash_values.erase(call[0]);
 		crypt->hash_provider.erase(call[0]);
+		crypt->hash_algorithm.erase(call[0]);
 		call.ret(crypt->hashes.erase(call[0]) ? 1 : 0);
 	});
 	// HP_HASHVAL gives a hash the value a program computed itself, as long as the algorithm's; other parameters are not supported.
