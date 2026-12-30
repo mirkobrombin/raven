@@ -2001,13 +2001,35 @@ static struct bitmap *make_bitmap(IUnknown *factory, D2D1_SIZE_U size, D2D1_PIXE
 }
 
 /* ---- command lists ----
- * Direct2D records what is drawn while a command list is the target and plays it back wherever the list is drawn. Here the list keeps
- * the pixels that drawing gives, over the size of the target it replaced: the same pixels as a playback at the transform and
- * resolution it was recorded at, which is how programs use a list to draw a part of a control once and place it. */
+ * Direct2D records what is drawn while a command list is the target and plays it back wherever the list is drawn. The list keeps the
+ * commands, and beside them the pixels they give at the transform and resolution they were recorded at: a list drawn at that size on
+ * whole pixels, which is how programs draw a part of a control once and place it, is drawn from its pixels, any other is played again. */
+struct record {
+	struct command command;
+	BYTE *data;
+	size_t size;
+	/* The bitmap the command draws or paints with. A reference. */
+	struct bitmap *source;
+	/* For text: the glyphs, which are drawn anew at the size they are played at. The data is the brush's. */
+	DWRITE_GLYPH_RUN *run;
+	D2D1_POINT_2F baseline;
+	DWRITE_MEASURING_MODE measuring;
+	BOOL aliased;
+};
+
 struct command_list {
 	struct object base;
 	struct bitmap *bitmap;
 	BOOL closed;
+	struct record *records;
+	UINT32 record_count, record_room;
+	/* The clips and layers of the list itself that are pushed. */
+	UINT32 depth;
+	/* What the commands can reach, in pixels of the list, whether that goes past its pixels, and whether a color covers everything. */
+	D2D1_RECT_F reach;
+	BOOL outside, flooded;
+	/* Whether it was recorded with no target before it, whose size would bound what is made of an effect drawn into it. */
+	BOOL unbounded;
 	/* What a closed list covers, once measured. */
 	BOOL measured;
 	D2D1_RECT_L drawn;
@@ -2016,9 +2038,35 @@ struct command_list {
 static void **command_list_table;
 static const GUID *const command_list_iids[] = {&IID_ID2D1Resource, &IID_ID2D1Image, &IID_ID2D1CommandList};
 
+static void run_free(DWRITE_GLYPH_RUN *run)
+{
+	if (!run)
+		return;
+	if (run->fontFace)
+		IDWriteFontFace_Release(run->fontFace);
+	FREE((void *)run->glyphIndices);
+	FREE((void *)run->glyphAdvances);
+	FREE((void *)run->glyphOffsets);
+	FREE(run);
+}
+
+static void record_free(struct record *record)
+{
+	FREE(record->data);
+	if (record->source)
+		object_Release(record->source);
+	run_free(record->run);
+}
+
+static void list_settle(struct command_list *list);
+
 static void command_list_destroy(struct object *base)
 {
 	struct command_list *self = (struct command_list *)base;
+	UINT32 index;
+	for (index = 0; index < self->record_count; ++index)
+		record_free(&self->records[index]);
+	FREE(self->records);
 	if (self->bitmap)
 		object_Release(self->bitmap);
 }
@@ -5053,6 +5101,8 @@ static void STDMETHODCALLTYPE context_SetTarget(void *iface, ID2D1Image *image)
 			const D2D1_PIXEL_FORMAT format = {DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED};
 			if (self->bitmap)
 				size = self->bitmap->pixels;
+			else
+				list->unbounded = TRUE;
 			if (!(list->bitmap = make_bitmap(self->factory, size, format, self->dpi_x, self->dpi_y, D2D1_BITMAP_OPTIONS_TARGET)))
 				return;
 		}
