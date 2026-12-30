@@ -177,3 +177,98 @@ static void read_header(encoder *self, const BYTE *bytes, UINT32 size)
 	self->header = header;
 	self->header_size = kept;
 }
+
+/* Programs ask for the parameter sets before the first picture. They only depend on the types and the settings, so those of a stream
+ * with a single picture are the same. */
+static void learn_header(encoder *self)
+{
+	const UINT32 size = picture_size(&self->track.given);
+	const RavenMediaSampleAbout first = {0, -1, size, TRUE, FALSE, 0};
+	HANDLE media;
+	BYTE *bytes;
+	if (self->header || self->media || !self->types[TAKES] || !self->types[MAKES] || !(bytes = CoTaskMemAlloc(max(size, SMALLEST_ROOM))))
+		return;
+	ZeroMemory(bytes, size);
+	if ((media = open_stream(self, &self->track, self->profile))) {
+		RavenMediaEncodedAbout about;
+		if (SUCCEEDED(put_picture(self, media, &first, bytes)) && RavenMediaEnd(media, 0) &&
+			next_sample(self, media, TRUE, &about, bytes, max(size, SMALLEST_ROOM)) == RAVEN_MEDIA_READY && about.size <= max(size, SMALLEST_ROOM))
+			read_header(self, bytes, about.size);
+		RavenMediaClose(media);
+	}
+	CoTaskMemFree(bytes);
+}
+
+/* ---- IMFTransform ---- */
+
+static HRESULT WINAPI transform_query(IMFTransform *face, REFIID iid, void **out)
+{
+	encoder *const self = owner(face);
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (IsEqualGUID(iid, &IID_IUnknown) || IsEqualGUID(iid, &IID_IMFTransform))
+		*out = &self->transform;
+	else if (IsEqualGUID(iid, &IID_ICodecAPI))
+		*out = &self->codec;
+	else
+		return E_NOINTERFACE;
+	InterlockedIncrement(&self->references);
+	return S_OK;
+}
+
+static ULONG WINAPI transform_reference(IMFTransform *face) { return InterlockedIncrement(&owner(face)->references); }
+
+static ULONG WINAPI transform_release(IMFTransform *face)
+{
+	encoder *const self = owner(face);
+	const LONG left = InterlockedDecrement(&self->references);
+	if (left)
+		return left;
+	close_stream(self);
+	forget_header(self);
+	drop_type(self, TAKES);
+	drop_type(self, MAKES);
+	if (self->attributes)
+		IMFAttributes_Release(self->attributes);
+	if (self->news)
+		CloseHandle(self->news);
+	DeleteCriticalSection(&self->lock);
+	CoTaskMemFree(self);
+	InterlockedDecrement(&objects);
+	return 0;
+}
+
+static HRESULT WINAPI transform_limits(IMFTransform *face, DWORD *least_in, DWORD *most_in, DWORD *least_out, DWORD *most_out)
+{
+	if (!least_in || !most_in || !least_out || !most_out)
+		return E_POINTER;
+	*least_in = *most_in = *least_out = *most_out = 1;
+	return S_OK;
+}
+
+static HRESULT WINAPI transform_count(IMFTransform *face, DWORD *inputs, DWORD *outputs)
+{
+	if (!inputs || !outputs)
+		return E_POINTER;
+	*inputs = *outputs = 1;
+	return S_OK;
+}
+
+/* The streams are numbered from zero, which this answer means. */
+static HRESULT WINAPI transform_ids(IMFTransform *face, DWORD inputs, DWORD *in, DWORD outputs, DWORD *out) { return E_NOTIMPL; }
+
+static HRESULT WINAPI transform_input_info(IMFTransform *face, DWORD stream, MFT_INPUT_STREAM_INFO *info)
+{
+	encoder *const self = owner(face);
+	if (!info)
+		return E_POINTER;
+	if (stream)
+		return MF_E_INVALIDSTREAMNUMBER;
+	ZeroMemory(info, sizeof *info);
+	info->dwFlags = MFT_INPUT_STREAM_WHOLE_SAMPLES | MFT_INPUT_STREAM_SINGLE_SAMPLE_PER_BUFFER;
+	EnterCriticalSection(&self->lock);
+	info->cbSize = self->types[TAKES] ? picture_size(&self->track.given) : 0;
+	LeaveCriticalSection(&self->lock);
+	return S_OK;
+}
