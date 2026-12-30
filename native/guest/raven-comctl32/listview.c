@@ -1274,8 +1274,12 @@ static void select_span(list_state *list, int target, BOOL keep_others, BOOL ext
 {
 	BOOL single = (style_of(list) & LVS_SINGLESEL) != 0;
 	int anchor = extend && !single && list->mark != NO_ITEM ? list->mark : target;
-	int low = anchor < target ? anchor : target, high = anchor < target ? target : anchor;
+	int low, high;
 
+	/* A span covers what lies between its ends on the screen, which with groups is not what lies between their indices. */
+	ensure_layout(list);
+	low = min(rank_of(list, anchor), rank_of(list, target));
+	high = max(rank_of(list, anchor), rank_of(list, target));
 	if (list->owner_data) {
 		if (!keep_others)
 			clear_selection(list);
@@ -1293,7 +1297,8 @@ static void select_span(list_state *list, int target, BOOL keep_others, BOOL ext
 	else {
 		int index;
 		for (index = 0; index < list->count; index++) {
-			BOOL inside = index >= low && index <= high;
+			const int rank = rank_of(list, index);
+			BOOL inside = rank >= low && rank <= high && rank >= 0;
 			if (index == target)
 				continue;
 			if (inside)
@@ -1529,7 +1534,10 @@ static int hit_test(list_state *list, POINT at, UINT *flags, int *subitem)
 		}
 		if (*flags)
 			return NO_ITEM;
-		if (at.y >= header_height(list) && list->item_height > 0) {
+		if (at.y >= header_height(list) && grouped(list)) {
+			/* The headers lie between the rows, so every item is asked. */
+		}
+		else if (at.y >= header_height(list) && list->item_height > 0) {
 			int row = (at.y - header_height(list)) / list->item_height + list->scroll_row;
 			if (row < list->count)
 				first = last = row;
@@ -2556,10 +2564,11 @@ static int neighbour(list_state *list, int from, UINT direction)
 	int index, best = NO_ITEM, best_score = 0x7fffffff;
 	POINT origin;
 	if (list->view == LV_VIEW_DETAILS) {
+		ensure_layout(list);
 		if (direction == LVNI_ABOVE)
-			return from > 0 ? from - 1 : NO_ITEM;
+			return item_at(list, rank_of(list, from) - 1);
 		if (direction == LVNI_BELOW)
-			return from + 1 < list->count ? from + 1 : NO_ITEM;
+			return item_at(list, rank_of(list, from) + 1);
 		return NO_ITEM;
 	}
 	if (list->view == LV_VIEW_LIST) {
@@ -2581,7 +2590,7 @@ static int neighbour(list_state *list, int from, UINT direction)
 	origin.y = base.bounds.top;
 	for (index = 0; index < list->count; index++) {
 		int along, across, score;
-		if (index == from)
+		if (index == from || !shows(list, index))
 			continue;
 		compute_rects(list, index, -1, &other);
 		if (direction == LVNI_ABOVE) {
@@ -3427,36 +3436,36 @@ static void key_down(list_state *list, WPARAM key, LPARAM data)
 		}
 		return;
 	case VK_UP:
-		target = current == NO_ITEM ? 0 : neighbour(list, current, LVNI_ABOVE);
+		target = current == NO_ITEM ? item_at(list, 0) : neighbour(list, current, LVNI_ABOVE);
 		break;
 	case VK_DOWN:
-		target = current == NO_ITEM ? 0 : neighbour(list, current, LVNI_BELOW);
+		target = current == NO_ITEM ? item_at(list, 0) : neighbour(list, current, LVNI_BELOW);
 		break;
 	case VK_LEFT:
 		if (list->view == LV_VIEW_DETAILS) {
 			scroll_view(list, -16, 0);
 			return;
 		}
-		target = current == NO_ITEM ? 0 : neighbour(list, current, LVNI_TOLEFT);
+		target = current == NO_ITEM ? item_at(list, 0) : neighbour(list, current, LVNI_TOLEFT);
 		break;
 	case VK_RIGHT:
 		if (list->view == LV_VIEW_DETAILS) {
 			scroll_view(list, 16, 0);
 			return;
 		}
-		target = current == NO_ITEM ? 0 : neighbour(list, current, LVNI_TORIGHT);
+		target = current == NO_ITEM ? item_at(list, 0) : neighbour(list, current, LVNI_TORIGHT);
 		break;
 	case VK_HOME:
-		target = 0;
+		target = item_at(list, 0);
 		break;
 	case VK_END:
-		target = list->count - 1;
+		target = item_at(list, shown_count(list) - 1);
 		break;
 	case VK_PRIOR:
-		target = current == NO_ITEM ? 0 : (current - page < 0 ? 0 : current - page);
+		target = item_at(list, current == NO_ITEM ? 0 : max(rank_of(list, current) - page, 0));
 		break;
 	case VK_NEXT:
-		target = current == NO_ITEM ? 0 : (current + page >= list->count ? list->count - 1 : current + page);
+		target = item_at(list, current == NO_ITEM ? 0 : min(rank_of(list, current) + page, shown_count(list) - 1));
 		break;
 	default:
 		return;
@@ -3824,6 +3833,8 @@ static LRESULT rect_query(list_state *list, int index, RECT *target)
 		return FALSE;
 	kind = target->left;
 	compute_rects(list, index, -1, &rects);
+	if (!shows(list, index))
+		return FALSE;
 	switch (kind) {
 	case LVIR_BOUNDS:
 		*target = rects.bounds;
@@ -4452,13 +4463,17 @@ static LRESULT list_message(list_state *list, HWND window, UINT message, WPARAM 
 		if (!at || (int)wparam < 0 || (int)wparam >= list->count)
 			return FALSE;
 		compute_rects(list, (int)wparam, -1, &rects);
-		if (list->view == LV_VIEW_DETAILS) {
+		/* One that shows nowhere is no failure: the caller's point stays as it was in rows, and is the corner among icons. */
+		if (!shows(list, (int)wparam)) {
+			if (list->view != LV_VIEW_DETAILS)
+				at->x = at->y = 0;
+		}
+		else if (list->view == LV_VIEW_DETAILS) {
 			at->x = rects.state_icon.left;
 			at->y = rects.bounds.top;
 		}
 		else if ((list->view == LV_VIEW_ICON || list->view == LV_VIEW_SMALLICON) && !list->owner_data) {
-			at->x = list->items[wparam]->at.x - list->origin.x;
-			at->y = list->items[wparam]->at.y - list->origin.y;
+			*at = corner_of(list, (int)wparam);
 		}
 		else {
 			at->x = rects.bounds.left;
@@ -4589,7 +4604,7 @@ static LRESULT list_message(list_state *list, HWND window, UINT message, WPARAM 
 		view_extent(list, &extent);
 		if (list->view == LV_VIEW_DETAILS) {
 			area->left = -list->scroll_x;
-			area->top = list->count ? header_height(list) - list->scroll_row * list->item_height : 0;
+			area->top = list->count ? header_height(list) - (grouped(list) ? list->origin.y : list->scroll_row * list->item_height) : 0;
 			area->right = area->left + extent.cx;
 			area->bottom = list->count ? area->top + extent.cy : 0;
 		}
