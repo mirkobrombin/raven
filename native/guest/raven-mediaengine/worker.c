@@ -259,3 +259,76 @@ static void wait_for_program(engine *self)
 	WaitForMultipleObjects(2, either, FALSE, INFINITE);
 	CloseHandle(stable);
 }
+
+static void load(engine *self)
+{
+	IMFPMediaItem *film = NULL;
+	PROPVARIANT length;
+	WINBOOL any = FALSE, chosen = FALSE;
+	HRESULT status;
+	unload(self);
+	if (!self->url && !self->stream && !self->choices) {
+		self->network = MF_MEDIA_ENGINE_NETWORK_EMPTY;
+		return;
+	}
+	self->network = MF_MEDIA_ENGINE_NETWORK_LOADING;
+	wait_for_program(self);
+	if (self->shut)
+		return;
+	tell(self, MF_MEDIA_ENGINE_EVENT_LOADSTART, 0, 0);
+	if (SUCCEEDED(status = open_film(self, &film)) && SUCCEEDED(status = add_pictures(self, film))) {
+		IMFPMediaItem_HasAudio(film, &any, &chosen);
+		self->has_audio = any;
+		PropVariantInit(&length);
+		self->length = SUCCEEDED(IMFPMediaItem_GetDuration(film, &by_time, &length)) && length.vt == VT_UI8 ? (double)length.hVal.QuadPart / 10000000.0 : 0;
+		self->item = film;
+		if (SUCCEEDED(status = IMFPMediaPlayer_SetMediaItem(self->player, film)))
+			return;
+		self->item = NULL;
+	}
+	if (film)
+		IMFPMediaItem_Release(film);
+	self->has_video = self->has_audio = FALSE;
+	fail(self, MF_MEDIA_ENGINE_ERR_SRC_NOT_SUPPORTED, status);
+}
+
+/* ---- Moving ---- */
+
+static void silence(engine *self, BOOL on) { IMFPMediaPlayer_SetMute(self->player, on || self->muted || self->flags & MF_MEDIA_ENGINE_FORCEMUTE); }
+
+static void move_player(engine *self, double place)
+{
+	PROPVARIANT value;
+	PropVariantInit(&value);
+	value.vt = VT_I8;
+	value.hVal.QuadPart = units(place);
+	IMFPMediaPlayer_SetPosition(self->player, &by_time, &value);
+}
+
+double place_now(engine *self)
+{
+	PROPVARIANT value;
+	double still;
+	EnterCriticalSection(&self->guard);
+	still = self->still;
+	const BOOL stands = self->shut || !self->item || self->paused || self->ended || self->waiting || self->seeking;
+	LeaveCriticalSection(&self->guard);
+	PropVariantInit(&value);
+	if (stands || FAILED(IMFPMediaPlayer_GetPosition(self->player, &by_time, &value)) || value.vt != VT_UI8)
+		return still;
+	return (double)value.hVal.QuadPart / 10000000.0;
+}
+
+/* From here on a picture counts once the player has started at the place. */
+static void await(engine *self, double place, BOOL silent)
+{
+	EnterCriticalSection(&self->guard);
+	self->still = place;
+	self->target = units(place);
+	self->landed = FALSE;
+	self->waiting = TRUE;
+	self->priming = silent;
+	self->ended = self->primed = FALSE;
+	LeaveCriticalSection(&self->guard);
+	silence(self, silent);
+}
