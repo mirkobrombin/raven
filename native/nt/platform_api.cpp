@@ -661,9 +661,8 @@ void register_platform_api(ApiRegistry &registry, KernelContext &context, Native
 		call.ret(1);
 	});
 
-	// Owned pop-ups are shown and hidden with their owner by the window manager here already, and a logical palette has nothing to
-	// realize on a true colour display; both succeed. Non-client areas are scaled with the window's DPI by the frame drawing itself.
-	registry.add("ShowOwnedPopups", 2, [](ApiCall &call) { call.ret(1); });
+	// A logical palette has nothing to realize on a true colour display. Non-client areas are scaled with the window's DPI by the
+	// frame drawing itself.
 	registry.add("UnrealizeObject", 1, [](ApiCall &call) { call.ret(1); });
 	registry.add("EnableNonClientDpiScaling", 1, [](ApiCall &call) { call.ret(1); });
 

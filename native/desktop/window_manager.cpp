@@ -141,17 +141,48 @@ bool NativeWindows::enable_window(uint64_t handle, bool enable)
 	return was_disabled;
 }
 
+void NativeWindows::show_owned(uint64_t owner, bool show)
+{
+	for (const auto handle : objects.child_windows(0)) {
+		const auto *window = std::as_const(objects).window(handle);
+		if (!window || !window->owner || objects.window_root(window->owner) != owner || (show ? !window->hidden_by_owner : !window->visible))
+			continue;
+		if (!show)
+			show_owned(handle, false);
+		if (std::as_const(objects).window(handle))
+			send(handle, 0x18, show, show ? 3 : 1);
+		if (show && std::as_const(objects).window(handle))
+			show_owned(handle, true);
+	}
+}
+
+uint64_t NativeWindows::last_active_popup(uint64_t handle) const
+{
+	const auto *window = std::as_const(objects).window(handle);
+	const auto *popup = window ? std::as_const(objects).window(window->last_popup) : nullptr;
+	return popup && popup->visible && !popup->destroying ? window->last_popup : handle;
+}
+
 bool NativeWindows::show_window(uint64_t handle, uint32_t command)
 {
 	auto *window = objects.window(handle);
 	if (!window)
 		throw uint32_t(1400);
 	const bool previous = window->visible;
+	const uint32_t before = window->style & (ws_minimize | ws_maximize);
+	const std::pair size_before{window->width, window->height};
 	if (command > 11)
 		throw uint32_t(87);
 	const bool hide = command == 0;
 	const bool minimize = command == 2 || command == 6 || command == 7 || command == 11;
-	const bool maximize = command == 3;
+	const bool maximize = command == 3 || (command == 9 && !window->parent && (before & ws_minimize) && window->restore_maximized);
+	if (minimize && !window->parent && !(before & ws_minimize)) {
+		show_owned(handle, false);
+		window = objects.window(handle);
+		if (!window)
+			throw uint32_t(1400);
+	}
+	window->hidden_by_owner = false;
 	const bool activate_it = command == 1 || command == 3 || command == 5 || command == 9 || command == 10 || command == 2;
 	if (!window->parent && (minimize || maximize || command == 9 || command == 1 || command == 10)) {
 		// Maximizing fills the work area; restoring brings back the rectangle remembered when the state first changed.
@@ -166,11 +197,12 @@ bool NativeWindows::show_window(uint64_t handle, uint32_t command)
 		} else if (minimize && !is_min) {
 			if (!is_max)
 				window->restore = window->outer;
+			window->restore_maximized = is_max;
 			window->style = (window->style & ~ws_maximize) | ws_minimize;
 		} else if ((command == 9 || command == 1 || command == 10) && (is_max || is_min)) {
 			window->style &= ~(ws_maximize | ws_minimize);
 			const auto target = window->restore.right > window->restore.left ? window->restore : window->outer;
-			if (is_max)
+			if (is_max || window->restore_maximized)
 				place_window(handle, target, 0, 0x14);
 		}
 		window = objects.window(handle);
@@ -225,8 +257,22 @@ bool NativeWindows::show_window(uint64_t handle, uint32_t command)
 	}
 	if (window->visible && !show)
 		objects.update_window_dcs(handle);
-	if (show && !window->parent && activate_it && std::as_const(objects).window(handle) && !(window->ex_style & 0x08000000U))
-		set_focus(handle);
+	// A minimized window has no size, though its place here stays; one that returns hears of its own unless it was just given another.
+	const uint32_t after = window->style & (ws_minimize | ws_maximize);
+	if (previous && !window->parent && ((before ^ after) & ws_minimize)) {
+		const bool gone = after & ws_minimize;
+		const uint64_t size = gone ? 0 : uint16_t(window->width) | (uint64_t(uint16_t(window->height)) << 16);
+		if (gone || size_before == std::pair{window->width, window->height})
+			send(handle, 5, gone ? 1 : after & ws_maximize ? 2 : 0, size);
+		if (!gone)
+			show_owned(handle, true);
+		window = objects.window(handle);
+		if (!window)
+			throw uint32_t(1400);
+	}
+	// A window disabled by its dialog leaves the keyboard to that.
+	if (show && !window->parent && activate_it && !(window->ex_style & 0x08000000U))
+		set_focus(window->style & ws_disabled ? last_active_popup(handle) : handle);
 	window = objects.window(handle);
 	if (!window)
 		throw uint32_t(1400);
@@ -815,7 +861,23 @@ void NativeWindows::register_manager_api(ApiRegistry &registry)
 		}
 		call.ret(0);
 	});
-	registry.add("GetLastActivePopup", 1, [](ApiCall &call) { call.ret(call[0]); });
+	registry.add("GetLastActivePopup", 1, [this](ApiCall &call) {
+		const auto *window = std::as_const(objects).window(call[0]);
+		// Only the last owner knows its popups; asked for a window that is owned itself, the answer is that window.
+		call.ret(!window || window->owner ? call[0] : last_active_popup(call[0]));
+	});
+	registry.add("ShowOwnedPopups", 2, [this](ApiCall &call) {
+		if (!std::as_const(objects).window(call[0])) {
+			call.fail(1400);
+			return;
+		}
+		try {
+			show_owned(call[0], call.u32(1) != 0);
+			call.ret(1);
+		} catch (const uint32_t &error) {
+			call.fail(error);
+		}
+	});
 	registry.add("SetActiveWindow", 1, [this](ApiCall &call) {
 		if (!std::as_const(objects).window(call[0])) {
 			call.fail(1400);

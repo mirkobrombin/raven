@@ -2449,6 +2449,13 @@ void NativeWindows::activate(uint64_t handle)
 				}
 				if (handle && !std::as_const(objects).window(handle)) handle=0;
 				active=handle;
+				// Every window on the way to the last owner remembers it, itself included, so that a returning owner forgets its popup.
+				for (auto at=handle;at;) {
+					auto *record=objects.window(at);
+					if (!record) break;
+					record->last_popup=handle;
+					at=record->owner ? objects.window_root(record->owner) : 0;
+				}
 				// RAVEN_TRACE_ACTIVATION follows the active window, and with it what GetForegroundWindow answers (see publish_words).
 				if (std::getenv("RAVEN_TRACE_ACTIVATION"))
 					fprintf(stderr,"raven: activation %llx -> %llx in process %d on thread %u\n",(unsigned long long)previous,
@@ -2563,6 +2570,16 @@ uint64_t NativeWindows::default_message(std::span<const uint64_t> args)
 	// The wheel over a child that has no use for it goes on to its parent, whose answer stays there.
 	if (message==0x20a || message==0x20e) {
 		if ((window->style & 0x40000000U) && window->parent) send(window->parent,message,args[2],args[3]);
+		return 0;
+	}
+	// WM_SHOWWINDOW because of the owner (SW_PARENTCLOSING, SW_PARENTOPENING): the window goes and comes back with it.
+	if (message==0x18 && uint32_t(args[3])==1 && !args[2] && window->visible) {
+		show_window(args[0],0);
+		if (auto *hidden=objects.window(args[0])) hidden->hidden_by_owner=true;
+		return 0;
+	}
+	if (message==0x18 && uint32_t(args[3])==3 && args[2] && window->hidden_by_owner) {
+		show_window(args[0],8);
 		return 0;
 	}
 	// A child that does not answer passes the menu request up to its parent.
