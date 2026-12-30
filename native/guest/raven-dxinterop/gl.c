@@ -249,3 +249,34 @@ static BOOL download(const object *of, UINT level, UINT slice, const rows *to)
 		glReadPixels(0, y, width, step, of->format->format, of->format->type, to->bits + (SIZE_T)y * to->pitch);
 	return TRUE;
 }
+
+BOOL gl_give(object *of)
+{
+	const direct *const calls = of->owner->calls;
+	state before;
+	rows to;
+	GLuint frame = 0;
+	UINT level, slice;
+	BOOL done = TRUE;
+	keep(&before, of->type);
+	if (of->type == GL_NONE)
+		gl.bind_buffer(GL_ARRAY_BUFFER, of->name);
+	else {
+		gl.make_frames(1, &frame);
+		gl.bind_frame(GL_READ_FRAMEBUFFER, frame);
+	}
+	for (level = 0; done && level < of->levels; ++level)
+		for (slice = 0; done && slice < slices_at(of, level); ++slice) {
+			if (!(done = calls->map(of, level, slice, TRUE, &to)))
+				break;
+			if (of->type == GL_NONE)
+				gl.read_buffer(GL_ARRAY_BUFFER, 0, of->bytes, to.bits);
+			else
+				done = download(of, level, slice, &to);
+			calls->unmap(of, level, slice);
+		}
+	put_back(&before);
+	if (frame)
+		gl.delete_frames(1, &frame);
+	return done;
+}
