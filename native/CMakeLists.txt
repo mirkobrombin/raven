@@ -11053,6 +11053,33 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         endif()
                     endforeach()
                 endif()
+                # An encoder may be there without the library that does its work, so it is tried.
+                set(RAVEN_MEDIA_H264 OFF)
+                if(RAVEN_GST_LAUNCH)
+                    foreach(element x264enc openh264enc)
+                        execute_process(COMMAND ${RAVEN_GST_LAUNCH} -q videotestsrc num-buffers=2 ! video/x-raw,format=I420,width=64,height=48
+                            ! ${element} ! video/x-h264,stream-format=byte-stream,profile=main ! fakesink
+                            RESULT_VARIABLE element_missing OUTPUT_QUIET ERROR_QUIET)
+                        if(element_missing EQUAL 0)
+                            set(RAVEN_MEDIA_H264 ON)
+                        endif()
+                    endforeach()
+                endif()
+                message(STATUS "H.264 encoder for the media tests: ${RAVEN_MEDIA_H264}")
+                if(RAVEN_MEDIA_H264)
+                    foreach(width 64 32)
+                        set(mf_encoder_client ${CMAKE_CURRENT_BINARY_DIR}/mf-encoder-client${width}.exe)
+                        add_custom_command(OUTPUT ${mf_encoder_client}
+                            COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                                -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                                -o ${mf_encoder_client} ${LOADER_SOURCES}/mf_encoder_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                                -lmfplat -lole32 -luuid -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/mf_encoder_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                        add_custom_target(mf_encoder_fixture${width} ALL DEPENDS ${mf_encoder_client})
+                        add_test(NAME native_mf_encoder_x${width} COMMAND raven --run-process --execution=native --timeout-ms=60000 ${mf_encoder_client})
+                        set_tests_properties(native_mf_encoder_x${width} PROPERTIES TIMEOUT 90 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                    endforeach()
+                endif()
                 if(RAVEN_MEDIA_FILMS)
                     set(media_film ${CMAKE_CURRENT_BINARY_DIR}/film.ogg)
                     add_custom_command(OUTPUT ${media_film}

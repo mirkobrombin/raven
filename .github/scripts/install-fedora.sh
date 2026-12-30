@@ -37,6 +37,7 @@ build=(
     # XAudio2's xWMA voices and media files are decoded by GStreamer, whose tests the configure step registers only when it finds the
     # plugins, and its tools make the film the media tests read.
     gstreamer1 gstreamer1-plugins-base gstreamer1-plugins-base-tools gstreamer1-plugins-good gstreamer1-plugins-ugly-free gstreamer1-plugin-libav
+    gstreamer1-plugin-openh264
 )
 # Text tests ask for Arial, Times New Roman and Courier New, which Raven serves from the Liberation and DejaVu faces it finds
 # under /usr/share/fonts.
@@ -64,4 +65,9 @@ for pause in 30 60 120 240 0; do
     dnf clean all
     sleep "$pause"
 done
+# The library behind the H.264 encoder comes from a repository of its own, whose place Fedora fills with an empty one. The encoder's tests are
+# left out without it.
+if [[ $1 != policy ]]; then
+    dnf install -y --allowerasing --setopt=install_weak_deps=False --setopt=timeout=20 openh264 || echo "no openh264: the H.264 encoder is not tested" >&2
+fi
 dnf clean all
