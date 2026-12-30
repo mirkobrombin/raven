@@ -2,8 +2,8 @@
  * Copyright (c) 2026 Mirko Brombin
  * See LICENSES/MIT.txt.
  */
-/* cl_khr_d3d10_sharing and cl_khr_d3d11_sharing: buffers and textures of Direct3D that OpenCL reads and writes. A program acquires an object
- * before OpenCL uses it and releases it before Direct3D does, and these are the moments its bytes pass from one to the other: OpenCL works
+/* cl_khr_d3d10_sharing, cl_khr_d3d11_sharing and cl_khr_gl_sharing: buffers and textures of Direct3D and OpenGL that OpenCL reads and writes. A program acquires an object
+ * before OpenCL uses it and releases it before the other does, and these are the moments its bytes pass from one to the other: OpenCL works
  * on a buffer or image of its own with the same size and format. The host hands these functions out by name, and calls RavenShareContext
  * and RavenShareForget itself as contexts and objects come and go. */
 #define INITGUID
@@ -64,6 +64,7 @@ const compute *open_cl(void)
 	if (calls.barrier)
 		return &calls;
 #define FIND(member, name) *(void **)&calls.member = (void *)GetProcAddress(library, name)
+	FIND(platforms, "clGetPlatformIDs");
 	FIND(devices, "clGetDeviceIDs");
 	FIND(device_info, "clGetDeviceInfo");
 	FIND(context_info, "clGetContextInfo");
@@ -89,29 +90,68 @@ static context *find_context(cl_object number)
 	return item;
 }
 
-static BOOL suits(cl_object number, ID3D11Device *device)
+/* Whether all the devices of a context are the card of an adapter, or without one the card of the current context of OpenGL. */
+static BOOL suits(cl_object number, IDXGIAdapter *adapter)
 {
-	IDXGIAdapter *const adapter = adapter_of((IUnknown *)device);
 	cl_object list[64];
 	SIZE_T size = 0;
-	BOOL all = FALSE;
-	if (adapter && !open_cl()->context_info(number, CONTEXT_DEVICES, sizeof list, list, &size) && size)
-		all = matching_devices(adapter, list, (UINT)(size / sizeof *list)) == size / sizeof *list;
-	if (adapter)
-		IDXGIAdapter_Release(adapter);
-	return all;
+	UINT count, same;
+	if (open_cl()->context_info(number, CONTEXT_DEVICES, sizeof list, list, &size) || !size)
+		return FALSE;
+	count = (UINT)(size / sizeof *list);
+	same = adapter ? matching_devices(adapter, list, count) : devices_drawing(list, count);
+	return same == count;
 }
 
-/* A context the host made for a program that named a device of Direct3D with it. */
-int WINAPI RavenShareContext(cl_object number, UINT version, IUnknown *given)
+static BOOL suits_device(cl_object number, ID3D11Device *device)
+{
+	IDXGIAdapter *const adapter = adapter_of((IUnknown *)device);
+	const BOOL fits = adapter && suits(number, adapter);
+	if (adapter)
+		IDXGIAdapter_Release(adapter);
+	return fits;
+}
+
+static void add_context(context *self, cl_object number, UINT version)
+{
+	self->number = number;
+	self->version = version;
+	EnterCriticalSection(&lock);
+	self->next = contexts;
+	contexts = self;
+	LeaveCriticalSection(&lock);
+}
+
+static int share_drawing(context *self, cl_object number, HGLRC given, HDC dc)
+{
+	BOOL fits = FALSE;
+	self->home.given = given;
+	self->home.dc = dc;
+	if (enter_drawing(&self->home)) {
+		fits = suits(number, NULL);
+		leave_drawing(&self->home);
+	}
+	if (fits) {
+		add_context(self, number, VERSION_GL);
+		return 0;
+	}
+	close_drawing_home(&self->home);
+	FREE(self);
+	return INVALID_SHARE_GROUP;
+}
+
+/* A context the host made for a program that named a device of Direct3D with it, or a context of OpenGL and its device context. */
+int WINAPI RavenShareContext(cl_object number, UINT version, IUnknown *given, HDC dc)
 {
 	context *const self = ALLOC(sizeof *self);
 	IUnknown *ten = NULL;
 	if (!self)
 		return OUT_OF_HOST_MEMORY;
+	if (version == VERSION_GL)
+		return share_drawing(self, number, (HGLRC)given, dc);
 	/* DXVK's devices answer for both versions. */
 	if ((version == 10 && FAILED(IUnknown_QueryInterface(given, &IID_ID3D10Device, (void **)&ten))) ||
-		FAILED(IUnknown_QueryInterface(given, &IID_ID3D11Device, (void **)&self->device)) || !suits(number, self->device)) {
+		FAILED(IUnknown_QueryInterface(given, &IID_ID3D11Device, (void **)&self->device)) || !suits_device(number, self->device)) {
 		if (self->device)
 			ID3D11Device_Release(self->device);
 		if (ten)
@@ -121,16 +161,11 @@ int WINAPI RavenShareContext(cl_object number, UINT version, IUnknown *given)
 	}
 	if (ten)
 		IUnknown_Release(ten);
-	self->number = number;
-	self->version = version;
 	ID3D11Device_GetImmediateContext(self->device, &self->immediate);
 	/* The program may draw on one thread while it acquires on another. */
 	if (SUCCEEDED(ID3D11DeviceContext_QueryInterface(self->immediate, &IID_ID3D11Multithread, (void **)&self->guard)))
 		ID3D11Multithread_SetMultithreadProtected(self->guard, TRUE);
-	EnterCriticalSection(&lock);
-	self->next = contexts;
-	contexts = self;
-	LeaveCriticalSection(&lock);
+	add_context(self, number, version);
 	return 0;
 }
 
