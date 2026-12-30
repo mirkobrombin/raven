@@ -27,6 +27,13 @@ typedef struct {
 	BOOL optional;
 } effect;
 
+/* A film the session may still play: it is kept, and its source open, until the session has carried out the change that takes it away. */
+typedef struct leaving {
+	struct leaving *next;
+	item *film;
+	UINT until;
+} leaving;
+
 struct player {
 	IMFPMediaPlayer face;
 	IMFAsyncCallback listener;
@@ -39,6 +46,9 @@ struct player {
 	BOOL free_threaded, started;
 	MFP_MEDIAPLAYER_STATE state;
 	item *current, *coming;
+	leaving *leaving;
+	/* The changes of topology the session was asked for, and those it has carried out or refused. */
+	UINT changes, changed;
 	/* What the session was asked for and has not answered yet. */
 	deed asked[16];
 	UINT waiting;
@@ -421,6 +431,52 @@ static void topology_ready(player *self, HRESULT status)
 		IMFPMediaItem_Release(&before->face);
 }
 
+static void let_go(leaving *films)
+{
+	while (films) {
+		leaving *const each = films;
+		films = each->next;
+		IMFPMediaItem_Release(&each->film->face);
+		drop(each);
+	}
+}
+
+/* The next change of topology takes the film away; called with the guard, before the change is asked for. */
+static HRESULT send_off(player *self, item *film)
+{
+	leaving *const added = film ? grab(sizeof *added) : NULL;
+	if (!film)
+		return S_OK;
+	if (!added)
+		return E_OUTOFMEMORY;
+	*added = (leaving){self->leaving, film, self->changes + 1};
+	self->leaving = added;
+	return S_OK;
+}
+
+/* A change that is refused leaves what was there before. */
+static void topology_changed(player *self, HRESULT status)
+{
+	leaving *gone = NULL, **at = &self->leaving;
+	BOOL last;
+	EnterCriticalSection(&self->guard);
+	last = ++self->changed == self->changes;
+	while (SUCCEEDED(status) && *at) {
+		leaving *const each = *at;
+		if ((INT)(self->changed - each->until) < 0) {
+			at = &each->next;
+			continue;
+		}
+		*at = each->next;
+		each->next = gone;
+		gone = each;
+	}
+	LeaveCriticalSection(&self->guard);
+	let_go(gone);
+	if (FAILED(status) && last)
+		topology_ready(self, status);
+}
+
 static void ended(player *self)
 {
 	news *said;
@@ -478,8 +534,7 @@ static void hear(player *self, IMFMediaEvent *event)
 	IMFMediaEvent_GetStatus(event, &status);
 	switch (type) {
 	case MESessionTopologySet:
-		if (FAILED(status))
-			topology_ready(self, status);
+		topology_changed(self, status);
 		return;
 	case MESessionTopologyStatus:
 		if (SUCCEEDED(IMFMediaEvent_GetUINT32(event, &MF_EVENT_TOPOLOGY_STATUS, &progress)) && progress == MF_TOPOSTATUS_READY)
@@ -556,8 +611,11 @@ static HRESULT WINAPI player_shutdown(IMFPMediaPlayer *face)
 	IMFMediaSession *session;
 	IMFPMediaPlayerCallback *callback;
 	item *current, *coming;
+	leaving *films;
 	EnterCriticalSection(&self->guard);
 	session = self->session;
+	films = self->leaving;
+	self->leaving = NULL;
 	callback = self->callback;
 	current = self->current;
 	coming = self->coming;
@@ -578,6 +636,7 @@ static HRESULT WINAPI player_shutdown(IMFPMediaPlayer *face)
 		IMFPMediaItem_Release(&current->face);
 	if (coming)
 		IMFPMediaItem_Release(&coming->face);
+	let_go(films);
 	for (int index = 0; index < EFFECTS; ++index)
 		if (self->effects[index].object) {
 			IUnknown_Release(self->effects[index].object);
@@ -897,6 +956,8 @@ static HRESULT WINAPI player_set_item(IMFPMediaPlayer *face, IMFPMediaItem *next
 	if (FAILED(status = enter(self, FALSE)))
 		return status;
 	before = self->coming;
+	if (FAILED(status = send_off(self, before)))
+		return leave(self, status);
 	IMFPMediaItem_AddRef(next);
 	self->coming = wanted;
 	/* What played stops, and the new item is played from its start. */
@@ -906,13 +967,17 @@ static HRESULT WINAPI player_set_item(IMFPMediaPlayer *face, IMFPMediaItem *next
 	}
 	self->place = wanted->start;
 	if (FAILED(status = set_topology(self, wanted))) {
-		self->coming = NULL;
+		/* The film asked for before is still the one to come. */
+		self->coming = before;
+		if (before) {
+			leaving *const kept = self->leaving;
+			self->leaving = kept->next;
+			drop(kept);
+		}
 		IMFPMediaItem_Release(next);
-	}
-	leave(self, S_OK);
-	if (before)
-		IMFPMediaItem_Release(&before->face);
-	return status;
+	} else
+		++self->changes;
+	return leave(self, status);
 }
 
 static HRESULT WINAPI player_clear_item(IMFPMediaPlayer *face)
@@ -922,11 +987,17 @@ static HRESULT WINAPI player_clear_item(IMFPMediaPlayer *face)
 	HRESULT status = enter(self, FALSE);
 	if (FAILED(status))
 		return status;
-	if (self->state == MFP_MEDIAPLAYER_STATE_PLAYING || self->state == MFP_MEDIAPLAYER_STATE_PAUSED)
-		halt(self, DO_NOTHING);
-	status = IMFMediaSession_ClearTopologies(self->session);
 	before = self->current;
+	if (FAILED(status = send_off(self, before)))
+		return leave(self, status);
+	if (before)
+		IMFPMediaItem_AddRef(&before->face);
 	self->current = NULL;
+	if (self->coming && SUCCEEDED(send_off(self, self->coming)))
+		self->coming = NULL;
+	/* The session stops and lets go of what it plays. */
+	if (SUCCEEDED(status = IMFMediaSession_SetTopology(self->session, MFSESSION_SETTOPOLOGY_CLEAR_CURRENT, NULL)))
+		++self->changes;
 	self->state = MFP_MEDIAPLAYER_STATE_EMPTY;
 	tell(self, MFP_EVENT_TYPE_MEDIAITEM_CLEARED, status, before);
 	leave(self, S_OK);
