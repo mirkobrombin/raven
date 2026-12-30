@@ -174,3 +174,96 @@ struct media_source {
 };
 
 static struct media_source *source_at(void *iface) { return (struct media_source *)owner(iface); }
+
+static void free_source(struct object *base)
+{
+	struct media_source *self = (struct media_source *)base;
+	listeners_free(&self->opened);
+	listeners_free(&self->changed);
+	if (self->properties)
+		release(property_set_face(self->properties));
+	release(self->stream);
+	release(self->uri);
+	FREE(self->address);
+}
+
+static void set_state(struct media_source *self, INT32 state)
+{
+	static const void *const *const tables[] = {state_table.slots};
+	AcquireSRWLockExclusive(&self->lock);
+	const INT32 before = self->state;
+	self->state = state;
+	ReleaseSRWLockExclusive(&self->lock);
+	if (before == state)
+		return;
+	void *const arguments = make_numbers(&state_kind, tables, 1, before, state);
+	if (arguments)
+		listeners_raise(&self->changed, face_of(&self->base, 0), arguments);
+	release(arguments);
+}
+
+void media_source_opening(struct media_source *self)
+{
+	if (self->state == INITIAL || self->state == FAILED_TO_OPEN)
+		set_state(self, OPENING);
+}
+
+void media_source_told(struct media_source *self, HRESULT error, INT64 length)
+{
+	static const void *const *const tables[] = {opened_table.slots}, *const *const error_tables[] = {error_table.slots};
+	if (self->state == OPENED || self->state == CLOSED)
+		return;
+	AcquireSRWLockExclusive(&self->lock);
+	self->timed = SUCCEEDED(error) && length > 0;
+	self->length = length;
+	ReleaseSRWLockExclusive(&self->lock);
+	set_state(self, SUCCEEDED(error) ? OPENED : FAILED_TO_OPEN);
+	void *const arguments = make_numbers(&opened_kind, tables, 1, 0, 0);
+	if (arguments && FAILED(error))
+		((struct numbers *)owner(arguments))->error = make_numbers(&error_kind, error_tables, 1, error, 0);
+	if (arguments)
+		listeners_raise(&self->opened, face_of(&self->base, 0), arguments);
+	release(arguments);
+}
+
+const WCHAR *media_source_address(const struct media_source *self) { return self->address; }
+
+/* Each reader gets a stream of its own when the stream can be copied, so that none moves the place of another. */
+HRESULT media_source_bytes(struct media_source *self, void **out)
+{
+	const struct media_foundation *foundation = media_foundation();
+	random_type *own = NULL;
+	IStream *stream = NULL;
+	*out = NULL;
+	if (!foundation || !self->stream)
+		return E_FAIL;
+	if (FAILED(self->stream->lpVtbl->CloneStream(self->stream, &own)) || !own)
+		reference(own = self->stream);
+	HRESULT result = own->lpVtbl->Seek(own, 0);
+	if (SUCCEEDED(result))
+		result = winrt_istream_over(own, &IID_IStream, (void **)&stream);
+	if (SUCCEEDED(result))
+		result = foundation->stream_over(stream, out);
+	release(stream);
+	release(own);
+	return result;
+}
+
+static HRESULT WINAPI add_opened(void *iface, void *handler, INT64 *token) { return listeners_add(&source_at(iface)->opened, handler, token); }
+static HRESULT WINAPI remove_opened(void *iface, INT64 token) { return listeners_remove(&source_at(iface)->opened, token); }
+static HRESULT WINAPI add_changed(void *iface, void *handler, INT64 *token) { return listeners_add(&source_at(iface)->changed, handler, token); }
+static HRESULT WINAPI remove_changed(void *iface, INT64 token) { return listeners_remove(&source_at(iface)->changed, token); }
+
+static HRESULT WINAPI source_properties(void *iface, void **out)
+{
+	struct media_source *self = source_at(iface);
+	if (!out)
+		return E_POINTER;
+	AcquireSRWLockExclusive(&self->lock);
+	if (!self->properties)
+		self->properties = property_set_make();
+	*out = self->properties ? property_set_face(self->properties) : NULL;
+	reference(*out);
+	ReleaseSRWLockExclusive(&self->lock);
+	return *out ? S_OK : E_OUTOFMEMORY;
+}
