@@ -320,6 +320,7 @@ private:
 	std::deque<Message> messages;
 	// Queues a message for the thread that owns its window (the calling thread for a message to no window).
 	void queue(Message message,uint32_t kinds=0x108);
+	void queue_wheel(const Message &message);
 	struct QueueState {
 		uint32_t current=0,changed=0;
 		// The windows directory as the thread was last told of another process's messages in it (queue_status).

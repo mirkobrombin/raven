@@ -1533,6 +1533,23 @@ void NativeWindows::queue(Message message,uint32_t kinds)
 	messages.push_back(message);
 }
 
+// A program that falls behind finds the notches that came meanwhile in one message, as long as no other input came between them.
+void NativeWindows::queue_wheel(const Message &message)
+{
+	const auto thread=owner(message.window);
+	for (auto waiting=messages.rbegin();waiting!=messages.rend();++waiting) {
+		if (waiting->thread!=thread || !(waiting->kinds & 0x1407)) continue;
+		const int32_t before=int16_t(waiting->wparam>>16),more=int16_t(message.wparam>>16),sum=before+more;
+		if (waiting->message!=message.message || waiting->window!=message.window || waiting->lparam!=message.lparam ||
+			uint16_t(waiting->wparam)!=uint16_t(message.wparam) || (before<0)!=(more<0) || sum<INT16_MIN || sum>INT16_MAX) break;
+		waiting->wparam=uint64_t(uint16_t(sum))<<16 | uint16_t(message.wparam);
+		waiting->time=message.time;
+		queue_changed(thread,4);
+		return;
+	}
+	queue(message,4);
+}
+
 bool NativeWindows::queued_for(uint32_t thread) const
 {
 	return std::any_of(messages.begin(),messages.end(),[&](const Message &message) { return !message.thread || message.thread==thread; });
@@ -1884,7 +1901,7 @@ void NativeWindows::receive(const DesktopEvent &event)
 		const auto delta=uint64_t(uint16_t(int16_t(int32_t(event.message))));
 		if (raw_mouse.registered) raw_mouse_input(0,0,event.wparam ? 0x800 : 0x400,int16_t(int32_t(event.message)));
 		if (!event.wparam) direct_input_change(RAVEN_INPUT_AXIS,2,int16_t(int32_t(event.message)));
-		queue({target,(delta<<16)|mouse_buttons|keyboard_map.mouse_modifiers(),uint16_t(x)|(uint64_t(uint16_t(y))<<16),event.wparam ? 0x20eU : 0x20aU,message_time(),int32_t(x),int32_t(y)},4);
+		queue_wheel({target,(delta<<16)|mouse_buttons|keyboard_map.mouse_modifiers(),uint16_t(x)|(uint64_t(uint16_t(y))<<16),event.wparam ? 0x20eU : 0x20aU,message_time(),int32_t(x),int32_t(y)});
 		return;
 	}
 	if (event.x<INT16_MIN || event.x>INT16_MAX || event.y<INT16_MIN || event.y>INT16_MAX)
