@@ -1,0 +1,93 @@
+/* A window of one process that lies in a window of another and is drawn with Direct3D 11, as the page of a browser engine is. The program
+ * starts itself again with its window's handle; the second process presents a green swap chain in a child it makes there, then a blue one
+ * of another size once it is told to, and the first finds the pixels in its own window. Returns the number of the first check that failed,
+ * those of the second process above 100. */
+#define COBJMACROS
+#define CINTERFACE
+#define INITGUID
+#include <windows.h>
+#include <d3d11.h>
+
+static const wchar_t outer_class[] = L"RavenDrawOuter", guest_class[] = L"RavenDrawGuest";
+static HWND outer, guest;
+static IDXGISwapChain *chain;
+static ID3D11Device *device;
+static ID3D11DeviceContext *context;
+static float color[4] = {0, 1, 0, 1};
+
+static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+{
+	if (message == WM_APP + 1) {
+		color[1] = 0;
+		color[2] = 1;
+		return 1;
+	}
+	return DefWindowProcW(window, message, wparam, lparam);
+}
+
+static void pump(void)
+{
+	MSG message;
+	while (PeekMessageW(&message, NULL, 0, 0, PM_REMOVE)) {
+		TranslateMessage(&message);
+		DispatchMessageW(&message);
+	}
+	Sleep(2);
+}
+
+static int present(void)
+{
+	ID3D11Texture2D *picture;
+	ID3D11RenderTargetView *target;
+	HRESULT status;
+	if (FAILED(IDXGISwapChain_GetBuffer(chain, 0, &IID_ID3D11Texture2D, (void **)&picture)))
+		return 110;
+	status = ID3D11Device_CreateRenderTargetView(device, (ID3D11Resource *)picture, NULL, &target);
+	ID3D11Texture2D_Release(picture);
+	if (FAILED(status))
+		return 111;
+	ID3D11DeviceContext_ClearRenderTargetView(context, target, color);
+	ID3D11RenderTargetView_Release(target);
+	return SUCCEEDED(IDXGISwapChain_Present(chain, 0, 0)) ? 0 : 112;
+}
+
+static int run_guest(HWND parent)
+{
+	DXGI_SWAP_CHAIN_DESC about = {{60, 40, {0, 0}, DXGI_FORMAT_B8G8R8A8_UNORM}, {1, 0}, DXGI_USAGE_RENDER_TARGET_OUTPUT, 1};
+	int failed = 0, width = 60;
+	guest = CreateWindowExW(0, guest_class, L"", WS_CHILD | WS_VISIBLE, 20, 10, 60, 40, parent, NULL, GetModuleHandleW(NULL), NULL);
+	if (!guest)
+		return 101;
+	about.OutputWindow = guest;
+	about.Windowed = TRUE;
+	if (FAILED(D3D11CreateDeviceAndSwapChain(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, 0, NULL, 0, D3D11_SDK_VERSION, &about, &chain, &device, NULL,
+			&context)))
+		return 102;
+	while (IsWindow(guest) && !failed) {
+		RECT client;
+		if (!GetClientRect(guest, &client))
+			break;
+		if (client.right != width) {
+			width = client.right;
+			ID3D11DeviceContext_ClearState(context);
+			if (FAILED(IDXGISwapChain_ResizeBuffers(chain, 0, 0, 0, DXGI_FORMAT_UNKNOWN, 0)))
+				return 103;
+		}
+		failed = present();
+		pump();
+	}
+	return IsWindow(guest) ? failed : 0;
+}
+
+static int wait_color(int x, int y, COLORREF wanted)
+{
+	COLORREF pixel = CLR_INVALID;
+	int rounds;
+	for (rounds = 0; rounds < 6000 && pixel != wanted; ++rounds) {
+		const HDC dc = GetDC(outer);
+		pump();
+		pixel = GetPixel(dc, x, y);
+		ReleaseDC(outer, dc);
+	}
+	return pixel == wanted;
+}
