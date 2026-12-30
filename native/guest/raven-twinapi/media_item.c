@@ -166,3 +166,96 @@ static HRESULT WINAPI list_first(void *iface, void **out)
 
 static HRESULT WINAPI list_add_changed(void *iface, void *handler, INT64 *token) { return listeners_add(&list_at(iface)->changed, handler, token); }
 static HRESULT WINAPI list_remove_changed(void *iface, INT64 token) { return listeners_remove(&list_at(iface)->changed, token); }
+
+/* No track is chosen with -1. */
+static HRESULT WINAPI list_choose(void *iface, INT32 index)
+{
+	struct track_list *self = list_at(iface);
+	if (index < -1 || index >= (self->track != NULL))
+		return E_INVALIDARG;
+	if (index == self->chosen)
+		return S_OK;
+	self->chosen = index;
+	listeners_raise(&self->changed, face_of(&self->base, 0), NULL);
+	return S_OK;
+}
+
+static HRESULT WINAPI list_chosen(void *iface, INT32 *out) { return out ? (*out = list_at(iface)->chosen, S_OK) : E_POINTER; }
+
+TABLE(list_table, 0, INSPECTABLE, (const void *)list_get, (const void *)list_size, (const void *)list_index, (const void *)list_many);
+TABLE(list_iterable_table, 1, INSPECTABLE, (const void *)list_first);
+TABLE(list_choice_table, 2, INSPECTABLE, (const void *)list_add_changed, (const void *)list_remove_changed, (const void *)list_choose,
+	(const void *)list_chosen);
+static const struct face_iid video_list_iids[] = {{&iid_videos, 0}, {&iid_video_iterable, 1}, {&iid_track_choice, 2}, {NULL, 0}};
+static const struct face_iid audio_list_iids[] = {{&iid_audios, 0}, {&iid_audio_iterable, 1}, {&iid_track_choice, 2}, {NULL, 0}};
+static const struct kind list_kinds[KINDS] = {
+	{"MediaPlaybackAudioTrackList", L"Windows.Media.Playback.MediaPlaybackAudioTrackList", audio_list_iids, free_list},
+	{"MediaPlaybackVideoTrackList", L"Windows.Media.Playback.MediaPlaybackVideoTrackList", video_list_iids, free_list}};
+
+static struct track_list *new_list(INT32 kind)
+{
+	static const void *const *const tables[] = {list_table.slots, list_iterable_table.slots, list_choice_table.slots};
+	struct track_list *self = make(sizeof *self, &list_kinds[kind], tables, ARRAYSIZE(tables));
+	if (self) {
+		self->kind = kind;
+		self->chosen = -1;
+	}
+	return self;
+}
+
+/* ---- That the first track of a list came ---- */
+
+static HRESULT WINAPI change_kind(void *iface, INT32 *out) { return out ? (*out = 1, S_OK) : E_POINTER; }
+static HRESULT WINAPI change_index(void *iface, UINT32 *out) { return out ? (*out = 0, S_OK) : E_POINTER; }
+TABLE(change_table, 0, INSPECTABLE, (const void *)change_kind, (const void *)change_index);
+static const struct face_iid change_iids[] = {{&iid_vector_changed, 0}, {NULL, 0}};
+static const struct kind change_kind_of = {"VectorChangedEventArgs", L"Windows.Foundation.Collections.IVectorChangedEventArgs", change_iids, NULL};
+static struct object track_came = {{change_table.slots}, &change_kind_of, 1};
+
+/* ---- The item ---- */
+
+static struct media_item *item_at(void *iface) { return (struct media_item *)owner(iface); }
+
+static void free_item(struct object *base)
+{
+	struct media_item *self = (struct media_item *)base, **at = &items;
+	AcquireSRWLockExclusive(&items_lock);
+	while (*at && *at != self)
+		at = &(*at)->next;
+	if (*at)
+		*at = self->next;
+	ReleaseSRWLockExclusive(&items_lock);
+	for (INT32 kind = 0; kind < KINDS; ++kind) {
+		if (self->lists[kind])
+			release(face_of(&self->lists[kind]->base, 0));
+		listeners_free(&self->tracks_changed[kind]);
+	}
+	listeners_free(&self->texts_changed);
+	media_source_drop(self->source);
+}
+
+/* The pair of methods that add and remove a handler of an event of the item. */
+#define ITEM_EVENT(name, event) \
+	static HRESULT WINAPI add_##name(void *iface, void *handler, INT64 *token) { return listeners_add(&item_at(iface)->event, handler, token); } \
+	static HRESULT WINAPI remove_##name(void *iface, INT64 token) { return listeners_remove(&item_at(iface)->event, token); }
+ITEM_EVENT(audio_changed, tracks_changed[AUDIO])
+ITEM_EVENT(video_changed, tracks_changed[VIDEO])
+ITEM_EVENT(texts_changed, texts_changed)
+
+static HRESULT answer_face(struct object *self, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	reference(*out = face_of(self, 0));
+	return S_OK;
+}
+
+/* The source starts with its object. */
+static HRESULT WINAPI item_source(void *iface, void **out) { return answer_face((struct object *)item_at(iface)->source, out); }
+static HRESULT WINAPI item_audios(void *iface, void **out) { return answer_face(&item_at(iface)->lists[AUDIO]->base, out); }
+static HRESULT WINAPI item_videos(void *iface, void **out) { return answer_face(&item_at(iface)->lists[VIDEO]->base, out); }
+/* Texts beside the pictures are not read, so there are none. */
+static HRESULT WINAPI item_texts(void *iface, void **out) { return out ? winrt_items(&text_items, NULL, 0, FALSE, out) : E_POINTER; }
+
+static HRESULT WINAPI item_breaks(void *iface, void **out) { return missing("MediaPlaybackItem.BreakSchedule"); }
+static HRESULT WINAPI item_start(void *iface, INT64 *out) { return out ? (*out = item_at(iface)->start, S_OK) : E_POINTER; }
