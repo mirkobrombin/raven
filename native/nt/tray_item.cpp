@@ -293,4 +293,49 @@ bool TrayItem::ask(DBusMessage *message, const std::string &member)
 	return false;
 }
 
+void TrayItem::handle(DBusMessage *message)
+{
+	const std::string of = kept(bus.interface(message)), member = kept(bus.member(message));
+	if (bus.type(message) == signal_kind) {
+		BusPosition position{};
+		const char *owner = nullptr;
+		if (member == "NameOwnerChanged" && bus.read(message, &position) && bus.next(&position) && bus.next(&position) && bus.kind(&position) == 's')
+			bus.get(&position, &owner);
+		if (owner && *owner)
+			enter_tray();
+	} else if (bus.type(message) == method_call) {
+		if (of == "org.freedesktop.DBus.Properties" && (member == "Get" || member == "GetAll")) {
+			property(message, member);
+		} else if (of == item_interface || (of == menu_interface && !menu.answer(message, member))) {
+			if (ask(message, member))
+				return;
+		} else if (of != menu_interface) {
+			reply(bus.new_error(message, "org.freedesktop.DBus.Error.UnknownMethod", "no such method"));
+		}
+	}
+	bus.drop(message);
+}
+
+TrayItem::Clock::time_point TrayItem::due() const
+{
+	return std::min(waits_until, closes_at);
+}
+
+void TrayItem::serve()
+{
+	if (Clock::now() >= waits_until)
+		answer_waiting(false);
+	if (Clock::now() >= closes_at) {
+		closes_at = Clock::time_point::max();
+		live = false;
+		tell(TrayTold::closed, 0, 0, 0);
+	}
+	// A bus that is gone stays readable for ever.
+	if (bus_descriptor >= 0 && !bus.read_write(connection, 0))
+		bus_descriptor = -1;
+	while (auto *const message = bus.pop(connection))
+		handle(message);
+	bus.flush(connection);
+}
+
 }
