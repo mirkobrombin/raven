@@ -653,6 +653,8 @@ void NativeWindows::present_drawn(uint64_t handle)
 				std::max(area.bottom,known->second.bottom)};
 		presenting=area;
 	}
+	// A program can draw straight into the shared pixels, which marks nothing: what other processes show in the window goes over it again.
+	if (root && (!guests.empty() || !foreign_frames.empty())) dirty_roots.insert(root);
 	struct Presenting {
 		std::optional<DesktopRect> &area;
 		~Presenting() { area.reset(); }
