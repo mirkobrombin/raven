@@ -1,6 +1,12 @@
 #include "wayland_cursor.h"
 
+#ifdef RAVEN_WAYLAND_VIEWPORTER
+#include "viewporter-client-protocol.h"
+#endif
+
+#include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <stdexcept>
 #include <sys/mman.h>
@@ -22,6 +28,10 @@ WaylandCursor::~WaylandCursor()
 	changed.notify_all();
 	if (animation.joinable())
 		animation.join();
+#ifdef RAVEN_WAYLAND_VIEWPORTER
+	if (viewport)
+		wp_viewport_destroy(viewport);
+#endif
 	if (surface)
 		wl_surface_destroy(surface);
 	drop_buffers();
@@ -64,12 +74,30 @@ void WaylandCursor::present(size_t index)
 {
 	const auto &frame = picture->frames[index];
 	// Asking again moves the hot spot, which can differ between the frames.
-	wl_pointer_set_cursor(pointer, serial, surface, int32_t(frame.hotspot_x), int32_t(frame.hotspot_y));
+	const auto units = [this](uint32_t pixels) { return density == 1 ? int32_t(pixels) : int32_t(std::lround(pixels / density)); };
+	wl_pointer_set_cursor(pointer, serial, surface, units(frame.hotspot_x), units(frame.hotspot_y));
+#ifdef RAVEN_WAYLAND_VIEWPORTER
+	if (viewport)
+		wp_viewport_set_destination(viewport, std::max(units(frame.width), 1), std::max(units(frame.height), 1));
+#endif
 	wl_surface_attach(surface, buffers[index], 0, 0);
 	wl_surface_damage(surface, 0, 0, INT32_MAX, INT32_MAX);
 	wl_surface_commit(surface);
 	wl_display_flush(display);
 }
+
+#ifdef RAVEN_WAYLAND_VIEWPORTER
+void WaylandCursor::shrink(wp_viewporter *viewporter, double wanted)
+{
+	const std::lock_guard hold(mutex);
+	density = viewporter ? wanted : 1;
+	if (density == 1 || viewport)
+		return;
+	if (!surface)
+		surface = wl_compositor_create_surface(compositor);
+	viewport = wp_viewporter_get_viewport(viewporter, surface);
+}
+#endif
 
 void WaylandCursor::show(wl_pointer *shown_on, uint32_t arrival, std::shared_ptr<const CursorPicture> shown)
 {
