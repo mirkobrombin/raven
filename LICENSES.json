@@ -1536,6 +1536,7 @@
         "native/guest/raven-clinterop/clinterop.c",
         "native/guest/raven-clinterop/clinterop.def",
         "native/guest/raven-clinterop/clinterop.h",
+        "native/guest/raven-clinterop/opengl.c",
         "native/guest/raven-clinterop/ravenhost32.def",
         "native/guest/raven-clinterop/ravenhost64.def",
         "native/guest/raven-dxinterop/direct11.c",
