@@ -90,3 +90,80 @@ static METHOD detach(face *this)
 	return S_OK;
 }
 
+static METHOD end_session(face *this, ULONG how)
+{
+	if (how == DEBUG_END_ACTIVE_TERMINATE && looked_at.process && !TerminateProcess(looked_at.process, 1))
+		return last_failure();
+	return detach(this);
+}
+
+static METHOD exit_code(face *this, ULONG *code)
+{
+	if (!looked_at.ready)
+		return E_UNEXPECTED;
+	return !code ? E_INVALIDARG : !GetExitCodeProcess(looked_at.process, code) ? last_failure() : *code == STILL_ACTIVE ? S_FALSE : S_OK;
+}
+
+static METHOD create_client(face *this, void **out) { return DebugCreate(&IID_IDebugClient, out); }
+
+static METHOD output_callbacks(face *this, IDebugOutputCallbacks **out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	if ((*out = this->of->output))
+		(*out)->lpVtbl->AddRef(*out);
+	return S_OK;
+}
+
+static METHOD set_output_callbacks(face *this, IDebugOutputCallbacks *callbacks)
+{
+	if (callbacks)
+		callbacks->lpVtbl->AddRef(callbacks);
+	IDebugOutputCallbacks *const before = InterlockedExchangePointer((void **)&this->of->output, callbacks);
+	if (before)
+		before->lpVtbl->Release(before);
+	return S_OK;
+}
+
+static METHOD output_mask(face *this, ULONG *mask) { return mask ? *mask = this->of->output_mask, S_OK : E_INVALIDARG; }
+
+static METHOD set_output_mask(face *this, ULONG mask)
+{
+	this->of->output_mask = mask;
+	return S_OK;
+}
+
+static METHOD event_callbacks(face *this, IDebugEventCallbacks **out)
+{
+	if (!out)
+		return E_INVALIDARG;
+	if ((*out = this->of->events))
+		(*out)->lpVtbl->AddRef(*out);
+	return S_OK;
+}
+
+static METHOD set_event_callbacks(face *this, IDebugEventCallbacks *callbacks)
+{
+	if (callbacks)
+		callbacks->lpVtbl->AddRef(callbacks);
+	IDebugEventCallbacks *const before = InterlockedExchangePointer((void **)&this->of->events, callbacks);
+	if (before)
+		before->lpVtbl->Release(before);
+	return S_OK;
+}
+
+static METHOD flush(face *this) { return S_OK; }
+
+const void *const client_methods[] = {
+	FACE_METHODS,
+	NONE(AttachKernel, 3), NONE(GetKernelConnectionOptions, 4), NONE(SetKernelConnectionOptions, 2), NONE(StartProcessServer, 4),
+	NONE(ConnectProcessServer, 3), NONE(DisconnectProcessServer, 3), NONE(GetRunningProcessSystemIds, 6),
+	NONE(GetRunningProcessSystemIdByExecutableName, 6), NONE(GetRunningProcessDescription, 11), (const void *)attach, NONE(CreateProcess, 5),
+	NONE(CreateProcessAndAttach, 7), NONE(GetProcessOptions, 2), NONE(AddProcessOptions, 2), NONE(RemoveProcessOptions, 2), NONE(SetProcessOptions, 2),
+	NONE(OpenDumpFile, 2), NONE(WriteDumpFile, 3), NONE(ConnectSession, 3), NONE(StartServer, 2), NONE(OutputServers, 4), NONE(TerminateProcesses, 1),
+	(const void *)detach, (const void *)end_session, (const void *)exit_code, NONE(DispatchCallbacks, 2), NONE(ExitDispatch, 2),
+	(const void *)create_client, NONE(GetInputCallbacks, 2), NONE(SetInputCallbacks, 2), (const void *)output_callbacks,
+	(const void *)set_output_callbacks, (const void *)output_mask, (const void *)set_output_mask, NONE(GetOtherOutputMask, 3),
+	NONE(SetOtherOutputMask, 3), NONE(GetOutputWidth, 2), NONE(SetOutputWidth, 2), NONE(GetOutputLinePrefix, 4), NONE(SetOutputLinePrefix, 2),
+	NONE(GetIdentity, 4), NONE(OutputIdentity, 4), (const void *)event_callbacks, (const void *)set_event_callbacks, (const void *)flush,
+};
