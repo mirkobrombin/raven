@@ -66,3 +66,81 @@ def wait_for(what, ready):
 def expect(what, found, wanted):
     if found != wanted:
         raise SystemExit(f"{what}: {found!r} instead of {wanted!r}")
+
+
+def drive(tray):
+    wait_for("the icon", lambda: tray.items)
+    look = tray.look()
+    expect("title", look["Title"], "Raven tray")
+    expect("tip", look["ToolTip"][2], "Raven tray")
+    expect("menu", look["Menu"], "/Menu")
+    (width, height, pixels), = look["IconPixmap"]
+    expect("size", (width, height), (16, 16))
+    expect("left pixel", bytes(pixels[:4]), b"\xff\xff\x00\x00")
+    expect("right pixel's alpha", pixels[15 * 4], 0)
+    # The menu is not opened for a tray that reads it as the icon arrives.
+    expect("early menu", tray.call("/Menu", MENU, "AboutToShow", GLib.Variant("(i)", (0,))), (False,))
+    time.sleep(1.2)
+    tray.call("/StatusNotifierItem", ITEM, "Activate", GLib.Variant("(ii)", (10, 20)))
+    wait_for("the click", lambda: tray.look()["Title"] == "clicked")
+
+    expect("menu to read again", tray.call("/Menu", MENU, "AboutToShow", GLib.Variant("(i)", (0,))), (True,))
+    _, (_, _, entries) = tray.call("/Menu", MENU, "GetLayout", GLib.Variant("(iias)", (0, -1, [])))
+    expect("entries", [entry[:2] for entry in entries], [
+        (1, {"label": "_Open__it"}),
+        (2, {"type": "separator"}),
+        (3, {"label": "Quiet & calm", "toggle-type": "checkmark", "toggle-state": 1}),
+        (4, {"label": "Not now", "enabled": False}),
+        (5, {"label": "More", "children-display": "submenu"}),
+    ])
+    expect("submenu", entries[4][2], [(6, {"label": "Deep"}, [])])
+    # An entry that is grayed chooses nothing, and a tray may tell of the choice after the menu closed.
+    tray.event(4, "clicked")
+    tray.event(0, "closed")
+    tray.event(6, "clicked")
+    wait_for("the choice", lambda: tray.look()["Title"] == "chosen")
+
+    tray.call("/Menu", MENU, "AboutToShow", GLib.Variant("(i)", (0,)))
+    tray.event(0, "closed")
+    wait_for("the closed menu", lambda: tray.look()["Title"] == "closed")
+    for _ in range(2):
+        tray.call("/StatusNotifierItem", ITEM, "Activate", GLib.Variant("(ii)", (10, 20)))
+
+    def gone():
+        owned = tray.bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "NameHasOwner",
+                                   GLib.Variant("(s)", (tray.items[0],)), None, 0, 5000, None)
+        return not owned.unpack()[0]
+    wait_for("the icon to leave", gone)
+
+
+def main():
+    raven, client, work = (Path(argument).resolve() for argument in sys.argv[1:4])
+    work.mkdir(parents=True, exist_ok=True)
+    daemon = subprocess.Popen(["dbus-daemon", "--session", "--nofork", "--print-address=1"], stdout=subprocess.PIPE, text=True)
+    program = None
+    try:
+        address = daemon.stdout.readline().strip()
+        tray = Tray(address)
+        env = os.environ | {"DBUS_SESSION_BUS_ADDRESS": address, "RAVEN_PREFIX": str(work / "prefix")}
+        with open(work / "client.log", "w+", encoding="utf-8", errors="replace") as log:
+            program = subprocess.Popen([str(raven), "--run-process", "--execution=native", "--timeout-ms=60000", str(client)], env=env,
+                                       stdout=log, stderr=subprocess.STDOUT)
+            try:
+                drive(tray)
+                program.wait(timeout=30)
+            finally:
+                if program.poll() is None:
+                    program.terminate()
+                    program.wait()
+                log.seek(0)
+                output = log.read()
+                print(output)
+        if "Native entry returned 0 " not in output:
+            raise SystemExit("the client failed")
+        print("The tray showed the icon and its menu")
+    finally:
+        daemon.terminate()
+
+
+if __name__ == "__main__":
+    main()
