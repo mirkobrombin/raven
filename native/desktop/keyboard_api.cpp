@@ -75,6 +75,33 @@ void NativeWindows::register_keyboard_layouts(ApiRegistry &registry)
 		call.put_narrow(call[0], digits(), 9);
 		call.ret(1);
 	});
+	// Activating a layout gives back the one it replaces. The desktop chooses the layout, so only the one in use can be activated, by its
+	// handle or as the previous (0) or next (1) one when it is alone.
+	registry.add("ActivateKeyboardLayout", 2, [this](ApiCall &call) {
+		const uint32_t asked = call.u32(0);
+		if (asked != keyboard_map.layout().handle && (asked > 1 || keyboard_map.layouts().size() > 1)) {
+			call.fail(error_invalid_parameter);
+			return;
+		}
+		call.ret(keyboard_layout());
+	});
+	// A name loads the layout it stands for when the desktop has it, and gives the one in use otherwise. None can be unloaded.
+	const auto load = [this](std::string_view name) {
+		const uint32_t id = uint32_t(std::strtoul(std::string(name).c_str(), nullptr, 16));
+		for (const auto &layout : keyboard_map.layouts())
+			if (layout.id == id)
+				return handle_of(layout);
+		return keyboard_layout();
+	};
+	registry.add("LoadKeyboardLayoutW", 2, [load](ApiCall &call) {
+		std::string name;
+		for (const auto character : call.wide(call[0], 9))
+			name += char(character < 128 ? character : u' ');
+		call.ret(load(name));
+	});
+	registry.add("LoadKeyboardLayoutA", 2, [load](ApiCall &call) { call.ret(load(call.narrow(call[0], 9))); });
+	registry.add("LoadKeyboardLayoutEx", 3, [this](ApiCall &call) { call.ret(keyboard_layout()); });
+	registry.add("UnloadKeyboardLayout", 1, [](ApiCall &call) { call.fail(error_invalid_parameter); });
 }
 
 }
