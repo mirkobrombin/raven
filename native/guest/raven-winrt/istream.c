@@ -88,3 +88,93 @@ static HRESULT WINAPI over_read(IStream *face, void *bytes, ULONG size, ULONG *r
 		*read = total;
 	return FAILED(result) ? result : total < size ? S_FALSE : S_OK;
 }
+
+static HRESULT WINAPI over_write(IStream *face, const void *bytes, ULONG size, ULONG *written)
+{
+	struct over *self = over_of(face);
+	ULONG total = 0;
+	HRESULT result = !bytes ? STG_E_INVALIDPOINTER : self->output ? S_OK : STG_E_ACCESSDENIED;
+	while (SUCCEEDED(result) && total < size) {
+		const UINT32 piece = min(size - total, PIECE);
+		buffer_type *buffer = NULL;
+		void *operation = NULL;
+		UINT32 done = 0;
+		result = winrt_buffer((const BYTE *)bytes + total, piece, piece, &buffer);
+		if (SUCCEEDED(result))
+			result = self->output->lpVtbl->WriteAsync(self->output, buffer, (void *)&operation);
+		if (SUCCEEDED(result))
+			result = winrt_wait(operation, TRUE, &done);
+		if (SUCCEEDED(result) && !done)
+			result = STG_E_MEDIUMFULL;
+		total += done;
+		winrt_put(operation);
+		winrt_put(buffer);
+	}
+	if (written)
+		*written = total;
+	return result;
+}
+
+static HRESULT WINAPI over_seek(IStream *face, LARGE_INTEGER move, DWORD origin, ULARGE_INTEGER *now)
+{
+	random_type *stream = over_of(face)->stream;
+	UINT64 from = 0;
+	HRESULT result = origin == STREAM_SEEK_SET ? S_OK : origin == STREAM_SEEK_CUR ? stream->lpVtbl->get_Position(stream, &from) :
+		origin == STREAM_SEEK_END ? stream->lpVtbl->get_Size(stream, &from) : STG_E_INVALIDFUNCTION;
+	if (FAILED(result))
+		return result;
+	if (move.QuadPart < 0 && (UINT64)-move.QuadPart > from)
+		return STG_E_INVALIDFUNCTION;
+	from += move.QuadPart;
+	if (SUCCEEDED(result = stream->lpVtbl->Seek(stream, from)) && now)
+		now->QuadPart = from;
+	return result;
+}
+
+static HRESULT WINAPI over_set_size(IStream *face, ULARGE_INTEGER size)
+{
+	random_type *stream = over_of(face)->stream;
+	return stream->lpVtbl->put_Size(stream, size.QuadPart);
+}
+
+static HRESULT WINAPI over_copy(IStream *face, IStream *to, ULARGE_INTEGER size, ULARGE_INTEGER *read, ULARGE_INTEGER *written)
+{
+	BYTE *const piece = WINRT_ALLOC(65536);
+	UINT64 taken = 0, given = 0;
+	HRESULT result = !to ? STG_E_INVALIDPOINTER : piece ? S_OK : E_OUTOFMEMORY;
+	while (result == S_OK && taken < size.QuadPart) {
+		const ULONG wanted = (ULONG)min(size.QuadPart - taken, 65536);
+		ULONG got = 0, put = 0;
+		if (FAILED(result = over_read(face, piece, wanted, &got)) || !got)
+			break;
+		const HRESULT stored = to->lpVtbl->Write(to, piece, got, &put);
+		taken += got;
+		given += put;
+		if (FAILED(stored))
+			result = stored;
+	}
+	WINRT_FREE(piece);
+	if (read)
+		read->QuadPart = taken;
+	if (written)
+		written->QuadPart = given;
+	return FAILED(result) ? result : S_OK;
+}
+
+static HRESULT WINAPI over_commit(IStream *face, DWORD flags)
+{
+	struct over *self = over_of(face);
+	void *operation = NULL;
+	boolean done = FALSE;
+	if (!self->output)
+		return S_OK;
+	HRESULT result = self->output->lpVtbl->FlushAsync(self->output, (void *)&operation);
+	if (SUCCEEDED(result))
+		result = winrt_wait(operation, FALSE, &done);
+	winrt_put(operation);
+	return result;
+}
+
+static HRESULT WINAPI over_revert(IStream *face) { return S_OK; }
+static HRESULT WINAPI over_lock(IStream *face, ULARGE_INTEGER at, ULARGE_INTEGER size, DWORD kind) { return STG_E_INVALIDFUNCTION; }
+static HRESULT WINAPI over_unlock(IStream *face, ULARGE_INTEGER at, ULARGE_INTEGER size, DWORD kind) { return STG_E_INVALIDFUNCTION; }
