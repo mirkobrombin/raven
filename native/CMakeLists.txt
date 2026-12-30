@@ -690,6 +690,11 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
     add_test(NAME native_memory_contracts_ptrace_threaded COMMAND native_cpu_test $<TARGET_FILE:raven-bootstrap> --memory)
     set_tests_properties(native_cpu_contracts_ptrace_threaded native_memory_contracts_ptrace_threaded PROPERTIES TIMEOUT 30
         ENVIRONMENT "RAVEN_PTRACE=1;RAVEN_PARALLEL=1")
+    # The contracts on a processor without XSAVE, for which Linux keeps the FXSAVE state alone.
+    add_test(NAME native_cpu_contracts_fxsave COMMAND native_cpu_test $<TARGET_FILE:raven-bootstrap> --fxsave)
+    add_test(NAME native_cpu_contracts_fxsave_threaded COMMAND native_cpu_test $<TARGET_FILE:raven-bootstrap> --fxsave)
+    set_tests_properties(native_cpu_contracts_fxsave native_cpu_contracts_fxsave_threaded PROPERTIES TIMEOUT 30)
+    set_tests_properties(native_cpu_contracts_fxsave_threaded PROPERTIES ENVIRONMENT RAVEN_PARALLEL=1)
     add_test(NAME native_parallel_stop_contract COMMAND native_cpu_test $<TARGET_FILE:raven-bootstrap> --parallel-stops)
     set_tests_properties(native_parallel_stop_contract PROPERTIES TIMEOUT 15 ENVIRONMENT "RAVEN_PARALLEL=1;RAVEN_COROUTINE_HOST=1")
     # Each host thread keeps the guest thread state it loaded, whatever another host thread loads.

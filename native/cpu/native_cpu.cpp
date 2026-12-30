@@ -151,6 +151,44 @@ static void trace(enum __ptrace_request operation, pid_t child, void *data = nul
 	}
 }
 
+// Whether Linux keeps the 512 bytes of FXSAVE alone for a thread: on a processor without XSAVE it has no XSAVE area to give, and answers
+// ENODEV for one. Learned from the first read, which comes before any write: what is written was read first.
+static std::atomic<bool> fxsave_only{false};
+
+// Reads the floating-point and vector registers of a stopped task: its whole XSAVE area, or the FXSAVE image that area begins with. The
+// buffer's length becomes that of the state; false leaves the reason in errno.
+static bool read_xstate(pid_t task, iovec &buffer)
+{
+	if (!fxsave_only.load(std::memory_order_relaxed)) {
+		if (agent::request(PTRACE_GETREGSET, task, reinterpret_cast<void *>(NT_X86_XSTATE), &buffer) != -1)
+			return true;
+		if (errno != ENODEV)
+			return false;
+		fxsave_only.store(true, std::memory_order_relaxed);
+	}
+	if (buffer.iov_len < sizeof(user_fpregs_struct)) {
+		errno = EINVAL;
+		return false;
+	}
+	if (agent::request(PTRACE_GETFPREGS, task, nullptr, buffer.iov_base) == -1)
+		return false;
+	buffer.iov_len = sizeof(user_fpregs_struct);
+	return true;
+}
+
+// Writes the state read_xstate gives, whole or not at all.
+static bool write_xstate(pid_t task, std::span<const uint8_t> xstate)
+{
+	iovec buffer{const_cast<uint8_t *>(xstate.data()), xstate.size()};
+	if (!fxsave_only.load(std::memory_order_relaxed))
+		return agent::request(PTRACE_SETREGSET, task, reinterpret_cast<void *>(NT_X86_XSTATE), &buffer) != -1 && buffer.iov_len == xstate.size();
+	if (xstate.size() != sizeof(user_fpregs_struct)) {
+		errno = EINVAL;
+		return false;
+	}
+	return agent::request(PTRACE_SETFPREGS, task, nullptr, buffer.iov_base) != -1;
+}
+
 class NativeChild {
 public:
 	NativeChild(std::span<const int> image_fds, const std::string &bootstrap, std::chrono::milliseconds timeout);
@@ -1348,7 +1386,7 @@ NativeContext NativeProcess::context() const
 	static size_t xstate_size = 0;
 	result.xstate.resize(xstate_size ? xstate_size : 65536);
 	iovec buffer{result.xstate.data(), result.xstate.size()};
-	if (agent::request(PTRACE_GETREGSET, state->child->pid(), reinterpret_cast<void *>(NT_X86_XSTATE), &buffer) == -1)
+	if (!read_xstate(state->child->pid(), buffer))
 		throw std::runtime_error("host cannot expose native XSTATE");
 	if (buffer.iov_len < 512 || (xstate_size ? buffer.iov_len != xstate_size : buffer.iov_len >= result.xstate.size()))
 		throw std::runtime_error("invalid native XSTATE size");
@@ -1370,8 +1408,7 @@ void NativeProcess::set_context(const NativeContext &context)
 	user_regs_struct previous{};
 	trace(PTRACE_GETREGS, state->child->pid(), &previous);
 	trace(PTRACE_SETREGS, state->child->pid(), const_cast<user_regs_struct *>(&context.registers));
-	iovec buffer{const_cast<uint8_t *>(context.xstate.data()), context.xstate.size()};
-	if (agent::request(PTRACE_SETREGSET, state->child->pid(), reinterpret_cast<void *>(NT_X86_XSTATE), &buffer) == -1 || buffer.iov_len != context.xstate.size()) {
+	if (!write_xstate(state->child->pid(), context.xstate)) {
 		try {
 			trace(PTRACE_SETREGS, state->child->pid(), &previous);
 		} catch (...) {
@@ -1883,7 +1920,7 @@ void NativeProcess::hand_to_agent()
 	// The extended state keeps the size ptrace gives it, which a signal frame may not have.
 	std::vector<uint8_t> probe(65536);
 	iovec extended{probe.data(), probe.size()};
-	if (agent::request(PTRACE_GETREGSET, task, reinterpret_cast<void *>(NT_X86_XSTATE), &extended) == -1)
+	if (!read_xstate(task, extended))
 		throw std::runtime_error("host cannot expose native XSTATE");
 	// The task goes to the agent's breakpoint untraced, and is held in the handler where it stood stopped.
 	user_regs_struct held{};
@@ -3485,7 +3522,7 @@ NativeContext NativeProcess::task_context(pid_t task)
 	trace(PTRACE_GETREGS, task, &result.registers);
 	result.xstate.resize(65536);
 	iovec buffer{result.xstate.data(), result.xstate.size()};
-	if (agent::request(PTRACE_GETREGSET, task, reinterpret_cast<void *>(NT_X86_XSTATE), &buffer) == -1)
+	if (!read_xstate(task, buffer))
 		throw std::runtime_error("host cannot expose native XSTATE");
 	result.xstate.resize(buffer.iov_len);
 	return result;
@@ -3500,8 +3537,7 @@ void NativeProcess::set_task_registers(pid_t task, const user_regs_struct &regis
 void NativeProcess::set_task_xstate(pid_t task, std::span<const uint8_t> xstate)
 {
 	const LeaveWaiting leave;
-	iovec buffer{const_cast<uint8_t *>(xstate.data()), xstate.size()};
-	if (agent::request(PTRACE_SETREGSET, task, reinterpret_cast<void *>(NT_X86_XSTATE), &buffer) == -1)
+	if (!write_xstate(task, xstate))
 		throw std::runtime_error("host cannot set native XSTATE");
 }
 

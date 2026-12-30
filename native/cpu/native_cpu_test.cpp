@@ -2,8 +2,11 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <cstdarg>
 #include <cstddef>
 #include <cstring>
+#include <dlfcn.h>
+#include <elf.h>
 #include <functional>
 #include <fcntl.h>
 #include <filesystem>
@@ -13,9 +16,32 @@
 #include <source_location>
 #include <stdexcept>
 #include <sys/mman.h>
+#include <sys/ptrace.h>
 #include <sys/wait.h>
 #include <thread>
 #include <unistd.h>
+
+// With --fxsave the host looks like one whose processor lacks XSAVE: ptrace answers ENODEV for the XSAVE area, as Linux does there, and
+// everything else is the system's own.
+static bool without_xsave = false;
+static unsigned refused_areas = 0;
+
+extern "C" long ptrace(enum __ptrace_request operation, ...) noexcept
+{
+	va_list arguments;
+	va_start(arguments, operation);
+	const auto task = va_arg(arguments, pid_t);
+	void *const address = va_arg(arguments, void *), *const data = va_arg(arguments, void *);
+	va_end(arguments);
+	if (without_xsave && (operation == PTRACE_GETREGSET || operation == PTRACE_SETREGSET) &&
+		address == reinterpret_cast<void *>(NT_X86_XSTATE)) {
+		++refused_areas;
+		errno = ENODEV;
+		return -1;
+	}
+	static const auto system = reinterpret_cast<long (*)(enum __ptrace_request, ...)>(dlsym(RTLD_NEXT, "ptrace"));
+	return system(operation, task, address, data);
+}
 
 static void check(bool condition, const char *message)
 {
@@ -84,6 +110,15 @@ static uint64_t value(std::span<const uint8_t> bytes)
 	for (size_t byte = 0; byte < bytes.size(); ++byte)
 		result |= uint64_t(bytes[byte]) << (byte * 8);
 	return result;
+}
+
+// Sets the low half of XMM15 in a thread's state, and says in the header of an XSAVE area that the SSE registers are there.
+static void put_xmm15(std::vector<uint8_t> &xstate, uint64_t low)
+{
+	check(xstate.size() == sizeof(user_fpregs_struct) || xstate.size() >= 576, "the thread's state is neither an FXSAVE image nor an XSAVE area");
+	put(xstate, offsetof(user_fpregs_struct, xmm_space) + 15 * 16, low, 8);
+	if (xstate.size() > sizeof(user_fpregs_struct))
+		put(xstate, 512, value(std::span<const uint8_t>(xstate).subspan(512, 8)) | 2, 8);
 }
 
 // Each host thread keeps the state of the guest thread it loaded: another host thread that loads a thread of the same process, as it
@@ -459,9 +494,7 @@ static void callback_contracts(const std::string &bootstrap)
 		process.add_api_trap(image.image_base + 0x1000);
 		auto initial = process.context();
 		initial.registers.r12 = 0x12345678;
-		const size_t xmm15 = offsetof(user_fpregs_struct, xmm_space) + 15 * 16;
-		put(initial.xstate, xmm15, 0x12345678, 8);
-		put(initial.xstate, 512, value(std::span<const uint8_t>(initial.xstate).subspan(512, 8)) | 2, 8);
+		put_xmm15(initial.xstate, 0x12345678);
 		process.set_context(initial);
 		check(process.call(image.image_base + 0x1000, {}, timeout).stop == raven::NativeStop::api, "state fixture API did not stop");
 		const auto saved = process.context();
@@ -684,10 +717,7 @@ static void persistent_contracts(const std::string &bootstrap)
 		auto context = process.context();
 		const uint64_t marker = 0x123456789abcdef0ULL;
 		context.registers.r12 = marker;
-		const size_t xmm15 = offsetof(user_fpregs_struct, xmm_space) + 15 * 16;
-		check(context.xstate.size() >= 576, "host XSTATE lacks its legacy/header regions");
-		put(context.xstate, xmm15, marker, 8);
-		put(context.xstate, 512, value(std::span<const uint8_t>(context.xstate).subspan(512, 8)) | 2, 8);
+		put_xmm15(context.xstate, marker);
 		process.set_context(context);
 		auto result = process.call(image.image_base + 0x1000, {}, timeout);
 		check(result.stop == raven::NativeStop::api, "floating-state fixture did not reach its trap");
@@ -750,9 +780,10 @@ int main(int argc, char **argv)
 {
 	try {
 		check(argc == 2 || (argc == 3 && (std::string(argv[2]) == "--memory" || std::string(argv[2]) == "--parallel-stops" ||
-			std::string(argv[2]) == "--thread-states")), "bootstrap path required");
+			std::string(argv[2]) == "--thread-states" || std::string(argv[2]) == "--fxsave")), "bootstrap path required");
 		const std::string bootstrap = argv[1];
-		if (argc == 3) {
+		without_xsave = argc == 3 && std::string(argv[2]) == "--fxsave";
+		if (argc == 3 && !without_xsave) {
 			const std::string mode = argv[2];
 			if (mode == "--parallel-stops") parallel_stop_contracts(bootstrap);
 			else if (mode == "--thread-states") host_thread_states(bootstrap);
