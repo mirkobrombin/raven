@@ -73,3 +73,51 @@ template <typename Messages> void NativeWindows::with_menu_bar(uint64_t handle, 
 	}
 	done();
 }
+
+// Asks the program for the size of each item, offering its own; asked again only once something about the bar has changed.
+void NativeWindows::measure_menu_bar(uint64_t handle)
+{
+	auto *window = objects.window(handle);
+	const auto *menu = window && !window->parent ? objects.menu(window->menu) : nullptr;
+	const auto thread = environment.thread_id();
+	if (!menu || !themed() || (window->thread && thread && window->thread != thread))
+		return;
+	std::u16string key(reinterpret_cast<const char16_t *>(&window->menu), 4);
+	key += char16_t(metrics_of(*window).dpi);
+	for (const auto &item : menu->items)
+		key += item.text + u'\0';
+	if (window->menu_measured == key)
+		return;
+	window->menu_measured = key;
+	window->menu_sizes.clear();
+	const auto rects = menu_bar_items(*window);
+	const auto handle_of_menu = window->menu;
+	std::vector<std::pair<int32_t, int32_t>> sizes;
+	const Layout layout{process.mode() == NativeMode::x86 ? size_t(4) : size_t(8)};
+	with_menu_bar(handle, [&](uint64_t block, uint64_t dc) {
+		for (size_t index = 0; index < rects.size(); ++index) {
+			const auto *bar = objects.menu(handle_of_menu);
+			if (!bar || index >= bar->items.size() || !std::as_const(objects).window(handle))
+				return;
+			const size_t after = layout.measure_size(), item = after + layout.bar_size();
+			std::vector<uint8_t> bytes(item + Layout::item_size, 0);
+			put(bytes, 0, menu_control, 4);
+			put(bytes, 8, bar->items[index].id, 4);
+			put(bytes, 12, uint32_t(rects[index].right - rects[index].left), 4);
+			put(bytes, 16, uint32_t(rects[index].bottom - rects[index].top), 4);
+			put(bytes, after, handle_of_menu, layout.pointer);
+			put(bytes, after + layout.pointer, dc, layout.pointer);
+			put(bytes, after + 2 * layout.pointer, bar_flags, 4);
+			put(bytes, item, index, 4);
+			process.write_memory(block, bytes);
+			send(handle, measure_item, 0, block);
+			const auto answer = process.read_memory(block + 12, 8);
+			int32_t size[2];
+			std::memcpy(size, answer.data(), sizeof size);
+			sizes.emplace_back(std::clamp(size[0], 0, 4096), std::clamp(size[1], 0, 1024));
+		}
+	});
+	window = objects.window(handle);
+	if (window && window->menu == handle_of_menu && sizes.size() == rects.size())
+		window->menu_sizes = std::move(sizes);
+}
