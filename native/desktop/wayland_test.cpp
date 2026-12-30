@@ -2,6 +2,9 @@
 #include "pointer-constraints-unstable-v1-server-protocol.h"
 #include "relative-pointer-unstable-v1-server-protocol.h"
 #include "xdg-shell-server-protocol.h"
+#ifdef RAVEN_WAYLAND_TABLET
+#include "tablet-v2-server-protocol.h"
+#endif
 #include <wayland-server.h>
 #include <atomic>
 #include <cstdlib>
@@ -83,6 +86,44 @@ struct Compositor {
 		if (wl_resource_get_version(pointer)>=WL_POINTER_FRAME_SINCE_VERSION) wl_pointer_send_frame(pointer);
 	}
 
+#ifdef RAVEN_WAYLAND_TABLET
+	wl_resource *tablet_seat=nullptr,*tablet=nullptr,*tool=nullptr;
+	// Set by the test: the next step of the pen; and how often a cursor was set for it.
+	std::atomic<int> pen_step{0},pen_cursors{0};
+
+	// The pen's steps, each a frame: 1 comes near the first window at 12.5,8 tilted; 2 comes down at half of its pressure with the button
+	// on its side held; 3 goes up and away.
+	void draw(int step,wl_resource *(*make)(Compositor &,wl_client *,const wl_interface *,int,uint32_t)) {
+		if (!tablet_seat) return;
+		if (step==1) {
+			auto *client=wl_resource_get_client(tablet_seat);
+			const int version=wl_resource_get_version(tablet_seat);
+			tablet=make(*this,client,&zwp_tablet_v2_interface,version,0);
+			zwp_tablet_seat_v2_send_tablet_added(tablet_seat,tablet);
+			zwp_tablet_v2_send_name(tablet,"Test Tablet");
+			zwp_tablet_v2_send_done(tablet);
+			tool=make(*this,client,&zwp_tablet_tool_v2_interface,version,0);
+			zwp_tablet_seat_v2_send_tool_added(tablet_seat,tool);
+			zwp_tablet_tool_v2_send_type(tool,ZWP_TABLET_TOOL_V2_TYPE_ERASER);
+			zwp_tablet_tool_v2_send_capability(tool,ZWP_TABLET_TOOL_V2_CAPABILITY_PRESSURE);
+			zwp_tablet_tool_v2_send_capability(tool,ZWP_TABLET_TOOL_V2_CAPABILITY_TILT);
+			zwp_tablet_tool_v2_send_done(tool);
+			for (const auto &[surface,shell] : surfaces)
+				if (shell.role && !shell.popup) { zwp_tablet_tool_v2_send_proximity_in(tool,++serial,tablet,surface); break; }
+			zwp_tablet_tool_v2_send_motion(tool,wl_fixed_from_double(12.5),wl_fixed_from_int(8));
+			zwp_tablet_tool_v2_send_tilt(tool,wl_fixed_from_int(30),wl_fixed_from_int(-15));
+		} else if (step==2) {
+			zwp_tablet_tool_v2_send_button(tool,++serial,0x14b,ZWP_TABLET_TOOL_V2_BUTTON_STATE_PRESSED);
+			zwp_tablet_tool_v2_send_down(tool,++serial);
+			zwp_tablet_tool_v2_send_pressure(tool,32768);
+		} else {
+			zwp_tablet_tool_v2_send_up(tool);
+			zwp_tablet_tool_v2_send_proximity_out(tool);
+		}
+		zwp_tablet_tool_v2_send_frame(tool,0);
+	}
+#endif
+
 	void press() {
 		if (!keyboard) return;
 		pressed=++serial;
@@ -127,6 +168,10 @@ static int dispatch(const void *data,void *target,uint32_t,const wl_message *mes
 	if (request=="wl_seat.get_keyboard") compositor.keyboard=made;
 	else if (request=="wl_seat.get_pointer") compositor.pointer=made;
 	else if (request=="zwp_relative_pointer_manager_v1.get_relative_pointer") compositor.relative=made;
+#ifdef RAVEN_WAYLAND_TABLET
+	else if (request=="zwp_tablet_manager_v2.get_tablet_seat") compositor.tablet_seat=made;
+	else if (request=="zwp_tablet_tool_v2.set_cursor") ++compositor.pen_cursors;
+#endif
 	else if (request=="zwp_pointer_constraints_v1.confine_pointer" && object(2)==compositor.pointer) {
 		// Remove the first pointer and offer a new one while the program still wants confinement.
 		if (++compositor.confinements==1) {
@@ -249,6 +294,28 @@ static void exercise(raven::DesktopPresentation &desktop,Compositor &compositor)
 	check(pointed(2)==std::pair{15,13},"relative motion alone did not move the cursor");
 	check(pointed(3)==std::pair{40,30},"motion to a place did not put the cursor there");
 	check(pointed(4)==std::pair{63,47},"relative motion took the cursor out of the window");
+#ifdef RAVEN_WAYLAND_TABLET
+	// A pen is told whole at the end of each frame: where it is to a fraction of a pixel, how it is held, and what its buttons do.
+	const auto drawn=[&](int step) {
+		compositor.pen_step=step;
+		for (int attempt=0;attempt<50;++attempt)
+			for (const auto &event : desktop.poll(std::chrono::milliseconds(10)))
+				if (event.kind==raven::DesktopEventKind::pen && event.pen) return std::pair{event.window,*event.pen};
+		return std::pair{UINT64_MAX,raven::PenState{}};
+	};
+	desktop.cursor(0,nullptr);
+	const auto [over,arrived]=drawn(1);
+	check(over==1 && arrived.in_range && !arrived.contact && arrived.eraser && arrived.x==12.5 && arrived.y==8,"the pen did not come near the window");
+	check(arrived.tilt_x==30 && arrived.tilt_y==-15 && arrived.measures==(raven::PenState::has_pressure | raven::PenState::has_tilt),
+		"the pen is held in another way than the compositor said");
+	check(desktop.tablets()==std::vector<std::string>{"Test Tablet"},"the tablet is not known by its name");
+	const auto pressed=drawn(2).second;
+	check(pressed.contact && pressed.pressure==32768 && pressed.buttons==1 && pressed.x==12.5,"the pen did not come down");
+	const auto [left,away]=drawn(3);
+	check(!left && !away.in_range && !away.contact && !away.buttons,"the pen did not go away");
+	check(compositor.pen_cursors==1,"the program's cursor was not set for the pen");
+	desktop.cursor(32512,nullptr);
+#endif
 	desktop.confine(1,std::array{1,1,50,30});
 	for (int attempt=0;attempt<50 && compositor.confinements<2;++attempt) desktop.poll(std::chrono::milliseconds(10));
 	check(compositor.confinements==2,"the replacement pointer lost its confinement");
@@ -357,6 +424,9 @@ int main()
 		!wl_global_create(compositor.display,&zwp_pointer_constraints_v1_interface,1,&compositor,bind<&zwp_pointer_constraints_v1_interface>) ||
 		!wl_global_create(compositor.display,&zwp_relative_pointer_manager_v1_interface,1,&compositor,
 			bind<&zwp_relative_pointer_manager_v1_interface>) ||
+#ifdef RAVEN_WAYLAND_TABLET
+		!wl_global_create(compositor.display,&zwp_tablet_manager_v2_interface,1,&compositor,bind<&zwp_tablet_manager_v2_interface>) ||
+#endif
 		!wl_client_create(compositor.display,sockets[0])) {
 		std::cerr<<"cannot start the test compositor\n";
 		return 1;
@@ -374,6 +444,9 @@ int main()
 		while (!compositor.stop) {
 			if (compositor.type.exchange(false)) compositor.press();
 			if (const int step=compositor.pointer_step.exchange(0)) compositor.point(step);
+#ifdef RAVEN_WAYLAND_TABLET
+			if (const int step=compositor.pen_step.exchange(0)) compositor.draw(step,make);
+#endif
 			if (compositor.refocus.exchange(false) && compositor.minimized_surface) compositor.focus(compositor.minimized_surface);
 			wl_display_flush_clients(compositor.display);
 			wl_event_loop_dispatch(loop,10);
