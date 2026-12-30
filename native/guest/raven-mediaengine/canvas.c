@@ -184,3 +184,83 @@ static void draw_rows(const canvas *self, const RECT *from, const RECT *place, U
 		}
 	}
 }
+
+static BOOL covers(const RECT *place, UINT32 width, UINT32 height)
+{
+	return place->left >= 0 && place->top >= 0 && place->left < place->right && place->top < place->bottom && (UINT32)place->right <= width &&
+		(UINT32)place->bottom <= height;
+}
+
+static HRESULT copy_to_texture(canvas *self, ID3D11Texture2D *texture, const RECT *from, const RECT *wanted, UINT32 border)
+{
+	D3D11_TEXTURE2D_DESC desc;
+	ID3D11Texture2D_GetDesc(texture, &desc);
+	const RECT whole = {0, 0, (LONG)desc.Width, (LONG)desc.Height}, place = wanted ? *wanted : whole;
+	const BOOL red_first = desc.Format >= DXGI_FORMAT_R8G8B8A8_TYPELESS && desc.Format <= DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+	ID3D11Device *device;
+	ID3D11DeviceContext *context;
+	if (!red_first && desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM && desc.Format != DXGI_FORMAT_B8G8R8X8_UNORM && !(desc.Format >=
+		DXGI_FORMAT_B8G8R8A8_TYPELESS && desc.Format <= DXGI_FORMAT_B8G8R8X8_UNORM_SRGB))
+		return MF_E_INVALIDMEDIATYPE;
+	if (!covers(&place, desc.Width, desc.Height) || desc.SampleDesc.Count != 1 || desc.Usage != D3D11_USAGE_DEFAULT)
+		return E_INVALIDARG;
+	const UINT32 stride = (UINT32)(place.right - place.left) * 4;
+	BYTE *const rows = grab((SIZE_T)stride * (place.bottom - place.top));
+	if (!rows)
+		return E_OUTOFMEMORY;
+	draw_rows(self, from, &place, border, red_first, rows, stride);
+	const D3D11_BOX box = {(UINT)place.left, (UINT)place.top, 0, (UINT)place.right, (UINT)place.bottom, 1};
+	ID3D11Texture2D_GetDevice(texture, &device);
+	ID3D11Device_GetImmediateContext(device, &context);
+	ID3D11DeviceContext_UpdateSubresource(context, (ID3D11Resource *)texture, 0, &box, rows, stride, 0);
+	ID3D11DeviceContext_Release(context);
+	ID3D11Device_Release(device);
+	drop(rows);
+	return S_OK;
+}
+
+static HRESULT copy_to_bitmap(canvas *self, IWICBitmap *bitmap, const RECT *from, const RECT *wanted, UINT32 border)
+{
+	UINT width = 0, height = 0, stride = 0, size = 0;
+	IWICBitmapLock *lock;
+	BYTE *bytes;
+	HRESULT status = IWICBitmap_GetSize(bitmap, &width, &height);
+	const RECT whole = {0, 0, (LONG)width, (LONG)height}, place = wanted ? *wanted : whole;
+	if (FAILED(status) || !covers(&place, width, height))
+		return FAILED(status) ? status : E_INVALIDARG;
+	const WICRect area = {place.left, place.top, place.right - place.left, place.bottom - place.top};
+	if (FAILED(status = IWICBitmap_Lock(bitmap, &area, WICBitmapLockWrite, &lock)))
+		return status;
+	if (SUCCEEDED(status = IWICBitmapLock_GetStride(lock, &stride)) && SUCCEEDED(status = IWICBitmapLock_GetDataPointer(lock, &size, &bytes))) {
+		if (stride < (UINT)area.Width * 4 || size < (UINT)(area.Height - 1) * stride + (UINT)area.Width * 4)
+			status = MF_E_INVALIDMEDIATYPE;
+		else
+			draw_rows(self, from, &place, border, FALSE, bytes, stride);
+	}
+	IWICBitmapLock_Release(lock);
+	return status;
+}
+
+HRESULT copy_picture(canvas *self, IUnknown *surface, const MFVideoNormalizedRect *part, const RECT *place, const MFARGB *border)
+{
+	static const MFVideoNormalizedRect all = {0, 0, 1, 1};
+	const UINT32 around = border ? (UINT32)border->rgbAlpha << 24 | (UINT32)border->rgbRed << 16 | (UINT32)border->rgbGreen << 8 | border->rgbBlue : 0xff000000u;
+	ID3D11Texture2D *texture;
+	IWICBitmap *bitmap;
+	RECT from;
+	HRESULT status;
+	EnterCriticalSection(&self->guard);
+	if (!self->any)
+		status = MF_E_INVALIDREQUEST;
+	else if (!part_of(self, part ? part : &all, &from))
+		status = E_INVALIDARG;
+	else if (SUCCEEDED(status = IUnknown_QueryInterface(surface, &IID_ID3D11Texture2D, (void **)&texture))) {
+		status = copy_to_texture(self, texture, &from, place, around);
+		ID3D11Texture2D_Release(texture);
+	} else if (SUCCEEDED(status = IUnknown_QueryInterface(surface, &IID_IWICBitmap, (void **)&bitmap))) {
+		status = copy_to_bitmap(self, bitmap, &from, place, around);
+		IWICBitmap_Release(bitmap);
+	}
+	LeaveCriticalSection(&self->guard);
+	return status;
+}
