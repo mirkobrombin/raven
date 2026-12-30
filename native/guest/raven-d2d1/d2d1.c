@@ -2954,9 +2954,54 @@ static void list_cover(struct target *self, struct command_list *list, const str
 		list->outside = TRUE;
 }
 
+/* Keeps a command of the list that is the target; NULL when it is not kept. */
+static struct record *record_command(struct target *self, const struct command *command, const struct bytes *data)
+{
+	struct command_list *list = self->list;
+	struct record *record;
+	if (!list || list->closed || self->bitmap != list->bitmap)
+		return NULL;
+	if (command->op == OP_POP) {
+		/* One pushed on the target the list took the place of is not the list's. */
+		if (!list->depth)
+			return NULL;
+		--list->depth;
+	} else if (command->op == OP_PUSH_CLIP || command->op == OP_PUSH_LAYER)
+		++list->depth;
+	else if (command->op == OP_CLEAR)
+		list->flooded = command->color[3] > 0;
+	else
+		list_cover(self, list, command);
+	if (list->record_count == list->record_room) {
+		const UINT32 room = list->record_room ? list->record_room * 2 : 16;
+		struct record *grown = GROW(list->records, room * sizeof(*grown));
+		if (!grown) {
+			self->error = E_OUTOFMEMORY;
+			return NULL;
+		}
+		list->records = grown;
+		list->record_room = room;
+	}
+	record = &list->records[list->record_count];
+	memset(record, 0, sizeof(*record));
+	record->command = *command;
+	if (data && data->size) {
+		if (!(record->data = ALLOC_UNSET(data->size))) {
+			self->error = E_OUTOFMEMORY;
+			return NULL;
+		}
+		memcpy(record->data, data->data, data->size);
+		record->size = data->size;
+	}
+	if (command->bitmap)
+		record->source = bitmap_over(command->bitmap);
+	++list->record_count;
+	return record;
+}
+
 
 static void mark_changed(struct target *self, const struct command *command);
-static void send(struct target *self, const struct command *command, const struct bytes *data)
+static void send_unrecorded(struct target *self, const struct command *command, const struct bytes *data)
 {
 	if (!self->bitmap)
 		return;
@@ -2975,6 +3020,13 @@ static void send(struct target *self, const struct command *command, const struc
 	if (!queue_command(self, self->bitmap->held_count ? self->bitmap->over : self->bitmap->surface, command, data ? data->data : NULL,
 			data ? data->size : 0) && !self->error)
 		self->error = D2DERR_INVALID_CALL;
+}
+
+static void send(struct target *self, const struct command *command, const struct bytes *data)
+{
+	if (self->list)
+		record_command(self, command, data);
+	send_unrecorded(self, command, data);
 }
 
 /* A shape filled or stroked with a brush: the record, the brush's stops, the dash pattern and the path in that order. */
