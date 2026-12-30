@@ -722,3 +722,95 @@ static HRESULT WINAPI player_surface(void *iface, void *compositor, void **out) 
 static HRESULT WINAPI player_frames(void *iface, boolean *out) { return answer_flag(out, core_at(iface)->frames); }
 static HRESULT WINAPI player_set_frames(void *iface, boolean value) { return want_frames(core_at(iface), value != 0); }
 static HRESULT WINAPI player_copy(void *iface, void *surface) { return copy_frame(core_at(iface), surface, NULL); }
+
+static HRESULT WINAPI player_copy_part(void *iface, void *surface, struct part part)
+{
+	RECT place;
+	SetRect(&place, (int)part.x, (int)part.y, (int)(part.x + part.width), (int)(part.y + part.height));
+	return copy_frame(core_at(iface), surface, &place);
+}
+
+static HRESULT WINAPI player_copy_stereo(void *iface, void *left, void *right) { return missing("MediaPlayer.CopyFrameToStereoscopicVideoSurfaces"); }
+
+static HRESULT WINAPI player_protection(void *iface, void **out) { return answer_null(out); }
+static HRESULT WINAPI player_set_protection(void *iface, void *value) { return value ? missing("MediaPlayer.ProtectionManager") : S_OK; }
+static HRESULT WINAPI player_set_file(void *iface, void *file) { return set_made(core_at(iface), media_source_from_file, file); }
+static HRESULT WINAPI player_set_stream(void *iface, void *stream) { return set_made(core_at(iface), media_source_from_stream, stream); }
+static HRESULT WINAPI player_set_media(void *iface, void *source) { return set_film(core_at(iface), source); }
+
+/* In the interface of what can be played, which is where a program put it. */
+static HRESULT WINAPI player_source(void *iface, void **out)
+{
+	struct core *const core = core_at(iface);
+	IUnknown *given;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	AcquireSRWLockShared(&core->lock);
+	reference(given = core->given);
+	ReleaseSRWLockShared(&core->lock);
+	const HRESULT result = given ? given->lpVtbl->QueryInterface(given, &iid_playback_source, out) : S_OK;
+	release(given);
+	return result;
+}
+
+static void close_core(struct core *self)
+{
+	AcquireSRWLockExclusive(&self->lock);
+	const BOOL before = self->closed;
+	self->closed = TRUE;
+	ReleaseSRWLockExclusive(&self->lock);
+	if (!before && self->engine)
+		IMFMediaEngineEx_Shutdown(self->engine);
+}
+
+static HRESULT WINAPI player_close(void *iface)
+{
+	close_core(core_at(iface));
+	return S_OK;
+}
+
+#define EVENT(name) (const void *)add_##name, (const void *)remove_##name
+#define NEVER (const void *)event_add, (const void *)event_remove
+
+TABLE(player_table, 0, INSPECTABLE, (const void *)player_autoplay, (const void *)player_set_autoplay, (const void *)player_length,
+	(const void *)player_position, (const void *)player_set_position, (const void *)player_progress, (const void *)player_state,
+	(const void *)player_can, (const void *)player_can, (const void *)player_loops, (const void *)player_set_loops, (const void *)player_no,
+	(const void *)player_muted, (const void *)player_set_muted, (const void *)player_rate, (const void *)player_set_rate,
+	(const void *)player_volume, (const void *)player_set_volume, (const void *)player_markers, EVENT(opened), EVENT(ended), EVENT(failed),
+	EVENT(state), NEVER, EVENT(rate), EVENT(volume), EVENT(seek), EVENT(buffering), EVENT(buffered), (const void *)player_play,
+	(const void *)player_pause, (const void *)player_set_uri);
+TABLE(player2_table, 1, INSPECTABLE, (const void *)player_transport, (const void *)player_category, (const void *)player_set_category,
+	(const void *)player_device_type, (const void *)player_set_device_type);
+TABLE(player3_table, 2, INSPECTABLE, EVENT(muted), EVENT(source), (const void *)player_balance, (const void *)player_set_balance,
+	(const void *)player_real_time, (const void *)player_set_real_time, (const void *)player_stereo, (const void *)player_set_stereo,
+	(const void *)player_breaks, (const void *)player_commands, (const void *)player_device, (const void *)player_set_device,
+	(const void *)player_timeline, (const void *)player_set_timeline, (const void *)player_offset, (const void *)player_set_offset,
+	(const void *)player_session, (const void *)player_forward, (const void *)player_backward, (const void *)player_casting);
+TABLE(player4_table, 3, INSPECTABLE, (const void *)player_surface_size, (const void *)player_surface);
+TABLE(player5_table, 4, INSPECTABLE, EVENT(frame), (const void *)player_frames, (const void *)player_set_frames, (const void *)player_copy,
+	(const void *)player_copy_part, (const void *)player_copy_stereo);
+TABLE(player_source_table, 5, INSPECTABLE, (const void *)player_protection, (const void *)player_set_protection,
+	(const void *)player_set_file, (const void *)player_set_stream, (const void *)player_set_media);
+TABLE(player_source2_table, 6, INSPECTABLE, (const void *)player_source, (const void *)player_set_media);
+TABLE(player_closable_table, 7, INSPECTABLE, (const void *)player_close);
+static const struct face_iid player_iids[] = {{&iid_player, 0}, {&iid_player2, 1}, {&iid_player3, 2}, {&iid_player4, 3}, {&iid_player5, 4},
+	{&iid_player_source, 5}, {&iid_player_source2, 6}, {&iid_closable, 7}, {NULL, 0}};
+
+static void free_player(struct object *base)
+{
+	struct player *self = (struct player *)base;
+	AcquireSRWLockExclusive(&self->core->lock);
+	self->core->player = NULL;
+	ReleaseSRWLockExclusive(&self->core->lock);
+	close_core(self->core);
+	if (self->session)
+		release(face_of(self->session, 0));
+	if (self->commands)
+		release(face_of(self->commands, 0));
+	core_release(self->core);
+}
+
+static const struct kind player_kind = {"MediaPlayer", L"Windows.Media.Playback.MediaPlayer", player_iids, free_player};
+
+/* ---- Its session ---- */
