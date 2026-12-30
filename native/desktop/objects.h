@@ -388,6 +388,8 @@ struct DesktopWindow {
 	bool hidden_by_owner = false;
 	// The window it owns, directly or through others, that was active last.
 	uint64_t last_popup = 0;
+	// The window that was active when this one became so.
+	uint64_t active_before = 0;
 	std::map<std::u16string,uint64_t> properties{};
 	// Horizontal and vertical scroll bars (SB_HORZ, SB_VERT).
 	std::array<DesktopScroll,2> scroll{};

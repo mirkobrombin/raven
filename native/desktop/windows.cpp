@@ -2444,6 +2444,7 @@ void NativeWindows::activate(uint64_t handle)
 				}
 				if (handle && !std::as_const(objects).window(handle)) handle=0;
 				active=handle;
+				if (auto *record=objects.window(handle); record && previous) record->active_before=previous;
 				// Every window on the way to the last owner remembers it, itself included, so that a returning owner forgets its popup.
 				for (auto at=handle;at;) {
 					auto *record=objects.window(at);

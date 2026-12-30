@@ -77,18 +77,6 @@ void NativeWindows::shift_window(uint64_t handle, int32_t dx, int32_t dy)
 		shift_window(child, dx, dy);
 }
 
-uint64_t NativeWindows::successor(uint64_t leaving) const
-{
-	const auto *window = std::as_const(objects).window(leaving);
-	if (!window || !window->owner)
-		return 0;
-	const auto owner = objects.window_root(window->owner);
-	const auto *record = std::as_const(objects).window(owner);
-	if (!record || owner == leaving || record->destroying || !record->visible || (record->style & ws_disabled))
-		return 0;
-	return owner;
-}
-
 void NativeWindows::expose(uint64_t parent, DesktopRect area, uint64_t leaving)
 {
 	const auto *record = std::as_const(objects).window(parent);

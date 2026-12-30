@@ -7,7 +7,7 @@ namespace raven {
 
 namespace {
 
-constexpr uint32_t ex_topmost = 8;
+constexpr uint32_t ex_topmost = 8, ex_tool_window = 0x80, ex_no_activate = 0x08000000, style_disabled = 0x08000000, style_minimized = 0x20000000;
 constexpr uint64_t on_top = 0, at_bottom = 1, topmost = UINT64_MAX, not_topmost = UINT64_MAX - 1;
 
 }
@@ -89,6 +89,30 @@ void NativeWindows::stack_window(uint64_t handle, uint64_t after)
 	split();
 	for (const auto window : line)
 		objects.restack(window, true);
+}
+
+// The window that becomes active when one goes away: its owner, or the one that was active before it. Without either, the highest one of
+// the thread that a click would activate; tool windows are passed over.
+uint64_t NativeWindows::successor(uint64_t leaving) const
+{
+	const auto *window = std::as_const(objects).window(leaving);
+	if (!window)
+		return 0;
+	const auto ready = [&](uint64_t handle) {
+		const auto *record = std::as_const(objects).window(handle);
+		return record && handle != leaving && !record->destroying && record->visible && !(record->style & (style_disabled | style_minimized));
+	};
+	if (const auto owner = window->owner ? objects.window_root(window->owner) : 0; owner && ready(owner))
+		return owner;
+	if (const auto before = window->active_before; before && std::as_const(objects).window(before))
+		return ready(before) && !owned_by(before, leaving) ? before : 0;
+	const auto line = top_level_windows();
+	const auto found = std::find_if(line.rbegin(), line.rend(), [&](uint64_t handle) {
+		const auto *record = std::as_const(objects).window(handle);
+		return ready(handle) && record->thread == window->thread && !record->message_only && !(record->ex_style & (ex_tool_window | ex_no_activate)) &&
+			!owned_by(handle, leaving);
+	});
+	return found == line.rend() ? 0 : *found;
 }
 
 }
