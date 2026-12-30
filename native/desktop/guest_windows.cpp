@@ -740,3 +740,99 @@ void NativeWindows::type_guest_key(uint32_t vk, uint32_t scan, uint32_t flags)
 	pack(data, std::array<uint32_t, 3>{vk, scan, flags});
 	tell_guest(guest_focus, news_typed, data);
 }
+
+void NativeWindows::leave_guest_keyboard()
+{
+	if (guest_focus)
+		send_guest_event(guest_focus, {0, 0, 0, 0, DesktopEventKind::keyboard_focus});
+}
+
+// The keyboard's events, while a guest has it; true when the guest alone gets this one.
+bool NativeWindows::guest_key(const DesktopEvent &event)
+{
+	switch (event.kind) {
+	case DesktopEventKind::keymap:
+		host_keymap = event.keymap;
+		if (guest_focus)
+			send_guest_event(guest_focus, event);
+		return false;
+	case DesktopEventKind::modifiers:
+		host_modifiers = event;
+		if (guest_focus)
+			send_guest_event(guest_focus, event);
+		return false;
+	case DesktopEventKind::key:
+		if (guest_focus && event.message < key_down.size()) {
+			key_down[event.message] = event.wparam != 0;
+			send_guest_event(guest_focus, event);
+		}
+		return guest_focus != 0;
+	case DesktopEventKind::keyboard_focus:
+		if (!guest_focus)
+			return false;
+		if (event.window != guest_focus_root) {
+			// The host took the keyboard away: the guest gets it back with the window, unless the program then focuses another.
+			leave_guest_keyboard();
+			return false;
+		}
+		key_down = {};
+		for (const auto key : event.held_keys)
+			if (key < key_down.size())
+				key_down[key] = true;
+		activate(event.window);
+		if (guest_focus)
+			give_guest_keyboard();
+		return true;
+	default:
+		return false;
+	}
+}
+
+// The pointer over a guest, or pressed or captured by one, is the guest's; true when the event went there.
+bool NativeWindows::guest_event(const DesktopEvent &event)
+{
+	if (guest_key(event))
+		return true;
+	const bool leaves = event.kind == DesktopEventKind::pointer_leave;
+	if (guests.empty() || (!leaves && event.kind != DesktopEventKind::pointer_motion && event.kind != DesktopEventKind::pointer_button &&
+		event.kind != DesktopEventKind::pointer_wheel))
+		return false;
+	const auto popup = guests.find(event.window);
+	const auto *source = std::as_const(objects).window(event.window);
+	if (!leaves && popup == guests.end() && !source)
+		return false;
+	const int32_t x = event.x + (popup != guests.end() ? popup->second.place.left : source ? source->outer.left : 0);
+	const int32_t y = event.y + (popup != guests.end() ? popup->second.place.top : source ? source->outer.top : 0);
+	uint64_t target = leaves ? 0 : guest_pressed ? guest_pressed : guest_capture;
+	if (!target && !leaves && popup != guests.end())
+		target = event.window;
+	else if (!target && !leaves && !capture)
+		target = guest_at(event.window, x, y);
+	if (guest_pointer && guest_pointer != target) {
+		send_guest_event(guest_pointer, {0, 0, 0, 0, DesktopEventKind::pointer_leave});
+		guest_pointer = 0;
+		if (!target)
+			show_cursor();
+	}
+	const auto found = guests.find(target);
+	if (found == guests.end())
+		return false;
+	if (guest_pointer != target) {
+		track_pointer(0);
+		guest_pointer = target;
+	}
+	pointer_away = false;
+	cursor_x = x;
+	cursor_y = y;
+	if (event.kind == DesktopEventKind::pointer_button) {
+		const uint32_t bit = 1U << ((event.message - 0x110U) & 7U);
+		guest_buttons = event.wparam ? guest_buttons | bit : guest_buttons & ~bit;
+		guest_pressed = guest_buttons ? target : 0;
+	}
+	const auto *holder = std::as_const(objects).window(found->second.holder);
+	auto handed = event;
+	handed.x = x - (found->second.popup ? found->second.place.left : holder->x);
+	handed.y = y - (found->second.popup ? found->second.place.top : holder->y);
+	send_guest_event(target, handed);
+	return true;
+}
