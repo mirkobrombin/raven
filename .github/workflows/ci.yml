@@ -67,7 +67,7 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: component-*
-          run-id: 52771686463
+          run-id: 52780224861
           github-token: ${{ github.token }}
           path: /opt/ci/archives
           merge-multiple: true
@@ -76,7 +76,7 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: build
-          run-id: 52771686463
+          run-id: 52780224861
           github-token: ${{ github.token }}
           path: /opt/ci
 
@@ -91,24 +91,25 @@ jobs:
       - name: Probe
         shell: bash
         run: |
-          dnf install -y -q gdb > /dev/null; E=/opt/ci/evidence; mkdir -p $E; cd "${BUILD}/native"
+          dnf install -y -q gdb > /dev/null; E=/opt/ci/evidence; mkdir -p $E; S="$PWD/scripts/stands.sh"; cd "${BUILD}/native"; nproc
           run() {
-            for n in $(seq 1 200); do
+            bad=0
+            for n in $(seq 1 3000); do
               [ $SECONDS -gt 1500 ] && break
-              RAVEN_GUEST_EVENTS=1 RAVEN_PREFIX=/opt/ci/hang-$1 ./raven --run-process --execution=native --timeout-ms=60000 --stdio=inherit "$PWD/guest-events-stops.exe" > $E/out-$1.txt 2>&1 &
-              p=$!; for s in $(seq 1 45); do kill -0 $p 2>/dev/null || break; sleep 1; done
+              RAVEN_TRACE_GUEST_EVENTS=1 RAVEN_PREFIX=/opt/ci/hang-$1 ./raven --run-process --execution=native --timeout-ms=60000 --stdio=inherit "$PWD/guest-events-stops.exe" > $E/out-$1.txt 2>&1 &
+              p=$!; for s in $(seq 1 100); do kill -0 $p 2>/dev/null || break; sleep 0.3; done
               if kill -0 $p 2>/dev/null; then
-                echo "worker $1 round $n hangs"; cp $E/out-$1.txt $E/hang-$1-$n.txt
-                for q in $(pgrep -f guest-events-stops.exe); do
-                  { ps -Lo pid,ppid,tid,stat,wchan:30,comm -p $q; timeout 60 gdb -batch -ex "thread apply all bt 25" -p $q; } >> $E/hang-$1-$n.txt 2>&1 || true
-                done
-                kill -9 $p; break
+                echo "worker $1 round $n hangs"; { cat $E/out-$1.txt; bash "$S" $p; } > $E/hang-$1-$n.txt 2>&1 || true
+                kill -9 $p; bad=$((bad+1))
+              else
+                code=0; wait $p || code=$?
+                [ $code = 0 ] || { echo "worker $1 round $n ends with $code"; cp $E/out-$1.txt $E/fail-$1-$n.txt; bad=$((bad+1)); }
               fi
-              tail -5 $E/out-$1.txt | grep -q "stops: done" || { echo "worker $1 round $n fails"; cp $E/out-$1.txt $E/fail-$1-$n.txt; }
+              [ $bad -lt 4 ] || break
             done
             echo "worker $1 did $n rounds"
           }
-          run 1 & run 2 & run 3 & wait
+          for w in 1 2 3 4 5 6; do run $w & done; wait
           ls $E
 
       - name: Upload evidence
