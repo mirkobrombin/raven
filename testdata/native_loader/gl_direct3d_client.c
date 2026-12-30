@@ -164,3 +164,81 @@ static int share_pictures(HANDLE shared, GLenum type)
 	ID3D11Texture2D_Release(texture);
 	return 0;
 }
+
+static int share_buffer(HANDLE shared)
+{
+	static const D3D11_BUFFER_DESC about = {64, D3D11_USAGE_DEFAULT, D3D11_BIND_VERTEX_BUFFER, 0, 0, 0};
+	D3D11_BUFFER_DESC staging = {64, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0, 0};
+	const DWORD changed = 1234;
+	D3D11_MAPPED_SUBRESOURCE mapped;
+	ID3D11Buffer *buffer, *copy;
+	DWORD values[16], got[16] = {0};
+	D3D11_SUBRESOURCE_DATA start = {values, 0, 0};
+	GLuint name = 0;
+	HANDLE object;
+	int index;
+	for (index = 0; index < 16; ++index)
+		values[index] = index * 7;
+	CHECK(SUCCEEDED(ID3D11Device_CreateBuffer(device, &about, &start, &buffer)));
+	make_buffers(1, &name);
+	CHECK((object = register_object(shared, buffer, name, GL_NONE, WGL_ACCESS_READ_WRITE_NV)));
+	CHECK(lock_objects(shared, 1, &object));
+	bind_buffer(GL_ARRAY_BUFFER, name);
+	read_buffer(GL_ARRAY_BUFFER, 0, sizeof got, got);
+	CHECK(got[1] == 7 && got[15] == 105);
+	write_buffer(GL_ARRAY_BUFFER, 8, sizeof changed, &changed);
+	CHECK(unlock_objects(shared, 1, &object));
+	CHECK(SUCCEEDED(ID3D11Device_CreateBuffer(device, &staging, NULL, &copy)));
+	ID3D11DeviceContext_CopyResource(context, (ID3D11Resource *)copy, (ID3D11Resource *)buffer);
+	CHECK(SUCCEEDED(ID3D11DeviceContext_Map(context, (ID3D11Resource *)copy, 0, D3D11_MAP_READ, 0, &mapped)));
+	CHECK(((const DWORD *)mapped.pData)[2] == 1234 && ((const DWORD *)mapped.pData)[15] == 105);
+	ID3D11DeviceContext_Unmap(context, (ID3D11Resource *)copy, 0);
+	CHECK(unregister_object(shared, object));
+	ID3D11Buffer_Release(copy);
+	ID3D11Buffer_Release(buffer);
+	return 0;
+}
+
+static int share_nine(HWND window)
+{
+	IDirect3D9 *const nine = Direct3DCreate9(D3D_SDK_VERSION);
+	D3DPRESENT_PARAMETERS how = {0};
+	IDirect3DDevice9 *drawing;
+	IDirect3DTexture9 *texture;
+	IDirect3DSurface9 *surface, *copy;
+	D3DLOCKED_RECT locked;
+	GLuint name = 0, frame = 0;
+	HANDLE shared, object;
+	CHECK(nine);
+	how.Windowed = TRUE;
+	how.SwapEffect = D3DSWAPEFFECT_DISCARD;
+	how.hDeviceWindow = window;
+	CHECK(SUCCEEDED(IDirect3D9_CreateDevice(nine, 0, D3DDEVTYPE_HAL, window, D3DCREATE_HARDWARE_VERTEXPROCESSING, &how, &drawing)));
+	CHECK(SUCCEEDED(IDirect3DDevice9_CreateTexture(drawing, 40, 30, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &texture, NULL)));
+	CHECK(SUCCEEDED(IDirect3DTexture9_GetSurfaceLevel(texture, 0, &surface)));
+	CHECK(SUCCEEDED(IDirect3DDevice9_ColorFill(drawing, surface, NULL, 0xff112233)));
+	CHECK((shared = open_device(drawing)));
+	glGenTextures(1, &name);
+	CHECK((object = register_object(shared, texture, name, GL_TEXTURE_2D, WGL_ACCESS_READ_WRITE_NV)));
+	CHECK(lock_objects(shared, 1, &object));
+	make_frames(1, &frame);
+	bind_frame(GL_FRAMEBUFFER, frame);
+	frame_texture(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, name, 0);
+	CHECK(gl_pixel(20, 20) == 0xff112233);
+	glClearColor(0, 1, 0, 1);
+	glClear(GL_COLOR_BUFFER_BIT);
+	bind_frame(GL_FRAMEBUFFER, 0);
+	CHECK(unlock_objects(shared, 1, &object));
+	CHECK(SUCCEEDED(IDirect3DDevice9_CreateOffscreenPlainSurface(drawing, 40, 30, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM, &copy, NULL)));
+	CHECK(SUCCEEDED(IDirect3DDevice9_GetRenderTargetData(drawing, surface, copy)));
+	CHECK(SUCCEEDED(IDirect3DSurface9_LockRect(copy, &locked, NULL, D3DLOCK_READONLY)));
+	CHECK(*(const DWORD *)((const BYTE *)locked.pBits + 29 * locked.Pitch + 39 * 4) == 0xff00ff00);
+	IDirect3DSurface9_UnlockRect(copy);
+	CHECK(unregister_object(shared, object) && close_device(shared));
+	IDirect3DSurface9_Release(copy);
+	IDirect3DSurface9_Release(surface);
+	IDirect3DTexture9_Release(texture);
+	IDirect3DDevice9_Release(drawing);
+	IDirect3D9_Release(nine);
+	return 0;
+}
