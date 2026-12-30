@@ -589,6 +589,27 @@ static UINT32 run_end_from(const TextLayout *layout, UINT32 start, UINT32 limit)
 	return end;
 }
 
+/* Whether a line may end after a character of the layout: an object on either side has a say, and is never divided. */
+static BOOL line_may_end(const TextLayout *layout, UINT32 position)
+{
+	const InlineSpan *left = span_at(layout, position), *right;
+	DWRITE_BREAK_CONDITION before, after, asked;
+	if (position + 1 >= layout->length)
+		return TRUE;
+	right = span_at(layout, position + 1);
+	if (left && left == right)
+		return FALSE;
+	if (layout->wrapping == DWRITE_WORD_WRAPPING_CHARACTER)
+		return layout->text[position + 1] < 0xdc00 || layout->text[position + 1] >= 0xe000;
+	asked = break_between(left ? 0xfffc : layout->text[position], right ? 0xfffc : layout->text[position + 1]);
+	if (left && SUCCEEDED(IDWriteInlineObject_GetBreakConditions(left->object, &before, &after)) && after != DWRITE_BREAK_CONDITION_NEUTRAL)
+		asked = after;
+	if (right && asked != DWRITE_BREAK_CONDITION_MAY_NOT_BREAK && SUCCEEDED(IDWriteInlineObject_GetBreakConditions(right->object, &before, &after)) &&
+		before != DWRITE_BREAK_CONDITION_NEUTRAL)
+		asked = before;
+	return asked != DWRITE_BREAK_CONDITION_MAY_NOT_BREAK;
+}
+
 /* The advance of every character of the text; the second half of a surrogate pair and what follows the first character of an object have none. */
 static float *measure_text(TextLayout *layout)
 {
@@ -648,45 +669,40 @@ static void relayout(TextLayout *layout)
 		return;
 	layout->dirty = FALSE;
 	layout->total_height = layout->widest = layout->widest_with_space = 0;
-	while (position < layout->length || (!layout->line_count && !layout->length)) {
+	/* A text that ends in a line break has an empty line after it. */
+	while (position < layout->length || !layout->line_count || layout->lines[layout->line_count - 1].newline) {
 		UINT32 start = position, end = position, brk = 0, content_end, newline = 0, run_start, trailing = 0;
-		float width = 0, last_break_width = 0;
+		float width = 0;
 		TextLine *line;
 		BOOL hard = FALSE;
 		/* Find where the line ends: at a line break, or at the last break opportunity before the text overflows. */
 		while (end < layout->length) {
 			WCHAR c = layout->text[end];
 			float advance = advances[end];
-			if (c == '\r' || c == '\n') {
+			if (is_newline(c)) {
 				hard = TRUE;
 				break;
 			}
 			if (c == '\t')
 				advance = tab_advance(layout, width, advance);
-			if (width + advance > limit && end > start && c != ' ' && c != '\t') {
+			if (width + advance > limit && end > start && advance > 0 && !is_space(c)) {
 				if (brk > start) {
 					end = brk;
-					width = last_break_width;
+					break;
 				}
-				break;
+				if (layout->wrapping != DWRITE_WORD_WRAPPING_WHOLE_WORD)
+					break;
 			}
 			width += advance;
 			++end;
-			if (can_break_after(layout, end - 1)) {
+			if (line_may_end(layout, end - 1))
 				brk = end;
-				last_break_width = width;
-			}
 		}
 		content_end = end;
 		if (hard) {
 			newline = (layout->text[end] == '\r' && end + 1 < layout->length && layout->text[end + 1] == '\n') ? 2 : 1;
-		} else if (end < layout->length) {
-			/* A wrapped line keeps the spaces that follow its last word. */
-			while (end < layout->length && layout->text[end] == ' ')
-				++end;
-			content_end = end;
 		}
-		while (content_end > start && layout->text[content_end - 1] == ' ') {
+		while (content_end > start && is_space(layout->text[content_end - 1])) {
 			--content_end;
 			++trailing;
 		}
@@ -776,10 +792,6 @@ static void relayout(TextLayout *layout)
 			layout->widest = line->width;
 		layout->total_height += line->height;
 		position = end + newline;
-		if (hard && position >= layout->length)
-			break;
-		if (!layout->length)
-			break;
 	}
 	FREE(advances);
 }
@@ -795,7 +807,7 @@ static HRESULT STDMETHODCALLTYPE tl_line_metrics(IDWriteTextLayout *self, DWRITE
 	for (index = 0; index < layout->line_count; ++index) {
 		const TextLine *line = &layout->lines[index];
 		metrics[index].length = line->length + line->newline;
-		metrics[index].trailingWhitespaceLength = line->trailing;
+		metrics[index].trailingWhitespaceLength = line->trailing + line->newline;
 		metrics[index].newlineLength = line->newline;
 		metrics[index].height = line->height;
 		metrics[index].baseline = line->baseline;
