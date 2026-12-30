@@ -446,6 +446,48 @@ void NativeWindows::menu_letter(size_t level, uint32_t letter)
 	}
 }
 
+// Into the submenu of the item, or else to the next drop-down of the menu bar.
+void NativeWindows::menu_right()
+{
+	const size_t level = popups.size() - 1;
+	const auto &top = popups[level];
+	const auto *menu = objects.menu(top.menu);
+	if (top.highlight && menu->items[*top.highlight].submenu && is_enabled(menu->items[*top.highlight])) {
+		// Clearing the highlight first opens the submenu again; the item is kept before the reference to it changes.
+		const auto chosen = *top.highlight;
+		menu_highlight(level, std::nullopt);
+		menu_highlight(level, chosen);
+		if (popups.size() > level + 1)
+			menu_highlight(level + 1, [&]() -> std::optional<size_t> {
+				const auto *child = objects.menu(popups[level + 1].menu);
+				for (size_t index = 0; child && index < child->items.size(); ++index)
+					if (!(child->items[index].type & type_separator)) return index;
+				return std::nullopt;
+			}());
+	} else if (popups.size() == 1 && open_menu_item) {
+		const auto *owner = std::as_const(objects).window(open_menu_window);
+		const auto *bar = owner ? objects.menu(owner->menu) : nullptr;
+		if (bar && !bar->items.empty())
+			menu_open_bar(open_menu_window, (*open_menu_item + 1) % bar->items.size());
+	}
+}
+
+// Out of a submenu, or else to the drop-down before.
+void NativeWindows::menu_left()
+{
+	if (popups.size() > 1) {
+		const auto handle = popups.back().handle;
+		popups.pop_back();
+		if (presentation.remove)
+			presentation.remove(handle);
+	} else if (open_menu_item) {
+		const auto *owner = std::as_const(objects).window(open_menu_window);
+		const auto *bar = owner ? objects.menu(owner->menu) : nullptr;
+		if (bar && !bar->items.empty())
+			menu_open_bar(open_menu_window, (*open_menu_item + bar->items.size() - 1) % bar->items.size());
+	}
+}
+
 bool NativeWindows::menu_event(const DesktopEvent &event)
 {
 	const bool in_popup = event.window >= 0x7b000000ULL && event.window < next_popup;
@@ -565,36 +607,9 @@ bool NativeWindows::menu_event(const DesktopEvent &event)
 			if (top.highlight)
 				menu_select(level, *top.highlight);
 		} else if (key.code == 0x27) {
-			if (top.highlight && menu->items[*top.highlight].submenu && is_enabled(menu->items[*top.highlight])) {
-				// Clearing the highlight first opens the submenu again; the item is kept before the reference to it changes.
-				const auto chosen = *top.highlight;
-				menu_highlight(level, std::nullopt);
-				menu_highlight(level, chosen);
-				if (popups.size() > level + 1)
-					menu_highlight(level + 1, [&]() -> std::optional<size_t> {
-						const auto *child = objects.menu(popups[level + 1].menu);
-						for (size_t index = 0; child && index < child->items.size(); ++index)
-							if (!(child->items[index].type & type_separator)) return index;
-						return std::nullopt;
-					}());
-			} else if (popups.size() == 1 && open_menu_item) {
-				const auto *owner = std::as_const(objects).window(open_menu_window);
-				const auto *bar = owner ? objects.menu(owner->menu) : nullptr;
-				if (bar && !bar->items.empty())
-					menu_open_bar(open_menu_window, (*open_menu_item + 1) % bar->items.size());
-			}
+			menu_right();
 		} else if (key.code == 0x25) {
-			if (popups.size() > 1) {
-				const auto handle = popups.back().handle;
-				popups.pop_back();
-				if (presentation.remove)
-					presentation.remove(handle);
-			} else if (open_menu_item) {
-				const auto *owner = std::as_const(objects).window(open_menu_window);
-				const auto *bar = owner ? objects.menu(owner->menu) : nullptr;
-				if (bar && !bar->items.empty())
-					menu_open_bar(open_menu_window, (*open_menu_item + bar->items.size() - 1) % bar->items.size());
-			}
+			menu_left();
 		} else if (key.character) {
 			menu_letter(level, key.character);
 		}
@@ -612,6 +627,8 @@ void NativeWindows::menu_open_bar(uint64_t, size_t) {}
 void NativeWindows::menu_highlight(size_t, std::optional<size_t>) {}
 void NativeWindows::menu_select(size_t, size_t) {}
 void NativeWindows::menu_letter(size_t, uint32_t) {}
+void NativeWindows::menu_right() {}
+void NativeWindows::menu_left() {}
 bool NativeWindows::menu_event(const DesktopEvent &) { return false; }
 uint64_t NativeWindows::track_popup_menu(uint64_t, uint32_t, int32_t, int32_t, uint64_t) { throw uint32_t(120); }
 void NativeWindows::system_menu_open(uint64_t, int32_t, int32_t) {}
