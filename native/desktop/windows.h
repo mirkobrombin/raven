@@ -162,6 +162,7 @@ public:
 	// GetSystemMetrics for indexes below 128, then GetSysColor for indexes below 64, as 32-bit values; both are fixed for the process.
 	// At 1024 the accelerator tables: a count, then their handles.
 	void set_system_table(uint8_t *table);
+	static constexpr size_t keyboard_layout_at=0x300;
 	// The device context attributes the guest sets and reads itself: a log of the contexts it changed (a count, then up to 64 handles),
 	// then from 1024 the brushes of DesktopObjects::show_brush and from 4096 a slot of 32 bytes for each context at its handle's low ten bits (handle, text color, background color and mode,
 	// text alignment). The runtime takes the log before it serves a call and writes the contexts it touched before the guest runs again.
@@ -615,6 +616,11 @@ private:
 	// The pixel a top-level window's surface holds where nothing was drawn yet (see surface_dc).
 	uint32_t unpainted_pixel(const DesktopWindow &window) const;
 	KeyboardMap keyboard_map;
+	// What programs learn of the layout (keyboard_api.cpp).
+	uint64_t keyboard_layout() const;
+	void publish_keyboard_layout();
+	void keyboard_layout_changed(uint32_t before);
+	void register_keyboard_layouts(ApiRegistry &registry);
 	std::array<bool,256> key_down{};
 	// The key each held key went down as, so its release matches its press after a keymap change.
 	std::array<KeyboardKey,256> key_pressed{};
