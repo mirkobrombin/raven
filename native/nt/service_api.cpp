@@ -692,14 +692,14 @@ void register_service_api(ApiRegistry &registry, KernelContext &context, NativeR
 	});
 
 	// Starting a service runs its program; the program reports its state once it calls StartServiceCtrlDispatcher.
-	registry.add("StartServiceW", 3, [&context, &objects, with_key, &hive](ApiCall &call) {
+	const auto start_service = [&context, &objects, with_key, &hive](ApiCall &call, bool wide) {
 		const auto service = objects.object_as<ServiceHandle>(call[0]);
 		if (!service) {
 			call.fail(6);
 			return;
 		}
 		std::u16string image;
-		uint32_t start_type = 3;
+		uint32_t start_type = 3, kind = 0;
 		const bool found = with_key(service->name, false, [&](uint64_t key) {
 			uint32_t type = 0;
 			std::vector<uint8_t> data;
@@ -710,6 +710,8 @@ void register_service_api(ApiRegistry &registry, KernelContext &context, NativeR
 				image.pop_back();
 			if (!hive.query(key, u"Start", type, data) && data.size() >= 4)
 				std::memcpy(&start_type, data.data(), 4);
+			if (!hive.query(key, u"Type", type, data) && data.size() >= 4)
+				std::memcpy(&kind, data.data(), 4);
 		});
 		if (!found || image.empty()) {
 			call.fail(error_service_does_not_exist);
@@ -732,7 +734,7 @@ void register_service_api(ApiRegistry &registry, KernelContext &context, NativeR
 			for (uint32_t index = 0; index < call.u32(1) && index < 64; ++index) {
 				const auto at = call.load_pointer(call[2] + index * call.pointer_width());
 				if (at)
-					arguments += call.wide(at, 32768);
+					arguments += wide ? call.wide(at, 32768) : from_utf8(call.narrow(at, 32768));
 				arguments.push_back(0);
 			}
 			std::ofstream output(argument_path, std::ios::binary | std::ios::trunc);
@@ -740,8 +742,19 @@ void register_service_api(ApiRegistry &registry, KernelContext &context, NativeR
 		}
 		const int standard[3] = {0, 1, 2};
 		uint32_t error = 0;
-		// The command is the one the manager hands out (expanded_image_path), so a service written with %SystemRoot% starts too.
-		const auto child = start_program(context, u"", expanded_image_path(image), u"", standard, context.environment_block ? context.environment_block() : std::u16string(), nullptr, error);
+		// The command is the one the manager hands out (expanded_image_path), so a service written with %SystemRoot% starts too. The
+		// manager is a 64-bit program, which finds the system folder itself whichever program asked. A shared host is told with -s which
+		// service it is for, as Windows does for the services it gives a process of their own.
+		auto line = expanded_image_path(image);
+		constexpr std::u16string_view system_folder = u"C:\\Windows\\System32\\";
+		std::u16string program;
+		if (line.size() > system_folder.size() && equal_fold(line.substr(0, system_folder.size()), system_folder)) {
+			const auto name = line.substr(system_folder.size(), line.find(u' ') - system_folder.size());
+			program = (call.pointer_width() == 4 ? u"C:\\Windows\\Sysnative\\" : std::u16string(system_folder)) + name;
+			if (kind & 0x20 && equal_fold(name, u"svchost.exe"))
+				line += u" -s " + service->name;
+		}
+		const auto child = start_program(context, program, line, u"", standard, context.environment_block ? context.environment_block() : std::u16string(), nullptr, error);
 		if (!child) {
 			call.fail(error ? error : 2);
 			return;
@@ -752,8 +765,9 @@ void register_service_api(ApiRegistry &registry, KernelContext &context, NativeR
 		status.process = uint32_t(child->pid);
 		write_status(service->name, status);
 		call.ret(1);
-	});
-	registry.add("StartServiceA", 3, [](ApiCall &call) { call.fail(120); });
+	};
+	registry.add("StartServiceW", 3, [start_service](ApiCall &call) { start_service(call, true); });
+	registry.add("StartServiceA", 3, [start_service](ApiCall &call) { start_service(call, false); });
 
 	// ControlService asks a running service to handle a control; the request is a file its process picks up.
 	registry.add("ControlService", 3, [&objects](ApiCall &call) {
