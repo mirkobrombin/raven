@@ -53,3 +53,61 @@ static LRESULT CALLBACK guest_procedure(HWND window, UINT message, WPARAM wparam
 static LRESULT CALLBACK outer_procedure(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
 	CHECK(message != WM_IME_STARTCOMPOSITION && message != WM_IME_COMPOSITION && message != WM_CHAR);
+	return DefWindowProcW(window, message, wparam, lparam);
+}
+
+static void run_guest(HWND parent)
+{
+	MSG message;
+	const HWND guest = CreateWindowExW(0, guest_class, L"", WS_CHILD | WS_VISIBLE, 20, 10, 160, 60, parent, NULL, GetModuleHandleW(NULL), NULL);
+	CHECK(guest);
+	SetFocus(guest);
+	CHECK(GetFocus() == guest);
+	while (GetMessageW(&message, NULL, 0, 0) > 0) {
+		TranslateMessage(&message);
+		DispatchMessageW(&message);
+	}
+	CHECK(characters == 3);
+	ExitProcess(0);
+}
+
+#ifdef __i386__
+__attribute__((force_align_arg_pointer))
+#endif
+void raven_entry(void)
+{
+	WNDCLASSW definition = {.lpfnWndProc = guest_procedure, .hInstance = GetModuleHandleW(NULL), .hbrBackground = (HBRUSH)(COLOR_WINDOW + 1),
+		.lpszClassName = guest_class};
+	const WCHAR *line = GetCommandLineW();
+	WCHAR path[MAX_PATH], command[MAX_PATH + 32];
+	STARTUPINFOW startup = {.cb = sizeof startup};
+	PROCESS_INFORMATION information;
+	DWORD code;
+	MSG message;
+	HWND outer;
+	CHECK(RegisterClassW(&definition));
+	for (; *line; ++line)
+		if (line[0] == '/' && line[1] == 'g' && line[2] == ':') {
+			ULONG_PTR parent = 0;
+			for (line += 3; *line >= '0' && *line <= '9'; ++line)
+				parent = parent * 10 + (ULONG_PTR)(*line - '0');
+			run_guest((HWND)parent);
+		}
+	definition.lpfnWndProc = outer_procedure;
+	definition.lpszClassName = outer_class;
+	CHECK(RegisterClassW(&definition));
+	outer = CreateWindowExW(0, outer_class, L"Outer", WS_OVERLAPPEDWINDOW, 40, 40, 400, 240, NULL, NULL, definition.hInstance, NULL);
+	CHECK(outer && GetModuleFileNameW(NULL, path, MAX_PATH));
+	/* The outer window takes no composed text, so the input method wakes for the guest alone. */
+	ImmAssociateContext(outer, NULL);
+	ShowWindow(outer, SW_SHOWNORMAL);
+	wsprintfW(command, L"\"%s\" /g:%lu", path, (DWORD)(ULONG_PTR)outer);
+	CHECK(CreateProcessW(path, command, NULL, NULL, FALSE, 0, NULL, NULL, &startup, &information));
+	while (MsgWaitForMultipleObjects(1, &information.hProcess, FALSE, INFINITE, QS_ALLINPUT) != WAIT_OBJECT_0)
+		while (PeekMessageW(&message, NULL, 0, 0, PM_REMOVE)) {
+			TranslateMessage(&message);
+			DispatchMessageW(&message);
+		}
+	CHECK(GetExitCodeProcess(information.hProcess, &code));
+	ExitProcess(code);
+}

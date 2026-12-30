@@ -13408,6 +13408,18 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         $<TARGET_FILE:raven> ${input_method_client} $<TARGET_FILE:raven_virtual_input_method>
                         ${CMAKE_CURRENT_BINARY_DIR}/input-method${width})
                     set_tests_properties(native_input_method_x${width} PROPERTIES TIMEOUT 90 PASS_REGULAR_EXPRESSION "Composed text reached the program")
+                    # The same into a window of a process that lies in a window of another.
+                    set(guest_input_client ${CMAKE_CURRENT_BINARY_DIR}/guest-input${width}.exe)
+                    add_custom_command(OUTPUT ${guest_input_client}
+                        COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-builtin -fno-stack-protector
+                            -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                            -o ${guest_input_client} ${LOADER_SOURCES}/guest_input_client.c -limm32 -luser32 -lkernel32
+                        DEPENDS ${LOADER_SOURCES}/guest_input_client.c VERBATIM)
+                    add_custom_target(guest_input_fixture${width} ALL DEPENDS ${guest_input_client})
+                    add_test(NAME native_guest_input_x${width} COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/native-input-method.py
+                        $<TARGET_FILE:raven> ${guest_input_client} $<TARGET_FILE:raven_virtual_input_method>
+                        ${CMAKE_CURRENT_BINARY_DIR}/guest-input${width} on compose=3:3:に compose=0:6:日本 settle=日本語)
+                    set_tests_properties(native_guest_input_x${width} PROPERTIES TIMEOUT 90 PASS_REGULAR_EXPRESSION "Composed text reached the program")
                     # The same into a document of the text services.
                     set(composed_document_client ${CMAKE_CURRENT_BINARY_DIR}/composed-document${width}.exe)
                     add_custom_command(OUTPUT ${composed_document_client}
