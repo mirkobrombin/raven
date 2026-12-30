@@ -24,6 +24,10 @@ GLuint bound_buffer(GLenum binding);
 // accepted only where the call allocates without reading.
 const void *unpack_data(ApiCall &call, uint64_t address, size_t size, std::vector<uint8_t> &bytes, bool null_allowed = false);
 
+// What the program drew last in its window, before it swaps: BGRA rows from the top down, opaque as Windows shows them. The state of
+// the current context stays as it is.
+void read_window(uint8_t *rows, uint32_t width, uint32_t height);
+
 // Pixels a read-back writes: into guest memory, or at an offset into the bound pack buffer, which must lie inside it.
 template<typename Read> void pack_output(ApiCall &call, uint64_t address, size_t size, Read read)
 {

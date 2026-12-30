@@ -5,6 +5,10 @@
 #define GL_GLEXT_PROTOTYPES
 #include "opengl_pixels.h"
 
+#include <cstring>
+#include <iterator>
+#include <vector>
+
 namespace raven {
 
 size_t pixel_bytes(GLenum format, GLenum type)
@@ -113,6 +117,36 @@ const void *unpack_data(ApiCall &call, uint64_t address, size_t size, std::vecto
 	if (!address && null_allowed) return nullptr;
 	bytes = call.read(address, size);
 	return bytes.data();
+}
+
+void read_window(uint8_t *rows, uint32_t width, uint32_t height)
+{
+	static constexpr GLenum packing[]{GL_PACK_SWAP_BYTES, GL_PACK_LSB_FIRST, GL_PACK_ROW_LENGTH, GL_PACK_SKIP_ROWS, GL_PACK_SKIP_PIXELS,
+		GL_PACK_ALIGNMENT};
+	GLint packed[std::size(packing)]{}, buffer = 0;
+	GLboolean twofold = GL_FALSE;
+	const auto pack_buffer = bound_buffer(GL_PIXEL_PACK_BUFFER_BINDING), frame = bound_buffer(GL_READ_FRAMEBUFFER_BINDING);
+	if (frame) glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+	if (pack_buffer) glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+	for (size_t index = 0; index < std::size(packing); ++index) {
+		glGetIntegerv(packing[index], &packed[index]);
+		glPixelStorei(packing[index], packing[index] == GL_PACK_ALIGNMENT ? 4 : 0);
+	}
+	glGetIntegerv(GL_READ_BUFFER, &buffer);
+	glGetBooleanv(GL_DOUBLEBUFFER, &twofold);
+	glReadBuffer(twofold ? GL_BACK : GL_FRONT);
+	std::vector<uint32_t> pixels(size_t(width) * height);
+	glReadPixels(0, 0, GLsizei(width), GLsizei(height), GL_BGRA, GL_UNSIGNED_BYTE, pixels.data());
+	glReadBuffer(GLenum(buffer));
+	for (size_t index = 0; index < std::size(packing); ++index)
+		glPixelStorei(packing[index], packed[index]);
+	if (pack_buffer) glBindBuffer(GL_PIXEL_PACK_BUFFER, pack_buffer);
+	if (frame) glBindFramebuffer(GL_READ_FRAMEBUFFER, frame);
+	for (auto &pixel : pixels)
+		pixel |= 0xff000000U;
+	const size_t row = size_t(width) * 4;
+	for (uint32_t y = 0; y < height; ++y)
+		std::memcpy(rows + y * row, pixels.data() + size_t(height - 1 - y) * width, row);
 }
 
 }
