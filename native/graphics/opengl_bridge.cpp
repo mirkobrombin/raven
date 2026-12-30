@@ -10,6 +10,7 @@
 #include "desktop/objects.h"
 #include "desktop/windows.h"
 #include "nt/api.h"
+#include "nt/component_function.h"
 #include "nt/threads.h"
 #include "pe/module_set.h"
 
@@ -526,28 +527,8 @@ struct OpenGLBridge::State {
 	// With a host thread for each guest thread, the host thread whose binding of a context and a surface stands; 0 when none does.
 	std::atomic<pid_t> bound{0};
 	std::map<uint32_t, Current> current;
-	uint64_t direct_calls = 0;
-
-	// The address of a function of WGL_NV_DX_interop in the component that has them, which is loaded with the first that is asked for.
-	uint64_t direct_call(std::string_view name)
-	{
-		if (!invoke) return 0;
-		const auto text = process.lend_memory(256);
-		const auto call = [&](const char *function, std::span<const uint8_t> given, std::vector<uint64_t> arguments) {
-			process.write_memory(text, given);
-			return invoke(modules.resolve({"kernel32.dll", function, 0, false, 0}), arguments).value;
-		};
-		if (!direct_calls) {
-			static constexpr char16_t library[] = u"raven-dxinterop.dll";
-			constexpr uint64_t system_folder = 0x800;
-			direct_calls = call("LoadLibraryExW", {reinterpret_cast<const uint8_t *>(library), sizeof library}, {text, 0, system_folder});
-		}
-		const std::string wanted(name);
-		const auto address = direct_calls ? call("GetProcAddress", {reinterpret_cast<const uint8_t *>(wanted.c_str()), wanted.size() + 1},
-			{direct_calls, text}) : 0;
-		process.return_memory(text);
-		return address;
-	}
+	// The functions of WGL_NV_DX_interop.
+	ComponentFunctions direct_calls{u"raven-dxinterop.dll"};
 
 	std::map<uint64_t, Surface> surfaces;
 	std::map<uint64_t, uint32_t> formats;
@@ -1292,7 +1273,7 @@ void OpenGLBridge::register_calls(ApiRegistry &registry)
 		if (!s.selected(call).context) { call.fail(6); return; }
 		const auto name = call.narrow(call[0], 256);
 		// The calls that share objects with Direct3D run beside it in the program, out of a component of the runtime.
-		if (name.starts_with("wglDX")) { call.ret(s.direct_call(name)); return; }
+		if (name.starts_with("wglDX")) { call.ret(s.direct_calls.find(s.process, s.modules, s.invoke, name)); return; }
 		if (name.starts_with("gl")) s.activate(call);
 		const auto exports = OpenGLBridge::exports();
 		if (!std::binary_search(exports.begin(), exports.end(), name)) { call.ret(0); return; }
