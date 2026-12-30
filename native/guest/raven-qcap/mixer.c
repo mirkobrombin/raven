@@ -5,13 +5,16 @@
 /* Raven qcap component: the filter that makes an AVI file of streams. The chunks go out as the samples come in, whatever interleaving
  * is asked for; the header goes out once empty and again with its counts when all has ended or the graph stops.
  *
- * The file is one RIFF of up to 4 GB with the index at its end, as AVI was before its extension, or without one if the program wants none. */
+ * The file is one RIFF of up to 4 GB with an index of its chunks for every stream, which the header knows the place of, and the older index
+ * unless the program wants none. */
 #include "qcap.h"
 #include <stddef.h>
 #include <vfw.h>
 
-enum { HEADER_STEP = 2048, PART_BYTES = 65536, MOST_INPUTS = 32, KEY_FRAME = 0x10, HAS_INDEX = 0x10, INTERLEAVED = 0x100 };
+enum { HEADER_STEP = 2048, PART_BYTES = 65536, MOST_INPUTS = 32, KEY_FRAME = 0x10, HAS_INDEX = 0x10, INTERLEAVED = 0x100, MOST_RIFFS = 256,
+	INDEX_OF_INDEXES = 0, INDEX_OF_CHUNKS = 1 };
 #define LARGEST_FILE 0xfff00000ull
+#define NOT_KEY 0x80000000u
 
 typedef struct {
 	pin pin;
@@ -19,6 +22,12 @@ typedef struct {
 	int number;
 	DWORD chunks, largest, start;
 	ULONGLONG bytes;
+	/* The indexes of its chunks, one in each RIFF. */
+	struct {
+		ULONGLONG offset;
+		DWORD size, duration;
+	} *indexes;
+	DWORD index_count;
 } input;
 
 typedef struct {
@@ -42,9 +51,11 @@ typedef struct {
 	/* Held while a chunk is written. */
 	CRITICAL_SECTION lock;
 	ULONGLONG position;
+	/* The chunks of the RIFF being written, and where it starts. */
 	index_entry *index;
 	DWORD used, room;
-	/* How long the header is, and where the file ends and the list of chunks in it. */
+	ULONGLONG riff;
+	/* How long the header is, and where the first RIFF ends and the list of chunks in it. */
 	DWORD header;
 	ULONGLONG first_end, first_list_end;
 	BOOL begun, done, old_wanted;
@@ -211,6 +222,15 @@ static void add_stream(header *to, const input *from)
 	else
 		add(to, wave, from->pin.type.cbFormat);
 	close_chunk(to, at);
+	/* Where the indexes are: four words to an entry. */
+	at = open_chunk(to, mmioFOURCC('i', 'n', 'd', 'x'));
+	add_word(to, 4 | INDEX_OF_INDEXES << 24);
+	add_word(to, from->index_count);
+	add_word(to, chunk_id(from));
+	add(to, NULL, 3 * sizeof(DWORD));
+	add(to, from->indexes, from->index_count * sizeof *from->indexes);
+	add(to, NULL, (MOST_RIFFS - from->index_count) * sizeof *from->indexes);
+	close_chunk(to, at);
 	close_chunk(to, list);
 }
 
@@ -219,6 +239,7 @@ static void add_header(header *to, mixer *self)
 {
 	MainAVIHeader about = {.dwPaddingGranularity = 0, .dwFlags = (self->old_wanted ? HAS_INDEX : 0) | INTERLEAVED};
 	ULONGLONG rate = 0;
+	DWORD frames = 0;
 	for (ULONG at = 0; at < inputs(self); ++at) {
 		const input *const from = input_at(self, at);
 		const VIDEOINFOHEADER *const video = from->number >= 0 ? video_of(from) : NULL;
@@ -236,18 +257,27 @@ static void add_header(header *to, mixer *self)
 			about.dwTotalFrames = from->chunks;
 			about.dwWidth = video->bmiHeader.biWidth;
 			about.dwHeight = magnitude(video->bmiHeader.biHeight);
+			frames = from->chunks;
 		}
 	}
 	about.dwMaxBytesPerSec = (DWORD)min(rate, 0xffffffff);
 	add_word(to, FOURCC_RIFF);
 	add_word(to, (DWORD)(self->first_end - 8));
 	add_word(to, formtypeAVI);
-	const DWORD list = open_list(to, listtypeAVIHEADER), chunk = open_chunk(to, ckidAVIMAINHDR);
+	const DWORD list = open_list(to, listtypeAVIHEADER);
+	DWORD chunk = open_chunk(to, ckidAVIMAINHDR);
 	add(to, &about, sizeof about);
 	close_chunk(to, chunk);
 	for (ULONG at = 0; at < inputs(self); ++at)
 		if (input_at(self, at)->number >= 0)
 			add_stream(to, input_at(self, at));
+	/* The frames of all RIFFs; the main header counts those of the first. */
+	const DWORD more = open_list(to, mmioFOURCC('o', 'd', 'm', 'l'));
+	chunk = open_chunk(to, mmioFOURCC('d', 'm', 'l', 'h'));
+	add_word(to, frames);
+	add(to, NULL, 61 * sizeof(DWORD));
+	close_chunk(to, chunk);
+	close_chunk(to, more);
 	close_chunk(to, list);
 }
 
@@ -292,6 +322,42 @@ static BOOL keep_index(mixer *self, index_entry entry)
 	return TRUE;
 }
 
+/* An index of the chunks one stream has in this RIFF, which count from its start. */
+static HRESULT write_index(mixer *self, IStream *file, input *from)
+{
+	const DWORD id = chunk_id(from);
+	DWORD count = 0, at = 8;
+	for (DWORD index = 0; index < self->used; ++index)
+		count += self->index[index].id == id;
+	if (!count)
+		return S_OK;
+	const DWORD size = (at + count * 2) * sizeof(DWORD);
+	DWORD *const words = LocalAlloc(LPTR, size);
+	if (!words)
+		return E_OUTOFMEMORY;
+	words[0] = MAKELONG(aviTWOCC('i', 'x'), LOWORD(id));
+	words[1] = size - 8;
+	words[2] = 2 | INDEX_OF_CHUNKS << 24;
+	words[3] = count;
+	words[4] = id;
+	memcpy(words + 5, &self->riff, sizeof self->riff);
+	for (DWORD index = 0; index < self->used; ++index)
+		if (self->index[index].id == id) {
+			words[at++] = (DWORD)(self->index[index].at + 8 - self->riff);
+			words[at++] = self->index[index].size | (self->index[index].flags & KEY_FRAME ? 0 : NOT_KEY);
+		}
+	const HRESULT status = put(self, file, self->position, words, size);
+	LocalFree(words);
+	if (status != S_OK)
+		return status;
+	from->indexes[from->index_count].offset = self->position;
+	from->indexes[from->index_count].size = size;
+	from->indexes[from->index_count++].duration = video_of(from) ? from->chunks :
+		(DWORD)(from->bytes / max(((const WAVEFORMATEX *)from->pin.type.pbFormat)->nBlockAlign, 1));
+	self->position += size;
+	return S_OK;
+}
+
 /* The older index counts from the word that names the list. */
 static HRESULT write_old_index(mixer *self, IStream *file)
 {
@@ -314,6 +380,11 @@ static HRESULT write_old_index(mixer *self, IStream *file)
 static HRESULT close_riff(mixer *self, IStream *file)
 {
 	HRESULT status = S_OK;
+	for (ULONG index = 0; status == S_OK && index < inputs(self); ++index)
+		if (input_at(self, index)->number >= 0)
+			status = write_index(self, file, input_at(self, index));
+	if (status != S_OK)
+		return status;
 	self->first_list_end = self->position;
 	if (self->old_wanted)
 		status = write_old_index(self, file);
@@ -325,7 +396,7 @@ static HRESULT write_chunk(mixer *self, input *from, const BYTE *bytes, DWORD si
 {
 	const DWORD head[2] = {chunk_id(from), size};
 	HRESULT status;
-	if (self->position + size + 9 + (self->used + 1ull) * sizeof(old_entry) > LARGEST_FILE)
+	if (self->position + size + 9 + (self->used + 1ull) * (sizeof(old_entry) + 2 * sizeof(DWORD)) + (inputs(self) + 1) * 32 > LARGEST_FILE)
 		return HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE);
 	if (!keep_index(self, (index_entry){self->position, head[0], key ? KEY_FRAME : 0, size}))
 		return E_OUTOFMEMORY;
@@ -487,14 +558,17 @@ static HRESULT mixer_pause(filter *self)
 	mixer *const mine = (mixer *)self;
 	int number = 0;
 	mine->begun = mine->done = FALSE;
-	mine->position = 0;
+	mine->position = mine->riff = 0;
 	mine->used = 0;
 	for (ULONG index = 0; index < inputs(mine); ++index) {
 		input *const from = input_at(mine, index);
 		from->number = from->pin.peer ? number++ : -1;
 		from->chunks = from->largest = from->start = 0;
+		from->index_count = 0;
 		from->bytes = 0;
 		from->pin.ended = FALSE;
+		if (from->number >= 0 && !from->indexes && !(from->indexes = HeapAlloc(GetProcessHeap(), 0, MOST_RIFFS * sizeof *from->indexes)))
+			return E_OUTOFMEMORY;
 	}
 	return !number || !self->pins[0]->allocator ? S_OK : IMemAllocator_Commit(self->pins[0]->allocator);
 }
@@ -530,6 +604,9 @@ static void mixer_destroy(filter *self)
 	mixer *const mine = (mixer *)self;
 	if (mine->seeking)
 		IUnknown_Release(mine->seeking);
+	for (ULONG index = 0; index < inputs(mine); ++index)
+		if (input_at(mine, index)->indexes)
+			HeapFree(GetProcessHeap(), 0, input_at(mine, index)->indexes);
 	if (mine->index)
 		HeapFree(GetProcessHeap(), 0, mine->index);
 	DeleteCriticalSection(&mine->lock);
