@@ -114,6 +114,8 @@ public:
 	static constexpr size_t process_context_at = 0x760;
 	// The desktop's tray, which draws the menus the program opens for its icons there.
 	void set_tray(TrayLink link) { tray = std::move(link); }
+	// The picture of an icon, made smaller when a side has more pixels than `largest`.
+	std::optional<IconBitmap> icon_picture(uint64_t icon, uint32_t largest) const;
 	void set_menu_loader(std::function<uint64_t(uint64_t,uint64_t)> loader) { menu_loader = std::move(loader); }
 	bool dispatch(std::string_view name);
 	// Does what the call left for after the desktop lock, with the lock let go, before the call returns: unmapping the surfaces released

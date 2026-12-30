@@ -5,6 +5,7 @@
 #include "nt/desktop_lock.h"
 #include "nt/text.h"
 #include "nt/sandbox.h"
+#include "api.h"
 #include "brush.h"
 #include "nt/nls.h"
 #include "nt/raven_input.h"
@@ -830,6 +831,18 @@ ForeignWindowTraits NativeWindows::window_traits(const DesktopWindow &window) co
 {
 	const auto *definition=objects.window_class(window.class_id);
 	return {window.style,window.ex_style,definition ? definition->name : std::string(),window.parent,window.visible,to_utf8(window.title)};
+}
+
+std::optional<IconBitmap> NativeWindows::icon_picture(uint64_t icon, uint32_t largest) const
+{
+	const auto *found = std::as_const(objects).icon(icon);
+	if (!found || !found->image.color.width || !found->image.color.height)
+		return std::nullopt;
+	auto copy = *found;
+	const auto width = copy.image.color.width, height = copy.image.color.height, side = std::max(width, height);
+	if (side > largest)
+		resize_icon(copy, std::max(1U, width * largest / side), std::max(1U, height * largest / side));
+	return std::move(copy.image);
 }
 
 void NativeWindows::publish_traits(uint64_t handle)

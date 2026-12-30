@@ -4767,6 +4767,10 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 	register_service_api(api_registry, kernel, hive);
 	register_httpapi(api_registry, kernel, hive);
 	register_shell_api(api_registry, kernel, hive);
+	kernel.icon_picture = [&windows](uint64_t icon, uint32_t largest) {
+		const DesktopScope desktop_scope;
+		return windows.icon_picture(icon, largest);
+	};
 	NativeProfile profile(process, environment, prefix);
 	register_profile_api(api_registry, profile);
 	register_ansi_adapters(api_registry);

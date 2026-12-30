@@ -1877,6 +1877,10 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 	register_service_api(shared_api, kernel, registry);
 	register_httpapi(shared_api, kernel, registry);
 	register_shell_api(shared_api, kernel, registry);
+	kernel.icon_picture = [&windows](uint64_t icon, uint32_t largest) {
+		const DesktopScope desktop_scope;
+		return windows.icon_picture(icon, largest);
+	};
 	register_shlwapi_api(shared_api, kernel);
 	register_platform_api(shared_api, kernel, registry);
 	register_actctx_api(shared_api, kernel);
