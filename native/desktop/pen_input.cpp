@@ -251,3 +251,28 @@ bool NativeWindows::pen_makes_mouse(uint32_t message, uint32_t id)
 	receive(mouse);
 	return true;
 }
+
+// A program in a loop of its own that asks for mouse messages alone, as one dragging does, gets those of a pen whose press it left to the
+// mouse. True when there was one.
+bool NativeWindows::pen_for_mouse_loop(uint64_t window, uint32_t minimum, uint32_t maximum, bool look_only)
+{
+	if (!pen.left_to_mouse || (!minimum && !maximum) || (minimum <= pointer_update - frame_messages && maximum >= pointer_up) || minimum > 0x20e ||
+		maximum < 0x200)
+		return false;
+	const auto me = environment.thread_id();
+	const auto found = std::find_if(messages.begin(), messages.end(), [&](const Message &message) {
+		return message.pen && message.thread == me && pen_message(message.message) && !(message.message >= minimum && message.message <= maximum) &&
+			(!window || message.window == window || objects.is_child(window, message.window));
+	});
+	if (found == messages.end())
+		return false;
+	if (look_only)
+		return true;
+	const auto taken = *found;
+	messages.erase(found);
+	pen_read[me] = taken.pen;
+	pen_makes_mouse(taken.message, uint32_t(taken.wparam));
+	return true;
+}
+
+}
