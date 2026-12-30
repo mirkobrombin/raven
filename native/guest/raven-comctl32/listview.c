@@ -3735,6 +3735,54 @@ static BOOL set_item_position(list_state *list, int index, int x, int y)
 	return TRUE;
 }
 
+/* The messages about groups; FALSE for any other message. */
+static BOOL group_message(list_state *list, UINT message, WPARAM wparam, LPARAM lparam, LRESULT *answer)
+{
+	const list_groups *groups = &list->groups;
+	const int index = group_index(groups, (int)wparam);
+	LVGROUPMETRICS *metrics = (LVGROUPMETRICS *)lparam;
+
+	*answer = 0;
+	switch (message) {
+	case LVM_ISGROUPVIEWENABLED:
+		*answer = list->group_view;
+		return TRUE;
+	case LVM_HASGROUP:
+		*answer = index >= 0;
+		return TRUE;
+	case LVM_GETGROUPCOUNT:
+		*answer = groups->count;
+		return TRUE;
+	case LVM_GETGROUPSTATE:
+		if (index >= 0)
+			*answer = groups->at[index].state & (UINT)lparam;
+		return TRUE;
+	case LVM_GETFOCUSEDGROUP:
+		*answer = -1;
+		return TRUE;
+	case LVM_GETGROUPINFO:
+		*answer = index >= 0 && group_tell(&groups->at[index], (LVGROUP *)lparam) ? (int)wparam : -1;
+		return TRUE;
+	case LVM_GETGROUPINFOBYINDEX:
+		*answer = (int)wparam >= 0 && (int)wparam < groups->count && group_tell(&groups->at[wparam], (LVGROUP *)lparam);
+		return TRUE;
+	/* The margins are kept for whoever asks; the layout does not go by them. */
+	case LVM_SETGROUPMETRICS:
+		if (metrics && metrics->cbSize == sizeof(*metrics))
+			list->group_metrics = *metrics;
+		return TRUE;
+	case LVM_GETGROUPMETRICS:
+		if (metrics && metrics->cbSize == sizeof(*metrics)) {
+			const UINT mask = metrics->mask;
+			*metrics = list->group_metrics;
+			metrics->cbSize = sizeof(*metrics);
+			metrics->mask = mask;
+		}
+		return TRUE;
+	}
+	return FALSE;
+}
+
 /* Message procedure */
 
 static LRESULT with_wide_item(list_state *list, UINT message, WPARAM wparam, const LVITEMA *source)
@@ -4552,8 +4600,11 @@ static LRESULT list_message(list_state *list, HWND window, UINT message, WPARAM 
 		list->group_view = wparam != 0;
 		return old == list->group_view ? 0 : 1;
 	}
-	case LVM_ISGROUPVIEWENABLED:
-		return list->group_view;
+	}
+	{
+		LRESULT answer;
+		if (list->sixth && group_message(list, message, wparam, lparam, &answer))
+			return answer;
 	}
 	return DefWindowProcW(window, message, wparam, lparam);
 }
