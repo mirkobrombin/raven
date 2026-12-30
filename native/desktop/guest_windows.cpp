@@ -358,6 +358,8 @@ void NativeWindows::take_places(uint64_t holder, uint32_t process_id, const std:
 	for (const auto &[handle, place] : places)
 		guests.try_emplace(handle, Guest{holder, process_id, place});
 	guest_drawings[{holder, process_id}].seen = 0;
+	// A guest may ask for the keyboard, and say where it composes text, before its place comes.
+	tell_text_place();
 }
 
 void NativeWindows::take_popup(uint64_t holder, uint32_t process_id, const std::vector<uint8_t> &data)
