@@ -2,6 +2,7 @@
 
 #include "argument_cursor.h"
 #include "child_process.h"
+#include "component_function.h"
 #include "kernel_context.h"
 #include "threads.h"
 
@@ -108,6 +109,14 @@ struct EventCallback {
 	int32_t wanted = 0;
 };
 
+// What a program made to share with Direct3D: a context over a device of it, or an object over a resource. The version is 10 or 11.
+struct Shared {
+	uint64_t resource = 0;
+	uint32_t part = 0, version = 0;
+	// The references the program holds itself: the host's objects hold some to each other too.
+	uint32_t holds = 1;
+};
+
 struct State {
 	KernelContext &context;
 	const Library &library = Library::instance();
@@ -120,6 +129,10 @@ struct State {
 	// The references a program took to an event beside the one it got it with, by the host's event.
 	std::unordered_map<uint64_t, uint32_t> event_holds;
 	std::map<uint32_t, EventCallback> callbacks;
+	// Contexts and memory objects by the host's object, and what the events of the calls that share them say of their command.
+	std::map<std::pair<Kind, uint64_t>, Shared> shared;
+	std::unordered_map<uint64_t, uint32_t> labels;
+	ComponentFunctions sharing{u"raven-clinterop.dll"};
 	uint32_t last_callback = 0;
 
 	explicit State(KernelContext &context) : context(context) {}
@@ -132,6 +145,11 @@ struct State {
 	int32_t wait(ApiCall &call, std::vector<uint64_t> events);
 	std::vector<uint8_t> gather(ApiCall &call, uint64_t guest, const Shape &shape) const;
 	void scatter(ApiCall &call, const Transfer &transfer) const;
+	std::optional<Shared> shares(Kind kind, uint64_t host);
+	// Counts a reference the program took to or gave up on what it shares; true when that was the last.
+	bool count_shared(Kind kind, uint64_t host, bool more);
+	// Calls the component that shares with Direct3D.
+	uint32_t share(std::string_view function, std::vector<uint64_t> arguments);
 };
 
 // The parameters of a call, with the objects and lists among them.
@@ -178,9 +196,16 @@ template<typename T> T host_number(const State &state, const char *function, uin
 	return value;
 }
 
+// A context for the program out of the host's, with the device of Direct3D it named; its error otherwise.
+void made_context(Parameters &given, uint64_t context, const Shared &with, uint64_t error_at, int32_t error);
+// The answer to a question about what is shared, which the host's library cannot give; false for any other.
+bool answer_shared(Parameters &given, Kind kind, uint64_t object, uint32_t what, std::vector<uint8_t> &bytes, int32_t &error);
+
 void add_questions(const Adder &add);
 void add_memory(const Adder &add);
 void add_commands(const Adder &add);
 void add_programs(const Adder &add);
+void add_sharing(const Adder &add);
+bool shares_by_name(std::string_view name);
 
 }
