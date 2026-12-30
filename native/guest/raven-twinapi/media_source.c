@@ -1,0 +1,82 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Mirko Brombin
+ * See LICENSES/MIT.txt.
+ */
+/* Windows.Media.Core.MediaSource: a film at an address, in a storage file or in a stream, which a player opens or the program itself with
+ * OpenAsync. AdaptiveMediaSource is there for programs that try it first: no manifest is supported, so its operations end as those for a
+ * plain film do on Windows, with UnsupportedManifestContentType, and the program goes on with a MediaSource. */
+#include "media.h"
+#include "../raven-winrt/winrt.h"
+#include <mfapi.h>
+#include <mferror.h>
+#include <mfidl.h>
+#include <mfreadwrite.h>
+
+#ifndef RO_E_CLOSED
+#define RO_E_CLOSED ((HRESULT)0x80000013)
+#endif
+
+typedef __x_ABI_CWindows_CFoundation_CIUriRuntimeClass uri_type;
+typedef __x_ABI_CWindows_CStorage_CStreams_CIRandomAccessStream random_type;
+
+static const IID iid_source2 = {0x2eb61048, 0x655f, 0x4c37, {0xb8, 0x13, 0xb4, 0xe4, 0x5d, 0xfa, 0x0a, 0xbe}};
+static const IID iid_source3 = {0xb59f0d9b, 0x4b6e, 0x41ed, {0xbb, 0xb4, 0x7c, 0x75, 0x09, 0xa9, 0x94, 0xad}};
+static const IID iid_source4 = {0xbdafad57, 0x8eff, 0x4c63, {0x85, 0xa6, 0x84, 0xde, 0x0a, 0xe3, 0xe4, 0xf2}};
+static const IID iid_source5 = {0x331a22ae, 0xed2e, 0x4a22, {0x94, 0xc8, 0xb7, 0x43, 0xa9, 0x2b, 0x30, 0x22}};
+static const IID iid_source_statics = {0xf77d6fa4, 0x4652, 0x410e, {0xb1, 0xd8, 0xe9, 0xa5, 0xe2, 0x45, 0xa4, 0x5c}};
+static const IID iid_source_error = {0x5c0a8965, 0x37c5, 0x4e9d, {0x8d, 0x21, 0x1c, 0xde, 0xe9, 0x0c, 0xec, 0xc6}};
+static const IID iid_opened_args = {0xfc682ceb, 0xe281, 0x477c, {0xa8, 0xe0, 0x1a, 0xcd, 0x65, 0x41, 0x14, 0xc8}};
+static const IID iid_state_args = {0x0a30af82, 0x9071, 0x4bac, {0xbc, 0x39, 0xca, 0x2a, 0x93, 0xb7, 0x17, 0xa9}};
+static const IID iid_adaptive_statics = {0x50a6bd5d, 0x66ef, 0x4cd3, {0x95, 0x79, 0x9e, 0x66, 0x05, 0x07, 0xdc, 0x3f}};
+static const IID iid_adaptive_result = {0x4686b6b2, 0x800f, 0x4e31, {0x90, 0x93, 0x76, 0xd4, 0x78, 0x20, 0x13, 0xe7}};
+static const IID iid_adaptive_result2 = {0x1c3243bf, 0x1c44, 0x404b, {0xa2, 0x01, 0xdf, 0x45, 0xac, 0x78, 0x98, 0xe8}};
+/* IAsyncOperation<AdaptiveMediaSourceCreationResult> and IReference<TimeSpan>. */
+static const IID iid_adaptive_operation = {0xbe0bcc1d, 0xd606, 0x59d2, {0xb2, 0xf9, 0xff, 0x20, 0x45, 0x43, 0xda, 0x12}};
+static const IID iid_time_reference = {0x604d0c4c, 0x91de, 0x5c2a, {0x93, 0x5f, 0x36, 0x2f, 0x13, 0xea, 0xf8, 0x00}};
+static const IID iid_closable = {0x30d5a829, 0x7fa4, 0x4026, {0x83, 0xbb, 0xd7, 0x5b, 0xae, 0x4e, 0xa9, 0x9e}};
+/* MF_PD_DURATION. */
+static const GUID film_length = {0x6c990d33, 0xbb8e, 0x477a, {0x85, 0x98, 0x0d, 0x5d, 0x96, 0xfc, 0xd8, 0x8a}};
+const IID iid_playback_source = {0xef9dc2bc, 0x9317, 0x4696, {0xb0, 0x51, 0x2b, 0xad, 0x64, 0x31, 0x77, 0xb5}};
+
+enum { INITIAL, OPENING, OPENED, FAILED_TO_OPEN, CLOSED, UNSUPPORTED_MANIFEST = 3 };
+
+/* ---- What the media classes share ---- */
+
+static BOOL CALLBACK start_foundation(INIT_ONCE *once, void *parameter, void **context)
+{
+	static struct media_foundation functions;
+	HRESULT (WINAPI *start)(ULONG, DWORD);
+	const HMODULE platform = LoadLibraryW(L"mfplat.dll");
+	if (!platform)
+		return TRUE;
+	start = (HRESULT (WINAPI *)(ULONG, DWORD))GetProcAddress(platform, "MFStartup");
+	functions.create_attributes = (HRESULT (WINAPI *)(void **, UINT32))GetProcAddress(platform, "MFCreateAttributes");
+	functions.stream_over = (HRESULT (WINAPI *)(IStream *, void **))GetProcAddress(platform, "MFCreateMFByteStreamOnStream");
+	if (start && functions.create_attributes && functions.stream_over && SUCCEEDED(start(MF_VERSION, MFSTARTUP_FULL)))
+		*context = &functions;
+	return TRUE;
+}
+
+const struct media_foundation *media_foundation(void)
+{
+	static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
+	void *functions = NULL;
+	InitOnceExecuteOnce(&once, start_foundation, NULL, &functions);
+	return functions;
+}
+
+HRESULT listeners_add(struct listeners *event, void *handler, INT64 *token)
+{
+	AcquireSRWLockExclusive(&event->lock);
+	const HRESULT result = handlers_add(&event->list, handler, token);
+	ReleaseSRWLockExclusive(&event->lock);
+	return result;
+}
+
+HRESULT listeners_remove(struct listeners *event, INT64 token)
+{
+	AcquireSRWLockExclusive(&event->lock);
+	const HRESULT result = handlers_remove(&event->list, token);
+	ReleaseSRWLockExclusive(&event->lock);
+	return result;
+}
