@@ -178,3 +178,63 @@ static HRESULT WINAPI over_commit(IStream *face, DWORD flags)
 static HRESULT WINAPI over_revert(IStream *face) { return S_OK; }
 static HRESULT WINAPI over_lock(IStream *face, ULARGE_INTEGER at, ULARGE_INTEGER size, DWORD kind) { return STG_E_INVALIDFUNCTION; }
 static HRESULT WINAPI over_unlock(IStream *face, ULARGE_INTEGER at, ULARGE_INTEGER size, DWORD kind) { return STG_E_INVALIDFUNCTION; }
+
+static HRESULT WINAPI over_stat(IStream *face, STATSTG *out, DWORD flags)
+{
+	struct over *self = over_of(face);
+	UINT64 size = 0;
+	if (!out)
+		return STG_E_INVALIDPOINTER;
+	ZeroMemory(out, sizeof(*out));
+	const HRESULT result = self->stream->lpVtbl->get_Size(self->stream, &size);
+	out->type = STGTY_STREAM;
+	out->cbSize.QuadPart = size;
+	out->grfMode = !self->output ? STGM_READ : self->input ? STGM_READWRITE : STGM_WRITE;
+	return result;
+}
+
+/* A clone has a position of its own, which begins where this one is. */
+static HRESULT WINAPI over_clone(IStream *face, IStream **out)
+{
+	random_type *stream = over_of(face)->stream, *other = NULL;
+	UINT64 position = 0;
+	if (!out)
+		return STG_E_INVALIDPOINTER;
+	*out = NULL;
+	HRESULT result = stream->lpVtbl->get_Position(stream, &position);
+	if (SUCCEEDED(result))
+		result = stream->lpVtbl->CloneStream(stream, &other);
+	if (SUCCEEDED(result))
+		result = other->lpVtbl->Seek(other, position);
+	if (SUCCEEDED(result))
+		result = winrt_istream_over(other, &IID_IStream, (void **)out);
+	winrt_put(other);
+	return result;
+}
+
+static const IStreamVtbl over_table = {over_query, over_add_ref, over_release, over_read, over_write, over_seek, over_set_size, over_copy,
+	over_commit, over_revert, over_lock, over_unlock, over_stat, over_clone};
+
+HRESULT winrt_istream_over(void *stream, REFIID iid, void **out)
+{
+	boolean can = FALSE;
+	struct over *self;
+	if (!stream || !out)
+		return E_INVALIDARG;
+	*out = NULL;
+	if (!(self = WINRT_ALLOC(sizeof(*self))))
+		return E_OUTOFMEMORY;
+	self->table = &over_table;
+	self->refs = 1;
+	HRESULT result = ((IUnknown *)stream)->lpVtbl->QueryInterface((IUnknown *)stream, &IID___x_ABI_CWindows_CStorage_CStreams_CIRandomAccessStream,
+		(void **)&self->stream);
+	if (SUCCEEDED(result) && SUCCEEDED(self->stream->lpVtbl->get_CanRead(self->stream, &can)) && can)
+		result = self->stream->lpVtbl->QueryInterface(self->stream, &IID___x_ABI_CWindows_CStorage_CStreams_CIInputStream, (void **)&self->input);
+	can = FALSE;
+	if (SUCCEEDED(result) && SUCCEEDED(self->stream->lpVtbl->get_CanWrite(self->stream, &can)) && can)
+		result = self->stream->lpVtbl->QueryInterface(self->stream, &IID___x_ABI_CWindows_CStorage_CStreams_CIOutputStream, (void **)&self->output);
+	if (SUCCEEDED(result))
+		result = over_query((IStream *)self, iid, out);
+	over_release((IStream *)self);
+	return result;
+}
