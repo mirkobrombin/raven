@@ -811,6 +811,17 @@ struct XcbPresentation::State {
 		if (xcb_connection_has_error(connection)) throw std::runtime_error("X11 connection failed during presentation");
 	}
 
+	// Whether a menu was open; the program hears that each of them is to close.
+	bool dismiss_menus() {
+		bool open=false;
+		for (auto &[handle,window] : windows) {
+			if (!window->is_popup || !window->grabbed || window->close_posted) continue;
+			open=window->closed=window->close_posted=true;
+			queue({handle,0,0,0,DesktopEventKind::popup_done});
+		}
+		return open;
+	}
+
 	void focus_in(uint64_t handle) {
 		keyboard_window=handle;
 		DesktopEvent event{handle,0,0,0,DesktopEventKind::keyboard_focus};
@@ -1086,6 +1097,8 @@ struct XcbPresentation::State {
 			const auto handle=handle_of(event.event);
 			if (!handle) return;
 			if (type==XCB_FOCUS_IN) focus_in(handle);
+			// A menu holds the keyboard, so its owner losing the focus is all that tells of the user going to another program: the menu goes.
+			else if (dismiss_menus()) { keyboard_window=0; queue({0,0,0,0,DesktopEventKind::keyboard_focus}); }
 			else if (keyboard_window==handle) { keyboard_window=0; queue({0,0,0,0,DesktopEventKind::keyboard_focus}); }
 			return;
 		}
