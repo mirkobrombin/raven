@@ -468,3 +468,94 @@ uint64_t NativeWindows::adopt_foreign(uint64_t handle, uint64_t parent)
 {
 	return send_foreign(handle, guest_message, news_adopt, parent, std::chrono::seconds(5)).value_or(0);
 }
+
+// Where a guest of this process's windows is on the screen.
+std::optional<DesktopRect> NativeWindows::guest_place(uint64_t handle) const
+{
+	const auto guest = guests.find(handle);
+	if (guest == guests.end())
+		return std::nullopt;
+	const auto *holder = std::as_const(objects).window(guest->second.holder);
+	return guest->second.popup || !holder ? guest->second.place : moved(guest->second.place, holder->x, holder->y);
+}
+
+// The holder's client area moved or changed its size: the guests go with it, and are painted anew on a surface of the new size.
+void NativeWindows::place_stand_in(uint64_t handle, const DesktopRect &place, bool shown)
+{
+	auto *window = objects.window(handle);
+	if (!window || !window->stand_in || empty(place))
+		return;
+	const bool resized = place.right - place.left != window->width || place.bottom - place.top != window->height, appeared = shown && !window->visible;
+	shift_window(handle, place.left - window->x, place.top - window->y);
+	window = objects.window(handle);
+	window->visible = shown;
+	if (resized) {
+		release_surface(handle);
+		window = objects.window(handle);
+		window->width = place.right - place.left;
+		window->height = place.bottom - place.top;
+		window->outer = place;
+		window->bitmap = window->dc = 0;
+	}
+	objects.update_window_dcs(handle);
+	if (resized || appeared)
+		for (const auto child : objects.child_windows(handle))
+			expose(child, place, 0);
+	drawing(handle);
+}
+
+// What changed since the last look is told to the other side, and what ended with its process is let go: called whenever a thread looks
+// at its messages, and cheap while no window is another process's guest.
+void NativeWindows::tend_guests()
+{
+	if (holders.empty() && guest_drawings.empty() && ended_guests.empty())
+		return;
+	const auto now = std::chrono::steady_clock::now();
+	const bool look = now - guests_checked >= std::chrono::milliseconds(500);
+	if (look)
+		guests_checked = now;
+	tend_holders(look);
+	for (auto entry = guest_drawings.begin(); entry != guest_drawings.end();) {
+		auto &drawing = entry->second;
+		const auto holder = entry->first.first;
+		const auto process_id = entry->first.second;
+		const auto *window = std::as_const(objects).window(holder);
+		const auto guest = std::find_if(guests.begin(), guests.end(),
+			[&](const auto &item) { return item.second.holder == holder && item.second.process == process_id; });
+		if (!window || (look && guest != guests.end() && !foreign_window_owner(guest->first))) {
+			drop_guests(holder, process_id);
+			withdraw_drawing(holder, process_id);
+			entry = guest_drawings.erase(entry);
+			continue;
+		}
+		const auto place = client_of(*window);
+		const bool shown = objects.window_visible(holder);
+		if (guest != guests.end() && (drawing.told != place || drawing.shown != shown)) {
+			drawing.told = place;
+			drawing.shown = shown;
+			std::vector<uint8_t> data;
+			pack(data, holder);
+			pack(data, place);
+			pack(data, uint32_t(shown));
+			tell_guest(guest->first, news_holder, data);
+		}
+		++entry;
+	}
+}
+
+void NativeWindows::drop_guests(uint64_t holder, uint32_t process_id)
+{
+	for (auto entry = guests.begin(); entry != guests.end();) {
+		const auto [handle, guest] = *entry;
+		if (guest.holder != holder || (process_id && guest.process != process_id)) {
+			++entry;
+			continue;
+		}
+		forget_guest(handle);
+		entry = guests.erase(entry);
+		if (guest.popup && presentation.remove)
+			presentation.remove(handle);
+		else if (const auto *window = own_window(holder); window && !guest.popup)
+			expose(holder, moved(guest.place, window->x, window->y), 0);
+	}
+}
