@@ -95,6 +95,9 @@ int raven_entry(void)
 	CHECK(39,copied.ftLastWriteTime.dwLowDateTime==written.dwLowDateTime &&
 		copied.ftLastWriteTime.dwHighDateTime==written.dwHighDateTime);
 	CHECK(19,!CopyFileW(path,copy,TRUE) && GetLastError()==ERROR_FILE_EXISTS);
+	WIN32_FILE_ATTRIBUTE_DATA kept;
+	CHECK(97,!CopyFileW(copy,copy,FALSE) && GetLastError()==ERROR_SHARING_VIOLATION);
+	CHECK(98,GetFileAttributesExW(copy,GetFileExInfoStandard,&kept) && kept.nFileSizeLow==copied.nFileSizeLow && kept.nFileSizeLow);
 	const FILETIME changed={0x12345678,0x01d10000};
 	file=CreateFileW(copy,GENERIC_WRITE,0,0,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,0);
 	CHECK(40,file!=INVALID_HANDLE_VALUE && SetFileTime(file,0,0,&changed) && CloseHandle(file));
