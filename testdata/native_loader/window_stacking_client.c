@@ -61,12 +61,72 @@ static int stacking(void)
 	return IsWindow(owned) ? 12 : 0;
 }
 
+static int succession(void)
+{
+	HWND first = make(0, WS_OVERLAPPEDWINDOW | WS_VISIBLE, NULL), second, tool, popup;
+	if (GetActiveWindow() != first)
+		return 20;
+	tool = make(WS_EX_TOOLWINDOW, WS_POPUP, NULL);
+	ShowWindow(tool, SW_SHOWNOACTIVATE);
+	second = make(0, WS_OVERLAPPEDWINDOW, NULL);
+	ShowWindow(second, SW_SHOWNOACTIVATE);
+	if (GetActiveWindow() != first)
+		return 21;
+	/* A window shown as it is created becomes active, and leaves to the one that was active before it, not to the highest one. */
+	popup = make(0, WS_POPUP | WS_VISIBLE, NULL);
+	if (GetActiveWindow() != popup)
+		return 22;
+	DestroyWindow(popup);
+	if (GetActiveWindow() != first || GetFocus() != first)
+		return 23;
+	popup = make(WS_EX_NOACTIVATE, WS_POPUP | WS_VISIBLE, NULL);
+	if (GetActiveWindow() != first)
+		return 24;
+	/* Its owner comes before the one that was active. */
+	DestroyWindow(popup);
+	popup = make(0, WS_POPUP, second);
+	ShowWindow(popup, SW_SHOW);
+	ShowWindow(popup, SW_HIDE);
+	if (GetActiveWindow() != second)
+		return 25;
+	DestroyWindow(second);
+	DestroyWindow(tool);
+	DestroyWindow(first);
+	return 0;
+}
+
+static INT_PTR CALLBACK procedure(HWND dialog, UINT message, WPARAM wparam, LPARAM lparam)
+{
+	return FALSE;
+}
+
+/* The template says where the corner of the dialog's window is, caption included. */
+static int dialog_place(void)
+{
+	static const struct {
+		DLGTEMPLATE template;
+		WORD menu, type, title;
+	} box = {{WS_POPUP | WS_CAPTION, 0, 0, 12, 16, 80, 40}, 0, 0, 0};
+	HWND owner = make(0, WS_OVERLAPPEDWINDOW, NULL), dialog = CreateDialogIndirectParamW(GetModuleHandleW(NULL), &box.template, owner, procedure, 0);
+	RECT units = {12, 16, 0, 0}, frame;
+	POINT corner = {0, 0};
+	if (!dialog || !MapDialogRect(dialog, &units) || !GetWindowRect(dialog, &frame) || !ClientToScreen(owner, &corner))
+		return 30;
+	if (frame.left != corner.x + units.left || frame.top != corner.y + units.top)
+		return 31;
+	DestroyWindow(owner);
+	return 0;
+}
+
 int raven_entry(void)
 {
 	WNDCLASSW type = {0};
+	int failed;
 	type.lpfnWndProc = DefWindowProcW;
 	type.lpszClassName = L"Stacking";
 	if (!RegisterClassW(&type))
 		return 40;
-	return stacking();
+	if ((failed = stacking()) || (failed = succession()))
+		return failed;
+	return dialog_place();
 }
