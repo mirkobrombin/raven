@@ -446,3 +446,96 @@ static HRESULT open_film(struct core *self, struct media_source *source)
 	release(bytes);
 	return result;
 }
+
+static HRESULT set_film(struct core *self, IUnknown *given)
+{
+	struct media_item *item = media_item_of(given);
+	struct media_source *source = NULL;
+	HRESULT result = S_OK;
+	if (self->closed)
+		result = RO_E_CLOSED;
+	else if (item) {
+		source = media_item_source(item);
+		object_reference(face_of((struct object *)source, 0));
+	} else if (given && !(source = media_source_of(given)))
+		result = missing("MediaPlayer.Source of this kind");
+	if (FAILED(result)) {
+		media_item_drop(item);
+		return result;
+	}
+	reference(given);
+	/* Events of the film before this one count for nothing from here on. */
+	AcquireSRWLockExclusive(&self->lock);
+	IUnknown *const old_given = self->given;
+	struct media_item *const old_item = self->item;
+	struct media_source *const old_source = self->source;
+	self->given = given;
+	self->item = item;
+	self->source = source;
+	ReleaseSRWLockExclusive(&self->lock);
+	release(old_given);
+	media_item_drop(old_item);
+	media_source_drop(old_source);
+	announce(self, SOURCE_CHANGED, NULL);
+	if (!given) {
+		IMFMediaEngineEx_Pause(self->engine);
+		set_state(self, NOTHING);
+		return S_OK;
+	}
+	set_state(self, OPENING);
+	if (FAILED(result = open_film(self, source)))
+		fail(self, MF_MEDIA_ENGINE_ERR_SRC_NOT_SUPPORTED, result);
+	return S_OK;
+}
+
+/* A source the player makes for itself out of what the older methods take. */
+static HRESULT set_made(struct core *self, HRESULT (*make_source)(void *, void **), void *from)
+{
+	void *source = NULL;
+	if (!from)
+		return set_film(self, NULL);
+	HRESULT result = make_source(from, &source);
+	if (SUCCEEDED(result))
+		result = set_film(self, source);
+	release(source);
+	return result;
+}
+
+/* ---- The methods the player and its session share ---- */
+
+#define ENGINE_OR_LEAVE(core) \
+	IMFMediaEngineEx *const engine = (core)->engine; \
+	if ((core)->closed) \
+		return RO_E_CLOSED
+
+static HRESULT get_length(struct core *core, INT64 *out)
+{
+	ENGINE_OR_LEAVE(core);
+	return out ? (*out = units(IMFMediaEngineEx_GetDuration(engine)), S_OK) : E_POINTER;
+}
+
+static HRESULT get_position(struct core *core, INT64 *out)
+{
+	ENGINE_OR_LEAVE(core);
+	return out ? (*out = units(IMFMediaEngineEx_GetCurrentTime(engine)), S_OK) : E_POINTER;
+}
+
+static HRESULT set_position(struct core *core, INT64 position)
+{
+	ENGINE_OR_LEAVE(core);
+	return position < 0 ? E_INVALIDARG : IMFMediaEngineEx_SetCurrentTime(engine, position / 10000000.0);
+}
+
+static HRESULT get_rate(struct core *core, double *out)
+{
+	ENGINE_OR_LEAVE(core);
+	return out ? (*out = IMFMediaEngineEx_GetPlaybackRate(engine), S_OK) : E_POINTER;
+}
+
+static HRESULT set_rate(struct core *core, double rate)
+{
+	ENGINE_OR_LEAVE(core);
+	/* The rate of the next film too. */
+	IMFMediaEngineEx_SetDefaultPlaybackRate(engine, rate);
+	return IMFMediaEngineEx_SetPlaybackRate(engine, rate);
+}
