@@ -1,0 +1,18 @@
+What x86 raises for an operand that ends outside the canonical addresses. x86_fault_replay.c ran every instruction of memory_fault_test
+that has an operand of 2 bytes or more in memory, but for the atomic ones, with the operand's last byte at 0x800000000000 and with its
+first byte at 0x7fffffffffff (a temporary place in raised_cases; nothing is mapped there; every element of a mask selected). AMD EPYC
+7763 and 9V45 gave the same answers (raven-macos-bench runs 51601772246 and 51601777396); the Intel CPU is a Xeon E5-2680 v4. #SS is for a
+base of RSP or RBP without FS or GS and an operand that need not be aligned, #GP for all others, whether aligned or not.
+
+last byte at 0x800000000000, AMD: 2464 #GP, 95 #SS, 69 page fault, of 2628
+  a page fault for: fld (10) fldenv (28) fnsave (108) fnstenv (28) frstor (108) fstp (10) maskmovdqu (16) vgatherdpd (8) vgatherdps (4)
+    vgatherqpd (8) vgatherqps (4) vmaskmovdqu (16) vmaskmovpd (16, 32) vmaskmovps (16, 32) vpgatherdd (4) vpgatherdq (8) vpgatherqd (4)
+    vpgatherqq (8) vpmaskmovd (16, 32) vpmaskmovq (16, 32)
+last byte at 0x800000000000, Intel: 2481 #GP, 95 #SS, 52 page fault, of 2628
+  a page fault for: fld (10) fldenv (28) fnsave (108) fnstenv (28) frstor (108) fstp (10) movsxd (4) vgatherdpd (8) vgatherdps (4)
+    vgatherqpd (8) vgatherqps (4) vmaskmovpd (16) vmaskmovps (16) vpgatherdd (4) vpgatherdq (8) vpgatherqd (4) vpgatherqq (8)
+    vpmaskmovd (16) vpmaskmovq (16)
+first byte at 0x7fffffffffff, AMD: 2530 #GP, 95 #SS, of 2625
+first byte at 0x7fffffffffff, Intel: 2530 #GP, 95 #SS, of 2625
+
+In parentheses the size of what the instruction accesses, in bytes; for a gather that of one element.

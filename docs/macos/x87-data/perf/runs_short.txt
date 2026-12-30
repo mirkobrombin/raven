@@ -1,0 +1,62 @@
+# Loops of a few x87 instructions in a vCPU with TSO on, 40000 iterations over 1024 pairs of doubles; ns per iteration, the fastest of 9 calls.
+# The program is not in the repository. runs: aeaaef68; without: the same build with X87Runs::none, as before it. words: host code of the whole program.
+# load { 105.79 96.01 77.79 }
+a*b store, normal              runs    8.23 ns  without   31.99 ns  ratio 0.26  words 541 / 308
+a*b store, all zeros           runs   46.78 ns  without   42.97 ns  ratio 1.09  words 541 / 308
+a*b store, 1 in 2 zero         runs   31.18 ns  without   42.97 ns  ratio 0.73  words 541 / 308
+a+b store, normal              runs   11.53 ns  without   37.47 ns  ratio 0.31  words 597 / 308
+a+b store, a==-b               runs   53.22 ns  without   37.63 ns  ratio 1.41  words 597 / 308
+sum += a*b, normal             runs   13.12 ns  without   25.83 ns  ratio 0.51  words 655 / 336
+sum += a*b, zeros              runs   66.03 ns  without   72.45 ns  ratio 0.91  words 655 / 336
+dot of two, normal             runs   21.27 ns  without   51.54 ns  ratio 0.41  words 1169 / 650
+dot of two, zeros              runs  140.34 ns  without  111.96 ns  ratio 1.25  words 1169 / 650
+dot of two, 1 in 2 zero        runs   82.87 ns  without   89.73 ns  ratio 0.92  words 1169 / 650
+dot of two, rounding down      runs  123.68 ns  without  159.32 ns  ratio 0.78  words 1169 / 650
+fadd st, st(1)                 runs   10.87 ns  without   10.06 ns  ratio 1.08  words 406 / 166
+copy m64                       runs    8.25 ns  without   19.54 ns  ratio 0.42  words 355 / 192
+fst m64 alone                  runs    4.65 ns  without   17.68 ns  ratio 0.26  words 281 / 133
+fst m32 alone                  runs    7.49 ns  without   18.17 ns  ratio 0.41  words 281 / 133
+fmul m64 alone                 runs    9.17 ns  without    9.34 ns  ratio 0.98  words 319 / 133
+horner 8                       runs  107.96 ns  without  227.00 ns  ratio 0.48  words 2747 / 1118
+horner 8, last operand zero    runs  342.89 ns  without  201.43 ns  ratio 1.70  words 2861 / 1168
+horner 8, rounding down        runs  546.47 ns  without  542.63 ns  ratio 1.01  words 2747 / 1118
+# load { 105.79 96.01 77.79 }
+a*b store, normal              runs   14.25 ns  without   39.36 ns  ratio 0.36  words 541 / 308
+a*b store, all zeros           runs   51.37 ns  without   47.24 ns  ratio 1.09  words 541 / 308
+a*b store, 1 in 2 zero         runs   35.80 ns  without   49.19 ns  ratio 0.73  words 541 / 308
+a+b store, normal              runs   16.75 ns  without   37.49 ns  ratio 0.45  words 597 / 308
+a+b store, a==-b               runs   53.54 ns  without   50.27 ns  ratio 1.07  words 597 / 308
+sum += a*b, normal             runs   13.02 ns  without   26.93 ns  ratio 0.48  words 655 / 336
+sum += a*b, zeros              runs   56.21 ns  without   62.72 ns  ratio 0.90  words 655 / 336
+dot of two, normal             runs   31.31 ns  without   47.80 ns  ratio 0.65  words 1169 / 650
+dot of two, zeros              runs  134.29 ns  without  107.72 ns  ratio 1.25  words 1169 / 650
+dot of two, 1 in 2 zero        runs   82.19 ns  without   89.54 ns  ratio 0.92  words 1169 / 650
+dot of two, rounding down      runs  162.50 ns  without  145.05 ns  ratio 1.12  words 1169 / 650
+fadd st, st(1)                 runs   11.36 ns  without   12.63 ns  ratio 0.90  words 406 / 166
+copy m64                       runs    8.34 ns  without   23.01 ns  ratio 0.36  words 355 / 192
+fst m64 alone                  runs    4.64 ns  without   16.63 ns  ratio 0.28  words 281 / 133
+fst m32 alone                  runs    4.63 ns  without   20.17 ns  ratio 0.23  words 281 / 133
+fmul m64 alone                 runs   10.54 ns  without   14.23 ns  ratio 0.74  words 319 / 133
+horner 8                       runs  134.42 ns  without  170.29 ns  ratio 0.79  words 2747 / 1118
+horner 8, last operand zero    runs  386.16 ns  without  210.26 ns  ratio 1.84  words 2861 / 1168
+horner 8, rounding down        runs  609.87 ns  without  599.04 ns  ratio 1.02  words 2747 / 1118
+# load { 103.33 95.66 77.78 }
+a*b store, normal              runs    8.27 ns  without   36.43 ns  ratio 0.23  words 541 / 308
+a*b store, all zeros           runs   39.81 ns  without   47.98 ns  ratio 0.83  words 541 / 308
+a*b store, 1 in 2 zero         runs   30.13 ns  without   49.03 ns  ratio 0.61  words 541 / 308
+a+b store, normal              runs   16.78 ns  without   41.33 ns  ratio 0.41  words 597 / 308
+a+b store, a==-b               runs   42.77 ns  without   38.13 ns  ratio 1.12  words 597 / 308
+sum += a*b, normal             runs   13.04 ns  without   27.22 ns  ratio 0.48  words 655 / 336
+sum += a*b, zeros              runs   57.36 ns  without   71.08 ns  ratio 0.81  words 655 / 336
+dot of two, normal             runs   23.17 ns  without   71.88 ns  ratio 0.32  words 1169 / 650
+dot of two, zeros              runs  138.15 ns  without  150.27 ns  ratio 0.92  words 1169 / 650
+dot of two, 1 in 2 zero        runs  107.62 ns  without   91.68 ns  ratio 1.17  words 1169 / 650
+dot of two, rounding down      runs  124.02 ns  without  147.65 ns  ratio 0.84  words 1169 / 650
+fadd st, st(1)                 runs   11.93 ns  without   15.59 ns  ratio 0.76  words 406 / 166
+copy m64                       runs    5.28 ns  without   22.97 ns  ratio 0.23  words 355 / 192
+fst m64 alone                  runs    4.62 ns  without   20.19 ns  ratio 0.23  words 281 / 133
+fst m32 alone                  runs    7.49 ns  without   20.17 ns  ratio 0.37  words 281 / 133
+fmul m64 alone                 runs    7.09 ns  without    9.45 ns  ratio 0.75  words 319 / 133
+horner 8                       runs  109.99 ns  without  202.29 ns  ratio 0.54  words 2747 / 1118
+horner 8, last operand zero    runs  325.23 ns  without  231.98 ns  ratio 1.40  words 2861 / 1168
+horner 8, rounding down        runs  608.08 ns  without  622.35 ns  ratio 0.98  words 2747 / 1118
