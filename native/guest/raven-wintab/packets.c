@@ -170,3 +170,70 @@ BOOL WINAPI WTPacket(HANDLE context, UINT serial, void *packet)
 	int all;
 	return serial && read_packets(context, serial, serial, 1, packet, TRUE, &all) == 1;
 }
+
+int WINAPI WTDataGet(HANDLE context, UINT first, UINT last, int room, void *packets, int *written)
+{
+	int all, count;
+	read_packets(context, first, last, 0, NULL, FALSE, &all);
+	count = read_packets(context, first, last, room, packets, TRUE, &(int){0});
+	if (written)
+		*written = count;
+	return all;
+}
+
+int WINAPI WTDataPeek(HANDLE context, UINT first, UINT last, int room, void *packets, int *written)
+{
+	int all;
+	const int count = read_packets(context, first, last, room, packets, FALSE, &all);
+	if (written)
+		*written = count;
+	return all;
+}
+
+/* The serial numbers of the oldest and the newest packet in the queue. */
+BOOL WINAPI WTQueuePacketsEx(HANDLE handle, UINT *oldest, UINT *newest)
+{
+	RavenTabletSample chunk[CHUNK];
+	UINT first = 0, last = 0, read;
+	EnterCriticalSection(&contexts_lock);
+	const struct context *context = find_context(handle);
+	for (UINT after = context ? context->taken : 0; context && (read = RavenTabletRead(context->id, after, chunk, CHUNK)) != 0; after = last) {
+		if (!first)
+			first = chunk[0].serial;
+		last = chunk[read - 1].serial;
+	}
+	LeaveCriticalSection(&contexts_lock);
+	if (!first)
+		return FALSE;
+	if (oldest)
+		*oldest = first;
+	if (newest)
+		*newest = last;
+	return TRUE;
+}
+
+DWORD WINAPI WTQueuePackets(HANDLE context)
+{
+	UINT oldest, newest;
+	return WTQueuePacketsEx(context, &oldest, &newest) ? MAKELONG(oldest, newest) : 0;
+}
+
+/* The runtime keeps more packets than a program asks for: the size is only what the program is told. */
+int WINAPI WTQueueSizeGet(HANDLE handle)
+{
+	EnterCriticalSection(&contexts_lock);
+	const struct context *context = find_context(handle);
+	const int size = context ? context->queue : 0;
+	LeaveCriticalSection(&contexts_lock);
+	return size;
+}
+
+BOOL WINAPI WTQueueSizeSet(HANDLE handle, int size)
+{
+	EnterCriticalSection(&contexts_lock);
+	struct context *context = size > 0 && size <= (int)RAVEN_TABLET_SAMPLES ? find_context(handle) : NULL;
+	if (context)
+		context->queue = size;
+	LeaveCriticalSection(&contexts_lock);
+	return context != NULL;
+}
