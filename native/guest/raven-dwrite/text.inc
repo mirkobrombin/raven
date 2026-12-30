@@ -16,6 +16,8 @@ typedef struct {
 	UINT16 *glyphs, *cluster_map;
 	FLOAT *advances;
 	float width, ascent, descent, gap;
+	/* Below the baseline, in DIPs. */
+	float underline, underline_thickness, strike, strike_thickness;
 	IDWriteInlineObject *inline_object;
 } TextRun;
 
@@ -363,7 +365,8 @@ static BOOL same_settings(const TextLayout *layout, UINT32 one, UINT32 other)
 {
 	return layout->sizes[one] == layout->sizes[other] && layout->weights[one] == layout->weights[other] && layout->styles[one] == layout->styles[other] &&
 		layout->decorations[one] == layout->decorations[other] && layout->effects[one] == layout->effects[other] &&
-		(family_at(layout, one) == family_at(layout, other) || wequal_fold(family_at(layout, one), family_at(layout, other))) && span_at(layout, one) == span_at(layout, other);
+		(family_at(layout, one) == family_at(layout, other) || wequal_fold(family_at(layout, one), family_at(layout, other))) &&
+		span_at(layout, one) == span_at(layout, other);
 }
 
 /* Per-position getters report the value at the position and the range whose settings are all the same. */
@@ -615,6 +618,10 @@ static BOOL build_run(TextLayout *layout, UINT32 start, UINT32 end, TextRun *run
 		run->ascent = (float)metrics.ascent * scale;
 		run->descent = (float)metrics.descent * scale;
 		run->gap = (float)metrics.lineGap * scale;
+		run->underline = -(float)metrics.underlinePosition * scale;
+		run->underline_thickness = (float)metrics.underlineThickness * scale;
+		run->strike = -(float)metrics.strikethroughPosition * scale;
+		run->strike_thickness = (float)metrics.strikethroughThickness * scale;
 		if (layout->gdi_compatible) {
 			run->ascent = round_float(run->ascent * layout->ppd) / layout->ppd;
 			run->descent = round_float(run->descent * layout->ppd) / layout->ppd;
@@ -1140,51 +1147,69 @@ static HRESULT STDMETHODCALLTYPE tl_hit_range(IDWriteTextLayout *self, UINT32 po
 	return S_OK;
 }
 
+/* Draws the characters [from, to) of a run through the program's renderer, with the lines under and across them, and moves the pen past them. */
+static HRESULT draw_run(const TextLayout *layout, const TextLine *line, const TextRun *run, UINT32 from, UINT32 to, void *context,
+	IDWriteTextRenderer *renderer, float *pen, float baseline)
+{
+	const DWRITE_MEASURING_MODE mode = !layout->gdi_compatible ? DWRITE_MEASURING_MODE_NATURAL : layout->natural ? DWRITE_MEASURING_MODE_GDI_NATURAL :
+		DWRITE_MEASURING_MODE_GDI_CLASSIC;
+	const UINT32 first = run->cluster_map[from], last = to < run->length ? run->cluster_map[to] : run->glyph_count;
+	const BYTE decorations = layout->decorations[run->start];
+	IUnknown *effect = layout->effects[run->start];
+	DWRITE_GLYPH_RUN glyphs = {run->face, run->size, last - first, run->glyphs + first, run->advances + first, NULL, FALSE, 0};
+	DWRITE_GLYPH_RUN_DESCRIPTION description = {layout->locale, layout->text + run->start + from, to - from, run->cluster_map + from, run->start + from};
+	const float x = *pen;
+	UINT16 *clusters = NULL;
+	HRESULT result = S_OK;
+	UINT32 index;
+	if (run->inline_object) {
+		if (!from && run->width > 0)
+			result = renderer->lpVtbl->DrawInlineObject(renderer, context, x, baseline - run->ascent, run->inline_object, FALSE, FALSE, effect);
+		*pen += from ? 0 : run->width;
+		return result;
+	}
+	for (index = first; index < last; ++index)
+		*pen += run->advances[index];
+	/* The clusters of a part count from its own first glyph. */
+	if (first) {
+		if (!(clusters = ALLOC((to - from) * sizeof(UINT16))))
+			return E_OUTOFMEMORY;
+		for (index = from; index < to; ++index)
+			clusters[index - from] = (UINT16)(run->cluster_map[index] - first);
+		description.clusterMap = clusters;
+	}
+	result = renderer->lpVtbl->DrawGlyphRun(renderer, context, x, baseline, mode, &glyphs, &description, effect);
+	FREE(clusters);
+	if (SUCCEEDED(result) && decorations & UNDERLINED) {
+		const DWRITE_UNDERLINE under = {*pen - x, run->underline_thickness, run->underline, line->height, layout->reading, layout->flow, layout->locale, mode};
+		result = renderer->lpVtbl->DrawUnderline(renderer, context, x, baseline, &under, effect);
+	}
+	if (SUCCEEDED(result) && decorations & STRUCK) {
+		const DWRITE_STRIKETHROUGH across = {*pen - x, run->strike_thickness, run->strike, layout->reading, layout->flow, layout->locale, mode};
+		result = renderer->lpVtbl->DrawStrikethrough(renderer, context, x, baseline, &across, effect);
+	}
+	return result;
+}
+
 /* Draws each line as a glyph run through the program's renderer. */
 static HRESULT STDMETHODCALLTYPE tl_draw(IDWriteTextLayout *self, void *context, IDWriteTextRenderer *renderer, FLOAT origin_x, FLOAT origin_y)
 {
 	TextLayout *layout = LAYOUT_OF(self);
-	UINT32 line_index;
+	UINT32 line_index, run_index;
+	HRESULT result = S_OK;
 	float top;
 	relayout(layout);
 	top = origin_y + paragraph_offset(layout);
 	for (line_index = 0; line_index < layout->line_count; ++line_index) {
 		const TextLine *line = &layout->lines[line_index];
 		float pen = origin_x + alignment_offset(layout, line->width);
-		UINT32 run_index;
-		for (run_index = 0; run_index < line->run_count; ++run_index) {
+		for (run_index = 0; SUCCEEDED(result) && run_index < line->run_count; ++run_index) {
 			const TextRun *run = &line->runs[run_index];
-			DWRITE_GLYPH_RUN glyph_run;
-			DWRITE_GLYPH_RUN_DESCRIPTION description;
-			HRESULT result;
-			if (run->inline_object) {
-				if (run->width > 0 && FAILED(result = renderer->lpVtbl->DrawInlineObject(renderer, context, pen, top + line->baseline - run->ascent,
-					run->inline_object, FALSE, FALSE, NULL)))
-					return result;
-				pen += run->width;
-				continue;
-			}
-			memset(&glyph_run, 0, sizeof(glyph_run));
-			glyph_run.fontFace = run->face;
-			glyph_run.fontEmSize = run->size;
-			glyph_run.glyphCount = run->glyph_count;
-			glyph_run.glyphIndices = run->glyphs;
-			glyph_run.glyphAdvances = run->advances;
-			description.localeName = layout->locale;
-			description.string = layout->text + run->start;
-			description.stringLength = run->length;
-			description.clusterMap = run->cluster_map;
-			description.textPosition = run->start;
-			result = renderer->lpVtbl->DrawGlyphRun(renderer, context, pen, top + line->baseline,
-				layout->gdi_compatible && !layout->natural ? DWRITE_MEASURING_MODE_GDI_CLASSIC : layout->gdi_compatible ? DWRITE_MEASURING_MODE_GDI_NATURAL : DWRITE_MEASURING_MODE_NATURAL,
-				&glyph_run, &description, NULL);
-			if (FAILED(result))
-				return result;
-			pen += run->width;
+			result = draw_run(layout, line, run, 0, run->length, context, renderer, &pen, top + line->baseline);
 		}
 		top += line->height;
 	}
-	return S_OK;
+	return result;
 }
 
 /* IDWriteTextFormat1 and IDWriteTextLayout1 each add their methods past the end of the table they extend. */
