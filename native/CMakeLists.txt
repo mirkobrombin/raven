@@ -593,7 +593,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         ${CMAKE_CURRENT_BINARY_DIR}/${protocol_name}-protocol.c)
                 endforeach()
             endif()
-            add_library(raven_wayland STATIC desktop/wayland.cpp desktop/wayland_cursor.cpp desktop/wayland_frames.cpp desktop/wayland_text_input.cpp
+            add_library(raven_wayland STATIC desktop/wayland.cpp desktop/output_layout.cpp desktop/wayland_cursor.cpp desktop/wayland_frames.cpp desktop/wayland_text_input.cpp
                 ${CMAKE_CURRENT_BINARY_DIR}/xdg-shell-client-protocol.h ${CMAKE_CURRENT_BINARY_DIR}/xdg-shell-protocol.c
                 ${RAVEN_WAYLAND_PROTOCOL_SOURCES})
             if(RAVEN_WAYLAND_CURSOR_SHAPE)
@@ -1917,6 +1917,9 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
             add_dependencies(full_screen_test full_screen_fixture raven-bootstrap)
             add_test(NAME native_full_screen COMMAND full_screen_test $<TARGET_FILE:raven-bootstrap> ${FULL_SCREEN_FIXTURE})
             set_tests_properties(native_full_screen PROPERTIES TIMEOUT 30)
+            add_executable(output_layout_test desktop/output_layout_test.cpp desktop/output_layout.cpp)
+            target_include_directories(output_layout_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+            add_test(NAME native_output_layout COMMAND output_layout_test)
             set(MONITORS_FIXTURE ${CMAKE_CURRENT_BINARY_DIR}/monitors.exe)
             add_custom_command(OUTPUT ${MONITORS_FIXTURE}
                 COMMAND ${RAVEN_MINGW64} -O2 -nostdlib -fno-builtin -fno-stack-protector
