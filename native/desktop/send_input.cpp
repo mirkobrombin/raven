@@ -11,7 +11,7 @@ namespace {
 
 // KEYBDINPUT and MOUSEINPUT flags.
 constexpr uint32_t key_extended = 0x1, key_up = 0x2, key_unicode = 0x4, key_scancode = 0x8;
-constexpr uint32_t mouse_move = 0x1, mouse_wheel = 0x800, mouse_hwheel = 0x1000, mouse_absolute = 0x8000;
+constexpr uint32_t mouse_move = 0x1, mouse_wheel = 0x800, mouse_hwheel = 0x1000, mouse_absolute = 0x8000, mouse_virtual_desk = 0x4000;
 
 // The virtual key of an extended scan code: the keys of the cursor block and the Windows keys.
 uint32_t extended_key(uint32_t scan)
@@ -137,13 +137,18 @@ void NativeWindows::type_mouse(int32_t dx, int32_t dy, uint32_t data, uint32_t f
 	if (flags & mouse_move) {
 		const auto &screen = objects.nonclient_metrics();
 		int64_t x = int64_t(cursor_x) + dx, y = int64_t(cursor_y) + dy;
-		// An absolute position is in 65536ths of the screen.
+		// An absolute position is in 65536ths of the primary screen, or of all of them.
 		if (flags & mouse_absolute) {
-			x = int64_t(dx) * screen.screen_x / 65536;
-			y = int64_t(dy) * screen.screen_y / 65536;
+			const auto whole = flags & mouse_virtual_desk ? screen.virtual_screen() : screen.monitor(0).area;
+			x = whole.left + int64_t(dx) * (whole.right - whole.left) / 65536;
+			y = whole.top + int64_t(dy) * (whole.bottom - whole.top) / 65536;
 		}
-		cursor_x = int32_t(std::clamp<int64_t>(x, 0, screen.screen_x - 1));
-		cursor_y = int32_t(std::clamp<int64_t>(y, 0, screen.screen_y - 1));
+		// The pointer stays on a monitor.
+		const auto held = [](int64_t at) { return int32_t(std::clamp<int64_t>(at, INT32_MIN / 2, INT32_MAX / 2)); };
+		const DesktopRect point{held(x), held(y), held(x), held(y)};
+		const auto area = screen.monitor(screen.nearest_monitor(point)).area;
+		cursor_x = std::clamp(point.left, area.left, area.right - 1);
+		cursor_y = std::clamp(point.top, area.top, area.bottom - 1);
 		type_pointer(DesktopEventKind::pointer_motion, 0, 0);
 	}
 	// The left, right and middle buttons, down and up, as the host's button codes.

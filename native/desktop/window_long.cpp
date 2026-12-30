@@ -347,35 +347,35 @@ void NativeWindows::register_long_api(ApiRegistry &registry)
 		call.write(call[0], std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(adjusted), 16));
 		call.ret(1);
 	});
-	// The clip rectangle: the whole screen unless the program confined the cursor.
+	// The clip rectangle: all of the screens unless the program confined the cursor.
 	registry.add("GetClipCursor", 1, [this](ApiCall &call) {
 		if (!call[0]) {
 			call.fail(87);
 			return;
 		}
-		const auto &screen = objects.nonclient_metrics();
-		const std::array<int32_t, 4> whole{0, 0, int32_t(screen.screen_x), int32_t(screen.screen_y)};
+		const auto screen = objects.nonclient_metrics().virtual_screen();
+		const std::array<int32_t, 4> whole{screen.left, screen.top, screen.right, screen.bottom};
 		const auto rect = clip_rect.value_or(whole);
 		call.write(call[0], std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(rect.data()), 16));
 		call.ret(1);
 	});
-	// The guest screen can cover just one host output. A full-screen program can confine the pointer to that output.
+	// The program's screens can be fewer than the host's outputs. A full-screen program can confine the pointer to all of them.
 	registry.add("ClipCursor", 1, [this](ApiCall &call) {
-		const auto &screen = objects.nonclient_metrics();
+		const auto screen = objects.nonclient_metrics().virtual_screen();
 		std::optional<std::array<int32_t, 4>> rect;
 		if (call[0]) {
 			const auto bytes = call.read(call[0], 16);
 			std::array<int32_t, 4> value{};
 			std::memcpy(value.data(), bytes.data(), 16);
-			value[0] = std::max(value[0], 0);
-			value[1] = std::max(value[1], 0);
-			value[2] = std::min(value[2], int32_t(screen.screen_x));
-			value[3] = std::min(value[3], int32_t(screen.screen_y));
+			value[0] = std::max(value[0], screen.left);
+			value[1] = std::max(value[1], screen.top);
+			value[2] = std::min(value[2], screen.right);
+			value[3] = std::min(value[3], screen.bottom);
 			if (value[2] < value[0] || value[3] < value[1]) {
 				call.fail(87);
 				return;
 			}
-			if (value[0] > 0 || value[1] > 0 || value[2] < int32_t(screen.screen_x) || value[3] < int32_t(screen.screen_y))
+			if (DesktopRect{value[0], value[1], value[2], value[3]} != screen)
 				rect = value;
 			else if (const auto *window = std::as_const(objects).window(active);
 				window && !window->parent && objects.window_visible(active) && full_screen(*window))
