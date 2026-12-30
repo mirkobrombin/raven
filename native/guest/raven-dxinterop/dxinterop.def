@@ -1,0 +1,10 @@
+LIBRARY raven-dxinterop.dll
+EXPORTS
+	wglDXCloseDeviceNV
+	wglDXLockObjectsNV
+	wglDXObjectAccessNV
+	wglDXOpenDeviceNV
+	wglDXRegisterObjectNV
+	wglDXSetResourceShareHandleNV
+	wglDXUnlockObjectsNV
+	wglDXUnregisterObjectNV
