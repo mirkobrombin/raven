@@ -60,16 +60,19 @@ std::vector<NativeWindows::ScreenMode> NativeWindows::screen_modes() const
 void NativeWindows::tell_screen_mode(ApiCall &call, bool ansi)
 {
 	const int32_t number = call.i32(1);
-	const std::u16string device = u"\\\\.\\DISPLAY1";
-	const auto modes = number >= 0 ? screen_modes() : std::vector<ScreenMode>{};
-	const bool known = !call[0] || (ansi ? call.narrow(call[0], 32) == to_utf8(device) : call.wide(call[0], 64) == device);
-	if (!known || number < -2 || number >= int32_t(modes.size())) {
+	const auto display = call[0] ? display_number(call, call[0], ansi) : 0;
+	const auto &metrics = std::as_const(objects).nonclient_metrics();
+	const auto area = metrics.monitor(display.value_or(0)).area;
+	// A monitor beside the primary one has the host's mode alone.
+	const ScreenMode beside{area.right - area.left, area.bottom - area.top, 32};
+	const auto modes = number < 0 ? std::vector<ScreenMode>{} : display && *display ? std::vector{beside} : screen_modes();
+	const std::string device = display_name(display.value_or(0));
+	if (!display || number < -2 || number >= int32_t(modes.size())) {
 		call.fail(0);
 		return;
 	}
-	const auto &metrics = std::as_const(objects).nonclient_metrics();
 	const auto own = own_screen();
-	const ScreenMode mode = number >= 0 ? modes[size_t(number)] : number == -2 ? ScreenMode{own.first, own.second, 32} :
+	const ScreenMode mode = number >= 0 ? modes[size_t(number)] : *display ? beside : number == -2 ? ScreenMode{own.first, own.second, 32} :
 		chosen_mode.value_or(ScreenMode{metrics.screen_x, metrics.screen_y, 32});
 	// A caller that leaves dmSize short still gets the fields up to dmICMMethod, with dmSize set to their size.
 	const Layout &at = ansi ? narrow_layout : wide_layout;
@@ -77,10 +80,12 @@ void NativeWindows::tell_screen_mode(ApiCall &call, bool ansi)
 	std::vector<uint8_t> bytes(size, 0);
 	const auto put = [&](size_t offset, uint32_t value, size_t width) { std::memcpy(bytes.data() + offset, &value, width); };
 	for (size_t index = 0; index < device.size(); ++index)
-		put(ansi ? index : index * 2, device[index], ansi ? 1 : 2);
+		put(ansi ? index : index * 2, uint8_t(device[index]), ansi ? 1 : 2);
 	put(at.version, 0x0401, 2);
 	put(at.size, size, 2);
-	// Position and orientation, which stay at zero, and the fields of the mode.
+	// The monitor's place, the orientation, which stays at zero, and the fields of the mode.
+	put(at.fields + 4, uint32_t(area.left), 4);
+	put(at.fields + 8, uint32_t(area.top), 4);
 	put(at.fields, 0x20 | 0x80 | bits_field | width_field | height_field | flags_field | frequency_field, 4);
 	put(at.bits, uint32_t(mode.bits), 4);
 	put(at.width, uint32_t(mode.width), 4);
@@ -93,11 +98,19 @@ void NativeWindows::tell_screen_mode(ApiCall &call, bool ansi)
 // ChangeDisplaySettings: a mode of the list, or the screen's own one for no mode at all. What the caller leaves out stays as it is.
 int32_t NativeWindows::change_screen_mode(ApiCall &call, uint64_t name, uint64_t wanted, uint32_t flags, bool ansi)
 {
-	const std::u16string device = u"\\\\.\\DISPLAY1";
-	if (name && (ansi ? call.narrow(name, 32) != to_utf8(device) : call.wide(name, 64) != device))
+	const auto display = name ? display_number(call, name, ansi) : 0;
+	if (!display)
 		return bad_parameter;
 	if (flags & ~known_flags)
 		return bad_flags;
+	// The mode of a monitor beside the primary one is the host's: only a request for that one, or for none, is met.
+	if (*display) {
+		const Layout &at = ansi ? narrow_layout : wide_layout;
+		const auto area = std::as_const(objects).nonclient_metrics().monitor(*display).area;
+		const uint32_t fields = wanted ? call.load<uint32_t>(wanted + at.fields) : 0;
+		return (fields & width_field && call.load<int32_t>(wanted + at.width) != area.right - area.left) ||
+			(fields & height_field && call.load<int32_t>(wanted + at.height) != area.bottom - area.top) ? bad_mode : 0;
+	}
 	std::optional<ScreenMode> mode;
 	if (wanted) {
 		const Layout &at = ansi ? narrow_layout : wide_layout;
