@@ -14,6 +14,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <vector>
 
 namespace raven::canvas {
@@ -23,8 +24,14 @@ namespace {
 struct Surface {
 	SkBitmap bitmap;
 	std::unique_ptr<SkCanvas> canvas;
-	// How many canvas saves each pushed clip or layer took, so that one pop undoes one push.
-	std::vector<int> pushes;
+	// How many canvas saves each pushed clip or layer took, so that one pop undoes one push, and the brush whose opacity the content of a
+	// layer is kept by when it is popped, with the transform the layer was pushed in.
+	struct Push {
+		int saves;
+		std::optional<SkPaint> kept_by;
+		SkMatrix transform;
+	};
+	std::vector<Push> pushes;
 	// The pixels a caller last took through changed(), and the part of the surface the drawings since could reach: what the clips in
 	// force let each of them draw on.
 	std::vector<uint8_t> taken;
@@ -492,7 +499,7 @@ bool draw(uint32_t handle, const Command &command, std::span<const uint8_t> data
 		return true;
 	}
 	case Op::push_clip:
-		surface->pushes.push_back(1);
+		surface->pushes.push_back({1, std::nullopt, transform});
 		canvas.save();
 		canvas.setMatrix(transform);
 		canvas.clipRect(rect, command.antialias != 0);
@@ -500,6 +507,9 @@ bool draw(uint32_t handle, const Command &command, std::span<const uint8_t> data
 	case Op::push_layer: {
 		// The content bounds clip, the geometric mask clips with its own antialiasing, and the opacity applies to the whole layer.
 		int saves = 1;
+		std::optional<SkPaint> kept_by;
+		if (Brush(command.brush) != Brush::none && !brush_paint(command, parts, kept_by.emplace()))
+			return false;
 		canvas.save();
 		canvas.setMatrix(transform);
 		if (rect.width() > 0 && rect.height() > 0 && rect.width() < 1e30f)
@@ -512,18 +522,26 @@ bool draw(uint32_t handle, const Command &command, std::span<const uint8_t> data
 			}
 			canvas.clipPath(mask, command.antialias != 0);
 		}
-		if (command.opacity < 1.0f) {
+		if (kept_by) {
+			kept_by->setBlendMode(SkBlendMode::kDstIn);
+			canvas.saveLayer(nullptr, nullptr);
+			++saves;
+		} else if (command.opacity < 1.0f) {
 			canvas.resetMatrix();
 			canvas.saveLayerAlphaf(nullptr, std::clamp(command.opacity, 0.0f, 1.0f));
 			++saves;
 		}
-		surface->pushes.push_back(saves);
+		surface->pushes.push_back({saves, std::move(kept_by), transform});
 		return true;
 	}
 	case Op::pop:
 		if (surface->pushes.empty())
 			return false;
-		for (int index = 0; index < surface->pushes.back(); ++index)
+		if (const auto &push = surface->pushes.back(); push.kept_by) {
+			canvas.setMatrix(push.transform);
+			canvas.drawPaint(*push.kept_by);
+		}
+		for (int index = 0; index < surface->pushes.back().saves; ++index)
 			canvas.restore();
 		surface->pushes.pop_back();
 		return true;

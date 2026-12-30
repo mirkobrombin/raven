@@ -2890,10 +2890,25 @@ static void STDMETHODCALLTYPE target_DrawGeometry(void *iface, ID2D1Geometry *ge
 		draw_path(target_of(iface), &((struct geometry *)geometry)->path, brush, TRUE, width, style);
 }
 
+static void push_layer(struct target *self, const D2D1_LAYER_PARAMETERS *parameters);
+static void pop(struct target *self);
 static void STDMETHODCALLTYPE target_FillGeometry(void *iface, ID2D1Geometry *geometry, ID2D1Brush *brush, ID2D1Brush *opacity_brush)
 {
-	if (geometry)
-		draw_path(target_of(iface), &((struct geometry *)geometry)->path, brush, FALSE, 0, NULL);
+	struct target *self = target_of(iface);
+	D2D1_LAYER_PARAMETERS kept = {{-FLT_MAX, -FLT_MAX, FLT_MAX, FLT_MAX}, NULL, self->antialias, identity, 1, opacity_brush};
+	if (!geometry)
+		return;
+	/* With a brush for the opacity both have to be bitmaps, of which the first gives the color. */
+	if (opacity_brush && brush && ((struct brush *)brush)->kind != KIND_BITMAP) {
+		if (!self->error)
+			self->error = D2DERR_INCOMPATIBLE_BRUSH_TYPES;
+		return;
+	}
+	if (opacity_brush)
+		push_layer(self, &kept);
+	draw_path(self, &((struct geometry *)geometry)->path, brush, FALSE, 0, NULL);
+	if (opacity_brush)
+		pop(self);
 }
 
 /* ---- geometry realizations: a geometry kept ready to fill or to stroke; it is drawn again from the geometry each time ---- */
@@ -3111,7 +3126,8 @@ static void list_reach(struct target *self, const D2D1_RECT_F *destination)
 	if (!self->list || self->list->closed || !bitmap || self->pushed > ARRAYSIZE(self->pushes))
 		return;
 	for (index = 0; index < self->pushed; ++index)
-		if (self->pushes[index].on == bitmap && self->pushes[index].command.op == OP_PUSH_LAYER && self->pushes[index].command.opacity < 1.0f)
+		if (self->pushes[index].on == bitmap && self->pushes[index].command.op == OP_PUSH_LAYER &&
+			(self->pushes[index].command.opacity < 1.0f || self->pushes[index].command.brush))
 			return;
 	for (corner = 0; corner < 4; ++corner) {
 		const float x = corner & 1 ? destination->right : destination->left, y = corner & 2 ? destination->bottom : destination->top;
@@ -3374,7 +3390,14 @@ static void push_layer(struct target *self, const D2D1_LAYER_PARAMETERS *paramet
 	struct command command;
 	struct bytes data = {0};
 	command_start(self, &command, OP_PUSH_LAYER);
-	command.opacity = parameters->opacity;
+	/* The brush lies in the target's space as the layer is pushed. One without a bitmap to paint leaves nothing of the content. */
+	if (parameters->opacityBrush && !put_brush(&command, &data, (struct brush *)parameters->opacityBrush)) {
+		command.brush = 0;
+		command.stops = 0;
+		command.opacity = 0;
+		data.size = 0;
+	}
+	command.opacity *= parameters->opacity;
 	command.rect[0] = parameters->contentBounds.left;
 	command.rect[1] = parameters->contentBounds.top;
 	command.rect[2] = parameters->contentBounds.right;
@@ -3390,8 +3413,6 @@ static void push_layer(struct target *self, const D2D1_LAYER_PARAMETERS *paramet
 		bytes_add(&data, mask.data, mask.count * sizeof(float));
 		path_free(&mask);
 	}
-	if (parameters->opacityBrush)
-		unimplemented("ID2D1RenderTarget", "PushLayer with an opacity brush");
 	send(self, &command, &data);
 	keep_push(self, &command, &data);
 }
