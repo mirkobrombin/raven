@@ -141,8 +141,10 @@ static int run_outer(HANDLE process)
 	/* What the holder paints anew does not cover it. */
 	InvalidateRect(outer, NULL, TRUE);
 	UpdateWindow(outer);
-	if (!wait_color(50, 30, RGB(0, 0, 200)) || shown(10, 80) != RGB(200, 0, 0))
-		return 14;
+	if (!wait_color(50, 30, RGB(0, 0, 200)))
+		return shown(50, 30) == RGB(200, 0, 0) ? 14 : 15;
+	if (shown(10, 80) != RGB(200, 0, 0))
+		return shown(10, 80) == CLR_INVALID ? 16 : 17;
 	SetFocus(outer);
 	click(25, 18);
 	if (!wait_answer(inside, WM_APP + 1, 1) || pressed)
