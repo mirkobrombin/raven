@@ -91,3 +91,89 @@ static void close_stream(encoder *self)
 	self->draining = FALSE;
 	self->inside = 0;
 }
+
+static HANDLE open_stream(const encoder *self, const RavenMediaTrack *track, UINT32 profile)
+{
+	RavenMediaTrack wanted = *track;
+	RavenMediaEncoding how = {0};
+	how.mode = self->settings[RATE_CONTROL] == 3 ? RAVEN_MEDIA_BY_QUALITY : RAVEN_MEDIA_BY_BITRATE;
+	how.quality = self->settings[QUALITY];
+	how.care = self->settings[CARE];
+	how.distance = self->settings[DISTANCE];
+	how.between = self->settings[BETWEEN];
+	how.at_once = self->settings[AT_ONCE];
+	how.profile = profile;
+	if (self->settings[MEAN_RATE])
+		wanted.kept.bits_per_second = self->settings[MEAN_RATE];
+	return RavenMediaEncode(&wanted, &how, self->news);
+}
+
+/* Hands over a picture once the host has room for it. */
+static HRESULT put_picture(encoder *self, HANDLE media, const RavenMediaSampleAbout *about, const BYTE *bytes)
+{
+	DWORD state;
+	while ((state = RavenMediaPut(media, 0, about, bytes)) == RAVEN_MEDIA_WAITING)
+		WaitForSingleObject(self->news, INFINITE);
+	return state == RAVEN_MEDIA_READY ? S_OK : E_FAIL;
+}
+
+/* The next sample when there is one, or once there is one. Its bytes are only copied into enough room. */
+static DWORD next_sample(encoder *self, HANDLE media, BOOL wait, RavenMediaEncodedAbout *about, BYTE *bytes, DWORD room)
+{
+	DWORD state;
+	while ((state = RavenMediaEncoded(media, about, bytes, room)) == RAVEN_MEDIA_WAITING && wait)
+		WaitForSingleObject(self->news, INFINITE);
+	return state;
+}
+
+/* ---- the parameter sets ---- */
+
+void forget_header(encoder *self)
+{
+	CoTaskMemFree(self->header);
+	self->header = NULL;
+	self->header_size = 0;
+}
+
+/* Where the next start code is, or the end. */
+static UINT32 next_start(const BYTE *bytes, UINT32 size, UINT32 at)
+{
+	while (at + 3 <= size && (bytes[at] || bytes[at + 1] || bytes[at + 2] != 1))
+		++at;
+	return at + 3 <= size ? at : size;
+}
+
+static BOOL parameter_set(const encoder *self, BYTE first)
+{
+	const UINT32 kind = self->hevc ? first >> 1 & 63 : first & 31;
+	return self->hevc ? kind >= 32 && kind <= 34 : kind == 7 || kind == 8;
+}
+
+/* Keeps the parameter sets of a sample, each after a start code of four bytes. */
+static void read_header(encoder *self, const BYTE *bytes, UINT32 size)
+{
+	static const BYTE start[4] = {0, 0, 0, 1};
+	UINT32 at = next_start(bytes, size, 0), kept = 0;
+	/* Each set is at least four bytes with its start code, which grows by one at most. */
+	BYTE *const header = CoTaskMemAlloc(size + size / 4 + 4);
+	while (header && at + 3 < size) {
+		const UINT32 begin = at + 3, next = next_start(bytes, size, begin);
+		UINT32 end = next;
+		/* Zeros before a start code belong to it. */
+		while (next < size && end > begin && !bytes[end - 1])
+			--end;
+		if (parameter_set(self, bytes[begin])) {
+			CopyMemory(header + kept, start, sizeof start);
+			CopyMemory(header + kept + sizeof start, bytes + begin, end - begin);
+			kept += sizeof start + end - begin;
+		}
+		at = next;
+	}
+	if (!kept) {
+		CoTaskMemFree(header);
+		return;
+	}
+	forget_header(self);
+	self->header = header;
+	self->header_size = kept;
+}
