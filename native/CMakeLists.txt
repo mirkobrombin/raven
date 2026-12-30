@@ -7534,6 +7534,14 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_custom_target(listview_selection_fixture${width} ALL DEPENDS ${listview_selection_client})
                     add_test(NAME native_listview_selection_x${width} COMMAND raven --run-process --execution=native --timeout-ms=20000 ${listview_selection_client})
                     set_tests_properties(native_listview_selection_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                    set(wheel_controls_client ${CMAKE_CURRENT_BINARY_DIR}/wheel-controls${width}.exe)
+                    add_custom_command(OUTPUT ${wheel_controls_client}
+                        COMMAND ${webservices_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${webservices_entry},--no-insert-timestamp
+                            -o ${wheel_controls_client} ${LOADER_SOURCES}/wheel_controls_client.c -lcomctl32 -luser32 -lkernel32
+                        DEPENDS ${LOADER_SOURCES}/wheel_controls_client.c VERBATIM)
+                    add_custom_target(wheel_controls_fixture${width} ALL DEPENDS ${wheel_controls_client})
+                    add_test(NAME native_wheel_controls_x${width} COMMAND raven --run-process --execution=native --timeout-ms=20000 ${wheel_controls_client})
+                    set_tests_properties(native_wheel_controls_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                     set(draw_text_client ${CMAKE_CURRENT_BINARY_DIR}/draw-text${width}.exe)
                     add_custom_command(OUTPUT ${draw_text_client}
                         COMMAND ${webservices_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${webservices_entry},--no-insert-timestamp
