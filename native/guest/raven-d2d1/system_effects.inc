@@ -362,3 +362,66 @@ static void mix_pixels(struct effect *effect, const float *source, float *destin
 				destination[at * 4 + channel] *= source[at * 4 + 3];
 	}
 }
+
+/* ---- effects that place an image elsewhere ----
+ * An affine transform, a scale and a transform in space of a flat image are all a matrix of nine: a point of the output, brought back
+ * through its inverse, is where the input is read. */
+enum { SCALE_FACTOR = 0, SCALE_CENTER = 1, SCALE_INTERPOLATION = 2, SCALE_BORDER = 3 };
+enum { SAMPLE_NEAREST, SAMPLE_LINEAR };
+
+struct placement {
+	/* Rows for x, y and w, on columns: x' = m[0] x + m[1] y + m[2]. */
+	float m[9];
+	UINT32 interpolation, border;
+	/* A move by whole pixels, which reads no pixel's neighbours. */
+	BOOL exact;
+};
+
+static BOOL placement_of(struct effect *effect, struct placement *placed)
+{
+	const CLSID *clsid = &effect->clsid;
+	float *m = placed->m;
+	memset(placed, 0, sizeof(*placed));
+	m[0] = m[4] = m[8] = 1;
+	placed->interpolation = SAMPLE_LINEAR;
+	if (same_guid(clsid, &CLSID_D2D12DAffineTransform)) {
+		D2D1_MATRIX_3X2_F matrix = {{{1, 0, 0, 1, 0, 0}}};
+		effect_property(effect, D2D1_2DAFFINETRANSFORM_PROP_TRANSFORM_MATRIX, &matrix, sizeof(matrix));
+		effect_property(effect, D2D1_2DAFFINETRANSFORM_PROP_INTERPOLATION_MODE, &placed->interpolation, sizeof(UINT32));
+		effect_property(effect, D2D1_2DAFFINETRANSFORM_PROP_BORDER_MODE, &placed->border, sizeof(UINT32));
+		m[0] = matrix._11;
+		m[1] = matrix._21;
+		m[2] = matrix._31;
+		m[3] = matrix._12;
+		m[4] = matrix._22;
+		m[5] = matrix._32;
+	} else if (same_guid(clsid, &CLSID_D2D1Scale)) {
+		D2D1_POINT_2F factor = {1, 1}, center = {0, 0};
+		effect_property(effect, SCALE_FACTOR, &factor, sizeof(factor));
+		effect_property(effect, SCALE_CENTER, &center, sizeof(center));
+		effect_property(effect, SCALE_INTERPOLATION, &placed->interpolation, sizeof(UINT32));
+		effect_property(effect, SCALE_BORDER, &placed->border, sizeof(UINT32));
+		m[0] = factor.x;
+		m[2] = center.x - center.x * factor.x;
+		m[4] = factor.y;
+		m[5] = center.y - center.y * factor.y;
+	} else if (same_guid(clsid, &CLSID_D2D13DTransform)) {
+		D2D1_MATRIX_4X4_F matrix = {{{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}}};
+		effect_property(effect, 0, &placed->interpolation, sizeof(UINT32));
+		effect_property(effect, 1, &placed->border, sizeof(UINT32));
+		effect_property(effect, 2, &matrix, sizeof(matrix));
+		m[0] = matrix._11;
+		m[1] = matrix._21;
+		m[2] = matrix._41;
+		m[3] = matrix._12;
+		m[4] = matrix._22;
+		m[5] = matrix._42;
+		m[6] = matrix._14;
+		m[7] = matrix._24;
+		m[8] = matrix._44;
+	} else
+		return FALSE;
+	placed->exact = m[0] == 1 && m[4] == 1 && m[8] == 1 && !m[1] && !m[3] && !m[6] && !m[7] && m[2] == (float)float_edge(m[2], FALSE) &&
+		m[5] == (float)float_edge(m[5], FALSE);
+	return TRUE;
+}
