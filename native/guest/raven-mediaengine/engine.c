@@ -574,3 +574,80 @@ static HRESULT WINAPI engine_marker(IMFMediaEngineEx *face, double *out)
 }
 
 /* ---- What a flat screen and one speaker leave without a choice ---- */
+
+static WINBOOL WINAPI engine_stereo(IMFMediaEngineEx *face) { return FALSE; }
+static HRESULT WINAPI engine_packing(IMFMediaEngineEx *face, MF_MEDIA_ENGINE_S3D_PACKING_MODE *out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = MF_MEDIA_ENGINE_S3D_PACKING_MODE_NONE;
+	return S_OK;
+}
+static HRESULT WINAPI engine_set_packing(IMFMediaEngineEx *face, MF_MEDIA_ENGINE_S3D_PACKING_MODE mode)
+{
+	return mode == MF_MEDIA_ENGINE_S3D_PACKING_MODE_NONE ? S_OK : MF_E_UNSUPPORTED_D3D_TYPE;
+}
+static HRESULT WINAPI engine_stereo_output(IMFMediaEngineEx *face, MF3DVideoOutputType *out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = MF3DVideoOutputType_BaseView;
+	return S_OK;
+}
+static HRESULT WINAPI engine_set_stereo_output(IMFMediaEngineEx *face, MF3DVideoOutputType type)
+{
+	return type == MF3DVideoOutputType_BaseView ? S_OK : MF_E_UNSUPPORTED_D3D_TYPE;
+}
+/* A swap chain of the engine's own, for a program that composes its window, is not made. */
+static HRESULT WINAPI engine_windowless(IMFMediaEngineEx *face, WINBOOL wanted) { return wanted ? E_NOTIMPL : S_OK; }
+static HRESULT WINAPI engine_swapchain(IMFMediaEngineEx *face, HANDLE *out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	return E_NOTIMPL;
+}
+static HRESULT WINAPI engine_mirror(IMFMediaEngineEx *face, WINBOOL wanted) { return wanted ? E_NOTIMPL : S_OK; }
+
+#define NUMBER(get, set, field) \
+	static HRESULT WINAPI get(IMFMediaEngineEx *face, UINT32 *out) \
+	{ \
+		if (!out) \
+			return E_POINTER; \
+		*out = ENGINE(face)->field; \
+		return S_OK; \
+	} \
+	KEEP(set, UINT32, field, wanted)
+
+NUMBER(engine_category, engine_set_category, category)
+NUMBER(engine_role, engine_set_role, role)
+
+static HRESULT WINAPI engine_real_time(IMFMediaEngineEx *face, WINBOOL *out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = (ENGINE(face)->flags & MF_MEDIA_ENGINE_REAL_TIME_MODE) != 0;
+	return S_OK;
+}
+static HRESULT WINAPI engine_set_real_time(IMFMediaEngineEx *face, WINBOOL wanted)
+{
+	const HRESULT status = enter(ENGINE(face));
+	if (FAILED(status))
+		return status;
+	ENGINE(face)->flags = (ENGINE(face)->flags & ~(DWORD)MF_MEDIA_ENGINE_REAL_TIME_MODE) | (wanted ? MF_MEDIA_ENGINE_REAL_TIME_MODE : 0);
+	return leave(ENGINE(face), S_OK);
+}
+
+static IMFMediaEngineExVtbl engine_table = {engine_query, engine_reference, engine_release, engine_error, engine_set_error, engine_elements,
+	engine_set_source, engine_source, engine_network, engine_preload, engine_set_preload, engine_buffered, engine_load, engine_can_play, engine_ready,
+	engine_seeking, engine_time, engine_set_time, engine_start_time, engine_duration, engine_paused, engine_usual_rate, engine_set_usual_rate, engine_rate,
+	engine_set_rate, engine_played, engine_seekable, engine_ended, engine_autoplay, engine_set_autoplay, engine_loop, engine_set_loop, engine_play,
+	engine_pause, engine_muted, engine_set_muted, engine_volume, engine_set_volume, engine_has_video, engine_has_audio, engine_size, engine_aspect,
+	engine_shutdown, engine_transfer, engine_tick, engine_set_stream, engine_statistics, engine_update, engine_balance, engine_set_balance,
+	engine_rate_supported, engine_step, engine_characteristics, engine_attribute, engine_streams, engine_stream_attribute, engine_selection, engine_select,
+	engine_apply_selections, engine_protected, engine_add_effect, engine_add_effect, engine_remove_effects, engine_set_marker, engine_marker,
+	engine_cancel_marker, engine_stereo, engine_packing, engine_set_packing, engine_stereo_output, engine_set_stereo_output, engine_windowless,
+	engine_swapchain, engine_mirror, engine_category, engine_set_category, engine_role, engine_set_role, engine_real_time, engine_set_real_time,
+	engine_set_time_ex, engine_set_ticks};
+
+/* ---- A new one ---- */
