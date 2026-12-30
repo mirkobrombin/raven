@@ -125,7 +125,15 @@ std::string describe_text(NativeProcess &process, uint64_t address)
 	if (address < 0x10000 || address >= 0x800000000000ULL)
 		return {};
 	try {
-		const auto bytes = process.read_memory(address, std::min<uint64_t>(1000, 4096 - (address & 4095)));
+		const auto rest = std::min<uint64_t>(1000, 4096 - (address & 4095));
+		auto bytes = process.read_memory(address, rest);
+		// A text goes on in the next page, when there is one.
+		if (rest < 1000)
+			try {
+				const auto more = process.read_memory(address + rest, 1000 - rest);
+				bytes.insert(bytes.end(), more.begin(), more.end());
+			} catch (const std::runtime_error &) {
+			}
 		if (bytes.size() < 4)
 			return {};
 		const bool wide = bytes[1] == 0 && bytes[0] >= 32 && bytes[0] < 127 && bytes[2] >= 32 && bytes[2] < 127 && bytes[3] == 0;
