@@ -91,3 +91,64 @@ static int open_all(void)
 	CHECK(acquire && release);
 	return 0;
 }
+
+static int check_buffer(void)
+{
+	D3D11_BUFFER_DESC about = {64 * 4, D3D11_USAGE_DEFAULT, D3D11_BIND_VERTEX_BUFFER};
+	const share_buffer make = extension(share_buffer, clCreateFromD3D11BufferKHR);
+	UINT values[64], back[64], index, kind = 0;
+	D3D11_SUBRESOURCE_DATA from = {values};
+	D3D11_MAPPED_SUBRESOURCE mapped;
+	ID3D11Buffer *buffer, *copy;
+	void *resource = NULL;
+	object shared, plain, event = NULL;
+	SIZE_T size = 0;
+	ULONG held;
+	int error = 1;
+	for (index = 0; index < 64; ++index)
+		values[index] = index * 3 + 1;
+	CHECK(SUCCEEDED(ID3D11Device_CreateBuffer(direct, &about, &from, &buffer)));
+	held = references(buffer);
+	CHECK((shared = make(context, 1, buffer, &error)) && !error);
+	CHECK(!make(context, 1, buffer, &error) && error == -1007);
+	CHECK(!make(context, 8, buffer, &error) && error == -30);
+	CHECK(!call(ask, clGetMemObjectInfo)(shared, 0x1102, sizeof size, &size, NULL) && size == sizeof values);
+	CHECK(!call(ask, clGetMemObjectInfo)(shared, 0x401e, sizeof resource, &resource, NULL) && resource == buffer);
+	CHECK(release(queue, 1, &shared, 0, NULL, NULL) == -1009);
+	CHECK(!acquire(queue, 1, &shared, 0, NULL, &event) && event);
+	CHECK(!call(ask, clGetEventInfo)(event, 0x11d1, sizeof kind, &kind, NULL) && kind == 0x4020);
+	call(on_one, clReleaseEvent)(event);
+	CHECK(acquire(queue, 1, &shared, 0, NULL, NULL) == -1008);
+	CHECK(!call(move, clEnqueueReadBuffer)(queue, shared, 1, 0, sizeof back, back, 0, NULL, NULL));
+	for (index = 0; index < 64; ++index)
+		CHECK(back[index] == values[index]);
+	for (index = 0; index < 64; ++index)
+		back[index] = 1000 - index;
+	CHECK(!call(move, clEnqueueWriteBuffer)(queue, shared, 0, 0, sizeof back, back, 0, NULL, NULL));
+	CHECK(!release(queue, 1, &shared, 0, NULL, NULL));
+	about.Usage = D3D11_USAGE_STAGING;
+	about.BindFlags = 0;
+	about.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+	CHECK(SUCCEEDED(ID3D11Device_CreateBuffer(direct, &about, NULL, &copy)));
+	ID3D11DeviceContext_CopyResource(immediate, (ID3D11Resource *)copy, (ID3D11Resource *)buffer);
+	CHECK(SUCCEEDED(ID3D11DeviceContext_Map(immediate, (ID3D11Resource *)copy, 0, D3D11_MAP_READ, 0, &mapped)));
+	for (index = 0; index < 64; ++index)
+		CHECK(((const UINT *)mapped.pData)[index] == 1000 - index);
+	ID3D11DeviceContext_Unmap(immediate, (ID3D11Resource *)copy, 0);
+	ID3D11Buffer_Release(copy);
+	CHECK((plain = call(make_buffer, clCreateBuffer)(context, 1, 64, NULL, &error)) && !error);
+	CHECK(acquire(queue, 1, &plain, 0, NULL, NULL) == -38 && !acquire(queue, 0, NULL, 0, NULL, NULL));
+	CHECK(call(ask, clGetMemObjectInfo)(plain, 0x401e, sizeof resource, &resource, NULL) == -1007);
+	call(on_one, clReleaseMemObject)(plain);
+	/* Its last reference gives the resource back. */
+	CHECK(!call(on_one, clRetainMemObject)(shared) && !call(on_one, clReleaseMemObject)(shared) && references(buffer) > held);
+	CHECK(!call(on_one, clReleaseMemObject)(shared) && references(buffer) == held);
+	about.Usage = D3D11_USAGE_IMMUTABLE;
+	about.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+	about.CPUAccessFlags = 0;
+	CHECK(SUCCEEDED(ID3D11Device_CreateBuffer(direct, &about, &from, &copy)));
+	CHECK(!make(context, 1, copy, &error) && error == -1007);
+	ID3D11Buffer_Release(copy);
+	ID3D11Buffer_Release(buffer);
+	return 0;
+}
