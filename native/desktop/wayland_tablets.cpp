@@ -208,3 +208,47 @@ void WaylandTablets::add_tool(zwp_tablet_tool_v2 *proxy)
 	zwp_tablet_tool_v2_add_listener(proxy, &ToolEvents::of_tool(), tool.get());
 	tools.push_back(std::move(tool));
 }
+
+// What a pen did comes in several events, which belong together up to the end of their frame.
+void WaylandTablets::end_frame(Tool &tool)
+{
+	const auto &state = tool.state;
+	if (!state.in_range && !tool.reported)
+		return;
+	tool.reported = state.in_range;
+	DesktopEvent event{state.in_range ? tool.window : 0, 0, 0, 0, DesktopEventKind::pen, int32_t(std::floor(state.x)), int32_t(std::floor(state.y))};
+	event.pen = std::make_shared<PenState>(state);
+	host.report(std::move(event));
+}
+
+void WaylandTablets::show_cursor(uint32_t shape, const std::shared_ptr<const CursorPicture> &picture, wp_cursor_shape_manager_v1 *shapes,
+	const std::function<std::unique_ptr<WaylandCursor>()> &make)
+{
+	for (const auto &tool : tools) {
+		if (!tool->arrival || !tool->window)
+			continue;
+		if (picture) {
+			if (!tool->cursor)
+				tool->cursor = make();
+			tool->cursor->show([proxy = tool->proxy](uint32_t serial, wl_surface *surface, int32_t x, int32_t y) {
+				zwp_tablet_tool_v2_set_cursor(proxy, serial, surface, x, y);
+			}, tool->arrival, picture);
+			continue;
+		}
+		if (tool->cursor)
+			tool->cursor->release();
+		if (!shape)
+			zwp_tablet_tool_v2_set_cursor(tool->proxy, tool->arrival, nullptr, 0, 0);
+#ifdef RAVEN_WAYLAND_CURSOR_SHAPE
+		else if (shapes) {
+			if (!tool->shape_device)
+				tool->shape_device = wp_cursor_shape_manager_v1_get_tablet_tool_v2(shapes, tool->proxy);
+			wp_cursor_shape_device_v1_set_shape(tool->shape_device, tool->arrival, shape);
+		}
+#else
+		(void)shapes;
+#endif
+	}
+}
+
+}
