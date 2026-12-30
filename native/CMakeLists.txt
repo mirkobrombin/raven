@@ -7360,6 +7360,15 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     DEPENDS ${webservices_source}/webservices.c VERBATIM)
                 add_custom_target(webservices_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/webservices.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/webservices.dll)
                 set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/webservices.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/webservices.dll)
+                # The tray of the Linux desktop is played on a session bus of the test's own, through GLib's bindings.
+                find_program(RAVEN_DBUS_DAEMON dbus-daemon)
+                set(RAVEN_DBUS_TESTS OFF)
+                if(RAVEN_DBUS_DAEMON)
+                    execute_process(COMMAND ${Python3_EXECUTABLE} -c "from gi.repository import Gio" RESULT_VARIABLE dbus_result OUTPUT_QUIET ERROR_QUIET)
+                    if(dbus_result EQUAL 0)
+                        set(RAVEN_DBUS_TESTS ON)
+                    endif()
+                endif()
                 foreach(width 64 32)
                     set(webservices_client ${CMAKE_CURRENT_BINARY_DIR}/webservices-client${width}.exe)
                     if(width EQUAL 64)
@@ -7560,6 +7569,18 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_custom_target(wheel_controls_fixture${width} ALL DEPENDS ${wheel_controls_client})
                     add_test(NAME native_wheel_controls_x${width} COMMAND raven --run-process --execution=native --timeout-ms=20000 ${wheel_controls_client})
                     set_tests_properties(native_wheel_controls_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                    # An icon of the notification area on a session bus of the test's own, whose tray the script plays.
+                    if(RAVEN_DBUS_TESTS)
+                        set(tray_icon_client ${CMAKE_CURRENT_BINARY_DIR}/tray-icon${width}.exe)
+                        add_custom_command(OUTPUT ${tray_icon_client}
+                            COMMAND ${webservices_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${webservices_entry},--no-insert-timestamp
+                                -o ${tray_icon_client} ${LOADER_SOURCES}/tray_icon_client.c -lshell32 -luser32 -lkernel32
+                            DEPENDS ${LOADER_SOURCES}/tray_icon_client.c VERBATIM)
+                        add_custom_target(tray_icon_fixture${width} ALL DEPENDS ${tray_icon_client})
+                        add_test(NAME native_tray_icon_x${width} COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/native-tray.py
+                            $<TARGET_FILE:raven> ${tray_icon_client} ${CMAKE_CURRENT_BINARY_DIR}/tray-icon-work${width})
+                        set_tests_properties(native_tray_icon_x${width} PROPERTIES TIMEOUT 120)
+                    endif()
                     set(list_groups_client ${CMAKE_CURRENT_BINARY_DIR}/list-groups${width}.exe)
                     add_custom_command(OUTPUT ${list_groups_client}
                         COMMAND ${webservices_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${webservices_entry},--no-insert-timestamp

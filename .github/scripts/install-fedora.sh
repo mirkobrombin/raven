@@ -30,6 +30,8 @@ build=(
     msitools
     # Display tests start their own headless labwc or Xvfb, and the configure step registers them only when it finds these tools.
     labwc grim wlrctl wtype wl-clipboard wlr-randr xorg-x11-server-Xvfb openbox xdotool xclip xkeyboard-config python3-pillow
+    # The tray test plays the desktop's side on a session bus of its own.
+    dbus-daemon python3-gobject-base
     # The .NET workflow builds its WinForms window with Mono's mcs, which the configure step looks for.
     mono-devel
     # XAudio2's xWMA voices and media files are decoded by GStreamer, whose tests the configure step registers only when it finds the
