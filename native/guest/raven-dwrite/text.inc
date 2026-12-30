@@ -606,6 +606,36 @@ static float *measure_text(TextLayout *layout)
 	return advances;
 }
 
+/* A tab reaches the next multiple of the tab stop. */
+static float tab_advance(const TextLayout *layout, float pen, float plain)
+{
+	return layout->tab > 0 ? layout->tab - (pen - (float)(int)(pen / layout->tab) * layout->tab) : plain;
+}
+
+/* Gives the tabs of a line their width and adds up its advances. The width without the white space at its end is the sum up to there, not
+ * a difference: a program lays a text out in exactly the width it was told, and it has to fit. */
+static void measure_line(const TextLayout *layout, TextLine *line, UINT32 content_end, float *with_space)
+{
+	UINT32 index, unit;
+	float pen = 0;
+	for (index = 0; index < line->run_count; ++index) {
+		TextRun *run = &line->runs[index];
+		run->width = 0;
+		for (unit = 0; unit < run->length; ++unit) {
+			float *advance = &run->advances[run->cluster_map[unit]];
+			if (unit && run->cluster_map[unit] == run->cluster_map[unit - 1])
+				continue;
+			if (layout->text[run->start + unit] == '\t')
+				*advance = tab_advance(layout, pen, *advance);
+			pen += *advance;
+			run->width += *advance;
+			if (run->start + unit < content_end)
+				line->width = pen;
+		}
+	}
+	*with_space = pen;
+}
+
 static void relayout(TextLayout *layout)
 {
 	UINT32 position = 0, capacity = 0;
@@ -631,8 +661,8 @@ static void relayout(TextLayout *layout)
 				hard = TRUE;
 				break;
 			}
-			if (c == '\t' && layout->tab > 0)
-				advance = layout->tab - (float)(int)(width / layout->tab) * layout->tab;
+			if (c == '\t')
+				advance = tab_advance(layout, width, advance);
 			if (width + advance > limit && end > start && c != ' ' && c != '\t') {
 				if (brk > start) {
 					end = brk;
@@ -733,22 +763,10 @@ static void relayout(TextLayout *layout)
 			}
 		}
 		{
-			UINT32 run;
-			for (run = 0; run < line->run_count; ++run)
-				line->width += line->runs[run].width;
-		}
-		/* Spaces at the end of a line do not count toward its width. */
-		{
-			float spaces = 0;
-			UINT32 index;
-			for (index = 0; index < trailing && line->run_count; ++index) {
-				TextRun *last = &line->runs[line->run_count - 1];
-				UINT32 glyph = (UINT32)last->cluster_map[end - last->start - 1 - index];
-				spaces += last->advances[glyph];
-			}
-			if (line->width > layout->widest_with_space)
-				layout->widest_with_space = line->width;
-			line->width -= spaces;
+			float with_space;
+			measure_line(layout, line, content_end, &with_space);
+			if (with_space > layout->widest_with_space)
+				layout->widest_with_space = with_space;
 		}
 		if (layout->spacing_method == DWRITE_LINE_SPACING_METHOD_UNIFORM && layout->line_spacing > 0) {
 			line->height = layout->line_spacing;
@@ -1391,7 +1409,7 @@ static TextLayout *make_layout(const WCHAR *text, UINT32 length, const WCHAR *fa
 	layout->ppd = 1.0f;
 	layout->is_layout = is_layout;
 	layout->dirty = TRUE;
-	layout->tab = 0;
+	layout->tab = size * 4;
 	return layout;
 }
 
