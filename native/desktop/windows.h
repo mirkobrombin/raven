@@ -582,6 +582,10 @@ private:
 	void menu_letter(size_t level,uint32_t letter);
 	std::optional<size_t> menu_bar_mnemonic(uint64_t window,uint32_t letter) const;
 	void menu_open_bar(uint64_t window,size_t index);
+	// The menu bar taken by the keyboard: an item is highlighted and nothing dropped down yet.
+	void menu_enter_bar(uint64_t window);
+	void menu_bar_highlight(size_t index);
+	void menu_bar_typed(const KeyboardKey &key);
 	void menu_open_popup(uint64_t menu,uint64_t parent,int32_t x,int32_t y);
 	void menu_render(MenuPopup &popup);
 	uint32_t menu_background(const DesktopMenu &menu,uint32_t usual) const;
@@ -591,6 +595,8 @@ private:
 	void menu_close();
 	// A menu TrackPopupMenu shows waits for its answer: the command chosen is kept here instead of being posted.
 	bool menu_tracking=false;
+	// An ALT that closed a menu and has not gone up yet.
+	bool menu_key_spent=false;
 	uint64_t tracked_command=0;
 	uint64_t track_popup_menu(uint64_t menu,uint32_t flags,int32_t x,int32_t y,uint64_t window);
 	void nonclient_pointer(uint64_t window,uint64_t hit,uint32_t message,int32_t x,int32_t y);

@@ -506,11 +506,67 @@ void NativeWindows::menu_left()
 	}
 }
 
+void NativeWindows::menu_bar_highlight(size_t index)
+{
+	const auto *owner = std::as_const(objects).window(open_menu_window);
+	const auto *bar = owner ? objects.menu(owner->menu) : nullptr;
+	if (!bar || index >= bar->items.size())
+		return;
+	open_menu_item = index;
+	const auto &item = bar->items[index];
+	const uint64_t flags = 0x80 | (item.submenu ? 0x10U : 0U) | ((item.state & item_grayed) ? 0x3U : 0U), handle = owner->menu;
+	send(open_menu_window, 0x11f, (item.submenu ? index : item.id) | (flags << 16), handle);
+	if (std::as_const(objects).window(open_menu_window))
+		present(open_menu_window);
+}
+
+void NativeWindows::menu_enter_bar(uint64_t window)
+{
+	const auto *owner = std::as_const(objects).window(window);
+	const auto *bar = owner ? objects.menu(owner->menu) : nullptr;
+	if (menu_active() || menu_tracking || !bar || bar->items.empty())
+		return;
+	const auto menu = owner->menu;
+	open_menu_window = window;
+	send(window, 0x211, 0, 0);
+	send(window, 0x116, menu, 0);
+	menu_bar_highlight(0);
+}
+
+void NativeWindows::menu_bar_typed(const KeyboardKey &key)
+{
+	const auto *owner = std::as_const(objects).window(open_menu_window);
+	const auto *bar = owner ? objects.menu(owner->menu) : nullptr;
+	const size_t count = bar ? bar->items.size() : 0, at = open_menu_item.value_or(0);
+	if (key.code == 0x1b || !count) {
+		menu_close();
+	} else if (key.code == 0x27 || key.code == 0x25) {
+		menu_bar_highlight((at + (key.code == 0x27 ? 1 : count - 1)) % count);
+	} else if (key.code == 0x28 || key.code == 0x26 || key.code == 0x0d) {
+		menu_open_bar(open_menu_window, at);
+		if (!popups.empty())
+			menu_typed({0x28, 0, 0, false});
+	} else if (const auto index = key.character ? menu_bar_mnemonic(open_menu_window, key.character) : std::nullopt) {
+		menu_open_bar(open_menu_window, *index);
+	}
+}
+
 // A key pressed while a menu is open.
 void NativeWindows::menu_typed(const KeyboardKey &key)
 {
-	if (popups.empty())
+	// ALT and F10 leave the menu as they lead to it. The ALT going up again is then no new one.
+	if (key.code == 0x12 || key.code == 0x79) {
+		menu_close();
+		if (key.code == 0x12) {
+			record_key(vk_delivered, key.code, uint64_t(key.scan) << 16 | uint64_t(key.extended) << 24, true);
+			menu_key_spent = true;
+		}
 		return;
+	}
+	if (popups.empty()) {
+		menu_bar_typed(key);
+		return;
+	}
 	auto &top = popups.back();
 	const auto *menu = objects.menu(top.menu);
 	if (!menu)
@@ -604,8 +660,12 @@ bool NativeWindows::menu_event(const DesktopEvent &event)
 			else if (!hit)
 				menu_highlight(*level, std::nullopt);
 		} else if (event.window == open_menu_window) {
-			if (const auto hit = bar_at(event.x, event.y); hit && (!open_menu_item || *hit != *open_menu_item))
-				menu_open_bar(open_menu_window, *hit);
+			if (const auto hit = bar_at(event.x, event.y); hit && (!open_menu_item || *hit != *open_menu_item)) {
+				if (popups.empty())
+					menu_bar_highlight(*hit);
+				else
+					menu_open_bar(open_menu_window, *hit);
+			}
 		}
 		return true;
 	}
@@ -623,7 +683,7 @@ bool NativeWindows::menu_event(const DesktopEvent &event)
 		}
 		if (pressed) {
 			const auto hit = event.window == open_menu_window ? bar_at(event.x, event.y) : std::nullopt;
-			if (hit && open_menu_item && *hit == *open_menu_item)
+			if (hit && open_menu_item && *hit == *open_menu_item && !popups.empty())
 				menu_close();
 			else if (hit)
 				menu_open_bar(open_menu_window, *hit);
@@ -655,6 +715,9 @@ void NativeWindows::menu_letter(size_t, uint32_t) {}
 void NativeWindows::menu_right() {}
 void NativeWindows::menu_left() {}
 void NativeWindows::menu_typed(const KeyboardKey &) {}
+void NativeWindows::menu_bar_highlight(size_t) {}
+void NativeWindows::menu_enter_bar(uint64_t) {}
+void NativeWindows::menu_bar_typed(const KeyboardKey &) {}
 bool NativeWindows::menu_event(const DesktopEvent &) { return false; }
 uint64_t NativeWindows::track_popup_menu(uint64_t, uint32_t, int32_t, int32_t, uint64_t) { throw uint32_t(120); }
 void NativeWindows::system_menu_open(uint64_t, int32_t, int32_t) {}
