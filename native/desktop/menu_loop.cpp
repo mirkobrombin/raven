@@ -427,6 +427,25 @@ uint64_t NativeWindows::track_popup_menu(uint64_t menu, uint32_t flags, int32_t 
 	return command ? 1 : 0;
 }
 
+// Chooses the item with a letter for its mnemonic.
+void NativeWindows::menu_letter(size_t level, uint32_t letter)
+{
+	const auto *menu = objects.menu(popups[level].menu);
+	const auto wanted = char16_t(letter >= 'A' && letter <= 'Z' ? letter + 32 : letter);
+	for (size_t index = 0; index < menu->items.size(); ++index) {
+		const auto &text = menu->items[index].text;
+		for (size_t at = 0; at + 1 < text.size(); ++at)
+			if (text[at] == u'&' && text[at + 1] != u'&') {
+				const auto mark = char16_t(text[at + 1] >= u'A' && text[at + 1] <= u'Z' ? text[at + 1] + 32 : text[at + 1]);
+				if (mark == wanted && is_enabled(menu->items[index])) {
+					menu_select(level, index);
+					return;
+				}
+				break;
+			}
+	}
+}
+
 bool NativeWindows::menu_event(const DesktopEvent &event)
 {
 	const bool in_popup = event.window >= 0x7b000000ULL && event.window < next_popup;
@@ -577,19 +596,7 @@ bool NativeWindows::menu_event(const DesktopEvent &event)
 					menu_open_bar(open_menu_window, (*open_menu_item + bar->items.size() - 1) % bar->items.size());
 			}
 		} else if (key.character) {
-			const auto wanted = char16_t(key.character >= 'A' && key.character <= 'Z' ? key.character + 32 : key.character);
-			for (size_t index = 0; index < menu->items.size(); ++index) {
-				const auto &text = menu->items[index].text;
-				for (size_t at = 0; at + 1 < text.size(); ++at)
-					if (text[at] == u'&' && text[at + 1] != u'&') {
-						const auto mark = char16_t(text[at + 1] >= u'A' && text[at + 1] <= u'Z' ? text[at + 1] + 32 : text[at + 1]);
-						if (mark == wanted && is_enabled(menu->items[index])) {
-							menu_select(level, index);
-							return true;
-						}
-						break;
-					}
-			}
+			menu_letter(level, key.character);
 		}
 		return true;
 	}
@@ -604,6 +611,7 @@ void NativeWindows::menu_close() {}
 void NativeWindows::menu_open_bar(uint64_t, size_t) {}
 void NativeWindows::menu_highlight(size_t, std::optional<size_t>) {}
 void NativeWindows::menu_select(size_t, size_t) {}
+void NativeWindows::menu_letter(size_t, uint32_t) {}
 bool NativeWindows::menu_event(const DesktopEvent &) { return false; }
 uint64_t NativeWindows::track_popup_menu(uint64_t, uint32_t, int32_t, int32_t, uint64_t) { throw uint32_t(120); }
 void NativeWindows::system_menu_open(uint64_t, int32_t, int32_t) {}

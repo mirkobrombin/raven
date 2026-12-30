@@ -576,6 +576,7 @@ private:
 	uint64_t next_popup=0x7b000000;
 	bool menu_active() const { return open_menu_item.has_value() || !popups.empty(); }
 	bool menu_event(const DesktopEvent &event);
+	void menu_letter(size_t level,uint32_t letter);
 	void menu_open_bar(uint64_t window,size_t index);
 	void menu_open_popup(uint64_t menu,uint64_t parent,int32_t x,int32_t y);
 	void menu_render(MenuPopup &popup);
