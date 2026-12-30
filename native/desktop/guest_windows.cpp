@@ -644,3 +644,99 @@ void NativeWindows::send_guest_event(uint64_t guest, const DesktopEvent &event)
 	data.insert(data.end(), event.keymap.begin(), event.keymap.end());
 	tell_guest(guest, news_event, data);
 }
+
+// An event of the holder's host window arrives in the guest's process as one of its own: positions are those in the holder's client
+// area, or in the popup.
+void NativeWindows::take_guest_event(uint64_t guest, const std::vector<uint8_t> &data)
+{
+	Unpacker reader{data};
+	PackedEvent packed;
+	if (!reader.take(packed) || packed.kind > uint32_t(DesktopEventKind::moved) || reader.left() < size_t(packed.held) * 4 + packed.keymap)
+		return;
+	DesktopEvent event{objects.window_root(guest), packed.message, packed.wparam, packed.lparam, DesktopEventKind(packed.kind), packed.x, packed.y};
+	event.held_keys.resize(packed.held);
+	for (auto &key : event.held_keys)
+		reader.take(key);
+	event.keymap.assign(data.begin() + ptrdiff_t(reader.at), data.begin() + ptrdiff_t(reader.at + packed.keymap));
+	if (event.kind == DesktopEventKind::keyboard_focus)
+		event.window = event.lparam ? event.window : 0;
+	else if (event.kind == DesktopEventKind::key || event.kind == DesktopEventKind::modifiers || event.kind == DesktopEventKind::keymap)
+		event.window = 0;
+	else
+		pointer_holder = holder_of(guest);
+	note_arrival(event);
+	publish_async_keys();
+	pending_events.push_back(event);
+	queue_changed(input_thread(event), 0x8);
+}
+
+// The keyboard came to a guest of this process: its window that asked for it keeps it, and the keys held already are known.
+bool NativeWindows::guest_keyboard(const DesktopEvent &event)
+{
+	const auto *window = event.window ? std::as_const(objects).window(event.window) : nullptr;
+	if (event.kind != DesktopEventKind::keyboard_focus || !window || !window->stand_in)
+		return false;
+	focus_leaving = false;
+	key_down = {};
+	for (const auto key : event.held_keys)
+		if (key < key_down.size())
+			key_down[key] = true;
+	key_translation.reset();
+	if (!focus && std::as_const(objects).window(event.lparam))
+		set_focus(event.lparam);
+	return true;
+}
+
+// A window of this process took or lost the keyboard: the holder, which has it from the host, hands it on.
+void NativeWindows::tell_focus(uint64_t handle)
+{
+	if (!own_window(handle)) {
+		tell_guest(handle, news_focus_holder, {});
+		return;
+	}
+	const auto guest = guest_of(handle);
+	if (!guest)
+		return;
+	std::vector<uint8_t> data;
+	pack(data, guest);
+	tell_guest(holder_of(guest), news_focus, data);
+}
+
+void NativeWindows::focus_guest(uint64_t holder, uint64_t guest)
+{
+	if (guest_focus == guest || !own_window(holder))
+		return;
+	const auto root = objects.window_root(holder);
+	// The program may focus a window of its own as it is activated; the guest asked last, so it has the keyboard in the end.
+	if (active && active != root)
+		activate(root);
+	if (focus)
+		set_focus(0);
+	guest_focus = guest;
+	guest_focus_root = root;
+	if (guest_focus == guest && active == root)
+		give_guest_keyboard();
+}
+
+void NativeWindows::give_guest_keyboard()
+{
+	if (!host_keymap.empty()) {
+		DesktopEvent layout{0, 0, 0, 0, DesktopEventKind::keymap};
+		layout.keymap = host_keymap;
+		send_guest_event(guest_focus, layout);
+	}
+	if (host_modifiers)
+		send_guest_event(guest_focus, *host_modifiers);
+	DesktopEvent enter{0, 0, 0, guest_focus, DesktopEventKind::keyboard_focus};
+	for (uint32_t key = 0; key < key_down.size(); ++key)
+		if (key_down[key])
+			enter.held_keys.push_back(key);
+	send_guest_event(guest_focus, enter);
+}
+
+void NativeWindows::type_guest_key(uint32_t vk, uint32_t scan, uint32_t flags)
+{
+	std::vector<uint8_t> data;
+	pack(data, std::array<uint32_t, 3>{vk, scan, flags});
+	tell_guest(guest_focus, news_typed, data);
+}
