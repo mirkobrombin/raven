@@ -1928,6 +1928,11 @@ void NativeWindows::place_pointer(const DesktopEvent &event,uint32_t message,uin
 		fprintf(stderr,"button %x target %llx hit %llx visible %d\n",message,(unsigned long long)target,(unsigned long long)hit,
 			window && objects.window_visible(target) ? 1 : 0);
 	if (!window || !objects.window_visible(target) || !hit) return;
+	if (!capture && (message==0x201 || message==0x204 || message==0x207 || message==0x20b)) {
+		if (!press_reaches(target,uint16_t(hit),message)) return;
+		window=objects.window(target);
+		if (!window || !objects.window_visible(target)) return;
+	}
 	// Unless the mouse is captured, the window under the pointer chooses the cursor before the mouse message arrives.
 	if (!capture && (message==0x200 || message==0x201 || message==0x204 || message==0x207)) {
 		send(target,0x20,target,uint16_t(hit)|(uint64_t(message)<<16));
@@ -2471,7 +2476,7 @@ void NativeWindows::activate(uint64_t handle)
 					stack_window(handle,0); notify(handle,0x86,1,previous);
 					// The high word of WM_ACTIVATE tells a minimized window, which DefWindowProc gives no focus.
 					const auto *record=std::as_const(objects).window(handle);
-					notify(handle,6,1 | (record && (record->style & 0x20000000U) ? 0x10000U : 0U),previous);
+					notify(handle,6,(pressing ? 2U : 1U) | (record && (record->style & 0x20000000U) ? 0x10000U : 0U),previous);
 				}
 				activating=false;
 			} catch (...) { activating=false; has_queued_activation=false; throw; }
@@ -2767,7 +2772,11 @@ uint64_t NativeWindows::default_message(std::span<const uint64_t> args)
 		}
 		return 0;
 	}
-	if (message==0x21) return 1;
+	if (message==0x21) {
+		// A child asks its parent first, and activates when that has no answer.
+		const auto answer=(window->style & 0x40000000U) && window->parent ? send(window->parent,0x21,args[2],args[3]) : 0;
+		return answer ? answer : 1;
+	}
 	if (message==0x11) return 1;
 	if (!message || message==1 || message==2 || message==3 || message==5 || message==0x82 || message==0x18) return 0;
 	if (composition_message(message)) {

@@ -91,6 +91,26 @@ void NativeWindows::stack_window(uint64_t handle, uint64_t after)
 		objects.restack(window, true);
 }
 
+bool NativeWindows::press_reaches(uint64_t window, uint16_t hit, uint32_t message)
+{
+	const auto root = objects.window_root(window);
+	const auto *top = std::as_const(objects).window(root);
+	if (!top || (top->style & style_disabled))
+		return true;
+	// MA_ACTIVATE, MA_ACTIVATEANDEAT, MA_NOACTIVATE and MA_NOACTIVATEANDEAT.
+	const auto answer = send(window, 0x21, root, hit | uint64_t(message) << 16);
+	top = std::as_const(objects).window(root);
+	if ((answer == 1 || answer == 2) && top && active != root && !(top->ex_style & ex_no_activate)) {
+		const struct Pressing {
+			bool &flag;
+			~Pressing() { flag = false; }
+		} guard{pressing};
+		pressing = true;
+		activate(root);
+	}
+	return answer != 2 && answer != 4;
+}
+
 // The window that becomes active when one goes away: its owner, or the one that was active before it. Without either, the highest one of
 // the thread that a click would activate; tool windows are passed over.
 uint64_t NativeWindows::successor(uint64_t leaving) const
