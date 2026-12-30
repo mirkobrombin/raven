@@ -4,9 +4,9 @@
 testdata/native_loader/scaled_output_client.c covers an output of 1400x700 pixels at 175% with stripes of one pixel. Built as a program that
 is aware of the scale, each stripe must show on one pixel of the output; built as one that is not, it draws for 800x400 pixels, which the
 compositor enlarges. testdata/native_loader/mixed_scales_client.c does the same on that output beside one at 100%, after the compositor moved a
-window of it there.
+window of it there; testdata/native_loader/dialog_scale_client.c checks its dialog itself and shows nothing to look at.
 
-usage: native-scale.py RAVEN SCALED_OUTPUT_EXE aware|unaware|beside WORKDIR
+usage: native-scale.py RAVEN SCALED_OUTPUT_EXE aware|unaware|beside|hidden WORKDIR
 """
 
 from pathlib import Path
@@ -39,7 +39,8 @@ def striped(env, output):
 
 def main():
     raven, client, work = (Path(sys.argv[index]).resolve() for index in (1, 2, 4))
-    aware, beside = sys.argv[3] != "unaware", sys.argv[3] == "beside"
+    aware, hidden = sys.argv[3] != "unaware", sys.argv[3] == "hidden"
+    beside = hidden or sys.argv[3] == "beside"
     scaled = "HEADLESS-2" if beside else "HEADLESS-1"
     (work / "labwc").mkdir(parents=True, exist_ok=True)
     (work / "labwc" / "rc.xml").write_text(CONFIGURATION)
@@ -70,9 +71,11 @@ def main():
                 time.sleep(0.05)
             seen = striped(env, scaled) if program.poll() is None else None
             program.wait(timeout=30)
-        if "Native entry returned 0 " not in output():
-            code = next((int(line.split()[3]) for line in output().splitlines() if line.startswith("Native entry returned ")), None)
+        if code := program.returncode:
             raise SystemExit((not beside and FAILURES.get(code)) or f"the program ended with {code}: {output()[-500:]!r}")
+        if hidden:
+            print("the program found the scale of each output")
+            return
         if not seen or seen[0] != (1400, 700):
             raise SystemExit(f"the output does not have the size it was given: {seen}")
         if aware and seen[1] < 0.99:

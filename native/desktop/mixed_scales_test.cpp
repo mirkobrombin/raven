@@ -20,7 +20,7 @@ static void check(bool value, const char *message)
 int main(int argc, char **argv)
 {
 	try {
-		check(argc == 3 || argc == 4, "bootstrap and mixed scales fixture required, and `hidden` where it shows no window");
+		check(argc == 3, "bootstrap and mixed scales fixture required");
 		std::ifstream file(argv[2], std::ios::binary | std::ios::ate);
 		check(bool(file) && file.tellg() > 0, "cannot read mixed scales fixture");
 		std::vector<uint8_t> bytes(size_t(file.tellg()));
@@ -54,7 +54,7 @@ int main(int argc, char **argv)
 		if (result.stop != raven::NativeStop::returned || result.value)
 			std::cerr << "fixture returned " << result.value << '\n';
 		check(result.stop == raven::NativeStop::returned && !result.value, "mixed scales fixture failed");
-		check(argc == 4 || (drawn["beside"] == 168 && drawn["full"] == 168), "the host is not told what the frames are drawn for");
+		check(drawn["beside"] == 168 && drawn["full"] == 168, "the host is not told what the frames are drawn for");
 	} catch (const std::exception &error) {
 		std::cerr << error.what() << '\n';
 		return 1;
