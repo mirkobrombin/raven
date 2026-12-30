@@ -107,6 +107,45 @@ static int key_pair(HCRYPTPROV provider)
 	return 0;
 }
 
+/* The secret of the key a hash of "password" gives. */
+static int derives(HCRYPTPROV provider, ALG_ID algorithm, ALG_ID from, DWORD flags, const BYTE *secret, DWORD length)
+{
+	HCRYPTHASH hash;
+	HCRYPTKEY session;
+	struct {
+		BLOBHEADER header;
+		DWORD length;
+		BYTE secret[64];
+	} blob;
+	DWORD size = sizeof blob;
+	if (!CryptCreateHash(provider, from, 0, 0, &hash) || !CryptHashData(hash, (const BYTE *)"password", 8, 0) ||
+		!CryptDeriveKey(provider, algorithm, hash, flags | CRYPT_EXPORTABLE, &session) || !CryptExportKey(session, 0, PLAINTEXTKEYBLOB, 0, (BYTE *)&blob, &size))
+		return 0;
+	CryptDestroyKey(session);
+	CryptDestroyHash(hash);
+	return blob.header.aiKeyAlg == algorithm && blob.length == length && same(blob.secret, secret, length);
+}
+
+/* The start of the hash is the key; AES from SHA-1 takes the hashes of two blocks the hash is mixed into, as CryptDeriveKey's page says. */
+static int derived(HCRYPTPROV provider)
+{
+	static const BYTE sha1[16] = {0x5b, 0xaa, 0x61, 0xe4, 0xc9, 0xb9, 0x3f, 0x3f, 0x06, 0x82, 0x25, 0x0b, 0x6c, 0xf8, 0x33, 0x1b};
+	static const BYTE mixed[32] = {0xa3, 0xbc, 0x50, 0x87, 0x53, 0x27, 0x48, 0x27, 0xcf, 0x25, 0x15, 0x60, 0x0e, 0xae, 0xa3, 0x2c,
+		0x22, 0x6a, 0x78, 0x95, 0xc0, 0x53, 0x3f, 0xcc, 0x0a, 0x67, 0xde, 0x05, 0x4e, 0x48, 0x22, 0xf0};
+	static const BYTE sha2[32] = {0x5e, 0x88, 0x48, 0x98, 0xda, 0x28, 0x04, 0x71, 0x51, 0xd0, 0xe5, 0x6f, 0x8d, 0xc6, 0x29, 0x27,
+		0x73, 0x60, 0x3d, 0x0d, 0x6a, 0xab, 0xbd, 0xd6, 0x2a, 0x11, 0xef, 0x72, 0x1d, 0x15, 0x42, 0xd8};
+	HCRYPTKEY session;
+	if (!derives(provider, CALG_RC4, CALG_SHA1, 0, sha1, 16) || !derives(provider, CALG_RC4, CALG_SHA1, 40 << 16, sha1, 5))
+		return 40;
+	if (!derives(provider, CALG_AES_128, CALG_SHA1, 0, mixed, 16) || !derives(provider, CALG_AES_256, CALG_SHA1, 0, mixed, 32))
+		return 41;
+	if (!derives(provider, CALG_AES_128, CALG_SHA_256, 0, sha2, 16) || !derives(provider, CALG_AES_256, CALG_SHA_256, 0, sha2, 32))
+		return 42;
+	if (CryptDeriveKey(provider, CALG_AES_128, 0, 0, &session) || GetLastError() != (DWORD)NTE_BAD_HASH)
+		return 43;
+	return 0;
+}
+
 int raven_entry(void)
 {
 	HCRYPTPROV provider;
@@ -117,6 +156,8 @@ int raven_entry(void)
 		result = round_trip(provider);
 	if (!result)
 		result = key_pair(provider);
+	if (!result)
+		result = derived(provider);
 	CryptReleaseContext(provider, 0);
 	return result;
 }
