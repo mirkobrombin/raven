@@ -83,3 +83,86 @@ static HRESULT WINAPI track_id(void *iface, HSTRING *out)
 static HRESULT WINAPI track_language(void *iface, HSTRING *out) { return empty_text(out); }
 static HRESULT WINAPI track_name(void *iface, HSTRING *out) { return empty_text(out); }
 static HRESULT WINAPI track_kind(void *iface, INT32 *out) { return out ? (*out = track_at(iface)->kind, S_OK) : E_POINTER; }
+
+static HRESULT WINAPI track_set_label(void *iface, HSTRING label)
+{
+	HSTRING copy = NULL;
+	const HRESULT result = WindowsDuplicateString(label, &copy);
+	if (SUCCEEDED(result)) {
+		WindowsDeleteString(track_at(iface)->label);
+		track_at(iface)->label = copy;
+	}
+	return result;
+}
+
+static HRESULT WINAPI track_label(void *iface, HSTRING *out) { return out ? WindowsDuplicateString(track_at(iface)->label, out) : E_POINTER; }
+static HRESULT WINAPI track_encoding(void *iface, void **out) { return missing("MediaTrack.GetEncodingProperties"); }
+static HRESULT WINAPI track_item(void *iface, void **out) { return answer_null(out); }
+static HRESULT WINAPI track_support(void *iface, void **out) { return missing("MediaTrack.SupportInfo"); }
+
+TABLE(track_table, 0, INSPECTABLE, (const void *)track_id, (const void *)track_language, (const void *)track_kind,
+	(const void *)track_set_label, (const void *)track_label);
+/* IVideoTrack and IAudioTrack are alike. */
+TABLE(known_track_table, 1, INSPECTABLE, (const void *)event_add, (const void *)event_remove, (const void *)track_encoding,
+	(const void *)track_item, (const void *)track_name, (const void *)track_support);
+static const struct face_iid video_iids[] = {{&iid_track, 0}, {&iid_video_track, 1}, {NULL, 0}};
+static const struct face_iid audio_iids[] = {{&iid_track, 0}, {&iid_audio_track, 1}, {NULL, 0}};
+static const struct kind track_kinds[KINDS] = {{"AudioTrack", L"Windows.Media.Core.AudioTrack", audio_iids, free_track},
+	{"VideoTrack", L"Windows.Media.Core.VideoTrack", video_iids, free_track}};
+
+/* ---- A list of tracks ---- */
+
+static struct track_list *list_at(void *iface) { return (struct track_list *)owner(iface); }
+
+static void free_list(struct object *base)
+{
+	struct track_list *self = (struct track_list *)base;
+	if (self->track)
+		release(face_of(&self->track->base, 0));
+	listeners_free(&self->changed);
+}
+
+static HRESULT WINAPI list_get(void *iface, UINT32 index, void **out)
+{
+	struct track *const track = list_at(iface)->track;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!track || index)
+		return E_BOUNDS;
+	reference(*out = face_of(&track->base, 0));
+	return S_OK;
+}
+
+static HRESULT WINAPI list_size(void *iface, UINT32 *out) { return out ? (*out = list_at(iface)->track != NULL, S_OK) : E_POINTER; }
+
+static HRESULT WINAPI list_index(void *iface, void *item, UINT32 *index, boolean *out)
+{
+	struct track *const track = list_at(iface)->track;
+	if (!index)
+		return E_POINTER;
+	*index = 0;
+	return answer_flag(out, track && item && face_of(&track->base, 0) == item);
+}
+
+static HRESULT WINAPI list_many(void *iface, UINT32 start, UINT32 room, void **out, UINT32 *count)
+{
+	if (!count || (room && !out))
+		return E_POINTER;
+	*count = 0;
+	if (start > (list_at(iface)->track != NULL))
+		return E_BOUNDS;
+	if (room && SUCCEEDED(list_get(iface, start, out)))
+		*count = 1;
+	return S_OK;
+}
+
+static HRESULT WINAPI list_first(void *iface, void **out)
+{
+	struct track_list *self = list_at(iface);
+	IInspectable *item = self->track ? face_of(&self->track->base, 0) : NULL;
+	return out ? winrt_items(self->kind == VIDEO ? &video_items : &audio_items, &item, item != NULL, TRUE, out) : E_POINTER;
+}
+
+static HRESULT WINAPI list_add_changed(void *iface, void *handler, INT64 *token) { return listeners_add(&list_at(iface)->changed, handler, token); }
+static HRESULT WINAPI list_remove_changed(void *iface, INT64 token) { return listeners_remove(&list_at(iface)->changed, token); }
