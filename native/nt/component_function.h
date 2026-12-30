@@ -23,7 +23,7 @@ public:
 	{
 		if (!invoke)
 			return 0;
-		const auto text = process.lend_memory(256);
+		const auto text = process.lend_memory(4096);
 		const auto call = [&](const char *function, const void *given, size_t size, std::vector<uint64_t> arguments) {
 			process.write_memory(text, {static_cast<const uint8_t *>(given), size});
 			return invoke(modules.resolve({"kernel32.dll", function, 0, false, 0}), arguments).value;
