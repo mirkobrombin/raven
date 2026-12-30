@@ -34,7 +34,7 @@ struct Command {
 	float rect[4];
 	uint32_t path_floats, fill_mode, mask_width, mask_height;
 	// How what is drawn meets what is there: 0 lays it over; 1 to 4 are copy, least, sum and most, Direct2D's blends of primitives; from
-	// 16 on Direct2D's composite modes, in their order.
+	// 16 on Direct2D's composite modes, in their order, and from 32 on its blend modes in theirs.
 	uint32_t blend;
 	// Followed by `stops` stops of five floats (position, red, green, blue, alpha), `dashes` floats, `path_floats` floats, then a mask
 	// of mask_width * mask_height coverage bytes.

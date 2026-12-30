@@ -159,7 +159,8 @@ struct command {
 	/* A blend of primitives, or a composite mode counted from COMPOSITE_MODES. */
 	UINT32 blend;
 };
-enum { COMPOSITE_MODES = 16 };
+/* The blend modes of BlendImage are counted from BLEND_MODES. */
+enum { COMPOSITE_MODES = 16, BLEND_MODES = 32 };
 typedef char command_size_check[sizeof(struct command) == 208 ? 1 : -1];
 
 /* A growing buffer of bytes: the variable parts after a command record. */
@@ -9284,7 +9285,10 @@ enum { ID2D1DeviceContext6_BlendImage_slot = ID2D1DeviceContext5_methods, contex
 static void STDMETHODCALLTYPE context_BlendImage(void *iface, ID2D1Image *image, D2D1_BLEND_MODE mode, const D2D1_POINT_2F *offset,
 	const D2D1_RECT_F *rect, D2D1_INTERPOLATION_MODE interpolation)
 {
-	unimplemented("ID2D1DeviceContext6", "BlendImage");
+	struct target *self = target_of(iface);
+	self->composite = BLEND_MODES + (UINT32)mode;
+	draw_image(self, image, offset, rect, interpolation);
+	self->composite = 0;
 }
 
 static void **make_context_table(void)

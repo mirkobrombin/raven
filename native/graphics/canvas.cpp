@@ -137,8 +137,48 @@ sk_sp<SkBlender> channel_blender(bool least)
 	return least ? smallest : largest;
 }
 
+// Direct2D's blends of colors, the ones Skia has no mode for: a color that is not multiplied by its alpha, from the source's and the one below,
+// where both are. The names of the blends are in the order of D2D1_BLEND_MODE.
+sk_sp<SkBlender> color_blender(uint32_t mode)
+{
+	const auto make = [](const char *colors) {
+		SkString code("half luminosity(half3 c) { return dot(c, half3(0.3, 0.59, 0.11)); }\n"
+			"half burn(half s, half d) { return d >= 1.0 ? 1.0 : s > 0.0 ? 1.0 - min(1.0, (1.0 - d) / s) : 0.0; }\n"
+			"half dodge(half s, half d) { return d <= 0.0 ? 0.0 : s < 1.0 ? min(1.0, d / (1.0 - s)) : 1.0; }\n");
+		code.append(colors);
+		code.append("half4 main(half4 s, half4 d) {\n"
+			"	half3 over = s.a > 0.0 ? s.rgb / s.a : half3(0.0), under = d.a > 0.0 ? d.rgb / d.a : half3(0.0);\n"
+			"	return half4(s.rgb * (1.0 - d.a) + d.rgb * (1.0 - s.a) + s.a * d.a * colors(over, under), s.a + d.a - s.a * d.a);\n}\n");
+		const auto made = SkRuntimeEffect::MakeForBlender(code);
+		return made.effect ? made.effect->makeBlender(nullptr) : nullptr;
+	};
+#define EACH_CHANNEL(value) "half channel(half s, half d) { return " value "; }\n" \
+	"half3 colors(half3 s, half3 d) { return half3(channel(s.r, d.r), channel(s.g, d.g), channel(s.b, d.b)); }\n"
+	static const std::map<uint32_t, sk_sp<SkBlender>> blenders = {
+		{6, make(EACH_CHANNEL("max(s + d - 1.0, 0.0)"))}, // linear burn
+		{7, make("half3 colors(half3 s, half3 d) { return luminosity(s) < luminosity(d) ? s : d; }\n")}, // darker color
+		{8, make("half3 colors(half3 s, half3 d) { return luminosity(s) < luminosity(d) ? d : s; }\n")}, // lighter color
+		{10, make(EACH_CHANNEL("min(s + d, 1.0)"))}, // linear dodge
+		{14, make(EACH_CHANNEL("s < 0.5 ? burn(2.0 * s, d) : dodge(2.0 * s - 1.0, d)"))}, // vivid light
+		{15, make(EACH_CHANNEL("clamp(d + 2.0 * s - 1.0, 0.0, 1.0)"))}, // linear light
+		{16, make(EACH_CHANNEL("s < 0.5 ? min(d, 2.0 * s) : max(d, 2.0 * s - 1.0)"))}, // pin light
+		{17, make(EACH_CHANNEL("s + d >= 1.0 ? 1.0 : 0.0"))}, // hard mix
+		{24, make(EACH_CHANNEL("max(d - s, 0.0)"))}, // subtract
+		{25, make(EACH_CHANNEL("s > 0.0 ? min(d / s, 1.0) : 1.0"))}, // division
+	};
+#undef EACH_CHANNEL
+	const auto found = blenders.find(mode);
+	return found == blenders.end() ? nullptr : found->second;
+}
+
 void set_blend(uint32_t blend, SkPaint &paint)
 {
+	// Of the blends of colors those Skia has, in the order of D2D1_BLEND_MODE; the others are made in color_blender().
+	static constexpr SkBlendMode over = SkBlendMode::kSrcOver;
+	static constexpr SkBlendMode colors[] = {SkBlendMode::kMultiply, SkBlendMode::kScreen, SkBlendMode::kDarken, SkBlendMode::kLighten, over,
+		SkBlendMode::kColorBurn, over, over, over, SkBlendMode::kColorDodge, over, SkBlendMode::kOverlay, SkBlendMode::kSoftLight,
+		SkBlendMode::kHardLight, over, over, over, over, SkBlendMode::kDifference, SkBlendMode::kExclusion, SkBlendMode::kHue,
+		SkBlendMode::kSaturation, SkBlendMode::kColor, SkBlendMode::kLuminosity};
 	static constexpr SkBlendMode composites[] = {SkBlendMode::kSrcOver, SkBlendMode::kDstOver, SkBlendMode::kSrcIn, SkBlendMode::kDstIn,
 		SkBlendMode::kSrcOut, SkBlendMode::kDstOut, SkBlendMode::kSrcATop, SkBlendMode::kDstATop, SkBlendMode::kXor, SkBlendMode::kPlus,
 		SkBlendMode::kSrc, SkBlendMode::kSrc, SkBlendMode::kExclusion};
@@ -150,6 +190,12 @@ void set_blend(uint32_t blend, SkPaint &paint)
 		paint.setBlender(channel_blender(blend == 2));
 	else if (blend >= 16 && blend - 16 < std::size(composites))
 		paint.setBlendMode(composites[blend - 16]);
+	else if (blend >= 32) {
+		if (auto blender = color_blender(blend - 32))
+			paint.setBlender(std::move(blender));
+		else if (blend - 32 < std::size(colors))
+			paint.setBlendMode(colors[blend - 32]);
+	}
 }
 
 // Whether a composite mode changes what the source does not reach too: source in, destination in, source out, destination atop and copy.
