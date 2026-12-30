@@ -93,3 +93,94 @@ void leave_drawing(drawing_home *home)
 	glFinish();
 	wglMakeCurrent(home->before_dc, home->before);
 }
+
+void close_drawing_home(drawing_home *home)
+{
+	if (home->own)
+		wglDeleteContext(home->own);
+	home->own = NULL;
+}
+
+/* The maker of the card the context draws with, by its name; 0 for one unknown. */
+UINT drawing_vendor(BOOL *software)
+{
+	static const struct {
+		const char *name;
+		UINT vendor;
+	} makers[] = {{"NVIDIA", 0x10de}, {"nouveau", 0x10de}, {"AMD", 0x1002}, {"ATI", 0x1002}, {"Radeon", 0x1002}, {"Intel", 0x8086}};
+	const char *const texts[] = {(const char *)glGetString(GL_VENDOR), (const char *)glGetString(GL_RENDERER)};
+	UINT text, index;
+	*software = holds_text(texts[1], "llvmpipe") || holds_text(texts[1], "softpipe") || holds_text(texts[1], "GDI Generic");
+	for (text = 0; text < ARRAYSIZE(texts); ++text)
+		for (index = 0; index < ARRAYSIZE(makers); ++index)
+			if (holds_text(texts[text], makers[index].name))
+				return makers[index].vendor;
+	return 0;
+}
+
+/* ---- objects ---- */
+
+static int choose_target(drawing *self, UINT target)
+{
+	object *const of = &self->of;
+	of->type = target;
+	switch (target) {
+	case GL_NONE: self->kind = 0x2000; return 0;
+	case GL_RENDERBUFFER: self->kind = 0x2003; return 0;
+	case GL_TEXTURE_2D: case GL_TEXTURE_RECTANGLE: self->kind = 0x2001; return 0;
+	case GL_TEXTURE_3D: self->kind = 0x2002; return 0;
+	case GL_TEXTURE_2D_ARRAY: self->kind = 0x200e; return 0;
+	case GL_TEXTURE_1D: case GL_TEXTURE_1D_ARRAY: case GL_TEXTURE_BUFFER: return INVALID_OPERATION;
+	}
+	if (target < GL_TEXTURE_CUBE_MAP_POSITIVE_X || target > GL_TEXTURE_CUBE_MAP_NEGATIVE_Z)
+		return INVALID_VALUE;
+	of->type = GL_TEXTURE_CUBE_MAP;
+	of->face = target - GL_TEXTURE_CUBE_MAP_POSITIVE_X;
+	self->kind = 0x2001;
+	return 0;
+}
+
+int open_drawing(UINT target, int level, UINT name, drawing **out, image_format *format, SIZE_T region[3])
+{
+	drawing *const self = ALLOC(sizeof *self);
+	object *const of = &self->of;
+	GLint internal = 0;
+	SIZE_T size;
+	UINT index;
+	int status;
+	if (!self)
+		return OUT_OF_HOST_MEMORY;
+	*out = self;
+	of->owner = &bits;
+	of->name = name;
+	self->target = target;
+	if ((status = choose_target(self, target)))
+		return status;
+	if (level < 0 || level > 30)
+		return INVALID_MIP_LEVEL;
+	of->first = (UINT)level;
+	if (!gl_measure(of, &internal))
+		return INVALID_GL_OBJECT;
+	if (of->type == GL_NONE)
+		region[0] = size = of->bytes;
+	else {
+		for (index = 0; index < ARRAYSIZE(formats) && formats[index].drawn.internal != (GLenum)internal; ++index)
+			;
+		if (index == ARRAYSIZE(formats))
+			return INVALID_FORMAT_DESCRIPTOR;
+		of->format = &formats[index].drawn;
+		*format = formats[index].computed;
+		region[0] = of->width;
+		region[1] = of->height;
+		region[2] = of->slices;
+		size = region[0] * region[1] * region[2] * of->format->bytes;
+	}
+	return (of->copy = ALLOC(size)) ? 0 : OUT_OF_HOST_MEMORY;
+}
+
+void close_drawing(drawing *self)
+{
+	if (self->of.copy)
+		FREE(self->of.copy);
+	FREE(self);
+}
