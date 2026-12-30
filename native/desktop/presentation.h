@@ -179,6 +179,8 @@ struct DesktopPresentation {
 	// The least and the greatest width and height the user may give a top-level window: least width, least height, greatest width, greatest
 	// height, 0 for none. Absent where the host does not keep a window to them.
 	std::function<void(uint64_t handle,std::array<int32_t,4> sizes)> limits;
+	// The outputs beside the primary one, as rectangles (left, top, right, bottom) relative to its corner. Absent where only one is known.
+	std::function<std::vector<std::array<int32_t,4>>()> other_screens;
 };
 
 }

@@ -258,6 +258,8 @@ public:
 
 private:
 	void refresh_screen();
+	std::vector<DesktopRect> other_screens() const;
+	bool other_screens_changed() const;
 	NativeProcess &process;
 	NativeEnvironment &environment;
 	DesktopObjects &objects;

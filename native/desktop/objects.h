@@ -544,7 +544,10 @@ public:
 #endif
 	const DesktopMetrics &nonclient_metrics() const;
 	bool set_screen_size(int32_t width,int32_t height);
-	void set_work_area(int32_t width,int32_t height);
+	// The monitors beside the primary one; says whether they changed.
+	bool set_other_monitors(const std::vector<DesktopRect> &areas);
+	// The size windows maximized on a monitor fill.
+	void set_work_area(size_t monitor,int32_t width,int32_t height);
 	void set_nonclient_metrics(const DesktopMetrics &metrics);
 
 private:

@@ -124,16 +124,38 @@ void NativeWindows::take_arriving_input()
 	if (!presentation.screen_size || chosen_mode) return;
 	const auto size=presentation.screen_size();
 	const auto &metrics=std::as_const(objects).nonclient_metrics();
-	if (!size || (size->first==metrics.screen_x && size->second==metrics.screen_y)) return;
+	if (!size || (size->first==metrics.screen_x && size->second==metrics.screen_y && !other_screens_changed())) return;
 	for (const auto handle : top_level_windows())
 		if (const auto thread=owner(handle)) queue_changed(thread,0);
+}
+
+// The outputs beside the primary one, without those larger than any window can be and those there is no room for.
+std::vector<DesktopRect> NativeWindows::other_screens() const
+{
+	std::vector<DesktopRect> screens;
+	if (!presentation.other_screens) return screens;
+	for (const auto &[left,top,right,bottom] : presentation.other_screens())
+		if (right>left && bottom>top && right-left<=8192 && bottom-top<=8192 && screens.size()<DesktopMetrics{}.others.size())
+			screens.push_back({left,top,right,bottom});
+	return screens;
+}
+
+bool NativeWindows::other_screens_changed() const
+{
+	const auto &metrics=std::as_const(objects).nonclient_metrics();
+	const auto areas=other_screens();
+	return !std::equal(areas.begin(),areas.end(),metrics.others.begin(),metrics.others.begin()+ptrdiff_t(metrics.other_count),
+		[](const DesktopRect &area,const DesktopMonitor &known) { return area==known.area; });
 }
 
 void NativeWindows::refresh_screen()
 {
 	if (!presentation.screen_size && !screen_before) return;
 	const auto size=chosen_mode ? std::optional(std::pair{chosen_mode->width,chosen_mode->height}) : std::optional(own_screen());
-	if (!size || !objects.set_screen_size(size->first,size->second)) return;
+	if (!size) return;
+	const bool resized=objects.set_screen_size(size->first,size->second);
+	const bool moved=other_screens_changed() && objects.set_other_monitors(other_screens());
+	if (!resized && !moved) return;
 	if (system_table) set_system_table(system_table);
 	if (auto *window=objects.window(desktop)) {
 		window->outer={0,0,size->first,size->second};
@@ -152,7 +174,9 @@ void NativeWindows::refresh_screen()
 		const auto *window=std::as_const(objects).window(handle);
 		// Polling also runs while the scheduler checks another thread's wait, where no guest procedure may run: the program's own message
 		// loop takes the new size.
-		if ((window->style & 0x21000000U)==0x01000000U) pending_events.push_back({handle,0,0,0,DesktopEventKind::resize,size->first,size->second});
+		const auto area=objects.nonclient_metrics().monitor(objects.nonclient_metrics().nearest_monitor(window->outer)).area;
+		if ((window->style & 0x21000000U)==0x01000000U)
+			pending_events.push_back({handle,0,0,0,DesktopEventKind::resize,area.right-area.left,area.bottom-area.top});
 		post(handle,0x7e,32,uint16_t(size->first) | (uint64_t(uint16_t(size->second))<<16));
 	}
 }
@@ -1739,8 +1763,9 @@ void NativeWindows::receive(const DesktopEvent &event)
 		DesktopRect outer{window->outer.left,window->outer.top,window->outer.left+event.x,window->outer.top+event.y};
 		// The size the host gives a window it shows maximized is the work area's.
 		if ((window->style & 0x01000000U) && event.wparam) {
-			objects.set_work_area(event.x,event.y);
-			outer=objects.nonclient_metrics().work_area();
+			const auto on=objects.nonclient_metrics().nearest_monitor(window->outer);
+			objects.set_work_area(on,event.x,event.y);
+			outer=objects.nonclient_metrics().monitor(on).work;
 		}
 		if (outer.left==window->outer.left && outer.top==window->outer.top && outer.right==window->outer.right && outer.bottom==window->outer.bottom)
 			return;
