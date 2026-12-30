@@ -1648,7 +1648,25 @@ struct bitmap {
 	/* What the memory held when it was last taken in, as a sum of it, while nothing else has changed the bitmap's pixels since. */
 	UINT64 shared_sum;
 	BOOL shared_taken;
+	struct bitmap *next, *previous;
 };
+
+/* Every bitmap there is, to find the one a command names by its surface. */
+static CRITICAL_SECTION bitmaps_lock;
+static struct bitmap *all_bitmaps;
+
+/* The bitmap over a surface, with a reference, or NULL. */
+static struct bitmap *bitmap_over(DWORD surface)
+{
+	struct bitmap *found;
+	EnterCriticalSection(&bitmaps_lock);
+	for (found = all_bitmaps; found && found->surface != surface; found = found->next)
+		;
+	if (found)
+		object_AddRef(found);
+	LeaveCriticalSection(&bitmaps_lock);
+	return found;
+}
 
 static void held_forget(struct bitmap *bitmap)
 {
@@ -1669,6 +1687,14 @@ static void held_forget(struct bitmap *bitmap)
 static void bitmap_destroy(struct object *base)
 {
 	struct bitmap *self = (struct bitmap *)base;
+	EnterCriticalSection(&bitmaps_lock);
+	if (self->previous)
+		self->previous->next = self->next;
+	else if (all_bitmaps == self)
+		all_bitmaps = self->next;
+	if (self->next)
+		self->next->previous = self->previous;
+	LeaveCriticalSection(&bitmaps_lock);
 	held_forget(self);
 	shader_layer_release(self->shown);
 	shader_layer_release(self->over_shown);
@@ -1957,6 +1983,11 @@ static struct bitmap *make_bitmap(IUnknown *factory, D2D1_SIZE_U size, D2D1_PIXE
 		object_Release(self);
 		return NULL;
 	}
+	EnterCriticalSection(&bitmaps_lock);
+	if ((self->next = all_bitmaps))
+		self->next->previous = self;
+	all_bitmaps = self;
+	LeaveCriticalSection(&bitmaps_lock);
 	self->pixels = size;
 	if (format.format == DXGI_FORMAT_UNKNOWN)
 		format.format = DXGI_FORMAT_B8G8R8A8_UNORM;
@@ -9204,6 +9235,7 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, void *reserved)
 	if (reason == DLL_PROCESS_ATTACH) {
 		DisableThreadLibraryCalls(instance);
 		InitializeCriticalSection(&queue_lock);
+		InitializeCriticalSection(&bitmaps_lock);
 	}
 	return TRUE;
 }
