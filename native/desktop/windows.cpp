@@ -739,7 +739,7 @@ void NativeWindows::deliver_pending()
 			import_host_selection();
 			continue;
 		}
-		if (guests.contains(event.window)) { guest_event(event); continue; }
+		if (guests.contains(event.window)) { if (event.pen) receive(event); else guest_event(event); continue; }
 		if (event.window && !popup && (!std::as_const(objects).window(event.window) || !std::as_const(objects).window(event.window)->visible))
 			continue;
 		receive(event);
@@ -752,6 +752,7 @@ static uint32_t event_kinds(const DesktopEvent &event)
 	case DesktopEventKind::key: case DesktopEventKind::modifiers: case DesktopEventKind::composition: return 1;
 	case DesktopEventKind::pointer_motion: return 2;
 	case DesktopEventKind::pointer_button: case DesktopEventKind::pointer_wheel: return 4;
+	case DesktopEventKind::pen: return 0x1006;
 	case DesktopEventKind::pointer_relative: return 0x400;
 	case DesktopEventKind::message: return 0x108;
 	case DesktopEventKind::keymap: return 0;
@@ -1541,6 +1542,7 @@ void NativeWindows::thread_ended(uint32_t thread)
 {
 	clipboard_thread_ended(thread);
 	handled.erase(thread);
+	pen_read.erase(thread);
 	std::erase_if(sent,[&](const auto &item) {
 		if (item->thread!=thread || item->taken) return false;
 		item->result=0;
@@ -1701,6 +1703,9 @@ void NativeWindows::note_arrival(const DesktopEvent &event)
 		if (key && event.wparam<=1) vk_async[key]=event.wparam ? (vk_async[key] | 0x80) : (vk_async[key] & 0x7f);
 		return;
 	}
+	case DesktopEventKind::pen:
+		if (event.pen) note_pen(*event.pen);
+		return;
 	default:
 		return;
 	}
@@ -1709,13 +1714,15 @@ void NativeWindows::note_arrival(const DesktopEvent &event)
 void NativeWindows::receive(const DesktopEvent &event)
 {
 	if (placing_pointer && (event.kind==DesktopEventKind::pointer_motion || event.kind==DesktopEventKind::pointer_button ||
-		event.kind==DesktopEventKind::pointer_wheel || event.kind==DesktopEventKind::pointer_relative || event.kind==DesktopEventKind::key)) {
+		event.kind==DesktopEventKind::pointer_wheel || event.kind==DesktopEventKind::pointer_relative || event.kind==DesktopEventKind::key ||
+		event.kind==DesktopEventKind::pen)) {
 		held_input.push_back(event);
 		return;
 	}
 	// A key means one of the program's windows still has the keyboard, so a pending leave did not happen after all.
 	if (event.kind==DesktopEventKind::key) focus_leaving=false;
 	else if (event.kind!=DesktopEventKind::keyboard_focus) settle_focus_leave(false);
+	if (event.kind==DesktopEventKind::pen) { receive_pen(event); return; }
 	if (menu_event(event) || guest_keyboard(event) || guest_event(event)) return;
 	if (event.kind==DesktopEventKind::message) { post(event.window,event.message,event.wparam,event.lparam); return; }
 	if (event.kind==DesktopEventKind::keymap) { keyboard_map.load(event.keymap); key_translation.reset(); return; }
@@ -2028,7 +2035,8 @@ void NativeWindows::place_pointer(const DesktopEvent &event,uint32_t message,uin
 		fprintf(stderr,"button %x target %llx hit %llx visible %d\n",message,(unsigned long long)target,(unsigned long long)hit,
 			window && objects.window_visible(target) ? 1 : 0);
 	if (!window || !objects.window_visible(target) || !hit) return;
-	if (!capture && (message==0x201 || message==0x204 || message==0x207 || message==0x20b)) {
+	// A pen's press asked already, before the program heard of it.
+	if (!capture && !event.lparam && (message==0x201 || message==0x204 || message==0x207 || message==0x20b)) {
 		if (!press_reaches(target,uint16_t(hit),message)) return;
 		window=objects.window(target);
 		if (!window || !objects.window_visible(target)) return;
@@ -2047,7 +2055,8 @@ void NativeWindows::place_pointer(const DesktopEvent &event,uint32_t message,uin
 	if (hit!=1) {
 		if (messages.size()>=10000) throw std::runtime_error("guest input queue limit reached");
 		const auto nonclient=message-0x200+0xa0;
-		const Message input{target,hit,uint16_t(x)|(uint64_t(uint16_t(y))<<16),nonclient,message_time(),int32_t(x),int32_t(y)};
+		Message input{target,hit,uint16_t(x)|(uint64_t(uint16_t(y))<<16),nonclient,message_time(),int32_t(x),int32_t(y)};
+		input.extra=event.lparam;
 		if (nonclient==0xa0 && !messages.empty() && messages.back().message==0xa0 && messages.back().window==target) {
 			const auto thread=messages.back().thread;
 			messages.back()=input;
@@ -2080,8 +2089,9 @@ void NativeWindows::place_pointer(const DesktopEvent &event,uint32_t message,uin
 		window=objects.window(target);if (!window || !objects.window_visible(target)) return;
 	}
 	if (messages.size()>=10000) throw std::runtime_error("guest input queue limit reached");
-	const Message input{target,buttons|keyboard_map.mouse_modifiers(),uint16_t(x-window->x)|(uint64_t(uint16_t(y-window->y))<<16),message,message_time(),
+	Message input{target,buttons|keyboard_map.mouse_modifiers(),uint16_t(x-window->x)|(uint64_t(uint16_t(y-window->y))<<16),message,message_time(),
 		int32_t(x),int32_t(y)};
+	input.extra=event.lparam;
 	// As on Windows, a move the program has not retrieved yet is replaced by the newer one rather than queued after it: a program slow
 	// to handle each move (a paint program drawing along the pointer) would otherwise fall ever further behind and never reach WM_PAINT.
 	// The messages the program posted meanwhile do not stand between the two, as Windows keeps the pending move apart from the posted
@@ -2147,6 +2157,10 @@ uint64_t NativeWindows::retrieve(std::span<const uint64_t> args,bool blocking,
 		// Messages sent from other threads run before anything is retrieved, as they do while a Windows thread pumps its queue.
 		if (alone && (kinds & 0x40) && sent_for(me)) throw ApiNeedsTurn{};
 		if (kinds & 0x40) serve_sent();
+		if ((kinds & 6) && pen_for_mouse_loop(window,minimum,maximum,alone)) {
+			if (alone) throw ApiNeedsTurn{};
+			continue;
+		}
 		auto found=std::find_if(messages.begin(),messages.end(),matches);
 		const auto quit=(kinds & 0x108) ? quits.find(me) : quits.end();
 		if (found!=messages.end() || quit!=quits.end()) {
@@ -2156,12 +2170,15 @@ uint64_t NativeWindows::retrieve(std::span<const uint64_t> args,bool blocking,
 			put(bytes,layout.wparam,value.wparam,layout.pointer); put(bytes,layout.lparam,value.lparam,layout.pointer);
 			put(bytes,layout.time,value.time,4);
 			put(bytes,layout.x,uint32_t(value.x),4); put(bytes,layout.y,uint32_t(value.y),4);
-			const bool input=(value.message>=0x200 && value.message<=0x20e) || (value.message>=0x100 && value.message<=0x109);
+			const bool pointed=(value.message>=0x200 && value.message<=0x20e) || (value.message>=0xa0 && value.message<=0xad);
+			const bool input=(value.message>=0x200 && value.message<=0x20e) || (value.message>=0x100 && value.message<=0x109) || value.pen;
 			// Taking input tells the scheduler, which only the turn does.
 			if (alone && (flags & 1U) && input_taken && input) throw ApiNeedsTurn{};
 			write(args[0],bytes);
 			if ((flags & 1U) && input_taken && input)
 				input_taken();
+			if (value.pen) pen_read[me]=value.pen;
+			if ((flags & 1U) && (pointed || value.pen)) message_extra_info()=value.extra;
 			// RAVEN_TRACE_MSG also follows what each retrieval returns, with the filter it was asked with.
 			static const char *const trace_retrieval=std::getenv("RAVEN_TRACE_MSG");
 			if (trace_retrieval)
@@ -2255,6 +2272,7 @@ uint64_t NativeWindows::retrieve(std::span<const uint64_t> args,bool blocking,
 				queue_status(me,0,false);
 				return pending_for(me) || ((kinds & 0x40) && sent_for(me)) || (foreign_kinds(me) & kinds) ||
 					((kinds & 0x108) && quits.contains(me)) || std::any_of(messages.begin(),messages.end(),matches) ||
+					((kinds & 6) && pen_for_mouse_loop(window,minimum,maximum,true)) ||
 					((kinds & 0x20) && ((!minimum && !maximum) || (minimum<=0x0f && maximum>=0x0f)) && invalid_owned(window,me));
 			},until);
 			continue;
@@ -2305,7 +2323,8 @@ std::optional<uint64_t> NativeWindows::peek_shared(std::span<const uint64_t> arg
 	Message value{0,0,0,0,message_time(),0,0};
 	if (found!=messages.end()) {
 		const auto number=found->message;
-		if ((number>=0x100 && number<=0x109) || (number>=0x200 && number<=0x20e) || (number>=0x2a0 && number<=0x2a3)) return std::nullopt;
+		if ((number>=0x100 && number<=0x109) || (number>=0x200 && number<=0x20e) || (number>=0x2a0 && number<=0x2a3) || found->pen)
+			return std::nullopt;
 		value=*found;
 	} else if (quit!=quits.end()) value=Message{0,quit->second,0,0x12,message_time(),cursor_x,cursor_y};
 	else if (const auto paint=(kinds & 0x20) && ((!minimum && !maximum) || (minimum<=0x0f && maximum>=0x0f)) ?
@@ -2693,6 +2712,9 @@ uint64_t NativeWindows::default_message(std::span<const uint64_t> args)
 	if (!window) throw uint32_t(1400);
 	const auto message=uint32_t(args[1]);
 	if (message==0x200 || message==0x201 || message==0x202 || message==0x204 || message==0x207 || message==0x208) return 0;
+	// WM_POINTERACTIVATE: PA_ACTIVATE. The pen's other messages become the mouse's.
+	if (message==0x24b) return 1;
+	if (message>=0x241 && message<=0x247 && pen_makes_mouse(message,uint32_t(args[2]))) return 0;
 	// The wheel over a child that has no use for it goes on to its parent, whose answer stays there.
 	if (message==0x20a || message==0x20e) {
 		if ((window->style & 0x40000000U) && window->parent) send(window->parent,message,args[2],args[3]);
