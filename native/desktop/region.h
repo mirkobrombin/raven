@@ -4,7 +4,10 @@
 #include <vector>
 
 namespace raven {
-struct DesktopRect { int32_t left=0,top=0,right=0,bottom=0; };
+struct DesktopRect {
+	int32_t left=0,top=0,right=0,bottom=0;
+	bool operator==(const DesktopRect &) const=default;
+};
 class DesktopRegion {
 public:
 	DesktopRegion();

@@ -1,7 +1,15 @@
 #pragma once
 #include "region.h"
 
+#include <array>
+#include <cstddef>
+
 namespace raven {
+
+// A monitor on the desktop, whose origin is the corner of the primary one, and the part of it that windows maximized there fill.
+struct DesktopMonitor {
+	DesktopRect area{},work{};
+};
 
 struct DesktopMetrics {
 	int32_t border_x=1,border_y=1,dialog_x=3,dialog_y=3,frame_x=4,frame_y=4;
@@ -17,6 +25,17 @@ struct DesktopMetrics {
 	// How far the presses of a double click, and the pointer before a drag begins, may be apart, and where minimized windows go.
 	int32_t double_click_x=4,double_click_y=4,drag_x=4,drag_y=4,arrange=8;
 	bool swapped_buttons=false,menus_to_the_left=false,show_sounds=false;
+	// The monitors beside the primary one.
+	std::array<DesktopMonitor,15> others{};
+	size_t other_count=0;
+	size_t monitor_count() const { return other_count+1; }
+	// A monitor by its number, 0 the primary one.
+	DesktopMonitor monitor(size_t index) const;
+	// The number of the monitor that shows most of a rectangle, else of the one closest to it.
+	size_t nearest_monitor(const DesktopRect &rect) const;
+	bool on_a_monitor(const DesktopRect &rect) const;
+	// What all monitors together span.
+	DesktopRect virtual_screen() const;
 	int32_t get(int32_t index) const;
 	DesktopRect work_area() const { return {0,0,work_x ? work_x : screen_x,work_y ? work_y : screen_y}; }
 };
