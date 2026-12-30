@@ -382,6 +382,12 @@ struct DesktopWindow {
 	bool linked = true;
 	// Outer rectangle to return to when a maximized or minimized window is restored.
 	DesktopRect restore{};
+	// A minimized window that was maximized before, and returns to that.
+	bool restore_maximized = false;
+	// Hidden because its owner was minimized or hid its popups, and shown again with it.
+	bool hidden_by_owner = false;
+	// The window it owns, directly or through others, that was active last.
+	uint64_t last_popup = 0;
 	std::map<std::u16string,uint64_t> properties{};
 	// Horizontal and vertical scroll bars (SB_HORZ, SB_VERT).
 	std::array<DesktopScroll,2> scroll{};

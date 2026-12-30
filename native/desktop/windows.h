@@ -795,6 +795,10 @@ private:
 	uint64_t scratch_allocate(size_t size);
 	// Shows, hides, minimizes, maximizes or restores a window; returns whether it was visible before.
 	bool show_window(uint64_t window,uint32_t command);
+	// Hides or shows again the windows a window owns, as it is minimized and restored.
+	void show_owned(uint64_t owner,bool show);
+	// The window that takes the activation meant for a window: one it owns that was active last, or itself.
+	uint64_t last_active_popup(uint64_t window) const;
 	// Moves and resizes a window (screen coordinates for the outer rectangle) with the WM_WINDOWPOSCHANGING/CHANGED protocol.
 	void place_window(uint64_t window,DesktopRect outer,uint64_t insert_after,uint32_t flags);
 	// The sizes a window may take, as it answers WM_GETMINMAXINFO. The host sizes a window over all its outputs: where it does, a window
