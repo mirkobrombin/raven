@@ -162,4 +162,74 @@ void TrayItem::property(DBusMessage *message, const std::string &member)
 	}
 }
 
+// Has the program open its menu: at the pointer's place, or for the tray to draw.
+void TrayItem::want_menu(int32_t x, int32_t y)
+{
+	if (live)
+		tell(TrayTold::closed, 0, 0, 0);
+	live = false;
+	closes_at = Clock::time_point::max();
+	asked = Clock::now();
+	tell(TrayTold::menu_wanted, x, y, 0);
+}
+
+// The tray asks before it opens the menu whether it has to read it again: it is told once the program gave its entries.
+void TrayItem::answer_waiting(bool fresh)
+{
+	for (auto *const message : waiting) {
+		if (auto *const answer = bus.new_reply(message)) {
+			BusWriter writer(bus, answer);
+			if (kept(bus.member(message)) == "AboutToShow") {
+				writer.boolean(fresh);
+			} else {
+				writer.inside('a', "i", [&](BusWriter &changed) {
+					if (fresh)
+						changed.number(0);
+				});
+				writer.inside('a', "i", [](BusWriter &) {});
+			}
+			reply(answer);
+		}
+		bus.drop(message);
+	}
+	waiting.clear();
+	waits_until = Clock::time_point::max();
+}
+
+void TrayItem::show(std::vector<TrayMenu::Entry> entries)
+{
+	live = !entries.empty();
+	if (live)
+		menu.show(std::move(entries));
+	else
+		menu.rest(look.tip);
+	bus.flush(connection);
+	answer_waiting(true);
+}
+
+// (isvu) of dbusmenu's Event: the entry, what happened to it, and two values the tray adds.
+void TrayItem::menu_event(BusPosition &position)
+{
+	int32_t entry = 0;
+	const char *word = nullptr;
+	if (bus.kind(&position) != 'i')
+		return;
+	bus.get(&position, &entry);
+	if (!bus.next(&position) || bus.kind(&position) != 's')
+		return;
+	bus.get(&position, &word);
+	const auto event = kept(word);
+	if (event == "clicked" && live && entry > 0 && menu.chooses(uint32_t(entry))) {
+		live = false;
+		closes_at = Clock::time_point::max();
+		tell(TrayTold::chosen, 0, 0, uint32_t(entry));
+	} else if (event == "closed" && !entry && live) {
+		// Some trays tell of the choice only after the menu closed.
+		closes_at = Clock::now() + 300ms;
+	} else if (event == "opened" && !entry && Clock::now() - asked > 2s) {
+		// A tray that opens the menu without asking first.
+		want_menu(tray_drawn, tray_drawn);
+	}
+}
+
 }
