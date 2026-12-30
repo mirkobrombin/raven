@@ -88,3 +88,95 @@ static void keep(state *now, GLenum type)
 	gl.bind_buffer(GL_PIXEL_UNPACK_BUFFER, 0);
 	gl.bind_buffer(GL_PIXEL_PACK_BUFFER, 0);
 }
+
+static void put_back(const state *before)
+{
+	UINT index;
+	for (index = 0; index < ARRAYSIZE(kept_names); ++index)
+		glPixelStorei(kept_names[index], before->stores[index]);
+	gl.bind_buffer(GL_PIXEL_UNPACK_BUFFER, (GLuint)before->unpack);
+	gl.bind_buffer(GL_PIXEL_PACK_BUFFER, (GLuint)before->pack);
+	gl.bind_buffer(GL_ARRAY_BUFFER, (GLuint)before->buffer);
+	gl.bind_frame(GL_READ_FRAMEBUFFER, (GLuint)before->read_frame);
+	gl.bind_frame(GL_DRAW_FRAMEBUFFER, (GLuint)before->draw_frame);
+	gl.bind_render(GL_RENDERBUFFER, (GLuint)before->render);
+	if (before->bound)
+		glBindTexture(before->target, (GLuint)before->texture);
+	if (before->scissor)
+		glEnable(GL_SCISSOR_TEST);
+	if (before->linear)
+		glEnable(GL_FRAMEBUFFER_SRGB);
+}
+
+static UINT at_level(UINT size, UINT level) { return max(size >> level, 1); }
+static UINT slices_at(const object *of, UINT level) { return of->solid ? at_level(of->slices, level) : of->slices; }
+static GLenum face_of(const object *of, UINT slice) { return of->type == GL_TEXTURE_CUBE_MAP ? GL_TEXTURE_CUBE_MAP_POSITIVE_X + slice : of->type; }
+static BOOL layered(const object *of) { return of->type == GL_TEXTURE_3D || of->type == GL_TEXTURE_2D_ARRAY; }
+
+/* Whether the kind of texture the program asked for can be this resource. */
+static BOOL suits(const object *of)
+{
+	switch (of->type) {
+	case GL_NONE: return TRUE;
+	case GL_RENDERBUFFER: case GL_TEXTURE_RECTANGLE: return !of->solid && of->slices == 1 && of->levels == 1;
+	case GL_TEXTURE_2D: return !of->solid && of->slices == 1;
+	case GL_TEXTURE_2D_ARRAY: return !of->solid;
+	case GL_TEXTURE_CUBE_MAP: return !of->solid && of->slices == 6;
+	case GL_TEXTURE_3D: return of->solid;
+	}
+	return FALSE;
+}
+
+BOOL gl_make(const object *of)
+{
+	const pixel_format *const format = of->format;
+	state before;
+	UINT level, slice;
+	if (!suits(of))
+		return FALSE;
+	while (glGetError() != GL_NO_ERROR)
+		;
+	keep(&before, of->type);
+	if (of->type == GL_NONE) {
+		gl.bind_buffer(GL_ARRAY_BUFFER, of->name);
+		gl.buffer_data(GL_ARRAY_BUFFER, of->bytes, NULL, GL_DYNAMIC_DRAW);
+	} else if (of->type == GL_RENDERBUFFER) {
+		gl.bind_render(GL_RENDERBUFFER, of->name);
+		gl.render_storage(GL_RENDERBUFFER, format->internal, of->width, of->height);
+	} else {
+		glBindTexture(of->type, of->name);
+		for (level = 0; level < of->levels; ++level) {
+			const UINT width = at_level(of->width, level), height = at_level(of->height, level);
+			if (layered(of))
+				gl.image_solid(of->type, level, format->internal, width, height, slices_at(of, level), 0, format->format, format->type, NULL);
+			for (slice = 0; !layered(of) && slice < of->slices; ++slice)
+				glTexImage2D(face_of(of, slice), level, format->internal, width, height, 0, format->format, format->type, NULL);
+		}
+		if (of->type != GL_TEXTURE_RECTANGLE)
+			glTexParameteri(of->type, GL_TEXTURE_MAX_LEVEL, of->levels - 1);
+	}
+	put_back(&before);
+	return glGetError() == GL_NO_ERROR;
+}
+
+/* How many rows one call can take: all of them where the distance between two is a number of pixels, or else each alone. */
+static UINT together(const object *of, const rows *from, GLenum length, UINT height)
+{
+	const UINT pixels = from->pitch / of->format->bytes;
+	const BOOL whole = from->pitch % of->format->bytes == 0 && pixels <= 8192;
+	glPixelStorei(length, whole ? pixels : 0);
+	return whole ? height : 1;
+}
+
+static void upload(const object *of, GLenum target, UINT level, UINT slice, const rows *from)
+{
+	const UINT width = at_level(of->width, level), height = at_level(of->height, level), step = together(of, from, GL_UNPACK_ROW_LENGTH, height);
+	UINT y;
+	for (y = 0; y < height; y += step) {
+		const BYTE *const bits = from->bits + (SIZE_T)y * from->pitch;
+		if (layered(of))
+			gl.part_solid(target, level, 0, y, slice, width, step, 1, of->format->format, of->format->type, bits);
+		else
+			glTexSubImage2D(target, level, 0, y, width, step, of->format->format, of->format->type, bits);
+	}
+}
