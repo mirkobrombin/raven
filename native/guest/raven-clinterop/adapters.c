@@ -91,3 +91,31 @@ static BOOL same_card(const card *card, cl_object device)
 		return place[0] == card->place.domain && place[1] == card->place.bus && place[2] == card->place.device && place[3] == card->place.function;
 	return !cl->device_info(device, DEVICE_VENDOR, sizeof vendor, &vendor, NULL) && vendor == card->vendor;
 }
+
+IDXGIAdapter *adapter_of(IUnknown *device)
+{
+	IDXGIAdapter *adapter = NULL;
+	IDXGIDevice *dxgi;
+	if (SUCCEEDED(IUnknown_QueryInterface(device, &IID_IDXGIDevice, (void **)&dxgi))) {
+		if (FAILED(IDXGIDevice_GetAdapter(dxgi, &adapter)))
+			adapter = NULL;
+		IDXGIDevice_Release(dxgi);
+	}
+	return adapter;
+}
+
+/* Leaves the devices that match at the start of the list, and tells how many. */
+UINT matching_devices(IDXGIAdapter *adapter, cl_object *list, UINT count)
+{
+	DXGI_ADAPTER_DESC about;
+	card card = {0};
+	UINT index, kept = 0;
+	if (FAILED(IDXGIAdapter_GetDesc(adapter, &about)))
+		return 0;
+	card.vendor = about.VendorId;
+	card.told = ask_vulkan(adapter, &card);
+	for (index = 0; index < count; ++index)
+		if (same_card(&card, list[index]))
+			list[kept++] = list[index];
+	return kept;
+}
