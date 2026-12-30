@@ -7643,6 +7643,14 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_custom_target(dialog_font_fixture${width} ALL DEPENDS ${dialog_font_client})
                     add_test(NAME native_dialog_font_x${width} COMMAND raven --run-process --execution=native ${dialog_font_client})
                     set_tests_properties(native_dialog_font_x${width} PROPERTIES TIMEOUT 20 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                    set(dialog_procedure_client ${CMAKE_CURRENT_BINARY_DIR}/dialog-procedure${width}.exe)
+                    add_custom_command(OUTPUT ${dialog_procedure_client}
+                        COMMAND ${webservices_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${webservices_entry},--no-insert-timestamp
+                            -o ${dialog_procedure_client} ${LOADER_SOURCES}/dialog_procedure_client.c -luser32 -lkernel32
+                        DEPENDS ${LOADER_SOURCES}/dialog_procedure_client.c VERBATIM)
+                    add_custom_target(dialog_procedure_fixture${width} ALL DEPENDS ${dialog_procedure_client})
+                    add_test(NAME native_dialog_procedure_x${width} COMMAND raven --run-process --execution=native ${dialog_procedure_client})
+                    set_tests_properties(native_dialog_procedure_x${width} PROPERTIES TIMEOUT 20 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                     set(active_stacking_client ${CMAKE_CURRENT_BINARY_DIR}/active-stacking${width}.exe)
                     add_custom_command(OUTPUT ${active_stacking_client}
                         COMMAND ${webservices_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector
