@@ -112,7 +112,9 @@ raven_prelude_screen_device_caps:
 	mov eax, dword ptr [rax + 0x18]
 	ret
 .Lscreen_device_caps_61:
-	mov eax, 0x60
+	mov eax, dword ptr [r10 + 0x764]
+	shr eax, 0x8
+	je .Lscreen_device_caps_slow
 	ret
 .Lscreen_device_caps_67:
 	mov eax, 0x1
