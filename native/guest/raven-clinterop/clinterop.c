@@ -84,3 +84,87 @@ static context *find_context(cl_object number)
 		;
 	return item;
 }
+
+static BOOL suits(cl_object number, ID3D11Device *device)
+{
+	IDXGIAdapter *const adapter = adapter_of((IUnknown *)device);
+	cl_object list[64];
+	SIZE_T size = 0;
+	BOOL all = FALSE;
+	if (adapter && !open_cl()->context_info(number, CONTEXT_DEVICES, sizeof list, list, &size) && size)
+		all = matching_devices(adapter, list, (UINT)(size / sizeof *list)) == size / sizeof *list;
+	if (adapter)
+		IDXGIAdapter_Release(adapter);
+	return all;
+}
+
+/* A context the host made for a program that named a device of Direct3D with it. */
+int WINAPI RavenShareContext(cl_object number, UINT version, IUnknown *given)
+{
+	context *const self = ALLOC(sizeof *self);
+	IUnknown *ten = NULL;
+	if (!self)
+		return OUT_OF_HOST_MEMORY;
+	/* DXVK's devices answer for both versions. */
+	if ((version == 10 && FAILED(IUnknown_QueryInterface(given, &IID_ID3D10Device, (void **)&ten))) ||
+		FAILED(IUnknown_QueryInterface(given, &IID_ID3D11Device, (void **)&self->device)) || !suits(number, self->device)) {
+		if (self->device)
+			ID3D11Device_Release(self->device);
+		if (ten)
+			IUnknown_Release(ten);
+		FREE(self);
+		return ERROR_OF(version, INVALID_DEVICE);
+	}
+	if (ten)
+		IUnknown_Release(ten);
+	self->number = number;
+	self->version = version;
+	ID3D11Device_GetImmediateContext(self->device, &self->immediate);
+	/* The program may draw on one thread while it acquires on another. */
+	if (SUCCEEDED(ID3D11DeviceContext_QueryInterface(self->immediate, &IID_ID3D11Multithread, (void **)&self->guard)))
+		ID3D11Multithread_SetMultithreadProtected(self->guard, TRUE);
+	EnterCriticalSection(&lock);
+	self->next = contexts;
+	contexts = self;
+	LeaveCriticalSection(&lock);
+	return 0;
+}
+
+static void drop_memory(memory *self)
+{
+	if (self->copy)
+		ID3D11Resource_Release(self->copy);
+	if (self->resource)
+		ID3D11Resource_Release(self->resource);
+	if (self->guard)
+		ID3D11Multithread_Release(self->guard);
+	if (self->immediate)
+		ID3D11DeviceContext_Release(self->immediate);
+	FREE(self);
+}
+
+/* The program's last reference to a context or an object is gone. */
+void WINAPI RavenShareForget(cl_object number)
+{
+	context **above, *owner;
+	memory **before, *self;
+	EnterCriticalSection(&lock);
+	for (above = &contexts; *above && (*above)->number != number; above = &(*above)->next)
+		;
+	if ((owner = *above))
+		*above = owner->next;
+	for (before = &memories; *before && (*before)->number != number; before = &(*before)->next)
+		;
+	if ((self = *before))
+		*before = self->next;
+	LeaveCriticalSection(&lock);
+	if (owner) {
+		if (owner->guard)
+			ID3D11Multithread_Release(owner->guard);
+		ID3D11DeviceContext_Release(owner->immediate);
+		ID3D11Device_Release(owner->device);
+		FREE(owner);
+	}
+	if (self)
+		drop_memory(self);
+}
