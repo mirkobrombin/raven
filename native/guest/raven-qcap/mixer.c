@@ -5,7 +5,7 @@
 /* Raven qcap component: the filter that makes an AVI file of streams. The chunks go out as the samples come in, whatever interleaving
  * is asked for; the header goes out once empty and again with its counts when all has ended or the graph stops.
  *
- * The file is one RIFF of up to 4 GB with the index at its end, as AVI was before its extension. */
+ * The file is one RIFF of up to 4 GB with the index at its end, as AVI was before its extension, or without one if the program wants none. */
 #include "qcap.h"
 #include <stddef.h>
 #include <vfw.h>
@@ -22,8 +22,13 @@ typedef struct {
 } input;
 
 typedef struct {
-	DWORD id, flags, offset, size;
+	ULONGLONG at;
+	DWORD id, flags, size;
 } index_entry;
+
+typedef struct {
+	DWORD id, flags, offset, size;
+} old_entry;
 
 typedef struct {
 	filter filter;
@@ -42,7 +47,7 @@ typedef struct {
 	/* How long the header is, and where the file ends and the list of chunks in it. */
 	DWORD header;
 	ULONGLONG first_end, first_list_end;
-	BOOL begun, done;
+	BOOL begun, done, old_wanted;
 } mixer;
 
 static ULONG reference_mixer(mixer *self) { return reference_filter(&self->filter); }
@@ -172,6 +177,13 @@ static void close_chunk(header *to, DWORD at)
 static const VIDEOINFOHEADER *video_of(const input *self) { return same(&self->pin.type.majortype, &MEDIATYPE_Video) ? (const VIDEOINFOHEADER *)self->pin.type.pbFormat : NULL; }
 static REFERENCE_TIME frame_time(const VIDEOINFOHEADER *video) { return video->AvgTimePerFrame > 0 ? video->AvgTimePerFrame : 333333; }
 
+static DWORD chunk_id(const input *from)
+{
+	const VIDEOINFOHEADER *const video = video_of(from);
+	const WORD kind = !video ? cktypeWAVEbytes : video->bmiHeader.biCompression == BI_RGB ? cktypeDIBbits : cktypeDIBcompressed;
+	return MAKEAVICKID(kind, from->number);
+}
+
 static void add_stream(header *to, const input *from)
 {
 	const VIDEOINFOHEADER *const video = video_of(from);
@@ -205,7 +217,7 @@ static void add_stream(header *to, const input *from)
 /* From the start of the file to the list of chunks. */
 static void add_header(header *to, mixer *self)
 {
-	MainAVIHeader about = {.dwPaddingGranularity = 0, .dwFlags = HAS_INDEX | INTERLEAVED};
+	MainAVIHeader about = {.dwPaddingGranularity = 0, .dwFlags = (self->old_wanted ? HAS_INDEX : 0) | INTERLEAVED};
 	ULONGLONG rate = 0;
 	for (ULONG at = 0; at < inputs(self); ++at) {
 		const input *const from = input_at(self, at);
@@ -280,16 +292,42 @@ static BOOL keep_index(mixer *self, index_entry entry)
 	return TRUE;
 }
 
+/* The older index counts from the word that names the list. */
+static HRESULT write_old_index(mixer *self, IStream *file)
+{
+	const DWORD size = self->used * sizeof(old_entry), head[2] = {ckidAVINEWINDEX, size};
+	old_entry *const entries = LocalAlloc(LPTR, size + 1);
+	if (!entries)
+		return E_OUTOFMEMORY;
+	for (DWORD index = 0; index < self->used; ++index) {
+		const index_entry *const from = &self->index[index];
+		entries[index] = (old_entry){from->id, from->flags, (DWORD)(from->at - self->header + 4), from->size};
+	}
+	HRESULT status = put(self, file, self->position, head, sizeof head);
+	if (status == S_OK)
+		status = put(self, file, self->position + sizeof head, entries, size);
+	LocalFree(entries);
+	self->position += sizeof head + size;
+	return status;
+}
+
+static HRESULT close_riff(mixer *self, IStream *file)
+{
+	HRESULT status = S_OK;
+	self->first_list_end = self->position;
+	if (self->old_wanted)
+		status = write_old_index(self, file);
+	self->first_end = self->position;
+	return status;
+}
+
 static HRESULT write_chunk(mixer *self, input *from, const BYTE *bytes, DWORD size, BOOL key)
 {
-	const VIDEOINFOHEADER *const video = video_of(from);
-	const WORD kind = !video ? cktypeWAVEbytes : video->bmiHeader.biCompression == BI_RGB ? cktypeDIBbits : cktypeDIBcompressed;
-	const DWORD head[2] = {MAKEAVICKID(kind, from->number), size};
+	const DWORD head[2] = {chunk_id(from), size};
 	HRESULT status;
-	if (self->position + size + 9 + (self->used + 1ull) * sizeof(index_entry) > LARGEST_FILE)
+	if (self->position + size + 9 + (self->used + 1ull) * sizeof(old_entry) > LARGEST_FILE)
 		return HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE);
-	/* The index counts from the word that names the list. */
-	if (!keep_index(self, (index_entry){head[0], key ? KEY_FRAME : 0, (DWORD)(self->position - self->header + 4), size}))
+	if (!keep_index(self, (index_entry){self->position, head[0], key ? KEY_FRAME : 0, size}))
 		return E_OUTOFMEMORY;
 	if ((status = emit(self, self->position, head, sizeof head)) != S_OK || (status = emit(self, self->position + sizeof head, bytes, size)) != S_OK ||
 		((size & 1) && (status = emit(self, self->position + sizeof head + size, "", 1)) != S_OK)) {
@@ -306,6 +344,7 @@ static HRESULT write_chunk(mixer *self, input *from, const BYTE *bytes, DWORD si
 /* Nothing is in the file yet but the header, whose size is known from here on. */
 static void start_file(mixer *self)
 {
+	self->old_wanted = self->old_index;
 	measure_header(self);
 	self->position = self->first_end = self->first_list_end = self->header;
 }
@@ -322,17 +361,12 @@ static HRESULT begin(mixer *self)
 
 static HRESULT finish(mixer *self, IStream *file)
 {
-	const DWORD head[2] = {ckidAVINEWINDEX, self->used * (DWORD)sizeof(index_entry)};
 	if (self->done)
 		return S_OK;
 	self->done = TRUE;
 	if (!self->begun)
 		start_file(self);
-	HRESULT status = put(self, file, self->position, head, sizeof head);
-	if (status == S_OK)
-		status = put(self, file, self->position + sizeof head, self->index, head[1]);
-	self->first_list_end = self->position;
-	self->first_end = self->position + sizeof head + head[1];
+	const HRESULT status = close_riff(self, file);
 	return status == S_OK ? write_header(self, file) : status;
 }
 
