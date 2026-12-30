@@ -49,6 +49,67 @@ void paint_canvas(canvas *self);
 HRESULT place_canvas(canvas *self, const MFVideoNormalizedRect *part, const RECT *place, const MFARGB *border);
 HRESULT copy_picture(canvas *self, IUnknown *surface, const MFVideoNormalizedRect *part, const RECT *place, const MFARGB *border);
 
+/* What the engine's thread is asked for, in turn. */
+typedef enum { DO_LOAD, DO_PLAY, DO_PAUSE, DO_SEEK, DO_RATE, DO_PICTURE, DO_TELL, DO_HEAR } deed;
+
+typedef struct job {
+	struct job *next;
+	deed what;
+	DWORD number;
+	DWORD_PTR first;
+	DWORD second;
+} job;
+
+typedef struct {
+	IMFMediaEngineEx face;
+	IMFPMediaPlayerCallback listener;
+	IMFSampleGrabberSinkCallback taker;
+	/* Those of the program, and those of everything else. */
+	LONG references, uses;
+	CRITICAL_SECTION guard;
+	HANDLE bell, closing;
+	job *jobs, *last;
+	BOOL shut;
+	IMFMediaEngineNotify *callback;
+	IMFMediaEngineExtension *extension;
+	IMFPMediaPlayer *player;
+	IMFPMediaItem *item;
+	DWORD flags;
+	BOOL shows;
+	/* What is to be played. */
+	BSTR url;
+	IMFByteStream *stream;
+	IMFMediaEngineSrcElements *choices;
+	/* As a program sees it. */
+	USHORT network, ready;
+	MF_MEDIA_ENGINE_ERR error;
+	HRESULT cause;
+	MF_MEDIA_ENGINE_PRELOAD preload;
+	BOOL paused, ended, seeking, loop, autoplay, muted, has_video, has_audio, ticks;
+	UINT32 category, role;
+	double rate, usual_rate, volume, balance, length, marker;
+	/* Where the film stands while it does not run. */
+	double still, frame;
+	canvas picture;
+	/* A film that stands shows the picture of its place: the player runs without sound until that picture is there. */
+	BOOL priming, primed, waiting, landed, stepping;
+	LONGLONG target;
+} engine;
+
+HRESULT make_engine(DWORD flags, IMFAttributes *attributes, IMFMediaEngine **out);
+HRESULT make_range(IMFMediaTimeRange **out);
+HRESULT make_error(IMFMediaError **out);
+
+/* An engine stays in memory while its thread, its player or a sink needs it, after the program let it go. */
+void hold_engine(engine *self);
+void leave_engine(engine *self);
+BOOL ask(engine *self, deed what, DWORD number, DWORD_PTR first, DWORD second);
+/* The thread an engine works on, and the callbacks through which the player and the sink reach it. */
+DWORD WINAPI work(void *parameter);
+extern IMFPMediaPlayerCallbackVtbl listener_table;
+extern IMFSampleGrabberSinkCallbackVtbl taker_table;
+double place_now(engine *self);
+
 void *grab(SIZE_T size);
 void drop(void *memory);
 
