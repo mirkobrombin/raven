@@ -88,3 +88,73 @@ void default_context(struct description *about, BOOL system, UINT device)
 	for (int index = 0; index < 3; ++index)
 		to->sensitivity[index] = ONE;
 }
+
+static UINT interface_info(UINT item, void *out, BOOL wide)
+{
+	switch (item) {
+	case 1: return give_text(out, L"Raven tablet interface", wide);
+	case 2: return give_short(out, 0x0104);
+	case 3: return give_short(out, 0x0100);
+	case 4: return give_number(out, tablets());
+	case 5: return give_number(out, tablets() * CURSORS);
+	case 6: return give_number(out, CONTEXTS);
+	case 7: return give_number(out, CXO_SYSTEM | CXO_MESSAGES | CXO_CSRMESSAGES);
+	case 8: return give_number(out, sizeof(struct description));
+	case 9: case 10: return give_number(out, 0);
+	}
+	return 0;
+}
+
+static UINT status_info(UINT item, void *out)
+{
+	switch (item) {
+	case 1: return give_number(out, open_contexts(FALSE));
+	case 2: return give_number(out, open_contexts(TRUE));
+	case 3: return give_number(out, 200);
+	case 4: return give_number(out, PK_KNOWN);
+	case 5: return give_number(out, 0);
+	case 6: return give_number(out, open_contexts(TRUE) != 0);
+	case 7: case 8: return give_number(out, 7);
+	}
+	return 0;
+}
+
+static UINT context_info(UINT item, void *out, BOOL wide, BOOL system, UINT device)
+{
+	struct description about;
+	default_context(&about, system, device);
+	if (item == 1)
+		return give_text(out, about.name, wide);
+	return item <= 34 ? give_number(out, ((const UINT *)&about.settings)[item - 2]) : 0;
+}
+
+static UINT device_info(UINT device, UINT item, void *out, BOOL wide)
+{
+	/* The tablet stands for the screens, 96 pixels of which make an inch. */
+	const DWORD resolution = (DWORD)(((ULONGLONG)96 * 100 * RAVEN_TABLET_STEPS << 16) / 254);
+	const struct axis place[] = {{0, across() * RAVEN_TABLET_STEPS - 1, CENTIMETERS, resolution},
+		{0, down() * RAVEN_TABLET_STEPS - 1, CENTIMETERS, resolution}, {0, 0, NO_UNIT, 0}};
+	const struct axis pressure = {0, RAVEN_TABLET_PRESSURE, NO_UNIT, 0}, none = {0, 0, NO_UNIT, 0};
+	const struct axis directions[] = {{0, 3600, CIRCLE, 3600 * ONE}, {-900, 900, CIRCLE, 3600 * ONE}, {0, 3600, CIRCLE, 3600 * ONE}};
+	const struct axis turns[] = {none, none, none};
+	WCHAR name[RAVEN_TABLET_NAME];
+	if (!RavenTabletName(device, name))
+		return 0;
+	switch (item) {
+	case 1: return give_text(out, name, wide);
+	/* The tablet feels a pen before it touches. */
+	case 2: return give_number(out, 4);
+	case 3: return give_number(out, CURSORS);
+	case 4: return give_number(out, device * CURSORS);
+	case 5: return give_number(out, 200);
+	case 6: return give_number(out, PK_KNOWN);
+	case 7: case 8: case 9: case 10: case 11: return give_number(out, 0);
+	case 12: case 13: case 14: return give(out, &place[item - 12], sizeof(struct axis));
+	case 15: return give(out, &pressure, sizeof(pressure));
+	case 16: return give(out, &none, sizeof(none));
+	case 17: return give(out, directions, sizeof(directions));
+	case 18: return give(out, turns, sizeof(turns));
+	case 19: return give_text(out, L"", wide);
+	}
+	return 0;
+}
