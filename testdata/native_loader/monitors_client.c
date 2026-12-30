@@ -5,13 +5,36 @@
 
 static const RECT expected[3] = {{0, 0, 1280, 720}, {1280, 0, 3200, 1080}, {-800, 100, 0, 700}};
 static HMONITOR found[4];
-static int listed, limit;
+static int listed, limit, moves;
 
 static BOOL CALLBACK list(HMONITOR monitor, HDC device, RECT *area, LPARAM data)
 {
 	if (listed < 4 && (data || EqualRect(area, &expected[listed])))
 		found[listed] = monitor;
 	return ++listed < limit;
+}
+
+static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+{
+	moves += message == WM_MOVE;
+	return DefWindowProcW(window, message, wparam, lparam);
+}
+
+static void settle(void)
+{
+	const DWORD end = GetTickCount() + 400;
+	MSG message;
+	while ((LONG)(end - GetTickCount()) > 0) {
+		while (PeekMessageW(&message, NULL, 0, 0, PM_REMOVE))
+			DispatchMessageW(&message);
+		MsgWaitForMultipleObjects(0, NULL, FALSE, 20, QS_ALLINPUT);
+	}
+}
+
+static BOOL placed(HWND window, int left, int top, int right, int bottom)
+{
+	RECT rect;
+	return GetWindowRect(window, &rect) && rect.left == left && rect.top == top && rect.right == right && rect.bottom == bottom;
 }
 
 static int displays(void)
@@ -45,10 +68,12 @@ static int displays(void)
 
 int raven_entry(void)
 {
+	static WNDCLASSW definition;
 	const RECT touched = {1270, 10, 1290, 20}, mostly = {-100, 200, 50, 300};
 	const POINT beside = {1500, 900}, below = {100, 900}, left = {-700, 300};
 	INPUT input = {INPUT_MOUSE};
 	POINT at;
+	HWND window;
 	int failed;
 	if (GetSystemMetrics(SM_CMONITORS) != 3 || GetSystemMetrics(SM_XVIRTUALSCREEN) != -800 || GetSystemMetrics(SM_YVIRTUALSCREEN) ||
 		GetSystemMetrics(SM_CXVIRTUALSCREEN) != 4000 || GetSystemMetrics(SM_CYVIRTUALSCREEN) != 1080 || GetSystemMetrics(SM_CXSCREEN) != 1280)
@@ -78,5 +103,27 @@ int raven_entry(void)
 	input.mi.dwFlags |= MOUSEEVENTF_VIRTUALDESK;
 	if (SendInput(1, &input, sizeof input) != 1 || !GetCursorPos(&at) || at.x != 1200 || at.y != 540)
 		return 22;
+	definition.lpfnWndProc = procedure;
+	definition.lpszClassName = L"Monitors";
+	definition.hbrBackground = GetStockObject(BLACK_BRUSH);
+	if (!RegisterClassW(&definition))
+		return 30;
+	/* The host shows this window on the second monitor, and it keeps its place there. */
+	window = CreateWindowExW(0, L"Monitors", L"moved", WS_POPUP | WS_VISIBLE, 100, 50, 300, 200, NULL, NULL, NULL, NULL);
+	UpdateWindow(window);
+	settle();
+	if (!placed(window, 1380, 50, 1680, 250) || !moves || MonitorFromWindow(window, MONITOR_DEFAULTTONULL) != found[1])
+		return 31;
+	/* It is maximized on the monitor it is on, and goes back there. */
+	ShowWindow(window, SW_MAXIMIZE);
+	if (!placed(window, 1280, 0, 3200, 1080))
+		return 32;
+	ShowWindow(window, SW_RESTORE);
+	if (!placed(window, 1380, 50, 1680, 250))
+		return 33;
+	/* The host is asked to fill the third monitor with a window that covers it. */
+	window = CreateWindowExW(0, L"Monitors", L"full", WS_POPUP | WS_VISIBLE, -800, 100, 800, 600, NULL, NULL, NULL, NULL);
+	UpdateWindow(window);
+	settle();
 	return 0;
 }
