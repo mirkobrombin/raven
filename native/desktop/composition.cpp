@@ -39,7 +39,8 @@ void NativeWindows::tell_text_place(bool restart)
 {
 	if (!presentation.text_input)
 		return;
-	std::optional<TextPlace> place;
+	std::optional<TextPlace> place = guest_text_place();
+	const auto guest = focus ? guest_of(focus) : 0;
 	if (takes_composition(focus) && objects.window_visible(focus)) {
 		const auto *window = std::as_const(objects).window(focus);
 		const auto root_handle = objects.window_root(focus);
@@ -50,14 +51,19 @@ void NativeWindows::tell_text_place(bool restart)
 		else if (caret && caret->window == focus)
 			area = {caret->x, caret->y, caret->x + caret->width, caret->y + caret->height};
 		if (root) {
-			const auto x = window->x - root->outer.left, y = window->y - root->outer.top;
+			// The process that holds a guest shares the screen with it, not its windows.
+			const auto x = window->x - (guest ? 0 : root->outer.left), y = window->y - (guest ? 0 : root->outer.top);
 			place = TextPlace{root_handle, {area[0] + x, area[1] + y, area[2] + x, area[3] + y}};
 		}
 	}
 	if (place == text_input.told && !restart)
 		return;
 	text_input.told = place;
-	presentation.text_input(place, restart);
+	if (const auto holder = guest ? holder_of(guest) : text_input.holder) {
+		tell_guest_text(holder, guest ? place : std::nullopt, restart);
+		text_input.holder = guest ? holder : 0;
+	}
+	presentation.text_input(guest ? std::nullopt : place, restart);
 }
 
 void NativeWindows::receive_composition(const DesktopEvent &event)

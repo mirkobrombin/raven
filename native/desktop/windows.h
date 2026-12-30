@@ -403,6 +403,9 @@ private:
 	// The guests under the pointer, holding its buttons, that captured it, and that have the keyboard in the host window `guest_focus_root`.
 	uint64_t guest_pointer=0,guest_pressed=0,guest_capture=0,guest_focus=0,guest_focus_root=0;
 	uint32_t guest_buttons=0;
+	// Where on the screen a process composes text in its guest, as it said last.
+	struct GuestText { uint32_t process=0; std::array<int32_t,4> area{}; };
+	std::optional<GuestText> guest_text;
 	std::string host_keymap;
 	std::optional<DesktopEvent> host_modifiers;
 	std::chrono::steady_clock::time_point guests_checked{};
@@ -462,6 +465,10 @@ private:
 	bool guests_ended() const;
 	void destroy_ended_guests();
 	void focus_guest(uint64_t holder,uint64_t guest);
+	void tell_guest_text(uint64_t holder,const std::optional<TextPlace> &place,bool restart);
+	void take_guest_text(uint32_t process_id,const std::vector<uint8_t> &data);
+	// Where the guest with the keyboard composes text, in the frame of its holder's root.
+	std::optional<TextPlace> guest_text_place() const;
 	void give_guest_keyboard();
 	void leave_guest_keyboard();
 	void type_guest_key(uint32_t vk,uint32_t scan,uint32_t flags);
@@ -887,6 +894,8 @@ private:
 		// The contexts whose input method is closed, by handle, or by thread for the default ones.
 		std::set<uint64_t> closed;
 		std::optional<TextPlace> told;
+		// The window of another process that holds the window with the focus and was told where its text goes.
+		uint64_t holder=0;
 	} text_input;
 	bool takes_composition(uint64_t window) const;
 	void tell_text_place(bool restart=false);

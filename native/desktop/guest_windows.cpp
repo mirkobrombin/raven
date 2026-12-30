@@ -31,8 +31,8 @@ enum GuestNews : uint64_t {
 	news_typed,
 	// Posted to any window of another process: SetWindowPos and ShowWindow. Sent to one: SetParent, with the new parent.
 	news_place, news_show, news_adopt,
-	// Posted to the holder's window: a drop-down menu of a guest.
-	news_menu,
+	// Posted to the holder's window: a drop-down menu of a guest, and where the guest with the keyboard composes text.
+	news_menu, news_text,
 };
 
 template<class T> void pack(std::vector<uint8_t> &data, const T &value)
@@ -492,8 +492,10 @@ void NativeWindows::forget_guest(uint64_t handle)
 		guest_pressed = 0;
 	if (guest_capture == handle)
 		guest_capture = 0;
-	if (guest_focus == handle)
+	if (guest_focus == handle) {
 		guest_focus = 0;
+		tell_text_place(true);
+	}
 }
 
 uint64_t NativeWindows::answer_guest(uint64_t window, uint64_t news, uint64_t value)
@@ -535,6 +537,7 @@ void NativeWindows::take_guest_news(uint64_t window, uint64_t news, uint64_t sen
 		break;
 	}
 	case news_event: take_guest_event(window, data); break;
+	case news_text: take_guest_text(process_id, data); break;
 	case news_typed:
 		if (std::array<uint32_t, 3> key{}; reader.take(key))
 			type_key(key[0], key[1], key[2]);
@@ -622,6 +625,7 @@ void NativeWindows::place_stand_in(uint64_t handle, const DesktopRect &place, bo
 		window->bitmap = window->dc = 0;
 	}
 	objects.update_window_dcs(handle);
+	tell_text_place();
 	if (resized || appeared)
 		for (const auto child : objects.child_windows(handle))
 			expose(child, place, 0);
@@ -886,6 +890,42 @@ void NativeWindows::focus_guest(uint64_t holder, uint64_t guest)
 	guest_focus_root = root;
 	if (guest_focus == guest && active == root)
 		give_guest_keyboard();
+	tell_text_place(true);
+}
+
+void NativeWindows::tell_guest_text(uint64_t holder, const std::optional<TextPlace> &place, bool restart)
+{
+	std::vector<uint8_t> data;
+	pack(data, uint32_t(place.has_value()));
+	pack(data, uint32_t(restart));
+	pack(data, place ? place->area : std::array<int32_t, 4>{});
+	tell_guest(holder, news_text, data);
+}
+
+void NativeWindows::take_guest_text(uint32_t process_id, const std::vector<uint8_t> &data)
+{
+	Unpacker reader{data};
+	uint32_t takes = 0, restart = 0;
+	GuestText text{process_id, {}};
+	if (!reader.take(takes) || !reader.take(restart) || !reader.take(text.area))
+		return;
+	// It may come before the keyboard is the guest's, which then finds it here.
+	if (takes)
+		guest_text = text;
+	else if (guest_text && guest_text->process == process_id)
+		guest_text.reset();
+	if (guest_focus)
+		tell_text_place(restart != 0);
+}
+
+std::optional<TextPlace> NativeWindows::guest_text_place() const
+{
+	const auto guest = guests.find(guest_focus);
+	const auto *root = guest_focus ? own_window(guest_focus_root) : nullptr;
+	if (!root || guest == guests.end() || !guest_text || guest_text->process != guest->second.process)
+		return std::nullopt;
+	const auto &area = guest_text->area;
+	return TextPlace{guest_focus_root, {area[0] - root->outer.left, area[1] - root->outer.top, area[2] - root->outer.left, area[3] - root->outer.top}};
 }
 
 void NativeWindows::give_guest_keyboard()
