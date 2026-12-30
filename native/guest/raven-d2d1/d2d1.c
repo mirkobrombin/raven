@@ -8299,8 +8299,9 @@ static struct target *make_target(IUnknown *factory, int kind, const D2D1_RENDER
 	self->factory = factory;
 	IUnknown_AddRef(factory);
 	self->transform = identity;
-	self->dpi_x = properties && properties->dpiX > 0 ? properties->dpiX : 96;
-	self->dpi_y = properties && properties->dpiY > 0 ? properties->dpiY : 96;
+	/* Without a resolution of its own a render target has the desktop's, a device context 96. */
+	self->dpi_x = !properties ? 96 : properties->dpiX > 0 ? properties->dpiX : GetDpiForSystem();
+	self->dpi_y = !properties ? 96 : properties->dpiY > 0 ? properties->dpiY : GetDpiForSystem();
 	self->format.format = properties && properties->pixelFormat.format ? properties->pixelFormat.format : DXGI_FORMAT_B8G8R8A8_UNORM;
 	self->format.alphaMode = properties && properties->pixelFormat.alphaMode ? properties->pixelFormat.alphaMode : D2D1_ALPHA_MODE_PREMULTIPLIED;
 	self->antialias = D2D1_ANTIALIAS_MODE_PER_PRIMITIVE;
@@ -8476,8 +8477,7 @@ static ULONG STDMETHODCALLTYPE factory_Release(void *iface)
 static HRESULT STDMETHODCALLTYPE factory_ReloadSystemMetrics(void *iface) { return S_OK; }
 static void STDMETHODCALLTYPE factory_GetDesktopDpi(void *iface, FLOAT *x, FLOAT *y)
 {
-	*x = 96;
-	*y = 96;
+	*x = *y = (FLOAT)GetDpiForSystem();
 }
 
 static HRESULT STDMETHODCALLTYPE factory_CreateRectangleGeometry(void *iface, const D2D1_RECT_F *rect, ID2D1RectangleGeometry **out)

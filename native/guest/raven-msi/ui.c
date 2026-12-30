@@ -68,10 +68,18 @@ struct ui_state {
 	BOOL reduced, cancelled, executing;
 };
 
+static int screen_dpi(void)
+{
+	HDC screen = GetDC(NULL);
+	const int dpi = GetDeviceCaps(screen, LOGPIXELSY);
+	ReleaseDC(NULL, screen);
+	return dpi;
+}
+
 static int units(int value)
 {
 	// An installer unit is a twelfth of the height of 10-point MS Sans Serif, 16 pixels on a 96 DPI screen.
-	return MulDiv(value, 4, 3);
+	return MulDiv(value, screen_dpi(), 72);
 }
 
 // The leading decimal number of a text, as an event argument or the {80} limit of an edit gives it.
@@ -161,7 +169,7 @@ static const ui_style *style_find(ui_state *state, msi_package *package, const W
 	if (!row.found)
 		return NULL;
 	const INT bits = row.bits == MSI_NULL_INTEGER ? 0 : row.bits;
-	HFONT font = CreateFontW(-MulDiv(row.size == MSI_NULL_INTEGER ? 8 : row.size, 96, 72), 0, 0, 0, bits & 1 ? FW_BOLD : FW_NORMAL,
+	HFONT font = CreateFontW(-MulDiv(row.size == MSI_NULL_INTEGER ? 8 : row.size, screen_dpi(), 72), 0, 0, 0, bits & 1 ? FW_BOLD : FW_NORMAL,
 		(bits & 2) != 0, (bits & 4) != 0, (bits & 8) != 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, DEFAULT_QUALITY,
 		DEFAULT_PITCH | FF_DONTCARE, row.face);
 	msi_free(row.face);

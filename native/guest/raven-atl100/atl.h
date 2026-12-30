@@ -237,6 +237,7 @@ ATOM atl_register_W(atl_class_w *info, HINSTANCE module, WNDPROC *over);
 ATOM atl_register_A(atl_class_a *info, HINSTANCE module, WNDPROC *over);
 HRESULT atl_register_library(HINSTANCE module, const WCHAR *index);
 HRESULT atl_unregister_library(HINSTANCE module, const WCHAR *index);
+void WINAPI AtlPixelToHiMetric(const SIZEL *pixels, SIZEL *metric);
 HRESULT WINAPI AtlLoadTypeLib(HINSTANCE module, const WCHAR *index, BSTR *path, ITypeLib **out);
 HRESULT WINAPI AtlRegisterClassCategoriesHelper(REFCLSID clsid, const atl_category_entry *map, BOOL registering);
 HRESULT WINAPI AtlUpdateRegistryFromResourceD(HINSTANCE instance, const WCHAR *name, BOOL registering, const atl_replacement *map, atl_registrar *given);

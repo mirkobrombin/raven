@@ -488,10 +488,11 @@ static HRESULT activate(host *self, IUnknown *control)
 		return self->window ? S_OK : S_FALSE;
 	{
 		RECT area;
-		SIZEL metric;
+		SIZEL metric, pixels;
 		GetClientRect(self->window, &area);
-		metric.cx = MulDiv(area.right, 2540, 96);
-		metric.cy = MulDiv(area.bottom, 2540, 96);
+		pixels.cx = area.right;
+		pixels.cy = area.bottom;
+		AtlPixelToHiMetric(&pixels, &metric);
 		IOleObject_SetExtent(self->ole_object, DVASPECT_CONTENT, &metric);
 		status = IOleObject_DoVerb(self->ole_object, OLEIVERB_INPLACEACTIVATE, NULL, &self->client_site, 0, self->window, &area);
 	}
