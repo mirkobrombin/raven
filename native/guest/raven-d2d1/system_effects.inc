@@ -221,3 +221,64 @@ static void composite_pixels(D2D1_COMPOSITE_MODE mode, const float *source, floa
 			destination[channel] = source[channel] * take + destination[channel] * keep;
 	}
 }
+
+static float luminosity(const float *c) { return 0.3f * c[0] + 0.59f * c[1] + 0.11f * c[2]; }
+
+/* A color brought to a luminosity, the colors past the ends pulled back toward it. */
+static void set_luminosity(float *color, float wanted)
+{
+	const float move = wanted - luminosity(color);
+	float low, high;
+	int channel;
+	for (channel = 0; channel < 3; ++channel)
+		color[channel] += move;
+	low = min(color[0], min(color[1], color[2]));
+	high = max(color[0], max(color[1], color[2]));
+	for (channel = 0; channel < 3; ++channel) {
+		if (low < 0)
+			color[channel] = wanted + (color[channel] - wanted) * wanted / (wanted - low);
+		if (high > 1)
+			color[channel] = wanted + (color[channel] - wanted) * (1 - wanted) / (high - wanted);
+	}
+}
+
+static float saturation(const float *c) { return max(c[0], max(c[1], c[2])) - min(c[0], min(c[1], c[2])); }
+
+static void set_saturation(float *color, float wanted)
+{
+	const float low = min(color[0], min(color[1], color[2])), spread = saturation(color);
+	int channel;
+	for (channel = 0; channel < 3; ++channel)
+		color[channel] = spread > 0 ? (color[channel] - low) * wanted / spread : 0;
+}
+
+/* The blends that look at one channel at a time, of a source `s` and what lies below it, `d`, neither premultiplied. */
+static float blend_channel(D2D1_BLEND_MODE mode, float s, float d)
+{
+	switch (mode) {
+	case D2D1_BLEND_MODE_MULTIPLY: return s * d;
+	case D2D1_BLEND_MODE_SCREEN: return s + d - s * d;
+	case D2D1_BLEND_MODE_DARKEN: return min(s, d);
+	case D2D1_BLEND_MODE_LIGHTEN: return max(s, d);
+	case D2D1_BLEND_MODE_COLOR_BURN: return d >= 1 ? 1 : s > 0 ? 1 - min(1, (1 - d) / s) : 0;
+	case D2D1_BLEND_MODE_LINEAR_BURN: return max(s + d - 1, 0);
+	case D2D1_BLEND_MODE_COLOR_DODGE: return d <= 0 ? 0 : s < 1 ? min(1, d / (1 - s)) : 1;
+	case D2D1_BLEND_MODE_LINEAR_DODGE: return min(s + d, 1);
+	case D2D1_BLEND_MODE_OVERLAY: return d < 0.5f ? 2 * s * d : 1 - 2 * (1 - s) * (1 - d);
+	case D2D1_BLEND_MODE_SOFT_LIGHT:
+		if (s <= 0.5f)
+			return d - (1 - 2 * s) * d * (1 - d);
+		return d + (2 * s - 1) * ((d <= 0.25f ? ((16 * d - 12) * d + 4) * d : fsqrt(d)) - d);
+	case D2D1_BLEND_MODE_HARD_LIGHT: return s < 0.5f ? 2 * s * d : 1 - 2 * (1 - s) * (1 - d);
+	case D2D1_BLEND_MODE_VIVID_LIGHT:
+		return s < 0.5f ? blend_channel(D2D1_BLEND_MODE_COLOR_BURN, 2 * s, d) : blend_channel(D2D1_BLEND_MODE_COLOR_DODGE, 2 * s - 1, d);
+	case D2D1_BLEND_MODE_LINEAR_LIGHT: return clamp01(d + 2 * s - 1);
+	case D2D1_BLEND_MODE_PIN_LIGHT: return s < 0.5f ? min(d, 2 * s) : max(d, 2 * s - 1);
+	case D2D1_BLEND_MODE_HARD_MIX: return s + d >= 1 ? 1 : 0;
+	case D2D1_BLEND_MODE_DIFFERENCE: return s > d ? s - d : d - s;
+	case D2D1_BLEND_MODE_EXCLUSION: return s + d - 2 * s * d;
+	case D2D1_BLEND_MODE_SUBTRACT: return max(d - s, 0);
+	case D2D1_BLEND_MODE_DIVISION: return s > 0 ? min(d / s, 1) : 1;
+	default: return s;
+	}
+}
