@@ -705,12 +705,12 @@ void NativeWindows::register_manager_api(ApiRegistry &registry)
 		switch (call.u32(1)) {
 		// A top-level window, owned or not, has the desktop window for its parent.
 		case 1: call.ret(window->parent ? window->parent : desktop_window()); break;
-		case 2: call.ret(objects.window_root(call[0])); break;
+		case 2: call.ret(outer_root(call[0])); break;
 		case 3: {
 			auto root = objects.window_root(call[0]);
 			while (objects.window(root) && std::as_const(objects).window(root)->owner && std::as_const(objects).window(objects.window(root)->owner))
 				root = objects.window_root(objects.window(root)->owner);
-			call.ret(root);
+			call.ret(outer_root(root));
 			break;
 		}
 		default: call.fail(87);
@@ -914,7 +914,7 @@ void NativeWindows::register_manager_api(ApiRegistry &registry)
 	});
 	registry.add("AttachThreadInput", 3, [](ApiCall &call) { call.ret(1); });
 	registry.add("GetWindowThreadProcessId", 2, [this](ApiCall &call) {
-		if (!std::as_const(objects).window(call[0])) {
+		if (!own_window(call[0])) {
 			// A window of another process: its creating thread stays with the owner, whose first thread stands for it.
 			if (const auto owner = foreign_window_owner(call[0])) {
 				if (call[1]) call.store<uint32_t>(call[1], *owner);
@@ -1032,6 +1032,13 @@ void NativeWindows::register_manager_api(ApiRegistry &registry)
 				all.push_back(child);
 				self(self, child);
 			}
+			// Windows of other processes lie in this one's only while it holds guests.
+			if (!guests.empty())
+				for (const auto child : foreign_windows())
+					if (const auto traits = foreign_window_traits(child); traits && traits->parent == parent) {
+						all.push_back(child);
+						self(self, child);
+					}
 		};
 		collect(collect, call[0]);
 		enumerate(call, all, call[1], call[2]);
@@ -1083,6 +1090,10 @@ void NativeWindows::register_manager_api(ApiRegistry &registry)
 	}
 
 	registry.add("SetWindowPos", 7, [this](ApiCall &call) {
+		if (place_foreign(call[0], {call.i32(2), call.i32(3), call.i32(2) + std::max(call.i32(4), 0), call.i32(3) + std::max(call.i32(5), 0)}, call[1], call.u32(6))) {
+			call.ret(1);
+			return;
+		}
 		const auto *window = std::as_const(objects).window(call[0]);
 		if (!window) {
 			call.fail(1400);
@@ -1101,6 +1112,10 @@ void NativeWindows::register_manager_api(ApiRegistry &registry)
 		}
 	});
 	registry.add("MoveWindow", 6, [this](ApiCall &call) {
+		if (place_foreign(call[0], {call.i32(1), call.i32(2), call.i32(1) + std::max(call.i32(3), 0), call.i32(2) + std::max(call.i32(4), 0)}, 0, 0x4)) {
+			call.ret(1);
+			return;
+		}
 		const auto *window = std::as_const(objects).window(call[0]);
 		if (!window) {
 			call.fail(1400);
@@ -1131,12 +1146,13 @@ void NativeWindows::register_manager_api(ApiRegistry &registry)
 	});
 	registry.add("DeferWindowPos", 8, [this, batches](ApiCall &call) {
 		const auto found = batches->find(call[0]);
-		const auto *window = std::as_const(objects).window(call[1]);
-		if (found == batches->end() || !window) {
-			call.fail(window ? 6 : 1400, 0);
+		const auto *window = own_window(call[1]);
+		const bool known = window || foreign_window_size(call[1]);
+		if (found == batches->end() || !known) {
+			call.fail(known ? 6 : 1400, 0);
 			return;
 		}
-		const auto *parent = window->parent ? objects.window(window->parent) : nullptr;
+		const auto *parent = window && window->parent ? objects.window(window->parent) : nullptr;
 		const int32_t ox = parent ? parent->x : 0, oy = parent ? parent->y : 0;
 		found->second.push_back({call[1], call[2], {call.i32(3) + ox, call.i32(4) + oy, call.i32(3) + ox + call.i32(5), call.i32(4) + oy + call.i32(6)}, call.u32(7)});
 		call.ret(call[0]);
@@ -1151,7 +1167,7 @@ void NativeWindows::register_manager_api(ApiRegistry &registry)
 		batches->erase(found);
 		try {
 			for (const auto &operation : operations)
-				if (std::as_const(objects).window(operation.window))
+				if (!place_foreign(operation.window, operation.outer, operation.insert_after, operation.flags) && std::as_const(objects).window(operation.window))
 					place_window(operation.window, operation.outer, operation.insert_after, operation.flags);
 			call.ret(1);
 		} catch (const uint32_t &error) {
@@ -1386,6 +1402,10 @@ void NativeWindows::register_manager_api(ApiRegistry &registry)
 				}
 			auto *painted = objects.window(handle);
 			painted->painted = true;
+			if (alpha || constant != 255)
+				clear_windows.insert(handle);
+			else
+				clear_windows.erase(handle);
 			if (presentation.translucent)
 				presentation.translucent(handle, alpha || constant != 255);
 			if (objects.window_visible(handle))
