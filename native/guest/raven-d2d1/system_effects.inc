@@ -130,3 +130,61 @@ static BOOL blur_lines(const struct blur_plan *plan, const float *from, LONG sta
 	FREE(weights);
 	return TRUE;
 }
+
+/* Blurs along the rows and then along the columns, which gives the same as weighing the whole square. Beyond the input a soft border reads
+ * nothing and a hard one the input's edge. A shadow is its color wherever the blurred input is. */
+static void blur_draw(struct effect *effect, const struct link *inputs, const D2D1_RECT_L *area, float *out, int depth)
+{
+	struct blur_plan plan;
+	D2D1_RECT_L covered, made, read;
+	float *source, *rows, *blurred;
+	size_t at, pixels;
+	LONG reach;
+	blur_plan_of(effect, &plan);
+	if (!link_bounds(&inputs[0], &covered, depth))
+		return;
+	reach = blur_span(&plan);
+	made = covered;
+	blur_extent(&plan, &made.left, &made.right);
+	blur_extent(&plan, &made.top, &made.bottom);
+	made = rect_intersect(&made, area);
+	if (rect_empty(&made))
+		return;
+	read = made;
+	read.left -= reach;
+	read.top -= reach;
+	read.right += reach;
+	read.bottom += reach;
+	read = rect_intersect(&read, &covered);
+	if (rect_empty(&read) || (UINT64)rect_width(&read) * rect_height(&read) > RENDER_PIXELS)
+		return;
+	source = plane_alloc(&read);
+	rows = ALLOC_UNSET((size_t)rect_width(&made) * rect_height(&read) * 4 * sizeof(float));
+	blurred = plane_alloc(&made);
+	if (source && rows && blurred) {
+		const size_t read_line = (size_t)rect_width(&read) * 4, made_line = (size_t)rect_width(&made) * 4;
+		link_render(&inputs[0], &read, source, depth);
+		if (!plan.taps)
+			plane_copy(source, &read, blurred, &made);
+		else if (!blur_lines(&plan, source, read.left, (LONG)rect_width(&read), 4, read_line, rows, made.left, (LONG)rect_width(&made), 4, made_line,
+				(LONG)rect_height(&read)) || !blur_lines(&plan, rows, read.top, (LONG)rect_height(&read), made_line, 4, blurred, made.top,
+				(LONG)rect_height(&made), made_line, 4, (LONG)rect_width(&made)))
+			memset(blurred, 0, made_line * rect_height(&made) * sizeof(float));
+		if (same_guid(&effect->clsid, &CLSID_D2D1Shadow)) {
+			D2D1_VECTOR_4F color = {0, 0, 0, 1};
+			effect_property(effect, D2D1_SHADOW_PROP_COLOR, &color, sizeof(color));
+			pixels = (size_t)rect_width(&made) * rect_height(&made);
+			for (at = 0; at < pixels; ++at) {
+				const float shade = blurred[at * 4 + 3] * color.w;
+				blurred[at * 4] = color.x * shade;
+				blurred[at * 4 + 1] = color.y * shade;
+				blurred[at * 4 + 2] = color.z * shade;
+				blurred[at * 4 + 3] = shade;
+			}
+		}
+		plane_copy(blurred, &made, out, area);
+	}
+	FREE(source);
+	FREE(rows);
+	FREE(blurred);
+}
