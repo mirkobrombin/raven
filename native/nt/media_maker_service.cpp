@@ -284,6 +284,27 @@ void register_media_maker_service(ApiRegistry &registry, KernelContext &context)
 		else
 			call.ret(made.value);
 	});
+	registry.add("RavenMediaEncode", 3, [&objects, wake](ApiCall &call) {
+		const auto event = objects.object_as<EventObject>(call[2]);
+		const auto wanted = call.load<RavenMediaTrack>(call[0]);
+		const auto track = samples_track(wanted, call.load<RavenMediaEncoding>(call[1]));
+		call.ret(0);
+		if (!event || !track) {
+			call.set_last_error(event ? 50 : 6);
+			return;
+		}
+		auto movie = std::make_shared<GuestMovie>();
+		movie->given.push_back(wanted.given);
+		movie->encoder = MediaEncoder::open("identity", {*track}, [event, wake] {
+			event->set_state(true);
+			wake();
+		});
+		const auto made = movie->encoder ? objects.add_object(movie) : decltype(objects.add_object(movie)){};
+		if (!movie->encoder || made.status)
+			call.set_last_error(movie->encoder ? 8 : 50);
+		else
+			call.ret(made.value);
+	});
 	// A call on a file, which gets it only for a handle of one.
 	const auto add = [&registry, &objects](const char *name, uint32_t words, uint32_t refused, auto handler) {
 		registry.add(name, words, [&objects, refused, handler](ApiCall &call) {

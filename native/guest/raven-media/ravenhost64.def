@@ -2,6 +2,8 @@ LIBRARY ravenhost.dll
 EXPORTS
 	RavenMediaClose
 	RavenMediaDescribe
+	RavenMediaEncode
+	RavenMediaEncoded
 	RavenMediaEnd
 	RavenMediaFeed
 	RavenMediaMade
