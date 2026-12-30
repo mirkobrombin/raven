@@ -9315,6 +9315,21 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     set_tests_properties(native_d3d11_shared_x${width} PROPERTIES TIMEOUT 120 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                         ENVIRONMENT "${shared_environment}")
                     # The media buffers over a texture, through the same library.
+                    # Buffers and textures shared with OpenCL, where the host has it.
+                    set(compute_direct3d_client ${CMAKE_CURRENT_BINARY_DIR}/compute-direct3d${width}.exe)
+                    add_custom_command(OUTPUT ${compute_direct3d_client}
+                        COMMAND ${shared_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${shared_entry},--no-insert-timestamp
+                            -o ${compute_direct3d_client} ${LOADER_SOURCES}/compute_direct3d_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                            -ld3d11 -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/compute_direct3d_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                    add_custom_target(compute_direct3d_fixture${width} ALL DEPENDS ${compute_direct3d_client})
+                    set(compute_direct3d_environment RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/compute-direct3d-x${width}-prefix RAVEN_D3D_DIRECTORY=${shared_dxvk})
+                    if(RAVEN_LAVAPIPE_ICD)
+                        list(APPEND compute_direct3d_environment VK_DRIVER_FILES=${RAVEN_LAVAPIPE_ICD})
+                    endif()
+                    add_test(NAME native_compute_direct3d_x${width} COMMAND raven --run-process --execution=native --timeout-ms=60000 ${compute_direct3d_client})
+                    set_tests_properties(native_compute_direct3d_x${width} PROPERTIES TIMEOUT 90 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                        SKIP_REGULAR_EXPRESSION "Native entry returned 77777 " ENVIRONMENT "${compute_direct3d_environment}")
                     # The same drawn by a window that lies in one of another process, which shows it.
                     set(guest_draw_client ${CMAKE_CURRENT_BINARY_DIR}/guest-draw${width}.exe)
                     add_custom_command(OUTPUT ${guest_draw_client}
