@@ -82,3 +82,92 @@ static METHOD line_at(face *this, ULONG64 address, ULONG *number, char *buffer, 
 		*distance = after;
 	return give_text(line.FileName, buffer, size, needed);
 }
+
+static METHOD at_line(face *this, ULONG number, const char *file, ULONG64 *address)
+{
+	IMAGEHLP_LINE64 line = {.SizeOfStruct = sizeof line};
+	LONG away = 0;
+	if (!looked_at.ready)
+		return E_UNEXPECTED;
+	if (!file || !address)
+		return E_INVALIDARG;
+	if (!SymGetLineFromName64(looked_at.process, NULL, file, number, &away, &line))
+		return E_FAIL;
+	*address = line.Address;
+	return S_OK;
+}
+
+/* The modules in the order the symbols list them, looked through for one: by its place, its name, or an address it holds. */
+typedef struct wanted {
+	ULONG index, start;
+	const char *name;
+	ULONG64 address, base;
+	ULONG count;
+	BOOL found;
+} wanted;
+
+static BOOL CALLBACK look(const char *name, DWORD64 base, void *context)
+{
+	wanted *const ask = context;
+	IMAGEHLP_MODULE64 about;
+	const ULONG at = ask->count++;
+	if (ask->found || at < ask->start)
+		return TRUE;
+	if (ask->name ? !lstrcmpiA(name, ask->name) : ask->address ? module_at(base, &about) && ask->address - base < about.ImageSize : at == ask->index) {
+		ask->found = TRUE;
+		ask->index = at;
+		ask->base = base;
+	}
+	return TRUE;
+}
+
+static HRESULT look_for(wanted *ask)
+{
+	if (!looked_at.ready)
+		return E_UNEXPECTED;
+	SymEnumerateModules64(looked_at.process, look, ask);
+	return ask->found ? S_OK : E_FAIL;
+}
+
+static METHOD module_count(face *this, ULONG *loaded, ULONG *unloaded)
+{
+	wanted all = {.index = DEBUG_ANY_ID};
+	if (look_for(&all) == E_UNEXPECTED)
+		return E_UNEXPECTED;
+	if (loaded)
+		*loaded = all.count;
+	if (unloaded)
+		*unloaded = 0;
+	return S_OK;
+}
+
+static METHOD module_by_index(face *this, ULONG index, ULONG64 *base)
+{
+	wanted ask = {.index = index};
+	const HRESULT result = base ? look_for(&ask) : E_INVALIDARG;
+	if (SUCCEEDED(result))
+		*base = ask.base;
+	return result;
+}
+
+static HRESULT give_module(wanted *ask, ULONG *index, ULONG64 *base)
+{
+	const HRESULT result = look_for(ask);
+	if (SUCCEEDED(result) && index)
+		*index = ask->index;
+	if (SUCCEEDED(result) && base)
+		*base = ask->base;
+	return result;
+}
+
+static METHOD module_by_name(face *this, const char *name, ULONG start, ULONG *index, ULONG64 *base)
+{
+	wanted ask = {.name = name, .start = start};
+	return name ? give_module(&ask, index, base) : E_INVALIDARG;
+}
+
+static METHOD module_by_address(face *this, ULONG64 address, ULONG start, ULONG *index, ULONG64 *base)
+{
+	wanted ask = {.address = address, .start = start};
+	return address ? give_module(&ask, index, base) : E_INVALIDARG;
+}
