@@ -1273,11 +1273,15 @@ static IAudioRenderClientVtbl render_table = {render_query, render_reference, re
 static HRESULT capture_open(struct stream *self)
 {
 	const WAVEFORMATEX *format = self->format;
-	self->packet_frames = format->nSamplesPerSec / (10000000 / PERIOD);
+	self->packet_frames = self->period_frames ? self->period_frames : format->nSamplesPerSec / (10000000 / PERIOD);
 	self->packet_count = self->frames / self->packet_frames;
 	if (self->packet_count < 2)
 		self->packet_count = 2;
-	self->frames = self->packet_count * self->packet_frames;
+	/* The beats of an exclusive stream leave the wave input some packets it can be late by. */
+	if (self->period_frames)
+		self->packet_count = 8;
+	else
+		self->frames = self->packet_count * self->packet_frames;
 	const UINT32 size = self->packet_frames * format->nBlockAlign;
 	self->packets = ALLOC((SIZE_T)self->packet_count * (sizeof(WAVEHDR) + size));
 	if (!self->packets)
@@ -1321,6 +1325,8 @@ static UINT32 capture_frames(struct stream *self, UINT32 index)
 /* The frames recorded and not yet released: the packets handed back, from the one the program reads next. */
 static UINT32 capture_ready(struct stream *self)
 {
+	if (self->period_frames)
+		return self->exposed * self->packet_frames;
 	UINT32 ready = 0;
 	for (UINT32 step = 0; step < self->packet_count; ++step) {
 		const UINT32 index = (self->head + step) % self->packet_count;
@@ -1329,6 +1335,14 @@ static UINT32 capture_ready(struct stream *self)
 		ready += capture_frames(self, index);
 	}
 	return ready;
+}
+
+/* The size of the packet the program reads next: a whole period once a beat made one its own. */
+static UINT32 next_packet(struct stream *self)
+{
+	if (self->period_frames)
+		return self->exposed ? self->packet_frames : 0;
+	return capture_frames(self, self->head);
 }
 
 static HRESULT WINAPI capture_buffer(IAudioCaptureClient *iface, BYTE **data, UINT32 *frames, DWORD *flags, UINT64 *position,
@@ -1344,10 +1358,13 @@ static HRESULT WINAPI capture_buffer(IAudioCaptureClient *iface, BYTE **data, UI
 	HRESULT result = S_OK;
 	if (self->pending)
 		result = E_OUT_OF_ORDER;
-	else if (!(*frames = capture_frames(self, self->head)))
+	else if (!(*frames = next_packet(self)))
 		result = S_BUFFER_EMPTY;
 	else {
-		*data = (BYTE *)self->packets[self->head].lpData;
+		self->holds_silence = !capture_frames(self, self->head);
+		*data = self->holds_silence ? self->staging : (BYTE *)self->packets[self->head].lpData;
+		if (self->holds_silence)
+			*flags = AUDCLNT_BUFFERFLAGS_SILENT;
 		self->pending = *frames;
 		if (position)
 			*position = self->released;
@@ -1374,9 +1391,13 @@ static HRESULT WINAPI capture_done(IAudioCaptureClient *iface, UINT32 frames)
 		result = E_INVALID_SIZE;
 	else {
 		if (frames) {
-			WAVEHDR *packet = self->packets + self->head;
-			waveInAddBuffer(self->wave_in, packet, sizeof(*packet));
-			self->head = (self->head + 1) % self->packet_count;
+			if (!self->holds_silence) {
+				WAVEHDR *packet = self->packets + self->head;
+				waveInAddBuffer(self->wave_in, packet, sizeof(*packet));
+				self->head = (self->head + 1) % self->packet_count;
+			}
+			if (self->exposed)
+				--self->exposed;
 			self->released += frames;
 		}
 		self->pending = 0;
@@ -1391,7 +1412,7 @@ static HRESULT WINAPI capture_packet_size(IAudioCaptureClient *iface, UINT32 *fr
 	if (!frames)
 		return E_POINTER;
 	EnterCriticalSection(&self->lock);
-	*frames = capture_frames(self, self->head);
+	*frames = next_packet(self);
 	LeaveCriticalSection(&self->lock);
 	return S_OK;
 }
