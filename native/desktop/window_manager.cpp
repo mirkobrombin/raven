@@ -1608,7 +1608,10 @@ void NativeWindows::register_manager_api(ApiRegistry &registry)
 	registry.add("IsMouseInPointerEnabled", 0, [this](ApiCall &call) { call.ret(mouse_in_pointer); });
 	register_display_config(registry, [this] {
 		const auto &metrics = objects.nonclient_metrics();
-		return std::pair(uint32_t(metrics.screen_x), uint32_t(metrics.screen_y));
+		std::vector<DesktopRect> areas;
+		for (size_t index = 0; index < metrics.monitor_count(); ++index)
+			areas.push_back(metrics.monitor(index).area);
+		return areas;
 	});
 }
 
