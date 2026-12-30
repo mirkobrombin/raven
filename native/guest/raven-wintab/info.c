@@ -249,3 +249,8 @@ UINT WINAPI WTInfoW(UINT category, UINT item, void *out)
 {
 	return info(category, item, out, TRUE);
 }
+
+UINT WINAPI WTInfoA(UINT category, UINT item, void *out)
+{
+	return info(category, item, out, FALSE);
+}
