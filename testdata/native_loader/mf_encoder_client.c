@@ -8,6 +8,7 @@
 #define INITGUID
 #define COBJMACROS
 #include <windows.h>
+#include <cguid.h>
 #include <mfapi.h>
 #include <mferror.h>
 #include <mfidl.h>
@@ -20,7 +21,7 @@ DEFINE_GUID(gop_size, 0x95f31b26, 0x95a4, 0x41aa, 0x93, 0x03, 0x24, 0x6a, 0x7f, 
 DEFINE_GUID(rate_control, 0x1c0608e9, 0x370c, 0x4710, 0x8a, 0x58, 0xcb, 0x61, 0x81, 0xc4, 0x24, 0x23);
 DEFINE_GUID(quality, 0xfcbf57a3, 0x7ea5, 0x4b0c, 0x96, 0x44, 0x69, 0xb4, 0x0c, 0x39, 0xc3, 0x91);
 
-enum { WIDTH = 64, HEIGHT = 48, SIZE = WIDTH * HEIGHT * 3 / 2, COUNT = 12, LENGTH = 400000 };
+enum { WIDTH = 64, HEIGHT = 48, PICTURE = WIDTH * HEIGHT * 3 / 2, COUNT = 12, LENGTH = 400000 };
 
 static IMFTransform *transform;
 static IMFSample *out;
@@ -40,10 +41,10 @@ static int put(UINT32 index)
 	IMFMediaBuffer *buffer;
 	IMFSample *sample;
 	BYTE *bytes;
-	CHECK(MFCreateMemoryBuffer(SIZE, &buffer) == S_OK && IMFMediaBuffer_Lock(buffer, &bytes, NULL, NULL) == S_OK);
-	for (UINT32 at = 0; at < SIZE; ++at)
+	CHECK(MFCreateMemoryBuffer(PICTURE, &buffer) == S_OK && IMFMediaBuffer_Lock(buffer, &bytes, NULL, NULL) == S_OK);
+	for (UINT32 at = 0; at < PICTURE; ++at)
 		bytes[at] = at < WIDTH * HEIGHT ? 16 + (at % WIDTH + index * 8) % 200 : 128;
-	CHECK(IMFMediaBuffer_Unlock(buffer) == S_OK && IMFMediaBuffer_SetCurrentLength(buffer, SIZE) == S_OK);
+	CHECK(IMFMediaBuffer_Unlock(buffer) == S_OK && IMFMediaBuffer_SetCurrentLength(buffer, PICTURE) == S_OK);
 	CHECK(MFCreateSample(&sample) == S_OK && IMFSample_AddBuffer(sample, buffer) == S_OK);
 	CHECK(IMFSample_SetSampleTime(sample, (LONGLONG)index * LENGTH) == S_OK && IMFSample_SetSampleDuration(sample, LENGTH) == S_OK);
 	CHECK(IMFTransform_ProcessInput(transform, 0, sample, 0) == S_OK);
@@ -180,7 +181,7 @@ int raven_entry(void)
 	CHECK(SUCCEEDED(CoInitializeEx(NULL, COINIT_MULTITHREADED)) && MFStartup(MF_VERSION, MFSTARTUP_FULL) == S_OK);
 	if ((failed = find_encoder()) || (failed = set_types()) || (failed = check_header()))
 		return failed;
-	CHECK(IMFTransform_GetOutputStreamInfo(transform, 0, &info) == S_OK && info.cbSize >= SIZE && !(info.dwFlags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES));
+	CHECK(IMFTransform_GetOutputStreamInfo(transform, 0, &info) == S_OK && info.cbSize >= PICTURE && !(info.dwFlags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES));
 	CHECK(MFCreateSample(&out) == S_OK && MFCreateMemoryBuffer(info.cbSize, &room) == S_OK && IMFSample_AddBuffer(out, room) == S_OK);
 	CHECK(IMFTransform_GetInputStatus(transform, 0, &flags) == S_OK && flags == MFT_INPUT_STATUS_ACCEPT_DATA);
 	CHECK(IMFTransform_GetOutputStatus(transform, &flags) == S_OK && !flags);
