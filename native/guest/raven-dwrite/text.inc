@@ -700,6 +700,97 @@ static BOOL line_may_end(const TextLayout *layout, UINT32 position)
 	return asked != DWRITE_BREAK_CONDITION_MAY_NOT_BREAK;
 }
 
+/* The text of a layout, as a font fallback asks for it. */
+typedef struct {
+	const IDWriteTextAnalysisSourceVtbl *vtbl;
+	const TextLayout *layout;
+} LayoutSource;
+#define LAYOUT_SOURCE(self) (((const LayoutSource *)(self))->layout)
+
+static HRESULT STDMETHODCALLTYPE ls_query(IDWriteTextAnalysisSource *self, REFIID iid, void **out)
+{
+	*out = same_guid(iid, &IID_IUnknown) || same_guid(iid, &IID_IDWriteTextAnalysisSource) ? self : NULL;
+	return *out ? S_OK : E_NOINTERFACE;
+}
+static ULONG STDMETHODCALLTYPE ls_keep(IDWriteTextAnalysisSource *self) { return 1; }
+static HRESULT STDMETHODCALLTYPE ls_text(IDWriteTextAnalysisSource *self, UINT32 position, const WCHAR **text, UINT32 *length)
+{
+	const TextLayout *layout = LAYOUT_SOURCE(self);
+	*text = position < layout->length ? layout->text + position : NULL;
+	*length = position < layout->length ? layout->length - position : 0;
+	return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE ls_before(IDWriteTextAnalysisSource *self, UINT32 position, const WCHAR **text, UINT32 *length)
+{
+	*length = min(position, LAYOUT_SOURCE(self)->length);
+	*text = *length ? LAYOUT_SOURCE(self)->text : NULL;
+	return S_OK;
+}
+static DWRITE_READING_DIRECTION STDMETHODCALLTYPE ls_reading(IDWriteTextAnalysisSource *self) { return LAYOUT_SOURCE(self)->reading; }
+static HRESULT STDMETHODCALLTYPE ls_locale(IDWriteTextAnalysisSource *self, UINT32 position, UINT32 *length, const WCHAR **name)
+{
+	*length = LAYOUT_SOURCE(self)->length - min(position, LAYOUT_SOURCE(self)->length);
+	*name = LAYOUT_SOURCE(self)->locale;
+	return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE ls_numbers(IDWriteTextAnalysisSource *self, UINT32 position, UINT32 *length, IDWriteNumberSubstitution **numbers)
+{
+	*length = LAYOUT_SOURCE(self)->length - min(position, LAYOUT_SOURCE(self)->length);
+	*numbers = NULL;
+	return S_OK;
+}
+static const IDWriteTextAnalysisSourceVtbl layout_source_vtbl = {ls_query, ls_keep, ls_keep, ls_text, ls_before, ls_reading, ls_locale, ls_numbers};
+
+/* Whether a character is shown by the font around it: white space, controls, and the joiners and selectors that only change their neighbours. */
+static BOOL needs_no_glyph(UINT32 code)
+{
+	return code < 0x20 || (code < 0x10000 && (is_space((WCHAR)code) || is_newline((WCHAR)code))) || code == 0x2011 || format_control(code) || (code >= 0xfe00 && code <= 0xfe0f);
+}
+
+/* Finds the fonts of the characters their own font has no glyph for. A fallback the program gave is asked about every character. */
+static void find_stand_ins(TextLayout *layout)
+{
+	const LayoutSource source = {&layout_source_vtbl, layout};
+	IDWriteFontFallback *fallback = layout->fallback ? layout->fallback : get_fallback();
+	UINT32 at = 0, end = 0, units, index;
+	IDWriteFontFace *own = NULL;
+	drop_stand_ins(layout);
+	for (at = 0; at < layout->length; at += units) {
+		const DWRITE_FONT_WEIGHT weight = (DWRITE_FONT_WEIGHT)layout->weights[at];
+		const DWRITE_FONT_STYLE style = (DWRITE_FONT_STYLE)layout->styles[at];
+		UINT32 code, mapped = 0;
+		IDWriteFont *font = NULL;
+		IDWriteFontFace *face = NULL;
+		UINT16 glyph = 0;
+		float scale = 1;
+		if (at >= end) {
+			end = run_end_from(layout, at, layout->length);
+			if (own)
+				IDWriteFontFace_Release(own);
+			own = face_for(family_at(layout, at), weight, layout->stretch, style);
+		}
+		code = next_codepoint(layout->text + at, end - at, &units);
+		if (span_at(layout, at) || needs_no_glyph(code) ||
+			(!layout->fallback && own && SUCCEEDED(IDWriteFontFace_GetGlyphIndices(own, &code, 1, &glyph)) && glyph))
+			continue;
+		if (FAILED(IDWriteFontFallback_MapCharacters(fallback, (IDWriteTextAnalysisSource *)&source, at, end - at, NULL, family_at(layout, at), weight,
+			style, layout->stretch, &mapped, &font, &scale)) || !font)
+			continue;
+		if (SUCCEEDED(IDWriteFont_CreateFontFace(font, &face))) {
+			units = max(units, min(mapped, end - at));
+			for (index = at; index < at + units; ++index) {
+				layout->stand_ins[index] = face;
+				IDWriteFontFace_AddRef(face);
+				layout->stand_in_scales[index] = scale;
+			}
+			IDWriteFontFace_Release(face);
+		}
+		IDWriteFont_Release(font);
+	}
+	if (own)
+		IDWriteFontFace_Release(own);
+}
+
 /* The advance of every character of the text; the second half of a surrogate pair and what follows the first character of an object have none. */
 static float *measure_text(TextLayout *layout)
 {
@@ -826,6 +917,7 @@ static void relayout(TextLayout *layout)
 	if (!objects_changed(layout) && !layout->dirty)
 		return;
 	free_lines(layout);
+	find_stand_ins(layout);
 	if (!(advances = measure_text(layout)))
 		return;
 	layout->dirty = FALSE;
