@@ -352,3 +352,97 @@ static HRESULT WINAPI ear_event(IMFMediaEngineNotify *face, DWORD event, DWORD_P
 }
 
 static IMFMediaEngineNotifyVtbl ear_table = {ear_query, ear_reference, ear_release, ear_event};
+
+/* ---- The frames ---- */
+
+/* Asks the engine for new pictures as long as the program wants to hear of them. */
+static DWORD WINAPI pump(void *parameter)
+{
+	struct core *const self = parameter;
+	LONGLONG time;
+	for (;;) {
+		AcquireSRWLockExclusive(&self->lock);
+		const BOOL ends = self->closed || !self->player || !self->frames;
+		if (ends)
+			self->pumping = FALSE;
+		ReleaseSRWLockExclusive(&self->lock);
+		if (ends)
+			break;
+		if (IMFMediaEngineEx_OnVideoStreamTick(self->engine, &time) == S_OK)
+			announce(self, FRAME_AVAILABLE, NULL);
+		else
+			Sleep(4);
+	}
+	core_release(self);
+	return 0;
+}
+
+static HRESULT want_frames(struct core *self, BOOL wanted)
+{
+	HANDLE thread = NULL;
+	AcquireSRWLockExclusive(&self->lock);
+	const BOOL starts = wanted && !self->pumping && !self->closed;
+	self->frames = wanted;
+	self->pumping |= starts;
+	ReleaseSRWLockExclusive(&self->lock);
+	if (!starts)
+		return S_OK;
+	InterlockedIncrement(&self->refs);
+	if ((thread = CreateThread(NULL, 0, pump, self, 0, NULL))) {
+		CloseHandle(thread);
+		return S_OK;
+	}
+	self->pumping = FALSE;
+	core_release(self);
+	return E_OUTOFMEMORY;
+}
+
+/* A surface of Windows.Graphics.DirectX.Direct3D11 is one of DXGI. */
+static HRESULT copy_frame(struct core *self, IUnknown *surface, const RECT *place)
+{
+	IUnknown *access = NULL;
+	ID3D11Texture2D *texture = NULL;
+	D3D11_TEXTURE2D_DESC about;
+	RECT all;
+	if (!surface)
+		return E_INVALIDARG;
+	if (self->closed)
+		return RO_E_CLOSED;
+	HRESULT result = surface->lpVtbl->QueryInterface(surface, &iid_surface_access, (void **)&access);
+	/* IDirect3DDxgiInterfaceAccess.GetInterface follows IUnknown. */
+	if (SUCCEEDED(result))
+		result = ((HRESULT (WINAPI *)(void *, REFIID, void **))method(access, 3))(access, &IID_ID3D11Texture2D, (void **)&texture);
+	if (SUCCEEDED(result)) {
+		ID3D11Texture2D_GetDesc(texture, &about);
+		SetRect(&all, 0, 0, about.Width, about.Height);
+		result = IMFMediaEngineEx_TransferVideoFrame(self->engine, (IUnknown *)texture, NULL, place ? place : &all, NULL);
+	}
+	release(texture);
+	release(access);
+	return result;
+}
+
+/* ---- What is played ---- */
+
+/* The engine starts to open the film at once, as Windows does. */
+static HRESULT open_film(struct core *self, struct media_source *source)
+{
+	IMFMediaEngineEx *const engine = self->engine;
+	IMFByteStream *bytes = NULL;
+	BSTR address;
+	HRESULT result;
+	media_source_opening(source);
+	if (media_source_address(source)) {
+		if (!(address = SysAllocString(media_source_address(source))))
+			return E_OUTOFMEMORY;
+		result = IMFMediaEngineEx_SetSource(engine, address);
+	} else {
+		if (FAILED(result = media_source_bytes(source, (void **)&bytes)))
+			return result;
+		address = SysAllocString(L"");
+		result = IMFMediaEngineEx_SetSourceFromByteStream(engine, bytes, address);
+	}
+	SysFreeString(address);
+	release(bytes);
+	return result;
+}
