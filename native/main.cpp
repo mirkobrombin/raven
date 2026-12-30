@@ -14,6 +14,7 @@
 #include "nt/registry.h"
 #include "nt/restart.h"
 #include "nt/snapshot.h"
+#include "nt/tray_host.h"
 #include "nt/apps.h"
 #include "nt/confine.h"
 #include "nt/msix.h"
@@ -302,6 +303,9 @@ int main(int argc, char **argv)
 		(::sched_getaffinity(0, sizeof usable, &usable) != 0 || CPU_COUNT(&usable) > 1))
 		::setenv("RAVEN_PARALLEL", "1", 1);
 	const std::string mode = argc > 1 ? argv[1] : "";
+	// The broker of a program starts this one, with the connection to the program.
+	if (mode == "--serve-tray")
+		return raven::serve_tray(3);
 	if (mode == "--add-vst")
 		return add_vst(argc, argv);
 	// A restart of Windows: the moves and deletions installers left for it, then the programs that run once at the next logon.

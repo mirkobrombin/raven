@@ -47,6 +47,8 @@ bool brokered_host(std::string_view name, const std::vector<std::string> &target
 // With `open`, a connection to a new helper, a socket that does not block. Without it, 0 when the bridge has a helper. -1 with errno set to
 // EACCES in a runtime without a broker, or ENOENT without a helper.
 int brokered_bridge(std::string_view name, bool open);
+// A connection to a new process that shows icons in the desktop's tray (tray_protocol.h), a socket that does not block; -1 without one.
+int open_tray();
 
 // A runtime started by a confined runtime runs inside that confinement too, whatever its own, and so does any broker it starts: what only
 // the host can do, starting a Linux program or opening an address, goes to the broker of the outermost confined runtime instead, over a

@@ -63,7 +63,7 @@ constexpr uint64_t run_rights = read_rights | LANDLOCK_ACCESS_FS_EXECUTE;
 
 enum : char { request_open = 'o', request_spawn = 's', request_address = 'a', request_host = 'h', request_change = 'c', request_link = 'l',
 	request_host_for = 'f', request_notice = 'n', request_mail = 'm', request_mail_for = 'w',
-	request_bridge = 'b', request_bridge_probe = 'p' };
+	request_bridge = 'b', request_bridge_probe = 'p', request_tray = 't' };
 
 bool send_message(int socket, const std::string &bytes, const std::vector<int> &descriptors)
 {
@@ -331,12 +331,11 @@ std::string bridge_helper(const std::string &name)
 	return {};
 }
 
-// Starts a bridge's helper with the prefix as its argument, the connection as descriptor 3 and `errors` as its error output. The other end
-// of the connection, or -1.
-int start_bridge_helper(const std::string &helper, int errors)
+// Starts a program with a connection of this type as descriptor 3 and `errors` as its error output. The other end of the connection, or -1.
+int start_helper(const std::vector<std::string> &arguments, int type, int errors)
 {
 	int pair[2];
-	if (::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair))
+	if (::socketpair(AF_UNIX, type | SOCK_CLOEXEC, 0, pair))
 		return -1;
 	::fcntl(pair[0], F_SETFL, O_NONBLOCK);
 	// The helper's end moves above the numbers that the actions fill.
@@ -354,14 +353,29 @@ int start_bridge_helper(const std::string &helper, int errors)
 	posix_spawn_file_actions_addchdir_np(&actions, "/");
 	pid_t child = 0;
 	// In a session of its own, a Ctrl+C that the program handles does not end the helper.
-	const bool started = end >= 0 && !spawn_outside(child, actions, {helper, broker_prefix.string()}, POSIX_SPAWN_SETSID);
+	const bool started = end >= 0 && !spawn_outside(child, actions, arguments, POSIX_SPAWN_SETSID);
 	posix_spawn_file_actions_destroy(&actions);
 	::close(end);
 	if (started)
 		return pair[0];
 	::close(pair[0]);
-	sandbox().refuse(helper, "bridge");
 	return -1;
+}
+
+// The process that shows the program's icons near the clock (serve_tray), the runtime itself under another mode.
+int start_tray()
+{
+	char self[4096];
+	const auto length = ::readlink("/proc/self/exe", self, sizeof(self) - 1);
+	return length <= 0 ? -1 : start_helper({std::string(self, size_t(length)), "--serve-tray"}, SOCK_SEQPACKET, -1);
+}
+
+void tray_for(int socket)
+{
+	const int connection = start_tray();
+	send_message(socket, answer(connection < 0 ? -1 : 0, connection < 0 ? ENOENT : 0), connection < 0 ? std::vector<int>{} : std::vector<int>{connection});
+	if (connection >= 0)
+		::close(connection);
 }
 
 // Answers whether a bridge has a helper, and for an open also starts it.
@@ -372,8 +386,11 @@ void bridge_for(int socket, const std::string &bytes, const std::vector<int> &de
 	bool found = !helper.empty();
 	int connection = -1;
 	if (found && bytes[0] == request_bridge) {
-		connection = start_bridge_helper(helper, descriptors.empty() ? -1 : descriptors.front());
+		// The prefix is its argument.
+		connection = start_helper({helper, broker_prefix.string()}, SOCK_STREAM, descriptors.empty() ? -1 : descriptors.front());
 		found = connection >= 0;
+		if (!found)
+			sandbox().refuse(helper, "bridge");
 	}
 	send_message(socket, answer(found ? 0 : -1, found ? 0 : ENOENT), connection < 0 ? std::vector<int>{} : std::vector<int>{connection});
 	if (connection >= 0)
@@ -445,6 +462,8 @@ void link_for(int socket)
 			}
 		} else if (bytes.size() >= 2 && (bytes[0] == request_bridge || bytes[0] == request_bridge_probe))
 			bridge_for(socket, bytes, descriptors);
+		else if (!bytes.empty() && bytes[0] == request_tray)
+			tray_for(socket);
 		else if (linked && (bytes.empty() || (bytes[0] != request_address && bytes[0] != request_notice)))
 			send_message(socket, answer(-1, EACCES), {});
 		else if (bytes.size() >= 9 && bytes[0] == request_open)
@@ -979,6 +998,16 @@ int brokered_bridge(std::string_view name, bool open)
 	std::vector<int> returned;
 	const auto result = host_brokered() ? ask_on(outer_socket, outer_lock(), request, errors, returned) : ask(request, errors, returned);
 	return result < 0 || !open ? int(result) : returned.empty() ? -1 : returned.front();
+}
+
+int open_tray()
+{
+	if (!host_brokered() && !confined())
+		return start_tray();
+	const std::string request(1, request_tray);
+	std::vector<int> returned;
+	const auto result = host_brokered() ? ask_on(outer_socket, outer_lock(), request, {}, returned) : ask(request, {}, returned);
+	return result < 0 || returned.empty() ? -1 : returned.front();
 }
 
 }
