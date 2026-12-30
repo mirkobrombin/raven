@@ -263,5 +263,8 @@ int raven_entry(void)
 	/* The second process's own failure says more than what the first saw of it. */
 	if (GetExitCodeProcess(information.hProcess, &code) && code && code != STILL_ACTIVE)
 		return (int)code;
+	/* What is left of it would hold the runtime's output open. */
+	if (failed)
+		TerminateProcess(information.hProcess, 1);
 	return failed;
 }
