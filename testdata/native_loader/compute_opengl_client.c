@@ -57,3 +57,46 @@ static int open_all(void)
 	CHECK((queue = call(make_queue, clCreateCommandQueue)(context, device, 0, &error)) && !error);
 	return 0;
 }
+
+static int check_buffer(void)
+{
+	const PFNGLGENBUFFERSPROC make_buffers = (PFNGLGENBUFFERSPROC)wglGetProcAddress("glGenBuffers");
+	const PFNGLBINDBUFFERPROC bind_buffer = (PFNGLBINDBUFFERPROC)wglGetProcAddress("glBindBuffer");
+	const PFNGLBUFFERDATAPROC fill_buffer = (PFNGLBUFFERDATAPROC)wglGetProcAddress("glBufferData");
+	const PFNGLGETBUFFERSUBDATAPROC read_buffer = (PFNGLGETBUFFERSUBDATAPROC)wglGetProcAddress("glGetBufferSubData");
+	const pass acquire = call(pass, clEnqueueAcquireGLObjects), release = call(pass, clEnqueueReleaseGLObjects);
+	UINT values[32], back[32], index, kind = 0, named = 0;
+	GLuint name = 0;
+	GLint bound = 7;
+	object shared, event = NULL;
+	SIZE_T size = 0;
+	int error = 1;
+	for (index = 0; index < 32; ++index)
+		values[index] = index * 5 + 2;
+	make_buffers(1, &name);
+	CHECK(!call(share_buffer, clCreateFromGLBuffer)(context, 1, name, &error) && error == -60);
+	bind_buffer(GL_ARRAY_BUFFER, name);
+	fill_buffer(GL_ARRAY_BUFFER, sizeof values, values, GL_STATIC_DRAW);
+	bind_buffer(GL_ARRAY_BUFFER, 0);
+	CHECK((shared = call(share_buffer, clCreateFromGLBuffer)(context, 1, name, &error)) && !error);
+	CHECK(!call(ask, clGetMemObjectInfo)(shared, 0x1102, sizeof size, &size, NULL) && size == sizeof values);
+	CHECK(!call(what_object, clGetGLObjectInfo)(shared, &kind, &named) && kind == 0x2000 && named == name);
+	CHECK(!acquire(queue, 1, &shared, 0, NULL, &event) && event);
+	CHECK(!call(ask, clGetEventInfo)(event, 0x11d1, sizeof kind, &kind, NULL) && kind == 0x11ff);
+	call(on_one, clReleaseEvent)(event);
+	CHECK(!call(move, clEnqueueReadBuffer)(queue, shared, 1, 0, sizeof back, back, 0, NULL, NULL));
+	for (index = 0; index < 32; ++index)
+		CHECK(back[index] == values[index]);
+	for (index = 0; index < 32; ++index)
+		back[index] = 900 - index;
+	CHECK(!call(move, clEnqueueWriteBuffer)(queue, shared, 1, 0, sizeof back, back, 0, NULL, NULL));
+	CHECK(!release(queue, 1, &shared, 0, NULL, NULL));
+	glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &bound);
+	CHECK(!bound);
+	bind_buffer(GL_ARRAY_BUFFER, name);
+	read_buffer(GL_ARRAY_BUFFER, 0, sizeof values, values);
+	for (index = 0; index < 32; ++index)
+		CHECK(values[index] == 900 - index);
+	CHECK(!call(on_one, clReleaseMemObject)(shared));
+	return 0;
+}
