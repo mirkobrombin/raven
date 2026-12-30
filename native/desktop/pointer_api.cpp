@@ -89,7 +89,7 @@ void NativeWindows::write_pointer_info(ApiCall &call, uint64_t address)
 	call.write(address, bytes);
 	call.store_pointer(address + 16 + width, window_at(cursor_x, cursor_y));
 	const auto at = [&](size_t offset, uint32_t value) { call.store<uint32_t>(address + points + offset, value); };
-	const auto himetric = [](int32_t pixels) { return uint32_t(int32_t(int64_t(pixels) * 2540 / 96)); };
+	const auto himetric = [this](int32_t pixels) { return uint32_t(int32_t(int64_t(pixels) * 2540 / objects.nonclient_metrics().dpi)); };
 	for (const size_t raw : {0, 16}) {
 		at(raw, uint32_t(cursor_x));
 		at(raw + 4, uint32_t(cursor_y));

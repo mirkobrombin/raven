@@ -190,15 +190,22 @@ void NativeWindows::register_system_parameters(ApiRegistry &registry)
 			at += font.size();
 		}
 	};
-	const auto write_sizes = [=, this](ApiCall &call, uint64_t address, std::span<const char16_t *const> names, bool ansi, bool keep) {
+	const auto write_sizes = [=, this](ApiCall &call, uint64_t address, std::span<const char16_t *const> names, bool ansi, uint32_t dpi, bool keep) {
+		// What is kept is the size at 96 dots per inch.
+		const auto plain = [dpi](int32_t value) { return int32_t((int64_t(value) * 96 + (value < 0 ? -int64_t(dpi) : dpi) / 2) / dpi); };
 		uint64_t at = address + 4;
 		for (const auto *name : names) {
 			if (is_font(name)) {
 				auto font = call.read(at, ansi ? 60 : 92);
 				at += font.size();
+				int32_t height = 0;
+				std::memcpy(&height, font.data(), 4);
+				height = plain(height);
+				std::memcpy(font.data(), &height, 4);
 				set_panel_value({metrics_place, name, binary_type, ansi ? wide_font(font) : font}, keep);
 			} else {
-				set_panel_value(length_value(name, call.load<int32_t>(at)), keep);
+				const auto value = call.load<int32_t>(at);
+				set_panel_value(length_value(name, is_plain(name) ? value : plain(value)), keep);
 				at += 4;
 			}
 		}
@@ -227,7 +234,7 @@ void NativeWindows::register_system_parameters(ApiRegistry &registry)
 		if (action & 1)
 			read_sizes(call, pointer, names, ansi, dpi);
 		else
-			write_sizes(call, pointer, names, ansi, keep);
+			write_sizes(call, pointer, names, ansi, dpi, keep);
 		return true;
 	};
 	const auto title_font = [=, this](ApiCall &call, uint64_t pointer, bool ansi, uint32_t dpi) {
@@ -396,7 +403,7 @@ void NativeWindows::register_system_parameters(ApiRegistry &registry)
 				call.ret(1);
 			return;
 		}
-		if (const auto done = sizes(call, action, pointer, ansi, 96, keep)) {
+		if (const auto done = sizes(call, action, pointer, ansi, objects.nonclient_metrics().dpi, keep)) {
 			if (!*done)
 				call.ret(0);
 			else if (action & 1)
@@ -481,7 +488,7 @@ void NativeWindows::register_system_parameters(ApiRegistry &registry)
 				call.fail(error_no_access);
 				return;
 			}
-			title_font(call, pointer, ansi, 96);
+			title_font(call, pointer, ansi, objects.nonclient_metrics().dpi);
 			call.ret(1);
 			return;
 		case 0x22: {

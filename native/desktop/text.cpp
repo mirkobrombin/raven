@@ -37,7 +37,7 @@ bool NativeDesktop::text_dispatch(std::string_view name)
 				put(bytes,0,uint32_t(info.height)); put(bytes,4,uint32_t(info.ascent)); put(bytes,8,uint32_t(info.descent));
 				put(bytes,12,uint32_t(info.internal_leading)); put(bytes,16,uint32_t(info.external_leading));
 				put(bytes,20,uint32_t(info.average_width)); put(bytes,24,uint32_t(info.maximum_width)); put(bytes,28,400);
-				put(bytes,36,96); put(bytes,40,96); put(bytes,44,info.first,2); put(bytes,46,info.last,2);
+				put(bytes,36,objects.nonclient_metrics().dpi); put(bytes,40,objects.nonclient_metrics().dpi); put(bytes,44,info.first,2); put(bytes,46,info.last,2);
 				put(bytes,48,info.default_character,2); put(bytes,50,info.break_character,2); bytes[55]=info.pitch;
 				process.write_memory(args[1],bytes); result=1;
 			} else {

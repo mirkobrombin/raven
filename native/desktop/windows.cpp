@@ -1998,7 +1998,8 @@ void NativeWindows::place_pointer(const DesktopEvent &event,uint32_t message,uin
 		const auto now=message_time();
 		const auto *type=objects.window_class(window->class_id);
 		const bool again=last_press.window==target && last_press.message==message && now-last_press.time<=double_click_time &&
-			std::abs(int64_t(x)-last_press.x)<=objects.nonclient_metrics().double_click_x/2 && std::abs(int64_t(y)-last_press.y)<=objects.nonclient_metrics().double_click_y/2;
+			std::abs(int64_t(x)-last_press.x)<=objects.nonclient_metrics().scaled(objects.nonclient_metrics().double_click_x)/2 &&
+			std::abs(int64_t(y)-last_press.y)<=objects.nonclient_metrics().scaled(objects.nonclient_metrics().double_click_y)/2;
 		if (again && type && (type->style & 8)) { message+=2; last_press={}; }
 		else last_press={target,message,now,int32_t(x),int32_t(y)};
 	}

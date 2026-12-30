@@ -756,7 +756,7 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 			uint32_t weight;
 			std::memcpy(&weight, font.definition.data() + 16, 4);
 			put32(28, int32_t(weight ? weight : 400));
-			put32(36, 96); put32(40, 96);
+			put32(36, int32_t(objects.nonclient_metrics().dpi)); put32(40, int32_t(objects.nonclient_metrics().dpi));
 			size_t at = 44;
 			if (ansi) {
 				bytes[at] = uint8_t(info.first); bytes[at + 1] = uint8_t(std::min<uint32_t>(info.last, 255)); bytes[at + 2] = uint8_t(info.default_character); bytes[at + 3] = uint8_t(info.break_character);
@@ -1134,7 +1134,7 @@ void NativeDesktop::register_text_api(ApiRegistry &registry)
 			uint32_t weight;
 			std::memcpy(&weight, font.definition.data() + 16, 4);
 			put32(32, int32_t(weight ? weight : 400));
-			put32(40, 96); put32(44, 96);
+			put32(40, int32_t(objects.nonclient_metrics().dpi)); put32(44, int32_t(objects.nonclient_metrics().dpi));
 			const uint16_t characters[4] = {info.first, info.last, info.default_character, info.break_character};
 			std::memcpy(bytes.data() + 48, characters, 8);
 			bytes[56] = font.definition[20]; bytes[57] = font.definition[21]; bytes[58] = font.definition[22]; bytes[59] = info.pitch;
