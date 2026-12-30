@@ -11,11 +11,13 @@
 
 enum { WRITE, READ };
 /* The errors of the two versions follow each other in the same order. */
+enum { VERSION_GL = 0 };
 enum { INVALID_DEVICE, INVALID_RESOURCE, ALREADY_ACQUIRED, NOT_ACQUIRED };
 #define ERROR_OF(version, which) ((version) == 10 ? -1002 - (which) : -1006 - (which))
-enum { MEM_READ_WRITE = 1, MEM_WRITE_ONLY = 2, MEM_READ_ONLY = 4, IMAGE_2D = 0x10f1, IMAGE_3D = 0x10f2 };
-/* What an event says its command was, for version 10; those of 11 come nine later. */
-enum { COMMAND_ACQUIRE = 0x4017, COMMAND_RELEASE = 0x4018 };
+enum { MEM_READ_WRITE = 1, MEM_WRITE_ONLY = 2, MEM_READ_ONLY = 4, IMAGE_2D = 0x10f1, IMAGE_3D = 0x10f2, IMAGE_2D_ARRAY = 0x10f3 };
+/* What an event says its command was, for version 10 and for OpenGL; those of 11 come nine later, and that
+ * of a release follows each. */
+enum { COMMAND_ACQUIRE = 0x4017, COMMAND_ACQUIRE_GL = 0x11ff };
 
 typedef struct context {
 	struct context *next;
@@ -24,6 +26,7 @@ typedef struct context {
 	ID3D11Device *device;
 	ID3D11DeviceContext *immediate;
 	ID3D11Multithread *guard;
+	drawing_home home;
 } context;
 
 typedef struct memory {
@@ -33,6 +36,7 @@ typedef struct memory {
 	ID3D11Resource *resource, *copy;
 	ID3D11DeviceContext *immediate;
 	ID3D11Multithread *guard;
+	drawing *drawn;
 	/* Bytes of a buffer, or pixels of a picture. */
 	SIZE_T region[3];
 	BOOL picture, dynamic, unwritten, acquired;
@@ -140,6 +144,8 @@ static void drop_memory(memory *self)
 		ID3D11Multithread_Release(self->guard);
 	if (self->immediate)
 		ID3D11DeviceContext_Release(self->immediate);
+	if (self->drawn)
+		close_drawing(self->drawn);
 	FREE(self);
 }
 
@@ -161,8 +167,11 @@ void WINAPI RavenShareForget(cl_object number)
 	if (owner) {
 		if (owner->guard)
 			ID3D11Multithread_Release(owner->guard);
-		ID3D11DeviceContext_Release(owner->immediate);
-		ID3D11Device_Release(owner->device);
+		if (owner->immediate)
+			ID3D11DeviceContext_Release(owner->immediate);
+		if (owner->device)
+			ID3D11Device_Release(owner->device);
+		close_drawing_home(&owner->home);
 		FREE(owner);
 	}
 	if (self)
@@ -362,9 +371,8 @@ static memory *find_memory(cl_object number, UINT version)
 static int move(cl_object queue, const memory *self, int way, D3D11_MAPPED_SUBRESOURCE *mapped)
 {
 	static const SIZE_T origin[3];
-	const BOOL solid = self->region[2] > 1;
 	return self->picture ? open_cl()->move_image[way](queue, self->number, way == READ, origin, self->region, mapped->RowPitch,
-		solid ? mapped->DepthPitch : 0, mapped->pData, 0, NULL, NULL) :
+		self->region[2] > 1 ? mapped->DepthPitch : 0, mapped->pData, 0, NULL, NULL) :
 		open_cl()->move_buffer[way](queue, self->number, way == READ, 0, self->region[0], mapped->pData, 0, NULL, NULL);
 }
 
@@ -400,30 +408,70 @@ static int give_to_direct(cl_object queue, memory *self)
 	return status;
 }
 
-static int check_objects(UINT version, cl_object queue, UINT count, const cl_object *list, BOOL acquire)
+/* The same for an object of OpenGL, in its context. */
+static int pass_drawn(cl_object queue, memory *self, BOOL acquire)
+{
+	const UINT pitch = (UINT)self->region[0] * drawing_pixel(self->drawn);
+	D3D11_MAPPED_SUBRESOURCE bits = {drawing_bits(self->drawn), pitch, pitch * (UINT)self->region[1]};
+	int status;
+	if (acquire)
+		return fetch_drawing(self->drawn) ? move(queue, self, WRITE, &bits) : OUT_OF_RESOURCES;
+	if (self->unwritten || (status = move(queue, self, READ, &bits)))
+		return self->unwritten ? 0 : status;
+	return store_drawing(self->drawn) ? 0 : OUT_OF_RESOURCES;
+}
+
+static int check_objects(UINT version, cl_object queue, UINT count, const cl_object *list, BOOL acquire, context **out)
 {
 	cl_object owner = NULL;
-	const context *found;
+	context *found;
 	UINT index;
 	if (open_cl()->queue_info(queue, QUEUE_CONTEXT, sizeof owner, &owner, NULL))
 		return INVALID_QUEUE;
 	if (!(found = find_context(owner)) || found->version != version)
 		return INVALID_CONTEXT;
+	*out = found;
 	for (index = 0; index < count; ++index) {
 		const memory *const self = find_memory(list[index], version);
-		if (!self || self->context != owner)
-			return INVALID_MEMORY;
-		if (self->acquired == acquire)
+		if (!self)
+			return version == VERSION_GL ? INVALID_GL_OBJECT : INVALID_MEMORY;
+		if (self->context != owner)
+			return INVALID_CONTEXT;
+		if (version != VERSION_GL && self->acquired == acquire)
 			return ERROR_OF(version, acquire ? ALREADY_ACQUIRED : NOT_ACQUIRED);
 	}
 	return 0;
 }
 
+/* Moves what is listed one way, in the hands of the library whose objects they are. */
+static int pass_all(context *owner, cl_object queue, UINT count, const cl_object *list, BOOL acquire)
+{
+	const BOOL drawn = owner->version == VERSION_GL;
+	int status = 0;
+	UINT index;
+	if (drawn && !enter_drawing(&owner->home))
+		return OUT_OF_RESOURCES;
+	if (owner->guard)
+		ID3D11Multithread_Enter(owner->guard);
+	for (index = 0; !status && index < count; ++index) {
+		memory *const self = find_memory(list[index], owner->version);
+		if (!(status = drawn ? pass_drawn(queue, self, acquire) : acquire ? take_from_direct(queue, self) : give_to_direct(queue, self)))
+			self->acquired = acquire;
+	}
+	if (!drawn && !acquire)
+		ID3D11DeviceContext_Flush(owner->immediate);
+	if (owner->guard)
+		ID3D11Multithread_Leave(owner->guard);
+	if (drawn)
+		leave_drawing(&owner->home);
+	return status;
+}
+
 static int pass(UINT version, cl_object queue, UINT count, const cl_object *list, UINT waits, const cl_object *wait, cl_object *event, BOOL acquire)
 {
 	const compute *const cl = open_cl();
-	ID3D11Multithread *guard = NULL;
-	UINT index;
+	const UINT command = (version == VERSION_GL ? COMMAND_ACQUIRE_GL : COMMAND_ACQUIRE + (version == 11 ? 9 : 0)) + !acquire;
+	context *owner;
 	int status;
 	if (!count != !list)
 		return INVALID_VALUE;
@@ -433,21 +481,10 @@ static int pass(UINT version, cl_object queue, UINT count, const cl_object *list
 		return 0;
 	EnterCriticalSection(&lock);
 	/* The commands before a release come to their end first, and those after an acquire wait for it, on any queue. */
-	if (!(status = check_objects(version, queue, count, list, acquire)) && !(status = cl->barrier(queue, waits, wait, NULL))) {
-		if ((guard = find_memory(list[0], version)->guard))
-			ID3D11Multithread_Enter(guard);
-		for (index = 0; !status && index < count; ++index) {
-			memory *const self = find_memory(list[index], version);
-			if (!(status = acquire ? take_from_direct(queue, self) : give_to_direct(queue, self)))
-				self->acquired = acquire;
-		}
-		if (!acquire)
-			ID3D11DeviceContext_Flush(find_memory(list[0], version)->immediate);
-		if (guard)
-			ID3D11Multithread_Leave(guard);
-	}
+	if (!(status = check_objects(version, queue, count, list, acquire, &owner)) && !(status = cl->barrier(queue, waits, wait, NULL)))
+		status = pass_all(owner, queue, count, list, acquire);
 	if (!status && !(status = cl->barrier(queue, 0, NULL, event)) && event)
-		RavenComputeLabel(*event, (acquire ? COMMAND_ACQUIRE : COMMAND_RELEASE) + (version == 11 ? 9 : 0));
+		RavenComputeLabel(*event, command);
 	LeaveCriticalSection(&lock);
 	return status;
 }
