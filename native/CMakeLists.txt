@@ -253,7 +253,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
             DEPENDS ${PROJECT_SOURCE_DIR}/scripts/generate-winmd.py ${PROJECT_SOURCE_DIR}/native/guest/raven-winmd/windows.types VERBATIM)
         add_custom_target(windows_winmd ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/WinMetadata/Windows.winmd)
     endif()
-    target_sources(raven_cpu PRIVATE nt/nls.cpp nt/multibyte.cpp nt/status_errors.cpp nt/startup.cpp nt/launch.cpp nt/file.cpp nt/prefix.cpp nt/system_files.cpp nt/registry.cpp nt/registry_data.cpp nt/registry_network.cpp nt/registry_web.cpp nt/registry_shell.cpp nt/registry_zones.cpp nt/advapi_api.cpp nt/msvcrt_api.cpp nt/profile_api.cpp nt/x86_process.cpp nt/x86_thread_api.cpp nt/x86_compat_api.cpp nt/x86_loader.cpp nt/x86_system_api.cpp nt/registry_words.cpp nt/x86_tls.cpp nt/x86_com.cpp nt/x86_dsound.cpp nt/x86_d3d9.cpp ${CMAKE_CURRENT_BINARY_DIR}/nls-generated/nls-cp1252.h
+    target_sources(raven_cpu PRIVATE nt/nls.cpp nt/multibyte.cpp nt/status_errors.cpp nt/startup.cpp nt/launch.cpp nt/file.cpp nt/prefix.cpp nt/system_files.cpp nt/registry.cpp nt/registry_data.cpp nt/registry_network.cpp nt/registry_web.cpp nt/registry_shell.cpp nt/registry_zones.cpp nt/advapi_api.cpp nt/msvcrt_api.cpp nt/profile_api.cpp nt/x86_process.cpp nt/x86_thread_api.cpp nt/x86_compat_api.cpp nt/x86_loader.cpp nt/x86_system_api.cpp nt/registry_words.cpp nt/x86_tls.cpp nt/x86_com.cpp nt/x86_dsound.cpp ${CMAKE_CURRENT_BINARY_DIR}/nls-generated/nls-cp1252.h
         ${CMAKE_CURRENT_BINARY_DIR}/nls-generated/nls-sbcs.h ${CMAKE_CURRENT_BINARY_DIR}/nls-generated/nls-dbcs.h)
     # The browser version of the runtime's WebView2 runtime, which the registry names and the runtime's folder carries: the Chromium
     # version of the page engine it draws with.
