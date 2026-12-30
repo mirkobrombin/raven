@@ -388,6 +388,34 @@ void NativeWindows::system_menu_open(uint64_t window, int32_t x, int32_t y)
 	present(window);
 }
 
+// What a thread does over and over while a menu it tracks is open.
+void NativeWindows::serve_menu_loop()
+{
+	serve_sent();
+	flush_dirty();
+	deliver_pending();
+	const auto me = environment.thread_id();
+	// The loop waits as a thread pumping its queue does: the other threads run meanwhile, and a message one of them sends to
+	// this thread's windows, as one that closes the menu with EndMenu, is answered at once.
+	if (block_hook && me) {
+		const auto wake = std::chrono::steady_clock::now() + std::chrono::milliseconds(20);
+		block_hook([&] { return sent_for(me); }, wake);
+	}
+	// Through the queue, as the other threads' input comes: what a host thread took in meanwhile goes first.
+	collect_input(std::chrono::milliseconds(block_hook && me ? 0 : 20));
+	deliver_pending();
+}
+
+// TPM_RETURNCMD answers the command itself; otherwise it reaches the owner as WM_COMMAND and the answer is only whether one was chosen.
+uint64_t NativeWindows::menu_answer(uint32_t flags, uint64_t command, uint64_t window)
+{
+	if (flags & 0x100)
+		return command;
+	if (command && !(flags & 0x80) && std::as_const(objects).window(window) && messages.size() < 10000)
+		queue({window, command, 0, 0x111, message_time(), cursor_x, cursor_y});
+	return command ? 1 : 0;
+}
+
 uint64_t NativeWindows::track_popup_menu(uint64_t menu, uint32_t flags, int32_t x, int32_t y, uint64_t window)
 {
 	const auto root = objects.window_root(window);
@@ -412,22 +440,10 @@ uint64_t NativeWindows::track_popup_menu(uint64_t menu, uint32_t flags, int32_t 
 	tracked_command = 0;
 	try {
 		menu_open_popup(menu, root, x - top->outer.left, y - top->outer.top);
-		const auto me = environment.thread_id();
 		while (!popups.empty()) {
-			serve_sent();
-			flush_dirty();
-			deliver_pending();
+			serve_menu_loop();
 			if (!presentation.poll)
 				break;
-			// The loop waits as a thread pumping its queue does: the other threads run meanwhile, and a message one of them sends to
-			// this thread's windows, as one that closes the menu with EndMenu, is answered at once.
-			if (block_hook && me) {
-				const auto wake = std::chrono::steady_clock::now() + std::chrono::milliseconds(20);
-				block_hook([&] { return sent_for(me); }, wake);
-			}
-			// Through the queue, as the other threads' input comes: what a host thread took in meanwhile goes first.
-			collect_input(std::chrono::milliseconds(block_hook && me ? 0 : 20));
-			deliver_pending();
 		}
 	} catch (...) {
 		menu_tracking = false;
@@ -436,13 +452,7 @@ uint64_t NativeWindows::track_popup_menu(uint64_t menu, uint32_t flags, int32_t 
 	}
 	menu_tracking = false;
 	menu_close();
-	const auto command = tracked_command;
-	// TPM_RETURNCMD answers the command itself; otherwise it reaches the owner as WM_COMMAND and the answer is only whether one was chosen.
-	if (flags & 0x100)
-		return command;
-	if (command && !(flags & 0x80) && std::as_const(objects).window(window) && messages.size() < 10000)
-		queue({window, command, 0, 0x111, message_time(), cursor_x, cursor_y});
-	return command ? 1 : 0;
+	return menu_answer(flags, tracked_command, window);
 }
 
 // Chooses the item with a letter for its mnemonic.
