@@ -23,6 +23,8 @@ typedef struct {
 typedef struct {
 	IDWriteInlineObject *object;
 	UINT32 start, length;
+	/* What the object last said of its size. */
+	DWRITE_INLINE_OBJECT_METRICS size;
 } InlineSpan;
 
 typedef struct {
@@ -470,12 +472,12 @@ static BOOL build_run(TextLayout *layout, UINT32 start, UINT32 end, TextRun *run
 	if (!run->face)
 		return FALSE;
 	if ((span = span_at(layout, start))) {
-		DWRITE_INLINE_OBJECT_METRICS object_metrics;
+		const DWRITE_INLINE_OBJECT_METRICS object_metrics = span->size;
 		UINT32 index;
 		run->glyphs = ALLOC((end - start) * sizeof(UINT16));
 		run->cluster_map = ALLOC((end - start) * sizeof(UINT16));
 		run->advances = ALLOC((end - start) * sizeof(FLOAT));
-		if (!run->glyphs || !run->cluster_map || !run->advances || FAILED(IDWriteInlineObject_GetMetrics(span->object, &object_metrics)))
+		if (!run->glyphs || !run->cluster_map || !run->advances)
 			return FALSE;
 		for (index = 0; index < end - start; ++index) {
 			run->glyphs[index] = 0;
@@ -657,12 +659,30 @@ static void measure_line(const TextLayout *layout, TextLine *line, UINT32 conten
 	*with_space = pen;
 }
 
+/* Asks the objects for their size again: a program lays the same text out again after what an object stands for has grown. */
+static BOOL objects_changed(TextLayout *layout)
+{
+	BOOL changed = FALSE;
+	UINT32 index;
+	for (index = 0; index < layout->span_count; ++index) {
+		InlineSpan *span = &layout->spans[index];
+		DWRITE_INLINE_OBJECT_METRICS size = {0};
+		if (FAILED(IDWriteInlineObject_GetMetrics(span->object, &size)))
+			memset(&size, 0, sizeof(size));
+		if (size.width != span->size.width || size.height != span->size.height || size.baseline != span->size.baseline) {
+			span->size = size;
+			changed = TRUE;
+		}
+	}
+	return changed;
+}
+
 static void relayout(TextLayout *layout)
 {
 	UINT32 position = 0, capacity = 0;
 	float *advances;
 	float limit = layout->wrapping == DWRITE_WORD_WRAPPING_NO_WRAP ? 3.4e38f : layout->max_width;
-	if (!layout->dirty)
+	if (!objects_changed(layout) && !layout->dirty)
 		return;
 	free_lines(layout);
 	if (!(advances = measure_text(layout)))
@@ -906,29 +926,27 @@ static HRESULT STDMETHODCALLTYPE tl_clusters(IDWriteTextLayout *self, DWRITE_CLU
 static HRESULT STDMETHODCALLTYPE tl_min_width(IDWriteTextLayout *self, FLOAT *width)
 {
 	TextLayout *layout = LAYOUT_OF(self);
-	float best = 0, current = 0;
-	UINT32 line_index;
+	float best = 0, current = 0, *advances;
+	UINT32 position;
+	if (!width)
+		return E_INVALIDARG;
 	relayout(layout);
-	for (line_index = 0; line_index < layout->line_count; ++line_index) {
-		const TextLine *line = &layout->lines[line_index];
-		UINT32 run_index;
-		for (run_index = 0; run_index < line->run_count; ++run_index) {
-			const TextRun *run = &line->runs[run_index];
-			UINT32 unit;
-			for (unit = 0; unit < run->length; ++unit) {
-				WCHAR c = layout->text[run->start + unit];
-				float advance = run->advances[run->cluster_map[unit]];
-				if (c == ' ' || c == '\t') {
-					current = 0;
-				} else {
-					current += advance;
-					if (current > best)
-						best = current;
-				}
-			}
+	if (!(advances = measure_text(layout)))
+		return E_OUTOFMEMORY;
+	/* The widest part between two places where a line may end, without the white space after it. */
+	for (position = 0; position < layout->length; ++position) {
+		const WCHAR c = layout->text[position];
+		if (is_newline(c)) {
+			current = 0;
+			continue;
 		}
-		current = 0;
+		current += advances[position];
+		if (!is_space(c) && current > best)
+			best = current;
+		if (line_may_end(layout, position))
+			current = 0;
 	}
+	FREE(advances);
 	*width = best;
 	return S_OK;
 }
