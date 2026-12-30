@@ -1310,10 +1310,10 @@ static const std::vector<uint8_t> &local_time_prelude()
 }
 
 // The one display, handle 1, is the primary monitor and the nearest one to every point, rectangle and window. A caller that wants
-// neither (MONITOR_DEFAULTTONULL) is served, as what it asks about may be off the screen.
+// neither (MONITOR_DEFAULTTONULL) is served, as what it asks about may be off the screen, and so is every caller where there are more
+// displays (SM_CMONITORS in the table of system_pointer).
 static const std::vector<uint8_t> &monitor_prelude()
 {
-	// lea r11,[rip+block]; test edx,edx; jz slow; mov eax,1; ret; slow: jmp trap
 	static const std::vector<uint8_t> code = prelude_code(raven_prelude_monitor, raven_prelude_monitor_end);
 	return code;
 }

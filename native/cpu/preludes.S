@@ -2247,7 +2247,14 @@ raven_prelude_local_time_end:
 
 	.global raven_prelude_monitor, raven_prelude_monitor_end
 raven_prelude_monitor:
-	lea r11, [rip + 0]
+	mov r10, qword ptr [rip + 0]
+	test r10, r10
+	je .Lmonitor_slow
+	mov r11, qword ptr [r10 + 0x730]
+	test r11, r11
+	je .Lmonitor_slow
+	cmp dword ptr [r11 + 80 * 4], 0x1
+	jne .Lmonitor_slow
 	test edx, edx
 	je .Lmonitor_slow
 	mov eax, 0x1

@@ -73,10 +73,12 @@ uint32_t system_metric(const DesktopMetrics &screen, int32_t index)
 	case 60: case 62: return uint32_t(screen.screen_y + 8);
 	case 71: case 72: return 15;
 	case 75: case 91: return 1;
-	case 76: case 77: return 0;
-	case 78: return uint32_t(screen.screen_x);
-	case 79: return uint32_t(screen.screen_y);
-	case 80: case 81: return 1;
+	case 76: return uint32_t(screen.virtual_screen().left);
+	case 77: return uint32_t(screen.virtual_screen().top);
+	case 78: return uint32_t(screen.virtual_screen().right - screen.virtual_screen().left);
+	case 79: return uint32_t(screen.virtual_screen().bottom - screen.virtual_screen().top);
+	case 80: return uint32_t(screen.monitor_count());
+	case 81: return 1;
 	case 83: case 84: return 1;
 	case 92: return 0;
 	case 97: return 0;
