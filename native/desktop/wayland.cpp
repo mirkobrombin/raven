@@ -122,6 +122,11 @@ struct WaylandPresentation::State {
 		bool shown_maximized=false, state_asked=true, state_reported=false;
 		// Whether the window covers the screen and the compositor was asked to show it full screen.
 		bool full_screen=false;
+		// The outputs that show some of the window, and the one the program was last told of.
+		std::vector<wl_output *> outputs;
+		wl_output *told=nullptr;
+		// The output it was asked to be full screen on.
+		wl_output *asked=nullptr;
 		// How much larger than its pixels the window is shown: a program that gave the screen a smaller size fills the output.
 		double zoom=1;
 #ifdef RAVEN_WAYLAND_VIEWPORTER
@@ -276,6 +281,8 @@ struct WaylandPresentation::State {
 	std::map<uint64_t,std::array<int32_t,4>> limits;
 	// Windows that cover the screen, which the compositor shows full screen on the output instead of placing them.
 	std::set<uint64_t> full_screens;
+	// Where the outputs that windows are to be full screen on lie, from the main one's corner.
+	std::map<uint64_t,std::pair<int32_t,int32_t>> full_screen_places;
 	// The size a program gave the screen.
 	std::optional<std::pair<int32_t,int32_t>> mode;
 	// The top-level window that owns each window, which the compositor keeps it above.
@@ -755,7 +762,7 @@ struct WaylandPresentation::State {
 	}
 
 	// The output at the origin, as on Windows. Where none is there, the largest: Wayland does not tell which one is the main one.
-	std::optional<std::pair<int32_t,int32_t>> screen_size() const {
+	const Output *main_output() const {
 		const Output *selected=nullptr;
 		const auto area=[](const Output &output) { return int64_t(output.current.width)*output.current.height; };
 		for (const auto &[name,output] : outputs) {
@@ -764,8 +771,49 @@ struct WaylandPresentation::State {
 			if (!output->current.x && !output->current.y) { selected=output.get(); break; }
 			if (!selected || area(*output)>area(*selected)) selected=output.get();
 		}
+		return selected;
+	}
+
+	std::optional<std::pair<int32_t,int32_t>> screen_size() const {
+		const auto *selected=main_output();
 		if (!selected) return std::nullopt;
 		return std::pair{selected->current.width,selected->current.height};
+	}
+
+	// The outputs beside the main one, relative to its corner. Those that show the same part of the desktop are one monitor.
+	std::vector<std::array<int32_t,4>> other_screens() const {
+		std::vector<std::array<int32_t,4>> screens;
+		const auto *main=main_output();
+		if (!main) return screens;
+		for (const auto &[name,output] : outputs) {
+			(void)name;
+			const auto &place=output->current;
+			const int32_t x=place.x-main->current.x,y=place.y-main->current.y;
+			const std::array<int32_t,4> screen{x,y,x+place.width,y+place.height};
+			if (place.width<=0 || place.height<=0 || (!x && !y) || std::find(screens.begin(),screens.end(),screen)!=screens.end()) continue;
+			screens.push_back(screen);
+		}
+		return screens;
+	}
+
+	// The output whose corner a program knows, relative to the main one's.
+	wl_output *output_at(int32_t x,int32_t y) const {
+		const auto *main=main_output();
+		for (const auto &[name,output] : outputs) {
+			(void)name;
+			if (main && output->current.width>0 && output->current.x-main->current.x==x && output->current.y-main->current.y==y) return output->proxy;
+		}
+		return nullptr;
+	}
+
+	// The output of a window that lies on it alone, when the program was last told of another one. Not where there is just one.
+	const Output *new_output(const Surface &surface) const {
+		if (outputs.size()<2 || surface.is_popup || surface.outputs.size()!=1 || surface.outputs[0]==surface.told) return nullptr;
+		for (const auto &[name,output] : outputs) {
+			(void)name;
+			if (output->proxy==surface.outputs[0] && output->current.width>0) return output.get();
+		}
+		return nullptr;
 	}
 
 	static void global(void *data,wl_registry *registry,uint32_t name,const char *interface,uint32_t version) {
@@ -858,7 +906,7 @@ struct WaylandPresentation::State {
 		for (const auto &[handle,surface] : surfaces) {
 			if (surface->is_popup) { if (surface->closed && !surface->close_posted) return false; continue; }
 			const bool settled=surface->shown_maximized==surface->maximized;
-			if ((!settled && !surface->state_asked && !surface->state_reported) ||
+			if (new_output(*surface) || (!settled && !surface->state_asked && !surface->state_reported) ||
 				(surface->resized && (settled || !surface->state_reported)) || (surface->closed && !surface->close_posted)) return false;
 		}
 		if (wl_display_prepare_read(display)!=0) return false;
@@ -892,7 +940,17 @@ struct WaylandPresentation::State {
 		if (!display) throw std::runtime_error("cannot connect native Wayland presentation");
 		{ const std::lock_guard turn(watched->lock); watched->display=display; }
 		registry=wl_display_get_registry(display);
-		static const wl_registry_listener listener{global,[](void *data,wl_registry *,uint32_t name) { static_cast<State *>(data)->outputs.erase(name); }};
+		static const wl_registry_listener listener{global,[](void *data,wl_registry *,uint32_t name) {
+			auto &state=*static_cast<State *>(data);
+			const auto gone=state.outputs.find(name);
+			if (gone==state.outputs.end()) return;
+			for (auto &[handle,surface] : state.surfaces) {
+				(void)handle;
+				std::erase(surface->outputs,gone->second->proxy);
+				if (surface->told==gone->second->proxy) surface->told=nullptr;
+			}
+			state.outputs.erase(gone);
+		}};
 		wl_registry_add_listener(registry,&listener,this);
 		sync();
 		// Registry callbacks bind the outputs; their mode and logical-size events follow those requests.
@@ -1378,13 +1436,22 @@ struct WaylandPresentation::State {
 		if (!window.configured || window.closed) throw std::runtime_error("Wayland maximization configuration failed");
 	}
 
+	// The output the program shows a full-screen window on; the compositor chooses where the program has one monitor.
+	wl_output *full_screen_output(uint64_t handle) const {
+		const auto wanted=full_screen_places.find(handle);
+		return wanted==full_screen_places.end() ? nullptr : output_at(wanted->second.first,wanted->second.second);
+	}
+
 	void full_screen(uint64_t handle,bool wanted) {
 		if (wanted) full_screens.insert(handle); else full_screens.erase(handle);
 		const auto found=surfaces.find(handle);
-		if (found==surfaces.end() || !found->second->role || found->second->full_screen==wanted) return;
+		if (found==surfaces.end() || !found->second->role) return;
 		auto &window=*found->second;
+		auto *output=wanted ? full_screen_output(handle) : nullptr;
+		if (window.full_screen==wanted && window.asked==output) return;
 		window.full_screen=wanted;
-		if (wanted) xdg_toplevel_set_fullscreen(window.role,nullptr);
+		window.asked=output;
+		if (wanted) xdg_toplevel_set_fullscreen(window.role,output);
 		else xdg_toplevel_unset_fullscreen(window.role);
 	}
 
@@ -1426,6 +1493,13 @@ struct WaylandPresentation::State {
 					window.shown_maximized=std::find(state,state+states->size/sizeof(uint32_t),uint32_t(XDG_TOPLEVEL_STATE_MAXIMIZED))!=
 						state+states->size/sizeof(uint32_t);
 				}, [](void *data,xdg_toplevel *) { static_cast<Surface *>(data)->closed=true; },nullptr,nullptr};
+			static const wl_surface_listener output_listener=[] {
+				wl_surface_listener value{};
+				value.enter=[](void *data,wl_surface *,wl_output *output) { static_cast<Surface *>(data)->outputs.push_back(output); };
+				value.leave=[](void *data,wl_surface *,wl_output *output) { std::erase(static_cast<Surface *>(data)->outputs,output); };
+				return value;
+			}();
+			wl_surface_add_listener(window->proxy,&output_listener,window.get());
 			xdg_surface_add_listener(window->shell,&surface_listener,window.get());
 			xdg_toplevel_add_listener(window->role,&role_listener,window.get());
 			xdg_toplevel_set_title(window->role,std::string(title).c_str());
@@ -1437,7 +1511,7 @@ struct WaylandPresentation::State {
 				app_id && *app_id ? app_id : "raven.native");
 			// A floating window starts at its requested size; a maximized one follows the compositor's work area.
 			if (window->maximized) xdg_toplevel_set_maximized(window->role);
-			else if (window->full_screen) xdg_toplevel_set_fullscreen(window->role,nullptr);
+			else if (window->full_screen) xdg_toplevel_set_fullscreen(window->role,window->asked=full_screen_output(handle));
 			else {
 				xdg_toplevel_set_min_size(window->role,int32_t(width),int32_t(height));
 				xdg_toplevel_set_max_size(window->role,int32_t(width),int32_t(height));
@@ -1500,6 +1574,7 @@ DesktopPresentation WaylandPresentation::callbacks()
 	},[this](uint64_t handle) {
 		state->maximized.erase(handle);
 		state->full_screens.erase(handle);
+		state->full_screen_places.erase(handle);
 		state->on_screen.erase(handle);
 		state->owners.erase(handle);
 		state->embedders.erase(handle);
@@ -1517,6 +1592,11 @@ DesktopPresentation WaylandPresentation::callbacks()
 		state->events(budget);
 		events.swap(state->pending);
 		for (auto &[handle,surface] : state->surfaces) {
+			if (const auto *output=state->new_output(*surface)) {
+				const auto &main=state->main_output()->current;
+				surface->told=output->proxy;
+				events.push_back({handle,0,0,0,DesktopEventKind::moved,output->current.x-main.x,output->current.y-main.y});
+			}
 			// The compositor maximized or restored the window itself, with a shortcut or a move holding its modifier: the program gets
 			// the system command Windows sends when the shell changes a window's state, once, so its style, caption and frame follow.
 			// The configures before the state Raven asked for are not such a change.
@@ -1582,6 +1662,8 @@ DesktopPresentation WaylandPresentation::callbacks()
 	result.embed=[this](uint64_t handle,uint64_t host) { state->embed(handle,host); };
 	result.limits=[this](uint64_t handle,std::array<int32_t,4> sizes) { state->limit(handle,sizes); };
 	result.full_screen=[this](uint64_t handle,bool wanted) { state->full_screen(handle,wanted); };
+	result.other_screens=[this] { return state->other_screens(); };
+	result.full_screen_on=[this](uint64_t handle,int32_t x,int32_t y) { state->full_screen_places[handle]={x,y}; };
 	result.screen_mode=[this](std::optional<std::pair<int32_t,int32_t>> mode) { state->mode=mode; };
 	result.shared_frames=wayland_shared_frames;
 	result.quiet=[this] { return state->quiet(); };
