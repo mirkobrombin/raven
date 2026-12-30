@@ -100,3 +100,85 @@ static int check_buffer(void)
 	CHECK(!call(on_one, clReleaseMemObject)(shared));
 	return 0;
 }
+
+/* Level 1 of a texture, or a renderbuffer filled by clearing it. */
+static int check_picture(BOOL render, BOOL current)
+{
+	const PFNGLGENFRAMEBUFFERSPROC make_frames = (PFNGLGENFRAMEBUFFERSPROC)wglGetProcAddress("glGenFramebuffers");
+	const PFNGLBINDFRAMEBUFFERPROC bind_frame = (PFNGLBINDFRAMEBUFFERPROC)wglGetProcAddress("glBindFramebuffer");
+	const PFNGLFRAMEBUFFERTEXTURE2DPROC frame_texture = (PFNGLFRAMEBUFFERTEXTURE2DPROC)wglGetProcAddress("glFramebufferTexture2D");
+	const PFNGLFRAMEBUFFERRENDERBUFFERPROC frame_render = (PFNGLFRAMEBUFFERRENDERBUFFERPROC)wglGetProcAddress("glFramebufferRenderbuffer");
+	const PFNGLGENRENDERBUFFERSPROC make_renders = (PFNGLGENRENDERBUFFERSPROC)wglGetProcAddress("glGenRenderbuffers");
+	const PFNGLBINDRENDERBUFFERPROC bind_render = (PFNGLBINDRENDERBUFFERPROC)wglGetProcAddress("glBindRenderbuffer");
+	const PFNGLRENDERBUFFERSTORAGEPROC store_render = (PFNGLRENDERBUFFERSTORAGEPROC)wglGetProcAddress("glRenderbufferStorage");
+	const pass acquire = call(pass, clEnqueueAcquireGLObjects), release = call(pass, clEnqueueReleaseGLObjects);
+	GLuint name = 0, frame = 0;
+	object shared;
+	UINT x, y;
+	int error = 1;
+	for (y = 0; y < HEIGHT; ++y)
+		for (x = 0; x < WIDTH; ++x)
+			pixels[y][x] = render ? 0xff00ff00 : 0xff000000 | x * 3 | y << 8;
+	make_frames(1, &frame);
+	bind_frame(GL_FRAMEBUFFER, frame);
+	if (render) {
+		make_renders(1, &name);
+		bind_render(GL_RENDERBUFFER, name);
+		store_render(GL_RENDERBUFFER, GL_RGBA8, WIDTH, HEIGHT);
+		frame_render(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, name);
+		glClearColor(0, 1, 0, 1);
+		glClear(GL_COLOR_BUFFER_BIT);
+	} else {
+		glGenTextures(1, &name);
+		glBindTexture(GL_TEXTURE_2D, name);
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, WIDTH * 2, HEIGHT * 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+		glTexImage2D(GL_TEXTURE_2D, 1, GL_RGBA8, WIDTH, HEIGHT, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 1);
+		frame_texture(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, name, 1);
+	}
+	if (!current)
+		wglMakeCurrent(NULL, NULL);
+	shared = render ? call(share_buffer, clCreateFromGLRenderbuffer)(context, 1, name, &error) :
+		call(share_texture, clCreateFromGLTexture)(context, 1, GL_TEXTURE_2D, 1, name, &error);
+	CHECK(shared && !error);
+	if (!render) {
+		UINT target = 0, level = 0;
+		CHECK(!call(ask, clGetGLTextureInfo)(shared, 0x2004, sizeof target, &target, NULL) && target == GL_TEXTURE_2D);
+		CHECK(!call(ask, clGetGLTextureInfo)(shared, 0x2005, sizeof level, &level, NULL) && level == 1);
+	}
+	CHECK(!acquire(queue, 1, &shared, 0, NULL, NULL));
+	CHECK(!call(move_image, clEnqueueReadImage)(queue, shared, 1, origin, region, 0, 0, seen, 0, NULL, NULL));
+	for (y = 0; y < HEIGHT; ++y)
+		for (x = 0; x < WIDTH; ++x) {
+			CHECK(seen[y][x] == pixels[y][x]);
+			pixels[y][x] = 0xff000000 | y * 7 | x << 16;
+		}
+	CHECK(!call(move_image, clEnqueueWriteImage)(queue, shared, 1, origin, region, 0, 0, pixels, 0, NULL, NULL));
+	CHECK(!release(queue, 1, &shared, 0, NULL, NULL));
+	CHECK(!wglGetCurrentContext() == !current);
+	CHECK(wglMakeCurrent(dc, drawing));
+	glReadPixels(0, 0, WIDTH, HEIGHT, GL_RGBA, GL_UNSIGNED_BYTE, seen);
+	for (y = 0; y < HEIGHT; ++y)
+		for (x = 0; x < WIDTH; ++x)
+			CHECK(seen[y][x] == pixels[y][x]);
+	CHECK(!call(on_one, clReleaseMemObject)(shared));
+	bind_frame(GL_FRAMEBUFFER, 0);
+	CHECK(glGetError() == GL_NO_ERROR);
+	return 0;
+}
+
+int raven_entry(void)
+{
+	PIXELFORMATDESCRIPTOR format = {sizeof format, 1, PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER, PFD_TYPE_RGBA, 32};
+	const HWND window = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 64, 64, NULL, NULL, NULL, NULL);
+	int failed;
+	dc = GetDC(window);
+	CHECK(SetPixelFormat(dc, ChoosePixelFormat(dc, &format), &format));
+	CHECK((drawing = wglCreateContext(dc)) && wglMakeCurrent(dc, drawing));
+	if ((failed = open_all()) || (failed = check_buffer()) || (failed = check_picture(FALSE, TRUE)) || (failed = check_picture(TRUE, TRUE)))
+		return failed;
+	if ((failed = check_picture(FALSE, FALSE)) || (failed = check_picture(TRUE, FALSE)))
+		return failed;
+	CHECK(!call(on_one, clReleaseCommandQueue)(queue) && !call(on_one, clReleaseContext)(context));
+	return 0;
+}

@@ -13210,6 +13210,18 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                                 ENVIRONMENT "${gl_direct3d_environment}")
                         endif()
                     endif()
+                    # Buffers and pictures shared with OpenCL, where the host has it.
+                    set(compute_opengl ${CMAKE_CURRENT_BINARY_DIR}/compute-opengl-x${width}.exe)
+                    add_custom_command(OUTPUT ${compute_opengl}
+                        COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-builtin -fno-stack-protector
+                            -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp -o ${compute_opengl}
+                            ${LOADER_SOURCES}/compute_opengl_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                            -lopengl32 -lgdi32 -luser32 -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/compute_opengl_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                    add_custom_target(compute_opengl_x${width}_fixture ALL DEPENDS ${compute_opengl})
+                    add_test(NAME native_compute_opengl_x${width} COMMAND raven --run-process --execution=native --timeout-ms=60000 ${compute_opengl})
+                    set_tests_properties(native_compute_opengl_x${width} PROPERTIES TIMEOUT 90 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                        SKIP_REGULAR_EXPRESSION "Native entry returned 77777 " ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/compute-opengl-x${width}-prefix)
                 endforeach()
             endif()
             if(HOST_OPENGL_FOUND AND (TARGET raven_wayland OR RAVEN_X11_TESTS))
