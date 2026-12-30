@@ -12455,6 +12455,21 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         $<TARGET_FILE:raven> ${MONITOR_CHANGE_FIXTURE} ${CMAKE_CURRENT_BINARY_DIR}/monitor-change)
                     set_tests_properties(native_monitor_change PROPERTIES TIMEOUT 120)
                 endif()
+                # An output at 175%: a program that is aware of the scale draws for its pixels, another one is enlarged.
+                if(TARGET raven_wayland AND RAVEN_WAYLAND_VIEWPORTER AND RAVEN_LABWC AND RAVEN_GRIM AND RAVEN_WLR_RANDR)
+                    foreach(program aware unaware)
+                        string(TOUPPER ${program} definition)
+                        set(scaled_output_fixture ${CMAKE_CURRENT_BINARY_DIR}/scaled-output-${program}.exe)
+                        add_custom_command(OUTPUT ${scaled_output_fixture}
+                            COMMAND ${RAVEN_MINGW64} -O2 -nostdlib -fno-builtin -fno-stack-protector -Wl,--entry,raven_entry,--no-insert-timestamp
+                                -D${definition} -o ${scaled_output_fixture} ${LOADER_SOURCES}/scaled_output_client.c -lgdi32 -luser32 -lkernel32
+                            DEPENDS ${LOADER_SOURCES}/scaled_output_client.c VERBATIM)
+                        add_custom_target(scaled_output_${program} ALL DEPENDS ${scaled_output_fixture})
+                        add_test(NAME native_scaled_output_${program} COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/native-scale.py
+                            $<TARGET_FILE:raven> ${scaled_output_fixture} ${program} ${CMAKE_CURRENT_BINARY_DIR}/scaled-output-${program})
+                        set_tests_properties(native_scaled_output_${program} PROPERTIES TIMEOUT 120)
+                    endforeach()
+                endif()
                 # A maximized window that places its sizing border past the edges of the work area shows, and takes a click where it shows.
                 if(TARGET raven_wayland AND TARGET maximized_border_fixture AND RAVEN_LABWC AND RAVEN_WLRCTL AND RAVEN_GRIM)
                     add_test(NAME native_maximized_border COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/native-maximized-border.py
