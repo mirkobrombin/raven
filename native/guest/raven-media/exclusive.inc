@@ -111,3 +111,80 @@ static void capture_beat(struct stream *self)
 	if (self->exposed < 2)
 		++self->exposed;
 }
+
+static DWORD WINAPI exclusive_worker(void *parameter)
+{
+	struct stream *self = parameter;
+	const HANDLE timer = CreateWaitableTimerW(NULL, FALSE, NULL);
+	const HANDLE waited[2] = {self->wave_event, timer};
+	SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+	double due = next_beat(self, beat_now());
+	for (;;) {
+		/* A stream that stands still has no beat: its start, or its end, wakes this thread. */
+		EnterCriticalSection(&self->lock);
+		const BOOL still = !self->started && !self->closing;
+		LeaveCriticalSection(&self->lock);
+		if (still) {
+			WaitForSingleObject(self->wave_event, INFINITE);
+			due = next_beat(self, beat_now());
+			continue;
+		}
+		LARGE_INTEGER left;
+		left.QuadPart = (LONGLONG)(beat_now() - due);
+		if (left.QuadPart < 0 && timer && SetWaitableTimer(timer, &left, 0, NULL, NULL, FALSE))
+			WaitForMultipleObjects(2, waited, FALSE, INFINITE);
+		else if (left.QuadPart < 0)
+			WaitForSingleObject(self->wave_event, (DWORD)(-left.QuadPart / 10000));
+		const double now = beat_now();
+		EnterCriticalSection(&self->lock);
+		const BOOL closing = self->closing;
+		if (!closing && now >= due) {
+			if (self->started && now >= self->first_beat) {
+				self->input ? capture_beat(self) : render_beat(self);
+				if (self->event)
+					SetEvent(self->event);
+			}
+			due = next_beat(self, now + beat_length(self) / 4.0);
+		}
+		LeaveCriticalSection(&self->lock);
+		if (closing)
+			break;
+	}
+	if (timer)
+		CloseHandle(timer);
+	return 0;
+}
+
+/* The device plays the buffer it took at the last beat, at an even pace until the next. */
+static UINT64 beat_position(struct stream *self)
+{
+	if (!self->consumed)
+		return 0;
+	UINT64 played = self->started ? (UINT64)((beat_now() - self->beat) * (double)self->format->nSamplesPerSec / 10000000.0) : self->period_frames;
+	if (played > self->period_frames)
+		played = self->period_frames;
+	const UINT64 position = self->consumed - self->period_frames + played;
+	/* A clock never goes back, as it would after a stop. */
+	if (position > self->told)
+		self->told = position;
+	return self->told;
+}
+
+/* The periods an exclusive stream may ask for, and with an event a buffer of exactly one. */
+static HRESULT exclusive_sizes(struct stream *self, DWORD flags, REFERENCE_TIME duration, REFERENCE_TIME periodicity, const WAVEFORMATEX *format)
+{
+	if (sample_kind(format) < 0 || !device_rate(format->nSamplesPerSec))
+		return E_UNSUPPORTED_FORMAT;
+	if (flags & STREAM_LOOPBACK)
+		return E_INVALIDARG;
+	if (periodicity && (periodicity < MIN_PERIOD || periodicity > 5000000))
+		return E_INVALID_DEVICE_PERIOD;
+	if (!(flags & STREAM_EVENTS))
+		return duration > 20000000 ? E_BUFFER_SIZE_ERROR : S_OK;
+	if (duration != periodicity)
+		return E_BUFDURATION_PERIOD_NOT_EQUAL;
+	if (!periodicity)
+		return E_INVALID_DEVICE_PERIOD;
+	self->period_frames = (UINT32)((periodicity * format->nSamplesPerSec + 5000000) / 10000000);
+	return S_OK;
+}
