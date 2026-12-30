@@ -450,3 +450,91 @@ HRESULT media_source_from_file(void *file, void **out)
 		self->address = copy_text(path);
 	return give(self, SUCCEEDED(result) && !self->address ? E_OUTOFMEMORY : result, out);
 }
+
+HRESULT media_source_from_stream(void *stream, void **out)
+{
+	struct media_source *self = new_source();
+	if (!self)
+		return E_OUTOFMEMORY;
+	return give(self, ((IUnknown *)stream)->lpVtbl->QueryInterface((IUnknown *)stream, &IID___x_ABI_CWindows_CStorage_CStreams_CIRandomAccessStream,
+		(void **)&self->stream), out);
+}
+
+static HRESULT made_from(HRESULT (*make_source)(void *, void **), void *from, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	return from ? make_source(from, out) : E_INVALIDARG;
+}
+
+static HRESULT WINAPI from_adaptive(void *iface, void *from, void **out) { return missing("MediaSource.CreateFromAdaptiveMediaSource"); }
+static HRESULT WINAPI from_samples(void *iface, void *from, void **out) { return missing("MediaSource.CreateFromMediaStreamSource"); }
+static HRESULT WINAPI from_mse(void *iface, void *from, void **out) { return missing("MediaSource.CreateFromMseStreamSource"); }
+static HRESULT WINAPI from_foundation(void *iface, void *from, void **out) { return missing("MediaSource.CreateFromIMediaSource"); }
+static HRESULT WINAPI from_file(void *iface, void *file, void **out) { return made_from(media_source_from_file, file, out); }
+static HRESULT WINAPI from_stream(void *iface, void *stream, HSTRING type, void **out) { return made_from(media_source_from_stream, stream, out); }
+
+/* IRandomAccessStreamReference.OpenReadAsync follows IInspectable. */
+static HRESULT open_reference(void *from, void **out)
+{
+	void *operation = NULL, *stream = NULL;
+	HRESULT result = ((HRESULT (WINAPI *)(void *, void **))method(from, 6))(from, &operation);
+	if (SUCCEEDED(result))
+		result = winrt_wait(operation, FALSE, &stream);
+	if (SUCCEEDED(result))
+		result = stream ? media_source_from_stream(stream, out) : E_FAIL;
+	release(operation);
+	release(stream);
+	return result;
+}
+
+static HRESULT WINAPI from_reference(void *iface, void *from, HSTRING type, void **out) { return made_from(open_reference, from, out); }
+static HRESULT WINAPI from_uri(void *iface, void *uri, void **out) { return made_from(media_source_from_uri, uri, out); }
+
+TABLE(source_factory_table, 0, FACTORY);
+TABLE(source_statics_table, 1, INSPECTABLE, (const void *)from_adaptive, (const void *)from_samples, (const void *)from_mse,
+	(const void *)from_foundation, (const void *)from_file, (const void *)from_stream, (const void *)from_reference, (const void *)from_uri);
+static const struct face_iid source_class_iids[] = {{&iid_factory, 0}, {&iid_source_statics, 1}, {NULL, 0}};
+static const struct kind source_class_kind = {"MediaSource", L"Windows.Media.Core.MediaSource", source_class_iids, NULL};
+struct object media_source_class = {{source_factory_table.slots, source_statics_table.slots}, &source_class_kind, 1};
+
+/* ---- Films in parts, which a manifest lists ---- */
+
+TABLE(result_table, 0, INSPECTABLE, (const void *)first_number, (const void *)no_object, (const void *)no_object);
+TABLE(result2_table, 1, INSPECTABLE, (const void *)second_number);
+static const struct face_iid result_iids[] = {{&iid_adaptive_result, 0}, {&iid_adaptive_result2, 1}, {NULL, 0}};
+static const struct kind result_kind = {"AdaptiveMediaSourceCreationResult", L"Windows.Media.Streaming.Adaptive.AdaptiveMediaSourceCreationResult",
+	result_iids, free_numbers};
+
+static HRESULT refuse_manifest(void *from, void **out)
+{
+	static const void *const *const tables[] = {result_table.slots, result2_table.slots};
+	union winrt_value value;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!from)
+		return E_INVALIDARG;
+	if (!(value.object = make_numbers(&result_kind, tables, 2, UNSUPPORTED_MANIFEST, MF_E_UNSUPPORTED_BYTESTREAM_TYPE)))
+		return E_OUTOFMEMORY;
+	const HRESULT result = winrt_async_done(&iid_adaptive_operation, WINRT_RESULT_OBJECT, S_OK, &value, out);
+	release(value.object);
+	return result;
+}
+
+static HRESULT WINAPI adaptive_supported(void *iface, HSTRING type, boolean *out) { return answer_flag(out, FALSE); }
+static HRESULT WINAPI adaptive_uri(void *iface, void *uri, void **out) { return refuse_manifest(uri, out); }
+static HRESULT WINAPI adaptive_uri_with(void *iface, void *uri, void *client, void **out) { return refuse_manifest(uri, out); }
+static HRESULT WINAPI adaptive_stream(void *iface, void *stream, void *uri, HSTRING type, void **out) { return refuse_manifest(stream, out); }
+static HRESULT WINAPI adaptive_stream_with(void *iface, void *stream, void *uri, HSTRING type, void *client, void **out)
+{
+	return refuse_manifest(stream, out);
+}
+
+TABLE(adaptive_factory_table, 0, FACTORY);
+TABLE(adaptive_statics_table, 1, INSPECTABLE, (const void *)adaptive_supported, (const void *)adaptive_uri, (const void *)adaptive_uri_with,
+	(const void *)adaptive_stream, (const void *)adaptive_stream_with);
+static const struct face_iid adaptive_iids[] = {{&iid_factory, 0}, {&iid_adaptive_statics, 1}, {NULL, 0}};
+static const struct kind adaptive_kind = {"AdaptiveMediaSource", L"Windows.Media.Streaming.Adaptive.AdaptiveMediaSource", adaptive_iids, NULL};
+struct object adaptive_source_class = {{adaptive_factory_table.slots, adaptive_statics_table.slots}, &adaptive_kind, 1};
