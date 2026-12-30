@@ -3735,6 +3735,90 @@ static BOOL set_item_position(list_state *list, int index, int x, int y)
 	return TRUE;
 }
 
+static LRESULT change_group(list_state *list, int index, const LVGROUP *source)
+{
+	list_group *group = &list->groups.at[index];
+	const int id = group->id;
+	if (!group_change(&list->groups, index, source))
+		return -1;
+	if (group->id != id)
+		hand_over(list, id, group->id);
+	return group->id;
+}
+
+static void enable_groups(list_state *list, BOOL on)
+{
+	int index;
+	list->group_view = on;
+	list->scroll_row = list->origin.x = list->origin.y = 0;
+	list->next_slot = 0;
+	/* Without groups the items are laid out again from the top. */
+	for (index = 0; index < list->count && !list->owner_data; index++)
+		list->items[index]->placed = FALSE;
+}
+
+/* The messages about groups that change them; FALSE for any other message. */
+static BOOL group_change_message(list_state *list, UINT message, WPARAM wparam, LPARAM lparam, LRESULT *answer)
+{
+	list_groups *groups = &list->groups;
+	const int index = group_index(groups, (int)wparam);
+
+	*answer = -1;
+	switch (message) {
+	case LVM_ENABLEGROUPVIEW:
+		*answer = list->group_view != (wparam != 0);
+		if (*answer)
+			enable_groups(list, wparam != 0);
+		break;
+	case LVM_INSERTGROUP:
+		*answer = group_insert(groups, (int)wparam, (const LVGROUP *)lparam);
+		break;
+	case LVM_INSERTGROUPSORTED: {
+		const LVINSERTGROUPSORTED *sorted = (const LVINSERTGROUPSORTED *)wparam;
+		int at = 0;
+		if (!sorted || !sorted->pfnGroupCompare)
+			return TRUE;
+		while (at < groups->count && sorted->pfnGroupCompare(groups->at[at].id, sorted->lvGroup.iGroupId, sorted->pvData) <= 0)
+			at++;
+		*answer = group_insert(groups, at, &sorted->lvGroup);
+		break;
+	}
+	case LVM_SETGROUPINFO:
+		if (index >= 0)
+			*answer = change_group(list, index, (const LVGROUP *)lparam);
+		break;
+	case LVM_REMOVEGROUP:
+		*answer = index;
+		if (index >= 0) {
+			group_remove(groups, index);
+			hand_over(list, (int)wparam, I_GROUPIDNONE);
+		}
+		break;
+	case LVM_REMOVEALLGROUPS:
+		while (groups->count) {
+			hand_over(list, groups->at[groups->count - 1].id, I_GROUPIDNONE);
+			group_remove(groups, groups->count - 1);
+		}
+		*answer = 0;
+		break;
+	case LVM_MOVEGROUP:
+		if (index >= 0)
+			group_move(groups, index, (int)lparam);
+		*answer = index >= 0;
+		break;
+	case LVM_SORTGROUPS:
+		*answer = wparam != 0;
+		if (wparam)
+			group_sort(groups, (PFNLVGROUPCOMPARE)wparam, (void *)lparam);
+		break;
+	default:
+		return FALSE;
+	}
+	mark_dirty(list);
+	repaint(list);
+	return TRUE;
+}
+
 /* The messages about groups; FALSE for any other message. */
 static BOOL group_message(list_state *list, UINT message, WPARAM wparam, LPARAM lparam, LRESULT *answer)
 {
@@ -3780,7 +3864,7 @@ static BOOL group_message(list_state *list, UINT message, WPARAM wparam, LPARAM 
 		}
 		return TRUE;
 	}
-	return FALSE;
+	return group_change_message(list, message, wparam, lparam, answer);
 }
 
 /* Message procedure */
@@ -4595,11 +4679,6 @@ static LRESULT list_message(list_state *list, HWND window, UINT message, WPARAM 
 	}
 	case LVM_ISITEMVISIBLE:
 		return item_is_visible(list, (int)wparam);
-	case LVM_ENABLEGROUPVIEW: {
-		BOOL old = list->group_view;
-		list->group_view = wparam != 0;
-		return old == list->group_view ? 0 : 1;
-	}
 	}
 	{
 		LRESULT answer;
