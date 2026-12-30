@@ -75,3 +75,42 @@ static int check_tiles(void)
 	label = area_of(0, LVIR_LABEL);
 	return label.bottom - label.top == 3 * letters.tmHeight ? 0 : 10;
 }
+
+/* The second name is wider than a cell and narrower than two: it starts a row of its own and the third comes under it. */
+static int check_small(void)
+{
+	const int cell = 16 * letters.tmAveCharWidth, row = letters.tmHeight + 4;
+	const int wide = (int)tell(LVM_GETSTRINGWIDTHW, 0, (LPARAM)L"A name for small icons") - 12;
+	POINT at[3];
+	if (tell(LVM_SETVIEW, LV_VIEW_SMALLICON, 0) != 1 || tell(LVM_GETITEMSPACING, TRUE, 0) != MAKELONG(cell, row))
+		return 11;
+	for (int index = 0; index < 3; index++)
+		tell(LVM_GETITEMPOSITION, index, (LPARAM)&at[index]);
+	if (wide + 4 <= cell || at[1].x != at[0].x || at[1].y != at[0].y + row || at[2].x != at[0].x || at[2].y != at[1].y + row)
+		return 12;
+	const RECT whole = area_of(1, LVIR_BOUNDS);
+	return whole.left == at[1].x && whole.right == whole.left + wide + 4 ? 0 : 13;
+}
+
+int raven_entry(void)
+{
+	INITCOMMONCONTROLSEX classes = {sizeof classes, ICC_LISTVIEW_CLASSES};
+	ULONG_PTR cookie;
+	InitCommonControlsEx(&classes);
+	HWND panel = CreateWindowExW(0, L"Static", L"tiles", WS_POPUP | WS_VISIBLE, 0, 0, 300, 300, NULL, NULL, NULL, NULL);
+	make_list(panel);
+	if (tell(LVM_SETVIEW, LV_VIEW_TILE, 0) != -1)
+		return 1;
+	DestroyWindow(list);
+	if (!ActivateActCtx(sixth_version(), &cookie) || !InitCommonControlsEx(&classes))
+		return 2;
+	make_list(panel);
+	add_item(0, L"One");
+	add_item(1, L"A name for small icons");
+	add_item(2, L"Three");
+	int failed = check_tiles();
+	if (!failed)
+		failed = check_small();
+	DestroyWindow(panel);
+	return failed;
+}

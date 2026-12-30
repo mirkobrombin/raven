@@ -7559,6 +7559,14 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_custom_target(list_groups_fixture${width} ALL DEPENDS ${list_groups_client})
                     add_test(NAME native_list_groups_x${width} COMMAND raven --run-process --execution=native --timeout-ms=20000 ${list_groups_client})
                     set_tests_properties(native_list_groups_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                    set(list_tiles_client ${CMAKE_CURRENT_BINARY_DIR}/list-tiles${width}.exe)
+                    add_custom_command(OUTPUT ${list_tiles_client}
+                        COMMAND ${webservices_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${webservices_entry},--no-insert-timestamp
+                            -o ${list_tiles_client} ${LOADER_SOURCES}/list_tiles_client.c -lcomctl32 -luser32 -lgdi32 -lkernel32
+                        DEPENDS ${LOADER_SOURCES}/list_tiles_client.c ${LOADER_SOURCES}/sixth_controls.h VERBATIM)
+                    add_custom_target(list_tiles_fixture${width} ALL DEPENDS ${list_tiles_client})
+                    add_test(NAME native_list_tiles_x${width} COMMAND raven --run-process --execution=native --timeout-ms=20000 ${list_tiles_client})
+                    set_tests_properties(native_list_tiles_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                     set(draw_text_client ${CMAKE_CURRENT_BINARY_DIR}/draw-text${width}.exe)
                     add_custom_command(OUTPUT ${draw_text_client}
                         COMMAND ${webservices_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${webservices_entry},--no-insert-timestamp
