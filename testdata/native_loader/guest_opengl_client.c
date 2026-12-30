@@ -126,3 +126,44 @@ static int run_outer(HANDLE process)
 		pump();
 	return WaitForSingleObject(process, 0) == WAIT_OBJECT_0 ? 0 : 14;
 }
+
+int raven_entry(void)
+{
+	const wchar_t *line = GetCommandLineW();
+	wchar_t path[MAX_PATH], command[MAX_PATH + 64];
+	STARTUPINFOW startup = {sizeof startup};
+	PROCESS_INFORMATION information;
+	WNDCLASSW definition = {0};
+	DWORD code = 0;
+	int failed;
+	definition.lpfnWndProc = procedure;
+	definition.hInstance = GetModuleHandleW(NULL);
+	definition.lpszClassName = guest_class;
+	RegisterClassW(&definition);
+	for (; *line; ++line)
+		if (line[0] == L'/' && line[1] == L'g' && line[2] == L':') {
+			ULONG_PTR parent = 0;
+			for (line += 3; *line >= L'0' && *line <= L'9'; ++line)
+				parent = parent * 10 + (ULONG_PTR)(*line - L'0');
+			return run_guest((HWND)parent);
+		}
+	definition.lpszClassName = outer_class;
+	definition.hbrBackground = (HBRUSH)GetStockObject(WHITE_BRUSH);
+	RegisterClassW(&definition);
+	outer = CreateWindowExW(0, outer_class, L"Outer", WS_POPUP | WS_VISIBLE, 60, 60, 200, 100, NULL, NULL, definition.hInstance, NULL);
+	if (!outer || !GetModuleFileNameW(NULL, path, MAX_PATH))
+		return 1;
+	UpdateWindow(outer);
+	if ((failed = check_child()))
+		return failed;
+	wsprintfW(command, L"\"%s\" /g:%lu", path, (DWORD)(ULONG_PTR)outer);
+	if (!CreateProcessW(path, command, NULL, NULL, FALSE, 0, NULL, NULL, &startup, &information))
+		return 5;
+	failed = run_outer(information.hProcess);
+	if (GetExitCodeProcess(information.hProcess, &code) && code && code != STILL_ACTIVE)
+		return (int)code;
+	/* What is left of it would hold the runtime's output open. */
+	if (failed)
+		TerminateProcess(information.hProcess, 1);
+	return failed;
+}

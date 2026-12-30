@@ -13191,6 +13191,18 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         set_tests_properties(native_opengl_contexts_x${width} PROPERTIES TIMEOUT 90
                             PASS_REGULAR_EXPRESSION "checks passed" FAIL_REGULAR_EXPRESSION "FAIL "
                             ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/opengl-contexts-x${width}-prefix)
+                        # OpenGL in a child window, and in one that another process shows.
+                        set(guest_opengl ${CMAKE_CURRENT_BINARY_DIR}/guest-opengl-x${width}.exe)
+                        add_custom_command(OUTPUT ${guest_opengl}
+                            COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-builtin -fno-stack-protector
+                                -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp -o ${guest_opengl}
+                                ${PROJECT_SOURCE_DIR}/testdata/native_loader/guest_opengl_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                                -lopengl32 -lgdi32 -luser32 -lkernel32 -lgcc
+                            DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/guest_opengl_client.c VERBATIM)
+                        add_custom_target(guest_opengl_x${width}_fixture ALL DEPENDS ${guest_opengl})
+                        add_test(NAME native_guest_opengl_x${width} COMMAND raven --run-process --execution=native --timeout-ms=60000 ${guest_opengl})
+                        set_tests_properties(native_guest_opengl_x${width} PROPERTIES TIMEOUT 90 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
+                            ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/guest-opengl-x${width}-prefix)
                         if(RAVEN_DXVK_PE${width}_DIR AND EXISTS ${RAVEN_DXVK_PE${width}_DIR}/d3d11.dll)
                             set(gl_direct3d ${CMAKE_CURRENT_BINARY_DIR}/gl-direct3d-x${width}.exe)
                             add_custom_command(OUTPUT ${gl_direct3d}
