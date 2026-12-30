@@ -177,3 +177,95 @@ HANDLE WINAPI WTOpenA(HWND window, struct description_narrow *about, BOOL enable
 		about->settings = wide.settings;
 	return made;
 }
+
+BOOL WINAPI WTClose(HANDLE handle)
+{
+	EnterCriticalSection(&contexts_lock);
+	struct context *context = find_context(handle);
+	if (context) {
+		RavenTabletWatch(context->id, NULL, 0, 0);
+		take_from_order(context->id);
+		tell(context, 2);
+		ZeroMemory(context, sizeof(*context));
+		refresh();
+	}
+	LeaveCriticalSection(&contexts_lock);
+	return context != NULL;
+}
+
+/* A context that is turned on hears only of what comes after. */
+BOOL WINAPI WTEnable(HANDLE handle, BOOL enable)
+{
+	EnterCriticalSection(&contexts_lock);
+	struct context *context = find_context(handle);
+	if (context && context->on != (enable != 0)) {
+		context->on = enable != 0;
+		refresh();
+		watch(context, 0);
+		tell(context, 4);
+	}
+	LeaveCriticalSection(&contexts_lock);
+	return context != NULL;
+}
+
+BOOL WINAPI WTOverlap(HANDLE handle, BOOL top)
+{
+	EnterCriticalSection(&contexts_lock);
+	struct context *context = find_context(handle);
+	if (context) {
+		put_in_order(context->id, top);
+		refresh();
+		watch(context, top ? RAVEN_TABLET_TOP : RAVEN_TABLET_BOTTOM);
+		tell(context, 4);
+	}
+	LeaveCriticalSection(&contexts_lock);
+	return context != NULL;
+}
+
+BOOL WINAPI WTGetW(HANDLE handle, struct description *about)
+{
+	EnterCriticalSection(&contexts_lock);
+	const struct context *context = about ? find_context(handle) : NULL;
+	if (context)
+		*about = context->about;
+	LeaveCriticalSection(&contexts_lock);
+	return context != NULL;
+}
+
+BOOL WINAPI WTGetA(HANDLE handle, struct description_narrow *about)
+{
+	struct description wide;
+	if (!about || !WTGetW(handle, &wide))
+		return FALSE;
+	narrow(about, &wide);
+	return TRUE;
+}
+
+BOOL WINAPI WTSetW(HANDLE handle, const struct description *about)
+{
+	EnterCriticalSection(&contexts_lock);
+	struct context *context = about ? find_context(handle) : NULL;
+	if (context) {
+		set(context, about);
+		refresh();
+		watch(context, 0);
+		tell(context, 3);
+	}
+	LeaveCriticalSection(&contexts_lock);
+	return context != NULL;
+}
+
+BOOL WINAPI WTSetA(HANDLE handle, const struct description_narrow *about)
+{
+	struct description wide;
+	if (!about)
+		return FALSE;
+	widen(&wide, about);
+	return WTSetW(handle, &wide);
+}
+
+/* A saved context is its description. */
+BOOL WINAPI WTSave(HANDLE handle, void *saved)
+{
+	return WTGetW(handle, saved);
+}
