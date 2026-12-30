@@ -182,6 +182,10 @@ struct DesktopPresentation {
 	std::function<void(uint64_t handle,std::array<int32_t,4> sizes)> limits;
 	// The outputs beside the primary one, as rectangles (left, top, right, bottom) relative to its corner. Absent where only one is known.
 	std::function<std::vector<std::array<int32_t,4>>()> other_screens;
+	// How the program draws from now on: for the real pixels of the outputs, or for pixels of 96 to the inch that the host enlarges as it
+	// does for any program that does not know better. Gives the dots per inch the program is to draw at; positions and sizes are in its
+	// pixels after that. Absent where the resolution is not known.
+	std::function<uint32_t(bool real)> resolution;
 	// The output a window is to be full screen on, by its corner relative to the primary one's. Said before full_screen; absent where
 	// only one is known.
 	std::function<void(uint64_t handle,int32_t x,int32_t y)> full_screen_on;

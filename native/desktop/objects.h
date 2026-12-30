@@ -544,6 +544,8 @@ public:
 #endif
 	const DesktopMetrics &nonclient_metrics() const;
 	bool set_screen_size(int32_t width,int32_t height);
+	// The dots per inch the interface is drawn at; says whether they changed.
+	bool set_resolution(uint32_t dpi);
 	// The monitors beside the primary one; says whether they changed.
 	bool set_other_monitors(const std::vector<DesktopRect> &areas);
 	// The size windows maximized on a monitor fill.
