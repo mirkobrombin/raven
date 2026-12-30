@@ -38,6 +38,44 @@ std::string NativeWindows::display_name(size_t monitor)
 	return "\\\\.\\DISPLAY" + std::to_string(handle_of(monitor));
 }
 
+// A window keeps its place on the monitor as the host moves it to another one, and its size but for one that covers its monitor. The host
+// alone knows where on the monitor it shows the window.
+void NativeWindows::follow_monitor(uint64_t handle, int32_t x, int32_t y)
+{
+	const auto *window = std::as_const(objects).window(handle);
+	const auto &metrics = objects.nonclient_metrics();
+	// A program can keep a window off every monitor to hide it.
+	if (!window || window->parent || window->style & 0x20000000U || !metrics.on_a_monitor(window->outer))
+		return;
+	const auto from = metrics.nearest_monitor(window->outer);
+	for (size_t to = 0; to < metrics.monitor_count(); ++to) {
+		const auto [area, work] = metrics.monitor(to);
+		if (area.left != x || area.top != y)
+			continue;
+		if (to == from)
+			return;
+		const auto before = metrics.monitor(from).area;
+		const int32_t across = area.left - before.left, down = area.top - before.top;
+		auto outer = window->outer;
+		if (window->style & 0x01000000U)
+			outer = work;
+		else if (full_screen(*window))
+			outer = area;
+		else
+			outer = {outer.left + across, outer.top + down, outer.right + across, outer.bottom + down};
+		auto &restore = objects.window(handle)->restore;
+		restore = {restore.left + across, restore.top + down, restore.right + across, restore.bottom + down};
+		// The host already shows the window there, so it stays and receives the next frame.
+		const struct Kept {
+			bool &flag;
+			~Kept() { flag = false; }
+		} kept{keep_host_window};
+		keep_host_window = true;
+		place_window(handle, outer, 0, 0x14);
+		return;
+	}
+}
+
 std::optional<size_t> NativeWindows::display_number(ApiCall &call, uint64_t name, bool ansi) const
 {
 	const auto asked = ansi ? from_utf8(call.narrow(name, 32)) : call.wide(name, 64);

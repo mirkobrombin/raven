@@ -330,7 +330,8 @@ bool NativeWindows::full_screen(const DesktopWindow &window) const
 {
 	const auto &metrics=std::as_const(objects).nonclient_metrics();
 	const auto &outer=window.outer;
-	const bool covers=outer.left<=0 && outer.top<=0 && outer.right>=metrics.screen_x && outer.bottom>=metrics.screen_y;
+	const auto screen=metrics.monitor(metrics.nearest_monitor(outer)).area;
+	const bool covers=outer.left<=screen.left && outer.top<=screen.top && outer.right>=screen.right && outer.bottom>=screen.bottom;
 	const bool maximized=(window.style & 0x01000000U)!=0,captioned=(window.style & 0x00c00000U)==0x00c00000U;
 	return covers && !(maximized && captioned) && !(window.style & 0x20000000U);
 }
@@ -454,13 +455,18 @@ void NativeWindows::present(uint64_t handle, bool force)
 	}
 	const bool maximized=(window->style & 0x01000000U)!=0;
 	// Where the host cannot enlarge a window, one that covers a smaller screen the program chose stays a window of that size.
+	if (const auto &metrics=objects.nonclient_metrics(); presentation.full_screen_on && metrics.other_count) {
+		const auto screen=metrics.monitor(metrics.nearest_monitor(window->outer)).area;
+		presentation.full_screen_on(handle,screen.left,screen.top);
+	}
 	if (presentation.full_screen) presentation.full_screen(handle,full_screen(*window) && (!chosen_mode || presentation.screen_mode));
 	if (presentation.maximize) presentation.maximize(handle,maximized);
 	if (presentation.transient_for) presentation.transient_for(handle,owning ? owner : 0);
 	if (part && presentation.changed_within) presentation.changed_within(handle,{part->left,part->top,part->right,part->bottom});
 	if (maximized && presentation.shown_within) {
-		const auto work=objects.nonclient_metrics().work_area();
+		const auto &metrics=objects.nonclient_metrics();
 		const auto &outer=window->outer;
+		const auto work=metrics.monitor(metrics.nearest_monitor(outer)).work;
 		presentation.shown_within(handle,{std::max(work.left-outer.left,0),std::max(work.top-outer.top,0),std::min(work.right,outer.right)-outer.left,
 			std::min(work.bottom,outer.bottom)-outer.top});
 	}
@@ -1775,6 +1781,7 @@ void NativeWindows::receive(const DesktopEvent &event)
 		keep_host_window=false;
 		return;
 	}
+	if (event.kind==DesktopEventKind::moved) { follow_monitor(event.window,event.x,event.y); return; }
 	if (event.kind==DesktopEventKind::pointer_leave) {
 		// The pointer went over another program's window: the window that asked to know gets WM_MOUSELEAVE, and the point under the
 		// cursor is no longer one of this program's windows, so a tooltip polling it hides.

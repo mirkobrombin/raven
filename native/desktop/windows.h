@@ -258,6 +258,8 @@ public:
 
 private:
 	void refresh_screen();
+	// The host moved a window to the monitor whose corner is given.
+	void follow_monitor(uint64_t window,int32_t x,int32_t y);
 	std::vector<DesktopRect> other_screens() const;
 	bool other_screens_changed() const;
 	NativeProcess &process;

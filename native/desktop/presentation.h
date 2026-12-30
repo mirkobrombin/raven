@@ -22,8 +22,9 @@ namespace raven {
 // popup_done: the compositor dismissed a popup (for example by a click outside it).
 // pointer_relative: x and y carry the movement of the mouse itself, unaccelerated and not stopped by the screen edges.
 // resize: x and y carry the size the host gives the window, wparam 1 when the host shows it maximized.
+// moved: the host shows the window on another output, whose corner x and y are, relative to the primary one's.
 enum class DesktopEventKind { message, pointer_motion, pointer_button, keymap, modifiers, keyboard_focus, key, popup_done, resize, pointer_wheel,
-	pointer_relative, pointer_leave, composition,
+	pointer_relative, pointer_leave, composition, moved,
 	// Another client copied something; one asks for what this process offered, by the request in wparam, in the form that keymap names.
 	selection_changed, selection_request };
 
@@ -181,6 +182,9 @@ struct DesktopPresentation {
 	std::function<void(uint64_t handle,std::array<int32_t,4> sizes)> limits;
 	// The outputs beside the primary one, as rectangles (left, top, right, bottom) relative to its corner. Absent where only one is known.
 	std::function<std::vector<std::array<int32_t,4>>()> other_screens;
+	// The output a window is to be full screen on, by its corner relative to the primary one's. Said before full_screen; absent where
+	// only one is known.
+	std::function<void(uint64_t handle,int32_t x,int32_t y)> full_screen_on;
 };
 
 }
