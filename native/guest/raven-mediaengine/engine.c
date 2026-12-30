@@ -242,3 +242,91 @@ static HRESULT WINAPI engine_set_preload(IMFMediaEngineEx *face, MF_MEDIA_ENGINE
 	ENGINE(face)->preload = preload;
 	return S_OK;
 }
+
+static WINBOOL WINAPI engine_seeking(IMFMediaEngineEx *face) { return ENGINE(face)->seeking; }
+static double WINAPI engine_time(IMFMediaEngineEx *face) { return place_now(ENGINE(face)); }
+static double WINAPI engine_start_time(IMFMediaEngineEx *face) { return 0; }
+/* Not a number before the film is known. */
+static double WINAPI engine_duration(IMFMediaEngineEx *face)
+{
+	static const union { UINT64 bits; double value; } none = {0x7ff8000000000000ull};
+	return ENGINE(face)->ready ? ENGINE(face)->length : none.value;
+}
+static WINBOOL WINAPI engine_paused(IMFMediaEngineEx *face) { return ENGINE(face)->paused; }
+static WINBOOL WINAPI engine_ended(IMFMediaEngineEx *face) { return ENGINE(face)->ended; }
+static double WINAPI engine_usual_rate(IMFMediaEngineEx *face) { return ENGINE(face)->usual_rate; }
+static double WINAPI engine_rate(IMFMediaEngineEx *face) { return ENGINE(face)->rate; }
+static WINBOOL WINAPI engine_autoplay(IMFMediaEngineEx *face) { return ENGINE(face)->autoplay; }
+static WINBOOL WINAPI engine_loop(IMFMediaEngineEx *face) { return ENGINE(face)->loop; }
+static WINBOOL WINAPI engine_muted(IMFMediaEngineEx *face) { return ENGINE(face)->muted; }
+static double WINAPI engine_volume(IMFMediaEngineEx *face) { return ENGINE(face)->volume; }
+static double WINAPI engine_balance(IMFMediaEngineEx *face) { return ENGINE(face)->balance; }
+static WINBOOL WINAPI engine_has_video(IMFMediaEngineEx *face) { return ENGINE(face)->has_video; }
+static WINBOOL WINAPI engine_has_audio(IMFMediaEngineEx *face) { return ENGINE(face)->has_audio; }
+
+#define KEEP(name, type, field, value) \
+	static HRESULT WINAPI name(IMFMediaEngineEx *face, type value) \
+	{ \
+		const HRESULT status = enter(ENGINE(face)); \
+		if (FAILED(status)) \
+			return status; \
+		ENGINE(face)->field = value; \
+		return leave(ENGINE(face), S_OK); \
+	}
+
+KEEP(engine_set_autoplay, WINBOOL, autoplay, wanted)
+KEEP(engine_set_loop, WINBOOL, loop, wanted)
+KEEP(engine_set_ticks, WINBOOL, ticks, wanted)
+
+/* ---- Moving ---- */
+
+static HRESULT seek_to(engine *self, double place, BOOL step)
+{
+	const HRESULT status = enter(self);
+	if (FAILED(status))
+		return status;
+	if (!(place >= 0))
+		place = 0;
+	if (self->length > 0 && place > self->length)
+		place = self->length;
+	self->still = place;
+	self->ended = FALSE;
+	/* Before the film is there the place is where it will start. */
+	if (self->ready < MF_MEDIA_ENGINE_READY_HAVE_METADATA)
+		return leave(self, S_OK);
+	self->stepping = step;
+	self->seeking = !step;
+	leave(self, S_OK);
+	return asked(ask(self, DO_SEEK, 0, 0, 0));
+}
+
+static HRESULT WINAPI engine_set_time(IMFMediaEngineEx *face, double place) { return seek_to(ENGINE(face), place, FALSE); }
+static HRESULT WINAPI engine_set_time_ex(IMFMediaEngineEx *face, double place, MF_MEDIA_ENGINE_SEEK_MODE mode) { return seek_to(ENGINE(face), place, FALSE); }
+
+static HRESULT WINAPI engine_play(IMFMediaEngineEx *face)
+{
+	engine *const self = ENGINE(face);
+	const HRESULT status = enter(self);
+	BOOL starts;
+	if (FAILED(status))
+		return status;
+	starts = self->paused || self->ended;
+	self->paused = FALSE;
+	leave(self, S_OK);
+	return !starts ? S_OK : asked(ask(self, DO_TELL, MF_MEDIA_ENGINE_EVENT_PLAY, 0, 0) && ask(self, DO_PLAY, 0, 0, 0));
+}
+
+static HRESULT WINAPI engine_pause(IMFMediaEngineEx *face)
+{
+	engine *const self = ENGINE(face);
+	const double place = place_now(self);
+	const HRESULT status = enter(self);
+	BOOL stops;
+	if (FAILED(status))
+		return status;
+	if ((stops = !self->paused))
+		self->still = place;
+	self->paused = TRUE;
+	leave(self, S_OK);
+	return stops ? asked(ask(self, DO_PAUSE, 0, 0, 0)) : S_OK;
+}
