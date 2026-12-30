@@ -960,6 +960,8 @@ struct geometry {
 	/* A path geometry: open while its sink is, then fixed; its figures and segments are counted. */
 	int state;
 	UINT32 figures, segments;
+	/* A group or a transformed geometry over a path that was not closed yet: it takes on what the path becomes. */
+	BOOL follows;
 };
 
 static void geometry_destroy(struct object *base)
@@ -974,9 +976,37 @@ static void geometry_destroy(struct object *base)
 	FREE(self->members);
 }
 
+/* Makes the shape of a group or of a transformed geometry out of those it stands on. */
+static void derive(struct geometry *self)
+{
+	const D2D1_FILL_MODE fill = self->path.fill;
+	UINT32 index;
+	path_free(&self->path);
+	self->path.fill = fill;
+	self->follows = FALSE;
+	for (index = 0; index < self->member_count; ++index) {
+		struct geometry *member = self->members[index];
+		if (member->follows)
+			derive(member);
+		self->follows |= member->follows || (member->kind == GEOMETRY_PATH && member->state != 2);
+		if (member->path.count)
+			path_put(&self->path, member->path.data, member->path.count);
+	}
+	if (self->source) {
+		if (self->source->follows)
+			derive(self->source);
+		self->follows = self->source->follows || (self->source->kind == GEOMETRY_PATH && self->source->state != 2);
+		path_copy(&self->path, &self->source->path);
+		path_transform(&self->path, &self->transform);
+	}
+}
+
 static struct geometry *geometry_of(void *iface)
 {
-	return iface;
+	struct geometry *self = iface;
+	if (self->follows)
+		derive(self);
+	return self;
 }
 
 static HRESULT STDMETHODCALLTYPE geometry_GetBounds(void *iface, const D2D1_MATRIX_3X2_F *transform, D2D1_RECT_F *bounds)
@@ -1124,7 +1154,7 @@ static HRESULT STDMETHODCALLTYPE geometry_CombineWithGeometry(void *iface, ID2D1
 	HRESULT hr;
 	if (!input || !sink)
 		return E_INVALIDARG;
-	path_copy(&other, &((struct geometry *)input)->path);
+	path_copy(&other, &geometry_of(input)->path);
 	if (input_transform)
 		path_transform(&other, input_transform);
 	hr = combine_paths(&self->path, &other, mode, NULL, sink);
@@ -2887,7 +2917,7 @@ static void STDMETHODCALLTYPE target_FillEllipse(void *iface, const D2D1_ELLIPSE
 static void STDMETHODCALLTYPE target_DrawGeometry(void *iface, ID2D1Geometry *geometry, ID2D1Brush *brush, FLOAT width, ID2D1StrokeStyle *style)
 {
 	if (geometry)
-		draw_path(target_of(iface), &((struct geometry *)geometry)->path, brush, TRUE, width, style);
+		draw_path(target_of(iface), &geometry_of(geometry)->path, brush, TRUE, width, style);
 }
 
 static void push_layer(struct target *self, const D2D1_LAYER_PARAMETERS *parameters);
@@ -2906,7 +2936,7 @@ static void STDMETHODCALLTYPE target_FillGeometry(void *iface, ID2D1Geometry *ge
 	}
 	if (opacity_brush)
 		push_layer(self, &kept);
-	draw_path(self, &((struct geometry *)geometry)->path, brush, FALSE, 0, NULL);
+	draw_path(self, &geometry_of(geometry)->path, brush, FALSE, 0, NULL);
 	if (opacity_brush)
 		pop(self);
 }
@@ -2974,7 +3004,7 @@ static void STDMETHODCALLTYPE context_DrawGeometryRealization(void *iface, ID2D1
 {
 	const struct realization *self = (const struct realization *)realization;
 	if (self)
-		draw_path(target_of(iface), &self->geometry->path, brush, self->stroked, self->width, self->style);
+		draw_path(target_of(iface), &geometry_of(self->geometry)->path, brush, self->stroked, self->width, self->style);
 }
 
 /* A bitmap into a destination rectangle (by default its size in device-independent pixels) from a part of it (by default all). */
@@ -3406,7 +3436,7 @@ static void push_layer(struct target *self, const D2D1_LAYER_PARAMETERS *paramet
 	if (parameters->geometricMask) {
 		/* The mask is in its own transform, then the target's: its points are carried to the target's space here. */
 		struct path mask;
-		path_copy(&mask, &((struct geometry *)parameters->geometricMask)->path);
+		path_copy(&mask, &geometry_of(parameters->geometricMask)->path);
 		path_transform(&mask, &parameters->maskTransform);
 		command.fill_mode = mask.fill == D2D1_FILL_MODE_WINDING ? 1 : 0;
 		command.path_floats = mask.count;
@@ -4318,7 +4348,7 @@ static HRESULT STDMETHODCALLTYPE target_CreateSharedBitmap(void *iface, REFIID r
 		*out = data;
 		return S_OK;
 	}
-	if (same_guid(riid, &IID_IDXGISurface) || same_guid(riid, &IID_IDXGISurface1))
+	if (same_guid(riid, &IID_IDXGISurface) || same_guid(riid, &IID_IDXGISurface1) || same_guid(riid, &IID_IDXGISurface2))
 		return bitmap_from_dxgi(self, data, NULL, (struct bitmap **)out);
 	if (same_guid(riid, &IID_IWICBitmapLock)) {
 		/* The bitmap shares the lock's pixels, as Direct2D's software targets do: they are taken in here, and what is drawn into the
@@ -8548,10 +8578,9 @@ static HRESULT STDMETHODCALLTYPE factory_CreateGeometryGroup(void *iface, D2D1_F
 		struct geometry *member = (struct geometry *)members[index];
 		geometry->members[index] = member;
 		object_AddRef(member);
-		if (member->path.count)
-			path_put(&geometry->path, member->path.data, member->path.count);
 	}
 	geometry->member_count = count;
+	derive(geometry);
 	*out = (ID2D1GeometryGroup *)geometry;
 	return S_OK;
 }
@@ -8565,8 +8594,7 @@ static HRESULT STDMETHODCALLTYPE factory_CreateTransformedGeometry(void *iface, 
 	geometry->source = (struct geometry *)source;
 	object_AddRef(source);
 	geometry->transform = *transform;
-	path_copy(&geometry->path, &geometry->source->path);
-	path_transform(&geometry->path, transform);
+	derive(geometry);
 	*out = (ID2D1TransformedGeometry *)geometry;
 	return S_OK;
 }
