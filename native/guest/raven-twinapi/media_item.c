@@ -259,3 +259,90 @@ static HRESULT WINAPI item_texts(void *iface, void **out) { return out ? winrt_i
 
 static HRESULT WINAPI item_breaks(void *iface, void **out) { return missing("MediaPlaybackItem.BreakSchedule"); }
 static HRESULT WINAPI item_start(void *iface, INT64 *out) { return out ? (*out = item_at(iface)->start, S_OK) : E_POINTER; }
+
+static HRESULT WINAPI item_limit(void *iface, void **out)
+{
+	const INT64 limit = item_at(iface)->limit;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	return limit ? winrt_box(&iid_time_reference, &limit, sizeof limit, out) : S_OK;
+}
+
+static HRESULT WINAPI item_skips(void *iface, boolean *out) { return answer_flag(out, item_at(iface)->skips); }
+static HRESULT WINAPI item_set_skips(void *iface, boolean value) { return item_at(iface)->skips = value != 0, S_OK; }
+static HRESULT WINAPI item_display(void *iface, void **out) { return missing("MediaPlaybackItem.GetDisplayProperties"); }
+static HRESULT WINAPI item_set_display(void *iface, void *properties) { return missing("MediaPlaybackItem.ApplyDisplayProperties"); }
+static HRESULT WINAPI item_disabled(void *iface, boolean *out) { return answer_flag(out, item_at(iface)->disabled); }
+static HRESULT WINAPI item_set_disabled(void *iface, boolean value) { return item_at(iface)->disabled = value != 0, S_OK; }
+static HRESULT WINAPI item_progress(void *iface, double *out) { return out ? (*out = 1, S_OK) : E_POINTER; }
+static HRESULT WINAPI item_loaded(void *iface, INT32 *out) { return out ? (*out = item_at(iface)->loaded, S_OK) : E_POINTER; }
+static HRESULT WINAPI item_set_loaded(void *iface, INT32 value) { return item_at(iface)->loaded = value, S_OK; }
+
+TABLE(item_table, 0, INSPECTABLE, (const void *)add_audio_changed, (const void *)remove_audio_changed, (const void *)add_video_changed,
+	(const void *)remove_video_changed, (const void *)add_texts_changed, (const void *)remove_texts_changed, (const void *)item_source,
+	(const void *)item_audios, (const void *)item_videos, (const void *)item_texts);
+TABLE(item2_table, 1, INSPECTABLE, (const void *)item_breaks, (const void *)item_start, (const void *)item_limit, (const void *)item_skips,
+	(const void *)item_set_skips, (const void *)item_display, (const void *)item_set_display);
+TABLE(item3_table, 2, INSPECTABLE, (const void *)item_disabled, (const void *)item_set_disabled, (const void *)item_progress,
+	(const void *)item_loaded, (const void *)item_set_loaded);
+TABLE(item_playback_table, 3, INSPECTABLE);
+static const struct face_iid item_iids[] = {{&iid_item, 0}, {&iid_item2, 1}, {&iid_item3, 2}, {&iid_playback_source, 3}, {NULL, 0}};
+static const struct kind item_kind = {"MediaPlaybackItem", L"Windows.Media.Playback.MediaPlaybackItem", item_iids, free_item};
+
+struct media_item *media_item_of(void *iface)
+{
+	void *face = NULL;
+	if (!iface || FAILED(((IUnknown *)iface)->lpVtbl->QueryInterface((IUnknown *)iface, &iid_item, &face)))
+		return NULL;
+	if (*(const void *const **)face == item_table.slots)
+		return item_at(face);
+	release(face);
+	return NULL;
+}
+
+void media_item_drop(struct media_item *self)
+{
+	if (self)
+		release(face_of(&self->base, 0));
+}
+
+struct media_source *media_item_source(struct media_item *self) { return self->source; }
+
+void media_item_part(const struct media_item *self, INT64 *start, INT64 *limit)
+{
+	*start = self->start;
+	*limit = self->limit;
+}
+
+void media_item_told(struct media_item *self, BOOL video, BOOL audio)
+{
+	static const void *const *const tables[] = {track_table.slots, known_track_table.slots};
+	const BOOL has[KINDS] = {[AUDIO] = audio, [VIDEO] = video};
+	for (INT32 kind = 0; kind < KINDS; ++kind) {
+		struct track *track;
+		if (!has[kind] || self->lists[kind]->track || !(track = make(sizeof *track, &track_kinds[kind], tables, ARRAYSIZE(tables))))
+			continue;
+		track->kind = kind;
+		self->lists[kind]->chosen = 0;
+		self->lists[kind]->track = track;
+		listeners_raise(&self->tracks_changed[kind], face_of(&self->base, 0), face_of(&track_came, 0));
+	}
+}
+
+/* ---- The class ---- */
+
+/* The item of a source, with a reference unless it is on its way out. */
+static struct media_item *find_item(const struct media_source *source)
+{
+	struct media_item *each = items;
+	while (each && each->source != source)
+		each = each->next;
+	for (LONG refs = each ? each->base.refs : 0; refs;) {
+		const LONG seen = InterlockedCompareExchange(&each->base.refs, refs + 1, refs);
+		if (seen == refs)
+			return each;
+		refs = seen;
+	}
+	return NULL;
+}
