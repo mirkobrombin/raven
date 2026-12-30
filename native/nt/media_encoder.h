@@ -18,6 +18,9 @@ public:
 	struct Piece {
 		uint64_t offset = 0;
 		std::vector<uint8_t> bytes;
+		// Of a stream without a file around it: when the sample is shown and decoded, in nanoseconds.
+		int64_t time = -1, duration = -1, decode_time = INT64_MIN;
+		bool key = true;
 	};
 	using State = MediaDecoder::State;
 

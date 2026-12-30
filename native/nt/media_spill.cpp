@@ -7,6 +7,10 @@ namespace raven {
 
 namespace {
 
+constexpr uint32_t needs_others = 1 << 13;
+
+int64_t since(uint64_t time, uint64_t origin, int64_t unknown) { return time == Gst::no_time ? unknown : int64_t(time - origin); }
+
 MediaSpill *owner(void *pad) { return static_cast<MediaSpill *>(gstreamer()->pad_private(pad)); }
 
 }
@@ -40,6 +44,10 @@ void MediaSpill::put(void *buffer)
 		return;
 	api.buffer_extract(buffer, 0, piece.bytes.data(), piece.bytes.size());
 	place += piece.bytes.size();
+	piece.time = since(gst_buffer_time(buffer), origin, -1);
+	piece.duration = since(gst_buffer_duration(buffer), 0, -1);
+	piece.decode_time = since(gst_buffer_decode_time(buffer), origin, INT64_MIN);
+	piece.key = !(gst_buffer_flags(buffer) & needs_others);
 	{
 		const std::lock_guard guard(lock);
 		pieces.push_back(std::move(piece));
@@ -54,7 +62,9 @@ void MediaSpill::receive(void *event)
 		const void *segment = nullptr;
 		api.event_parse_segment(event, &segment);
 		// What makes the file goes back, or on again, with a segment in bytes; one in time starts the file.
-		place = gst_segment_format(segment) == Gst::format_bytes ? gst_segment_start(segment) : 0;
+		const bool bytes = gst_segment_format(segment) == Gst::format_bytes;
+		place = bytes ? gst_segment_start(segment) : 0;
+		origin = bytes ? 0 : gst_segment_start(segment);
 	} else if (kind == Gst::event_end) {
 		{
 			const std::lock_guard guard(lock);

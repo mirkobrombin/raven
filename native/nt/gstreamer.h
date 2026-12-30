@@ -92,6 +92,7 @@ bool gst_has_element(const char *name);
 // The members of a GstBuffer that GStreamer reads with macros. They follow its GstMiniObject and its pool and stay there for all of 1.x.
 uint32_t gst_buffer_flags(const void *buffer);
 uint64_t gst_buffer_time(const void *buffer);
+uint64_t gst_buffer_decode_time(const void *buffer);
 uint64_t gst_buffer_duration(const void *buffer);
 // Where in a file a buffer's bytes are.
 void gst_buffer_place(void *buffer, uint64_t offset, uint64_t length);

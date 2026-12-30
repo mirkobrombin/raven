@@ -34,6 +34,8 @@ private:
 	std::deque<MediaEncoder::Piece> pieces;
 	// Where the next bytes go. Only the thread of the stream uses it.
 	uint64_t place = 0;
+	// Where the stream begins in the times of its samples. Some encoders begin far from zero, to have room for times before the first.
+	uint64_t origin = 0;
 	bool ended = false;
 };
 

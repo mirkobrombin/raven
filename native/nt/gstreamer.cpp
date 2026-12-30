@@ -116,6 +116,7 @@ template <typename Value> Value member(const void *buffer, size_t offset)
 
 uint32_t gst_buffer_flags(const void *buffer) { return member<uint32_t>(buffer, 16); }
 uint64_t gst_buffer_time(const void *buffer) { return member<uint64_t>(buffer, 72); }
+uint64_t gst_buffer_decode_time(const void *buffer) { return member<uint64_t>(buffer, 80); }
 uint64_t gst_buffer_duration(const void *buffer) { return member<uint64_t>(buffer, 88); }
 int gst_segment_format(const void *segment) { return member<int>(segment, 24); }
 uint64_t gst_segment_start(const void *segment) { return member<uint64_t>(segment, 48); }
