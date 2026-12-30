@@ -163,3 +163,84 @@ static HRESULT WINAPI failure_set_cause(IMFMediaError *face, HRESULT cause)
 	FAILURE(face)->cause = cause;
 	return S_OK;
 }
+
+static IMFMediaErrorVtbl failure_table = {failure_query, failure_reference, failure_release, failure_code, failure_cause, failure_set_code,
+	failure_set_cause};
+
+HRESULT make_error(IMFMediaError **out)
+{
+	failure *const self = grab(sizeof *self);
+	if (!self)
+		return E_OUTOFMEMORY;
+	self->face.lpVtbl = &failure_table;
+	self->references = 1;
+	InterlockedIncrement(&objects);
+	*out = &self->face;
+	return S_OK;
+}
+
+/* ---- The class ---- */
+
+static ULONG WINAPI makers_reference(IMFMediaEngineClassFactory *face) { return InterlockedIncrement(&objects) + 1; }
+static ULONG WINAPI makers_release(IMFMediaEngineClassFactory *face) { return InterlockedDecrement(&objects) + 1; }
+static HRESULT WINAPI makers_query(IMFMediaEngineClassFactory *face, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = IsEqualIID(iid, &IID_IUnknown) || IsEqualIID(iid, &IID_IMFMediaEngineClassFactory) ? face : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	makers_reference(face);
+	return S_OK;
+}
+static HRESULT WINAPI makers_engine(IMFMediaEngineClassFactory *face, DWORD flags, IMFAttributes *attributes, IMFMediaEngine **out)
+{
+	return make_engine(flags, attributes, out);
+}
+static HRESULT WINAPI makers_range(IMFMediaEngineClassFactory *face, IMFMediaTimeRange **out) { return out ? make_range(out) : E_POINTER; }
+static HRESULT WINAPI makers_error(IMFMediaEngineClassFactory *face, IMFMediaError **out) { return out ? make_error(out) : E_POINTER; }
+
+static IMFMediaEngineClassFactoryVtbl makers_table = {makers_query, makers_reference, makers_release, makers_engine, makers_range, makers_error};
+static IMFMediaEngineClassFactory makers = {&makers_table};
+
+static HRESULT WINAPI class_query(IClassFactory *face, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = IsEqualIID(iid, &IID_IUnknown) || IsEqualIID(iid, &IID_IClassFactory) ? face : NULL;
+	return *out ? S_OK : E_NOINTERFACE;
+}
+static ULONG WINAPI class_reference(IClassFactory *face) { return 2; }
+static ULONG WINAPI class_release(IClassFactory *face) { return 1; }
+static HRESULT WINAPI class_create(IClassFactory *face, IUnknown *outer, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	return outer ? CLASS_E_NOAGGREGATION : makers_query(&makers, iid, out);
+}
+static HRESULT WINAPI class_lock(IClassFactory *face, WINBOOL lock)
+{
+	lock ? InterlockedIncrement(&objects) : InterlockedDecrement(&objects);
+	return S_OK;
+}
+static IClassFactoryVtbl class_table = {class_query, class_reference, class_release, class_create, class_lock};
+static IClassFactory class = {&class_table};
+
+EXPORT HRESULT WINAPI DllGetClassObject(REFCLSID wanted, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	return IsEqualGUID(wanted, &CLSID_MFMediaEngineClassFactory) ? class_query(&class, iid, out) : CLASS_E_CLASSNOTAVAILABLE;
+}
+
+/* The engines' threads run this library's code for as long as they like. */
+EXPORT HRESULT WINAPI DllCanUnloadNow(void) { return S_FALSE; }
+
+BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved)
+{
+	if (reason == DLL_PROCESS_ATTACH)
+		DisableThreadLibraryCalls(instance);
+	return TRUE;
+}
