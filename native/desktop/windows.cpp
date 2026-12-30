@@ -2627,6 +2627,13 @@ bool NativeWindows::destroy(uint64_t handle)
 	if (focus==handle || objects.is_child(handle,focus)) set_focus(0);
 	parent_notify(handle,2);
 	release_clipboard(handle);
+	// The windows it owns go before it; one of another thread only loses its owner.
+	for (const auto owned:objects.window_handles()) {
+		const auto *other=std::as_const(objects).window(owned);
+		if (!other || other->owner!=handle || other->destroying || other->stand_in) continue;
+		if (other->thread==environment.thread_id()) destroy(owned);
+		else objects.window(owned)->owner=0;
+	}
 	send(handle,2,0,0);
 	for (const auto child:objects.child_windows(handle,true)) if (std::as_const(objects).window(child)) destroy(child);
 	if (std::as_const(objects).window(handle)) send(handle,0x82,0,0);
