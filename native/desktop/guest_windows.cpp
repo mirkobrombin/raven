@@ -379,6 +379,12 @@ void NativeWindows::take_popup(uint64_t holder, uint32_t process_id, const std::
 	guest_drawings.try_emplace({holder, process_id});
 }
 
+bool NativeWindows::shown_by_holder(uint64_t window) const
+{
+	const auto root = objects.window_root(window);
+	return holders.contains(root) || lent_popups.contains(root);
+}
+
 uint64_t NativeWindows::menu_on_holder(uint64_t parent) const
 {
 	if (holders.contains(parent))

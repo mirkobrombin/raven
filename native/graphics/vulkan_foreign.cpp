@@ -97,7 +97,7 @@ VkResult VulkanBridge::create_own_swapchain(uint64_t device_token,const VkSwapch
 	// or a device group of several physical devices.
 	if (info.flags) return VK_ERROR_INITIALIZATION_FAILED;
 	if (foreign) {
-		const auto size=foreign_window_size(window);
+		const auto size=foreign_size(window);
 		if (!size) return VK_ERROR_SURFACE_LOST_KHR;
 		if (size->first!=info.imageExtent.width || size->second!=info.imageExtent.height) return VK_ERROR_OUT_OF_DATE_KHR;
 	}

@@ -278,7 +278,8 @@ uint64_t VulkanPresenter::create(const raven_vulkan_swapchain &record)
 	item->format = VkFormat(record.format);
 	item->extent = {record.width, record.height};
 	item->mode = VkPresentModeKHR(record.present_mode);
-	item->foreign = !(windows.size && windows.size(record.window)) && foreign_window_size(record.window);
+	const bool ours = windows.size && windows.size(record.window);
+	item->foreign = ours ? windows.lent && windows.lent(record.window) : foreign_window_size(record.window).has_value();
 	bool made = true;
 	for (uint32_t index = 0; index < record.count && made; ++index) {
 		const VkExternalMemoryImageCreateInfo external{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO, nullptr,
@@ -654,7 +655,7 @@ bool VulkanPresenter::open_readback(Shown &item)
 VkResult VulkanPresenter::present_foreign(Shown &item, uint32_t image, int sync)
 {
 	const int descriptor = take_descriptor(sync);
-	const auto size = foreign_window_size(item.window);
+	const auto size = client_area(item.window);
 	if (!size || !open_readback(item)) {
 		if (descriptor >= 0)
 			::close(descriptor);
@@ -837,7 +838,8 @@ bool VulkanPresenter::dispatch(std::string_view name)
 	// Whether the window's screen takes pixels with red first as they are: Wayland compositors do, and X11 visuals and the pixels another
 	// process shows have blue first.
 	if (is(RAVEN_VULKAN_DOOR_RGBA)) {
-		process.return_api(windows.platform == HostPlatform::wayland && windows.size && windows.size(a[0]));
+		process.return_api(windows.platform == HostPlatform::wayland && windows.size && windows.size(a[0]) &&
+			!(windows.lent && windows.lent(a[0])));
 		return true;
 	}
 	if (is(RAVEN_VULKAN_DOOR_SHOWN)) {

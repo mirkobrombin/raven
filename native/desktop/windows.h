@@ -64,6 +64,8 @@ public:
 	std::optional<std::pair<uint32_t,uint32_t>> client_size(uint64_t window);
 	// Whether the window's top-level window is visible, so the host shows what is drawn in it.
 	bool shown(uint64_t window);
+	// Whether the window shows in one of another process, or as a popup of it: this process has no host window to draw it on.
+	bool shown_by_holder(uint64_t window) const;
 	void set_deadline(std::chrono::steady_clock::time_point deadline);
 	// Parks a message waiter while other guest threads run, until input arrives or the next timer is due.
 	void set_message_wait(std::function<void(std::function<bool()>,std::chrono::steady_clock::time_point)> wait)

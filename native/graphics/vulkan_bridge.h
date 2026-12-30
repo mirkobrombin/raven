@@ -75,6 +75,9 @@ public:
 		// Images to show in the window's surface as they lie in memory (DesktopPresentation::shared_frames).
 		std::function<std::unique_ptr<SharedFrames>(const HostSurface &surface, std::span<const SharedFrame> images, uint32_t width,
 			uint32_t height, bool red_first)> frames = {};
+		// Whether the window lies inside one of another process, which shows it: its frames go to pixels, as those for a window another
+		// process owns do.
+		std::function<bool(uint64_t window)> lent = {};
 	};
 	void set_surface_source(SurfaceSource value) { surface_source = std::move(value); }
 
@@ -243,13 +246,16 @@ private:
 	std::map<uint64_t, uint64_t> surface_windows;
 	// The instance token each of those surfaces was created from.
 	std::map<uint64_t, uint64_t> surface_instances;
-	// Surfaces over windows another process owns. These and the hidden ones below have no host surface: the bridge answers their
+	// Surfaces over windows another process owns or shows. These and the hidden ones below have no host surface: the bridge answers their
 	// surface and swapchain commands.
 	std::set<uint64_t> foreign_surfaces;
 	// Surfaces over windows whose top-level window was hidden when they were made: they present nowhere, as on Windows. Once the window
 	// is shown the same surface gets the host surface that shows it (reveal_surface), and a swap chain made while it was hidden is out
 	// of date, so the program makes another over what the host shows.
 	std::set<uint64_t> hidden_surfaces;
+	// The client area of a window a foreign surface is over.
+	std::optional<std::pair<uint32_t, uint32_t>> foreign_size(uint64_t window) const;
+	bool lent(uint64_t window) const { return window && surface_source.lent && surface_source.lent(window); }
 	bool own_surface(uint64_t surface) const { return foreign_surfaces.contains(surface) || hidden_surfaces.contains(surface); }
 	void reveal_surface(uint64_t surface);
 	bool hidden_swapchain_shown(uint64_t swapchain) const;

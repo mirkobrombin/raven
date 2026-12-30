@@ -213,9 +213,10 @@ bool VulkanBridge::dispatch_hand(std::string_view name)
 		uint32_t status = static_cast<uint32_t>(VK_ERROR_INITIALIZATION_FAILED);
 		// A window nobody sees yet has no host surface that shows frames: presenting to it would wait for frames forever.
 		const bool hidden = window && surface_source.shown && !surface_source.shown(window);
-		const auto host = !hidden && surface_source.create ? surface_source.create(window) : std::nullopt;
+		const bool elsewhere = !hidden && lent(window);
+		const auto host = !hidden && !elsewhere && surface_source.create ? surface_source.create(window) : std::nullopt;
 		VkSurfaceKHR surface = VK_NULL_HANDLE;
-		const bool own = !host && (hidden || foreign_window_size(window));
+		const bool own = !host && (hidden || elsewhere || foreign_window_size(window));
 		if (host) {
 			const VkResult created = create_host_surface(marshal, *host, surface);
 			status = static_cast<uint32_t>(created);
@@ -344,7 +345,7 @@ bool VulkanBridge::dispatch_hand(std::string_view name)
 			const auto window = surface_windows.find(surface);
 			if (window == surface_windows.end())
 				return std::nullopt;
-			if (foreign_surfaces.contains(surface)) return foreign_window_size(window->second);
+			if (foreign_surfaces.contains(surface)) return foreign_size(window->second);
 			return surface_source.size ? surface_source.size(window->second) : std::nullopt;
 		};
 		uint64_t result = 0;
@@ -520,6 +521,11 @@ void VulkanBridge::reveal_surface(uint64_t surface)
 	if (!hidden_surfaces.contains(surface) || window == surface_windows.end() || instance == surface_instances.end() || token == generic.end() ||
 		!surface_source.shown || !surface_source.shown(window->second) || !surface_source.create)
 		return;
+	if (lent(window->second)) {
+		hidden_surfaces.erase(surface);
+		foreign_surfaces.insert(surface);
+		return;
+	}
 	const auto host = surface_source.create(window->second);
 	if (!host)
 		return;
@@ -538,12 +544,20 @@ void VulkanBridge::reveal_surface(uint64_t surface)
 	hidden_surfaces.erase(surface);
 }
 
+std::optional<std::pair<uint32_t, uint32_t>> VulkanBridge::foreign_size(uint64_t window) const
+{
+	return lent(window) && surface_source.size ? surface_source.size(window) : foreign_window_size(window);
+}
+
 // A swap chain the bridge keeps over a surface that was hidden when it was made: out of date once the window shows.
 bool VulkanBridge::hidden_swapchain_shown(uint64_t swapchain) const
 {
 	const auto found = swapchains.find(swapchain);
-	if (found == swapchains.end() || !foreign_swapchains.contains(swapchain) || foreign_surfaces.contains(found->second.surface))
+	if (found == swapchains.end() || !foreign_swapchains.contains(swapchain))
 		return false;
+	// One made while hidden has no pixels to show, wherever the window is shown now.
+	if (foreign_surfaces.contains(found->second.surface))
+		return !foreign_swapchains.at(swapchain)->surface;
 	if (!hidden_surfaces.contains(found->second.surface))
 		return true;
 	const auto window = surface_windows.find(found->second.surface);
@@ -558,7 +572,7 @@ bool VulkanBridge::swapchain_stale(uint64_t swapchain) const
 	const auto window = surface_windows.find(found->second.surface);
 	if (window == surface_windows.end())
 		return false;
-	const auto size = foreign_surfaces.contains(found->second.surface) ? foreign_window_size(window->second) :
+	const auto size = foreign_surfaces.contains(found->second.surface) ? foreign_size(window->second) :
 		surface_source.size ? surface_source.size(window->second) : std::nullopt;
 	return size && (size->first != found->second.width || size->second != found->second.height);
 }
