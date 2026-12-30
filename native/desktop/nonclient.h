@@ -28,6 +28,8 @@ struct DesktopMetrics {
 	// How far the presses of a double click, and the pointer before a drag begins, may be apart, and where minimized windows go.
 	int32_t double_click_x=4,double_click_y=4,drag_x=4,drag_y=4,arrange=8;
 	bool swapped_buttons=false,menus_to_the_left=false,show_sounds=false;
+	// There is a graphics tablet.
+	bool tablets=false;
 	// A size at 96 dots per inch in the pixels of this resolution.
 	int32_t scaled(int64_t size) const { return int32_t(dpi==96 ? size : (size*dpi+(size<0 ? -48 : 48))/96); }
 	// The resolution of the primary monitor for a program that draws for each monitor, when it is not the one above any more. 0 is that.

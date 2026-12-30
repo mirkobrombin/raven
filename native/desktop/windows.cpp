@@ -167,6 +167,11 @@ bool NativeWindows::other_screens_changed() const
 
 void NativeWindows::refresh_screen(bool redraw)
 {
+	if (presentation.tablets) {
+		const auto tablets=presentation.tablets();
+		if (objects.set_tablets(std::any_of(tablets.begin(),tablets.end(),[](const auto &name) { return !name.empty(); })) && system_table)
+			set_system_table(system_table);
+	}
 	if (!presentation.screen_size && !screen_before) return;
 	const auto size=chosen_mode ? std::optional(std::pair{chosen_mode->width,chosen_mode->height}) : std::optional(own_screen());
 	if (!size) return;

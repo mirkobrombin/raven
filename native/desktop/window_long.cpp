@@ -93,6 +93,8 @@ static uint32_t plain_metric(const DesktopMetrics &screen, int32_t index)
 	case 81: return 1;
 	case 83: case 84: return 1;
 	case 92: return 0;
+	// SM_DIGITIZER: NID_EXTERNAL_PEN and NID_READY.
+	case 94: return screen.tablets ? 0x88 : 0;
 	case 97: return 0;
 	case 0x1000: case 0x2000: case 0x2001: return 0;
 	default: return 0;

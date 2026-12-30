@@ -556,6 +556,8 @@ public:
 	bool set_resolution(uint32_t dpi);
 	// The monitors beside the primary one; says whether they changed.
 	bool set_other_monitors(const std::vector<DesktopMonitor> &monitors);
+	// Whether there is a graphics tablet; true when that changed.
+	bool set_tablets(bool present);
 	// The resolution of the primary monitor, which need not stay the one the interface is drawn at.
 	bool set_primary_resolution(uint32_t dpi);
 	// The size windows maximized on a monitor fill.

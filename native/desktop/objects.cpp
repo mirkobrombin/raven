@@ -108,6 +108,12 @@ bool DesktopObjects::set_primary_resolution(uint32_t dpi)
 	return window_metrics.monitor(0).dpi!=before;
 }
 
+bool DesktopObjects::set_tablets(bool present)
+{
+	const TableHold hold(*this, true);
+	return std::exchange(window_metrics.tablets,present)!=present;
+}
+
 bool DesktopObjects::set_other_monitors(const std::vector<DesktopMonitor> &monitors)
 {
 	const TableHold hold(*this, true);
