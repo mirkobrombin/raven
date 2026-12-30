@@ -477,6 +477,16 @@ static void topology_changed(player *self, HRESULT status)
 		topology_ready(self, status);
 }
 
+/* Whether the session speaks of what the program asked for last, not of a film that is about to go. */
+static BOOL is_settled(player *self)
+{
+	BOOL settled;
+	EnterCriticalSection(&self->guard);
+	settled = self->changed == self->changes;
+	LeaveCriticalSection(&self->guard);
+	return settled;
+}
+
 static void ended(player *self)
 {
 	news *said;
@@ -537,7 +547,7 @@ static void hear(player *self, IMFMediaEvent *event)
 		topology_changed(self, status);
 		return;
 	case MESessionTopologyStatus:
-		if (SUCCEEDED(IMFMediaEvent_GetUINT32(event, &MF_EVENT_TOPOLOGY_STATUS, &progress)) && progress == MF_TOPOSTATUS_READY)
+		if (is_settled(self) && SUCCEEDED(IMFMediaEvent_GetUINT32(event, &MF_EVENT_TOPOLOGY_STATUS, &progress)) && progress == MF_TOPOSTATUS_READY)
 			topology_ready(self, status);
 		return;
 	case MESessionStarted:
@@ -550,13 +560,15 @@ static void hear(player *self, IMFMediaEvent *event)
 		changed(self, status, MFP_MEDIAPLAYER_STATE_STOPPED);
 		return;
 	case MESessionEnded:
-		ended(self);
+		if (is_settled(self))
+			ended(self);
 		return;
 	case MESessionRateChanged:
 		rate_changed(self, status, event);
 		return;
 	case MEError:
-		tell(self, MFP_EVENT_TYPE_ERROR, FAILED(status) ? status : E_FAIL, NULL);
+		if (is_settled(self))
+			tell(self, MFP_EVENT_TYPE_ERROR, FAILED(status) ? status : E_FAIL, NULL);
 		return;
 	case MESessionTopologiesCleared:
 	case MESessionClosed:
