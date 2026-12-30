@@ -185,3 +185,43 @@ static int run_outer(HANDLE process)
 
 int raven_entry(void)
 {
+	const wchar_t *line = GetCommandLineW();
+	wchar_t path[MAX_PATH], command[MAX_PATH + 64];
+	RECT frame = {0, 0, 200, 100};
+	STARTUPINFOW startup = {sizeof(startup)};
+	PROCESS_INFORMATION information;
+	WNDCLASSW definition = {0};
+	DWORD code = 0;
+	int failed;
+	definition.lpfnWndProc = procedure;
+	definition.hInstance = GetModuleHandleW(NULL);
+	definition.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW);
+	definition.lpszClassName = guest_class;
+	RegisterClassW(&definition);
+	for (; *line; ++line)
+		if (line[0] == L'/' && line[1] == L'g' && line[2] == L':') {
+			ULONG_PTR parent = 0;
+			for (line += 3; *line >= L'0' && *line <= L'9'; ++line)
+				parent = parent * 10 + (ULONG_PTR)(*line - L'0');
+			return run_guest((HWND)parent);
+		}
+	definition.lpszClassName = outer_class;
+	RegisterClassW(&definition);
+	AdjustWindowRect(&frame, WS_OVERLAPPEDWINDOW, FALSE);
+	outer = CreateWindowExW(0, outer_class, L"Outer", WS_OVERLAPPEDWINDOW, 60, 60, frame.right - frame.left, frame.bottom - frame.top, NULL, NULL,
+		definition.hInstance, NULL);
+	if (!outer)
+		return 1;
+	ShowWindow(outer, SW_SHOWNORMAL);
+	UpdateWindow(outer);
+	if (!GetModuleFileNameW(NULL, path, MAX_PATH))
+		return 2;
+	wsprintfW(command, L"\"%s\" /g:%lu", path, (DWORD)(ULONG_PTR)outer);
+	if (!CreateProcessW(path, command, NULL, NULL, FALSE, 0, NULL, NULL, &startup, &information))
+		return 3;
+	failed = run_outer(information.hProcess);
+	/* The second process's own failure says more than what the first saw of it. */
+	if (GetExitCodeProcess(information.hProcess, &code) && code && code != STILL_ACTIVE)
+		return (int)code;
+	return failed;
+}
