@@ -549,21 +549,6 @@ std::optional<std::pair<uint32_t, uint32_t>> VulkanBridge::foreign_size(uint64_t
 	return lent(window) && surface_source.size ? surface_source.size(window) : foreign_window_size(window);
 }
 
-// A swap chain the bridge keeps over a surface that was hidden when it was made: out of date once the window shows.
-bool VulkanBridge::hidden_swapchain_shown(uint64_t swapchain) const
-{
-	const auto found = swapchains.find(swapchain);
-	if (found == swapchains.end() || !foreign_swapchains.contains(swapchain))
-		return false;
-	// One made while hidden has no pixels to show, wherever the window is shown now.
-	if (foreign_surfaces.contains(found->second.surface))
-		return !foreign_swapchains.at(swapchain)->surface;
-	if (!hidden_surfaces.contains(found->second.surface))
-		return true;
-	const auto window = surface_windows.find(found->second.surface);
-	return window != surface_windows.end() && surface_source.shown && surface_source.shown(window->second);
-}
-
 bool VulkanBridge::swapchain_stale(uint64_t swapchain) const
 {
 	const auto found = swapchains.find(swapchain);
