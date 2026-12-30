@@ -75,6 +75,7 @@
         "native/guest/raven-comctl32/ipaddress.c",
         "native/guest/raven-comctl32/lists.c",
         "native/guest/raven-comctl32/listview.c",
+        "native/guest/raven-comctl32/listview_groups.c",
         "native/guest/raven-comctl32/listview_groups.h",
         "native/guest/raven-comctl32/make_resources.py",
         "native/guest/raven-comctl32/memory.c",
