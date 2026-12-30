@@ -346,3 +346,73 @@ static struct media_item *find_item(const struct media_source *source)
 	}
 	return NULL;
 }
+
+static HRESULT new_item(void *from, INT64 start, INT64 limit, void **out)
+{
+	static const void *const *const tables[] = {item_table.slots, item2_table.slots, item3_table.slots, item_playback_table.slots};
+	struct media_source *source;
+	struct media_item *self, *other;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (start < 0 || limit < 0 || !(source = media_source_of(from)))
+		return E_INVALIDARG;
+	if (!(self = make(sizeof *self, &item_kind, tables, ARRAYSIZE(tables)))) {
+		media_source_drop(source);
+		return E_OUTOFMEMORY;
+	}
+	self->source = source;
+	self->start = start;
+	self->limit = limit;
+	self->skips = TRUE;
+	self->lists[AUDIO] = new_list(AUDIO);
+	self->lists[VIDEO] = new_list(VIDEO);
+	AcquireSRWLockExclusive(&items_lock);
+	other = find_item(source);
+	if (!other) {
+		self->next = items;
+		items = self;
+	}
+	ReleaseSRWLockExclusive(&items_lock);
+	const HRESULT result = other ? E_INVALIDARG : self->lists[AUDIO] && self->lists[VIDEO] ? S_OK : E_OUTOFMEMORY;
+	media_item_drop(other);
+	if (SUCCEEDED(result))
+		*out = face_of(&self->base, 0);
+	else
+		media_item_drop(self);
+	return result;
+}
+
+static HRESULT WINAPI item_create(void *iface, void *source, void **out) { return new_item(source, 0, 0, out); }
+static HRESULT WINAPI item_create_from(void *iface, void *source, INT64 start, void **out) { return new_item(source, start, 0, out); }
+static HRESULT WINAPI item_create_part(void *iface, void *source, INT64 start, INT64 limit, void **out)
+{
+	return new_item(source, start, limit, out);
+}
+
+static HRESULT WINAPI item_find(void *iface, void *from, void **out)
+{
+	struct media_source *source;
+	struct media_item *found;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!(source = media_source_of(from)))
+		return E_INVALIDARG;
+	AcquireSRWLockShared(&items_lock);
+	found = find_item(source);
+	ReleaseSRWLockShared(&items_lock);
+	media_source_drop(source);
+	*out = found ? face_of(&found->base, 0) : NULL;
+	return S_OK;
+}
+
+TABLE(item_activation_table, 0, FACTORY);
+TABLE(item_factory_table, 1, INSPECTABLE, (const void *)item_create);
+TABLE(item_factory2_table, 2, INSPECTABLE, (const void *)item_create_from, (const void *)item_create_part);
+TABLE(item_statics_table, 3, INSPECTABLE, (const void *)item_find);
+static const struct face_iid item_class_iids[] = {{&iid_factory, 0}, {&iid_item_factory, 1}, {&iid_item_factory2, 2}, {&iid_item_statics, 3},
+	{NULL, 0}};
+static const struct kind item_class_kind = {"MediaPlaybackItem", L"Windows.Media.Playback.MediaPlaybackItem", item_class_iids, NULL};
+struct object media_item_class = {{item_activation_table.slots, item_factory_table.slots, item_factory2_table.slots, item_statics_table.slots},
+	&item_class_kind, 1};
