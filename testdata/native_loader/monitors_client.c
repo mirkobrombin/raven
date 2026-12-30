@@ -37,6 +37,12 @@ static BOOL placed(HWND window, int left, int top, int right, int bottom)
 	return GetWindowRect(window, &rect) && rect.left == left && rect.top == top && rect.right == right && rect.bottom == bottom;
 }
 
+static BOOL put(HWND window, UINT command, int left, int top, int right, int bottom)
+{
+	const WINDOWPLACEMENT place = {sizeof place, 0, command, {-1, -1}, {-1, -1}, {left, top, right, bottom}};
+	return SetWindowPlacement(window, &place);
+}
+
 static int displays(void)
 {
 	static DISPLAY_DEVICEW device;
@@ -121,6 +127,17 @@ int raven_entry(void)
 	ShowWindow(window, SW_RESTORE);
 	if (!placed(window, 1380, 50, 1680, 250))
 		return 33;
+	/* A saved place off every monitor, as one of a monitor since taken away, becomes one on the nearest. */
+	if (!put(window, SW_SHOWNORMAL, 5000, 300, 5300, 500) || !placed(window, 2900, 300, 3200, 500))
+		return 34;
+	if (!put(window, SW_SHOWNORMAL, 100, -900, 400, -700) || !placed(window, 100, 0, 400, 200))
+		return 35;
+	/* One saved maximized is maximized on the monitor of its place. */
+	if (!put(window, SW_SHOWMAXIMIZED, -700, 200, -400, 400) || !placed(window, -800, 100, 0, 700))
+		return 36;
+	ShowWindow(window, SW_RESTORE);
+	if (!placed(window, -700, 200, -400, 400))
+		return 37;
 	/* The host is asked to fill the third monitor with a window that covers it. */
 	window = CreateWindowExW(0, L"Monitors", L"full", WS_POPUP | WS_VISIBLE, -800, 100, 800, 600, NULL, NULL, NULL, NULL);
 	UpdateWindow(window);
