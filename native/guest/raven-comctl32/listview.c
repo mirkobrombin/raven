@@ -669,15 +669,30 @@ static int small_box_width(const list_state *list)
 	return list->state_cx + list->small_cx + DEFAULT_LIST_WIDTH;
 }
 
+/* The room one item takes among icons. */
+static SIZE cell_of(const list_state *list)
+{
+	SIZE cell = {list->spacing_cx, list->spacing_cy};
+	if (list->view == LV_VIEW_SMALLICON) {
+		cell.cx = small_box_width(list);
+		cell.cy = list->item_height;
+	}
+	cell.cx = max(cell.cx, 1);
+	cell.cy = max(cell.cy, 1);
+	return cell;
+}
+
+/* Whether the items lie where they were put, as they do among icons. */
+static BOOL placed_freely(const list_state *list)
+{
+	return list->view == LV_VIEW_ICON || list->view == LV_VIEW_SMALLICON;
+}
+
 static void slot_position(list_state *list, int slot, const RECT *client, POINT *at)
 {
-	BOOL small = list->view == LV_VIEW_SMALLICON;
-	int cx = small ? small_box_width(list) : list->spacing_cx;
-	int cy = small ? list->item_height : list->spacing_cy;
+	const int cx = cell_of(list).cx, cy = cell_of(list).cy;
 	int extent_x = client->right - client->left - ICON_MARGIN, extent_y = client->bottom - client->top - ICON_MARGIN;
 
-	cx = cx > 0 ? cx : 1;
-	cy = cy > 0 ? cy : 1;
 	if (style_of(list) & LVS_ALIGNLEFT) {
 		int rows = extent_y / cy;
 		rows = rows > 0 ? rows : 1;
@@ -721,8 +736,8 @@ static member *sort_members(member *from, member *to, int count)
 /* Puts the items of one group in rows from a height on; answers where the rows end. */
 static int place_members(list_state *list, const member *members, int count, int top, int width)
 {
-	const BOOL report = list->view == LV_VIEW_DETAILS, small = list->view == LV_VIEW_SMALLICON;
-	const int cx = max(small ? small_box_width(list) : list->spacing_cx, 1), cy = max(report || small ? list->item_height : list->spacing_cy, 1);
+	const BOOL report = list->view == LV_VIEW_DETAILS;
+	const int cx = cell_of(list).cx, cy = report ? list->item_height : cell_of(list).cy;
 	const int columns = report ? 1 : max((width - ICON_MARGIN) / cx, 1);
 	int at;
 	for (at = 0; at < count; at++) {
@@ -784,7 +799,7 @@ static void place_items(list_state *list, const RECT *client)
 		place_groups(list, client);
 		return;
 	}
-	if (list->view != LV_VIEW_ICON && list->view != LV_VIEW_SMALLICON)
+	if (!placed_freely(list))
 		return;
 	if (list->owner_data)
 		return;
@@ -839,8 +854,7 @@ static void view_extent(list_state *list, SIZE *size)
 	}
 	else if (!list->owner_data) {
 		int index;
-		BOOL small = list->view == LV_VIEW_SMALLICON;
-		int cx = small ? small_box_width(list) : list->spacing_cx, cy = small ? list->item_height : list->spacing_cy;
+		const int cx = cell_of(list).cx, cy = cell_of(list).cy;
 		for (index = 0; index < list->count; index++) {
 			const item_record *item = list->items[index];
 			if (item->at.x + cx > size->cx)
@@ -2712,10 +2726,8 @@ static DWORD approximate_rect(list_state *list, int count, int cx, int cy)
 		return MAKELONG((count + rows - 1) / rows * list->list_width, (count < rows ? count : rows) * list->item_height);
 	}
 	else {
-		BOOL small = list->view == LV_VIEW_SMALLICON;
-		int box_x = small ? small_box_width(list) : list->spacing_cx, box_y = small ? list->item_height : list->spacing_cy;
+		const int box_x = cell_of(list).cx, box_y = cell_of(list).cy;
 		int fit, columns, rows;
-		box_x = box_x > 0 ? box_x : 1;
 		fit = cx == 0xffff ? count : cx / box_x;
 		fit = fit > 0 ? fit : 1;
 		columns = count > 1 ? (count < fit ? count : fit) : 1;
@@ -3971,7 +3983,7 @@ static BOOL set_item_position(list_state *list, int index, int x, int y)
 {
 	if (index < 0 || index >= list->count)
 		return FALSE;
-	if (list->view != LV_VIEW_ICON && list->view != LV_VIEW_SMALLICON)
+	if (!placed_freely(list))
 		return FALSE;
 	if (list->owner_data)
 		return FALSE;
@@ -4556,7 +4568,7 @@ static LRESULT list_message(list_state *list, HWND window, UINT message, WPARAM 
 			at->x = rects.state_icon.left;
 			at->y = rects.bounds.top;
 		}
-		else if ((list->view == LV_VIEW_ICON || list->view == LV_VIEW_SMALLICON) && !list->owner_data) {
+		else if (placed_freely(list) && !list->owner_data) {
 			*at = corner_of(list, (int)wparam);
 		}
 		else {
@@ -4626,7 +4638,7 @@ static LRESULT list_message(list_state *list, HWND window, UINT message, WPARAM 
 		return TRUE;
 	case LVM_ARRANGE: {
 		int index;
-		if (list->view != LV_VIEW_ICON && list->view != LV_VIEW_SMALLICON)
+		if (!placed_freely(list))
 			return FALSE;
 		if (!list->owner_data) {
 			for (index = 0; index < list->count; index++)
@@ -4744,7 +4756,7 @@ static LRESULT list_message(list_state *list, HWND window, UINT message, WPARAM 
 		if (!at)
 			return FALSE;
 		at->x = at->y = 0;
-		if (list->view == LV_VIEW_ICON || list->view == LV_VIEW_SMALLICON)
+		if (placed_freely(list))
 			*at = list->origin;
 		return TRUE;
 	}
