@@ -8,9 +8,19 @@ EXPORTS
 	clCreateFromD3D11BufferKHR
 	clCreateFromD3D11Texture2DKHR
 	clCreateFromD3D11Texture3DKHR
+	clCreateFromGLBuffer
+	clCreateFromGLRenderbuffer
+	clCreateFromGLTexture
+	clCreateFromGLTexture2D
+	clCreateFromGLTexture3D
 	clEnqueueAcquireD3D10ObjectsKHR
 	clEnqueueAcquireD3D11ObjectsKHR
+	clEnqueueAcquireGLObjects
 	clEnqueueReleaseD3D10ObjectsKHR
 	clEnqueueReleaseD3D11ObjectsKHR
+	clEnqueueReleaseGLObjects
 	clGetDeviceIDsFromD3D10KHR
 	clGetDeviceIDsFromD3D11KHR
+	clGetGLContextInfoKHR
+	clGetGLObjectInfo
+	clGetGLTextureInfo

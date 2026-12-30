@@ -627,3 +627,82 @@ int WINAPI clEnqueueReleaseGLObjects(cl_object queue, UINT count, const cl_objec
 {
 	return pass(VERSION_GL, queue, count, list, waits, wait, event, FALSE);
 }
+
+static BOOL describe(cl_object number, UINT *kind, UINT *name, UINT *target, UINT *level)
+{
+	const memory *self;
+	EnterCriticalSection(&lock);
+	if ((self = find_memory(number, VERSION_GL)))
+		describe_drawing(self->drawn, kind, name, target, level);
+	LeaveCriticalSection(&lock);
+	return self != NULL;
+}
+
+int WINAPI clGetGLObjectInfo(cl_object number, UINT *kind, UINT *name)
+{
+	UINT about[4];
+	if (!describe(number, &about[0], &about[1], &about[2], &about[3]))
+		return INVALID_GL_OBJECT;
+	if (kind)
+		*kind = about[0];
+	if (name)
+		*name = about[1];
+	return 0;
+}
+
+static int answer(const void *bytes, SIZE_T size, SIZE_T room, void *value, SIZE_T *needed)
+{
+	if ((value && room < size) || (!value && !needed))
+		return INVALID_VALUE;
+	if (value)
+		memcpy(value, bytes, size);
+	if (needed)
+		*needed = size;
+	return 0;
+}
+
+int WINAPI clGetGLTextureInfo(cl_object number, UINT what, SIZE_T room, void *value, SIZE_T *needed)
+{
+	UINT kind, name, about[2];
+	const UINT one = 1;
+	if (!describe(number, &kind, &name, &about[0], &about[1]) || about[0] == GL_NONE || about[0] == GL_RENDERBUFFER)
+		return INVALID_GL_OBJECT;
+	switch (what) {
+	case 0x2004: return answer(&about[0], sizeof about[0], room, value, needed);
+	case 0x2005: return answer(&about[1], sizeof about[1], room, value, needed);
+	case 0x2012: return answer(&one, sizeof one, room, value, needed);
+	}
+	return INVALID_VALUE;
+}
+
+int WINAPI clGetGLContextInfoKHR(const INT_PTR *properties, UINT what, SIZE_T room, void *value, SIZE_T *needed)
+{
+	const compute *const cl = open_cl();
+	drawing_home home = {0};
+	cl_object platforms[8], found[64];
+	UINT count = 0, index, total = 0, some;
+	if (what != 0x2006 && what != 0x2007)
+		return INVALID_VALUE;
+	if (cl->platforms(ARRAYSIZE(platforms), platforms, &count))
+		count = 0;
+	for (; properties && *properties; properties += 2)
+		if (properties[0] == 0x2008)
+			home.given = (HGLRC)properties[1];
+		else if (properties[0] == 0x200b)
+			home.dc = (HDC)properties[1];
+		else if (properties[0] == 0x1084 && properties[1]) {
+			platforms[0] = (cl_object)properties[1];
+			count = 1;
+		}
+	if (!home.given || !enter_drawing(&home)) {
+		close_drawing_home(&home);
+		return INVALID_SHARE_GROUP;
+	}
+	for (index = 0; index < min(count, ARRAYSIZE(platforms)); ++index)
+		if (total < ARRAYSIZE(found) && !cl->devices(platforms[index], 0xffffffff, ARRAYSIZE(found) - total, found + total, &some))
+			total += min(some, ARRAYSIZE(found) - total);
+	total = devices_drawing(found, total);
+	leave_drawing(&home);
+	close_drawing_home(&home);
+	return answer(found, (what == 0x2006 ? min(total, 1) : total) * sizeof *found, room, value, needed);
+}
