@@ -175,3 +175,53 @@ static int check_surfaces(void)
 	IMFMediaEngine_Release(engine);
 	return 0;
 }
+
+static int check_window(void)
+{
+	static const RECT place = {0, 0, 128, 96};
+	const HWND window = CreateWindowExW(0, L"static", L"Film", WS_POPUP | WS_VISIBLE, 0, 0, 160, 96, NULL, NULL, NULL, NULL);
+	IMFMediaEngine *engine;
+	IMFMediaEngineEx *more;
+	IMFMediaError *error;
+	COLORREF left, right;
+	HDC shown;
+	CHECK(window && make_engine(0, window, &engine) == S_OK);
+	forget();
+	CHECK(IMFMediaEngine_SetSource(engine, film) == S_OK && wait_for(MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY));
+	CHECK(IMFMediaEngine_QueryInterface(engine, &IID_IMFMediaEngineEx, (void **)&more) == S_OK);
+	CHECK(IMFMediaEngineEx_UpdateVideoStream(more, NULL, &place, NULL) == S_OK && (shown = GetDC(window)));
+	left = GetPixel(shown, 8, 20);
+	right = GetPixel(shown, 120, 20);
+	ReleaseDC(window, shown);
+	CHECK(close_to(GetRValue(left), 191) && close_to(GetBValue(left), 191) && close_to(GetRValue(right), 0) && close_to(GetBValue(right), 191));
+	IMFMediaEngineEx_Release(more);
+	/* What cannot be opened says so with an error, and the engine can still be used. */
+	forget();
+	BSTR missing = SysAllocString(L"C:\\missing\\film.mp4");
+	CHECK(IMFMediaEngine_SetSource(engine, missing) == S_OK && wait_for(MF_MEDIA_ENGINE_EVENT_ERROR) && failure == MF_MEDIA_ENGINE_ERR_SRC_NOT_SUPPORTED);
+	SysFreeString(missing);
+	CHECK(IMFMediaEngine_GetError(engine, &error) == S_OK && error && IMFMediaError_GetErrorCode(error) == MF_MEDIA_ENGINE_ERR_SRC_NOT_SUPPORTED);
+	IMFMediaError_Release(error);
+	forget();
+	CHECK(IMFMediaEngine_SetSource(engine, film) == S_OK && wait_for(MF_MEDIA_ENGINE_EVENT_CANPLAY) && IMFMediaEngine_GetError(engine, &error) == S_OK && !error);
+	CHECK(IMFMediaEngine_Shutdown(engine) == S_OK);
+	IMFMediaEngine_Release(engine);
+	DestroyWindow(window);
+	return 0;
+}
+
+int raven_entry(void)
+{
+	const WCHAR *line = GetCommandLineW(), *path = line;
+	int failed;
+	for (; *line; ++line)
+		if (*line == L' ')
+			path = line + 1;
+	InitializeCriticalSection(&guard);
+	CHECK((film = SysAllocString(path)) && (changed = CreateEventW(NULL, FALSE, FALSE, NULL)));
+	CHECK(SUCCEEDED(CoInitializeEx(NULL, COINIT_MULTITHREADED)) && MFStartup(MF_VERSION, MFSTARTUP_FULL) == S_OK);
+	CHECK(CoCreateInstance(&CLSID_MFMediaEngineClassFactory, NULL, CLSCTX_INPROC_SERVER, &IID_IMFMediaEngineClassFactory, (void **)&makers) == S_OK);
+	if ((failed = check_ranges()) || (failed = check_surfaces()) || (failed = check_window()))
+		return failed;
+	return 0;
+}
