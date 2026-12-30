@@ -267,3 +267,98 @@ static HRESULT WINAPI source_properties(void *iface, void **out)
 	ReleaseSRWLockExclusive(&self->lock);
 	return *out ? S_OK : E_OUTOFMEMORY;
 }
+
+/* NULL until the film was opened, and for one without an end. */
+static HRESULT WINAPI source_length(void *iface, void **out)
+{
+	struct media_source *self = source_at(iface);
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	return self->timed ? winrt_box(&iid_time_reference, &self->length, sizeof self->length, out) : S_OK;
+}
+
+static HRESULT WINAPI source_is_open(void *iface, boolean *out) { return answer_flag(out, source_at(iface)->state == OPENED); }
+static HRESULT WINAPI source_texts(void *iface, void **out) { return missing("MediaSource.ExternalTimedTextSources"); }
+static HRESULT WINAPI source_metadata(void *iface, void **out) { return missing("MediaSource.ExternalTimedMetadataTracks"); }
+
+static HRESULT WINAPI source_state(void *iface, INT32 *out) { return out ? (*out = source_at(iface)->state, S_OK) : E_POINTER; }
+
+static HRESULT WINAPI source_reset(void *iface)
+{
+	struct media_source *self = source_at(iface);
+	self->timed = FALSE;
+	set_state(self, INITIAL);
+	return S_OK;
+}
+
+static HRESULT WINAPI source_uri(void *iface, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	reference(*out = source_at(iface)->uri);
+	return S_OK;
+}
+
+/* Reads what the film is, as a player would, without playing it. */
+static HRESULT look_at(struct media_source *self, INT64 *length)
+{
+	HRESULT (WINAPI *from_address)(LPCWSTR, IMFAttributes *, IMFSourceReader **);
+	HRESULT (WINAPI *from_bytes)(IMFByteStream *, IMFAttributes *, IMFSourceReader **);
+	const HMODULE library = LoadLibraryW(L"mfreadwrite.dll");
+	IMFSourceReader *reader = NULL;
+	IMFByteStream *bytes = NULL;
+	PROPVARIANT value;
+	HRESULT result;
+	if (!library || !media_foundation())
+		return E_FAIL;
+	from_address = (HRESULT (WINAPI *)(LPCWSTR, IMFAttributes *, IMFSourceReader **))GetProcAddress(library, "MFCreateSourceReaderFromURL");
+	from_bytes = (HRESULT (WINAPI *)(IMFByteStream *, IMFAttributes *, IMFSourceReader **))GetProcAddress(library, "MFCreateSourceReaderFromByteStream");
+	if (!from_address || !from_bytes)
+		return E_FAIL;
+	if (self->address)
+		result = from_address(self->address, NULL, &reader);
+	else if (SUCCEEDED(result = media_source_bytes(self, (void **)&bytes)))
+		result = from_bytes(bytes, NULL, &reader);
+	if (SUCCEEDED(result)) {
+		ZeroMemory(&value, sizeof value);
+		if (SUCCEEDED(IMFSourceReader_GetPresentationAttribute(reader, MF_SOURCE_READER_MEDIASOURCE, &film_length, &value)) && value.vt == VT_UI8)
+			*length = value.uhVal.QuadPart;
+	}
+	release(reader);
+	release(bytes);
+	return result;
+}
+
+/* A film that cannot be opened is no failure of the operation: the state and the event say so. */
+static HRESULT run_open(struct winrt_async *operation, void *context, union winrt_value *result)
+{
+	struct media_source *self = context;
+	INT64 length = 0;
+	if (self->state == OPENED)
+		return S_OK;
+	media_source_opening(self);
+	const HRESULT error = look_at(self, &length);
+	media_source_told(self, error, length);
+	return S_OK;
+}
+
+static void end_open(void *context) { media_source_drop(context); }
+
+static HRESULT WINAPI source_open(void *iface, void **out)
+{
+	struct media_source *self = source_at(iface);
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (self->state == CLOSED)
+		return RO_E_CLOSED;
+	object_reference(iface);
+	return winrt_action_start(run_open, self, end_open, out);
+}
+
+static HRESULT WINAPI source_close(void *iface)
+{
+	set_state(source_at(iface), CLOSED);
+	return S_OK;
+}
