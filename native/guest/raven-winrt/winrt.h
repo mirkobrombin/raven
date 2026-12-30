@@ -188,6 +188,8 @@ HRESULT winrt_stream_read_all(void *stream, BYTE **bytes, UINT32 *length);
 /* A new stream over what a stream of this file is over, from the start, with a content type: IRandomAccessStreamWithContentType.
  * E_NOTIMPL for a stream of another component. */
 HRESULT winrt_stream_typed(void *stream, const WCHAR *content_type, void **out);
+/* An IStream over any IRandomAccessStream, from istream.c: it moves the position of that stream. */
+HRESULT winrt_istream_over(void *stream, REFIID iid, void **out);
 
 /* A map of strings, IMap<String, String> with its view and IIterable<IKeyValuePair<String, String>>, kept in insertion order, to embed
  * in an object; keys compare ignoring ASCII case when asked to, as header names do. The object's class lists its interfaces with
