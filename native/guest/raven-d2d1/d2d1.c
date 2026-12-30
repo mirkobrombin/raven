@@ -2082,6 +2082,7 @@ static ID2D1Bitmap *image_bitmap(ID2D1Image *image)
 	ID2D1Bitmap *bitmap = NULL;
 	struct command_list *list = command_list_of(image);
 	if (list) {
+		list_settle(list);
 		if (list->bitmap)
 			object_AddRef(list->bitmap);
 		return (ID2D1Bitmap *)list->bitmap;
@@ -2097,11 +2098,12 @@ static ID2D1Bitmap *image_bitmap(ID2D1Image *image)
 static D2D1_RECT_L list_drawn(struct command_list *list)
 {
 	D2D1_RECT_L drawn = {0, 0, 0, 0};
-	const struct bitmap *bitmap = list->bitmap;
+	const struct bitmap *bitmap;
 	INT32 found[4];
 	if (list->measured)
 		return list->drawn;
-	if (!bitmap)
+	list_settle(list);
+	if (!(bitmap = list->bitmap))
 		return drawn;
 	flush_queue();
 	if (RavenCanvasBounds(bitmap->surface, found)) {
@@ -2109,6 +2111,11 @@ static D2D1_RECT_L list_drawn(struct command_list *list)
 		drawn.top = found[1];
 		drawn.right = found[2];
 		drawn.bottom = found[3];
+	}
+	/* Its pixels start at the origin; what lies before that is only in its commands. */
+	if (list->record_count && (list->reach.left < 0 || list->reach.top < 0)) {
+		drawn.left = min(drawn.left, (LONG)max(list->reach.left, -16384.0f) - 1);
+		drawn.top = min(drawn.top, (LONG)max(list->reach.top, -16384.0f) - 1);
 	}
 	if (list->closed) {
 		list->drawn = drawn;
@@ -2999,6 +3006,60 @@ static struct record *record_command(struct target *self, const struct command *
 	return record;
 }
 
+static BOOL glyph_mask(const DWRITE_GLYPH_RUN *run, D2D1_POINT_2F baseline, const D2D1_MATRIX_3X2_F *m, BOOL aliased, DWRITE_MEASURING_MODE measuring,
+	struct command *command, struct bytes *data);
+
+/* Plays the commands of a list on a surface, the list's pixels moved by `place`. */
+static void list_play(struct target *owner, const struct command_list *list, DWORD surface, const D2D1_MATRIX_3X2_F *place)
+{
+	struct command command;
+	UINT32 index, depth = 0;
+	for (index = 0; index < list->record_count; ++index) {
+		const struct record *record = &list->records[index];
+		struct bytes data = {0};
+		D2D1_MATRIX_3X2_F m = matrix_of(record->command.transform);
+		command = record->command;
+		m = multiply(&m, place);
+		put_matrix(command.transform, &m);
+		if (record->source)
+			command.bitmap = record->source->surface;
+		depth += command.op == OP_PUSH_CLIP || command.op == OP_PUSH_LAYER;
+		depth -= command.op == OP_POP;
+		if (!record->run) {
+			queue_command(owner, surface, &command, record->data, record->size);
+			continue;
+		}
+		if ((!record->size || bytes_add(&data, record->data, record->size)) &&
+			glyph_mask(record->run, record->baseline, &m, record->aliased, record->measuring, &command, &data))
+			queue_command(owner, surface, &command, data.data, data.size);
+		FREE(data.data);
+	}
+	memset(&command, 0, sizeof(command));
+	command.op = OP_POP;
+	put_matrix(command.transform, &identity);
+	for (; depth; --depth)
+		queue_command(owner, surface, &command, NULL, 0);
+}
+
+static LONG float_edge(float value, BOOL up);
+
+/* A closed list whose commands go past its pixels has them played on pixels that reach as far, for what reads a list as a bitmap. */
+static void list_settle(struct command_list *list)
+{
+	struct bitmap *before = list->bitmap, *wide;
+	D2D1_SIZE_U size;
+	if (!list->closed || !list->outside || !before)
+		return;
+	list->outside = FALSE;
+	size.width = max(before->pixels.width, (UINT32)float_edge(min(max(list->reach.right, 1.0f), 16384.0f), TRUE));
+	size.height = max(before->pixels.height, (UINT32)float_edge(min(max(list->reach.bottom, 1.0f), 16384.0f), TRUE));
+	if ((size.width == before->pixels.width && size.height == before->pixels.height) || (UINT64)size.width * size.height > 32 * 1024 * 1024 ||
+		!(wide = make_bitmap(before->base.factory, size, before->format, before->dpi_x, before->dpi_y, D2D1_BITMAP_OPTIONS_TARGET)))
+		return;
+	list_play(NULL, list, wide->surface, &identity);
+	list->bitmap = wide;
+	object_Release(before);
+}
 
 static void mark_changed(struct target *self, const struct command *command);
 static void send_unrecorded(struct target *self, const struct command *command, const struct bytes *data)
