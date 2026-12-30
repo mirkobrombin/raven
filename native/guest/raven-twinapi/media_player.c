@@ -1,0 +1,92 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Mirko Brombin
+ * See LICENSES/MIT.txt.
+ */
+/* Windows.Media.Playback.MediaPlayer with its session, over the media engine of mfmediaengine.dll. Without a surface of the compositor the
+ * pictures go to the program through the frame server: VideoFrameAvailable says that there is a new one, and CopyFrameToVideoSurface
+ * copies it. Events come on the engine's thread or on that of the frames, never on the program's. */
+#include "media.h"
+#include <initguid.h>
+#include <d3d11.h>
+#include <mfapi.h>
+#include <mferror.h>
+#include <mfmediaengine.h>
+#include <oleauto.h>
+#undef GetCurrentTime
+
+#ifndef RO_E_CLOSED
+#define RO_E_CLOSED ((HRESULT)0x80000013)
+#endif
+
+static const IID iid_player = {0x381a83cb, 0x6fff, 0x499b, {0x8d, 0x64, 0x28, 0x85, 0xdf, 0xc1, 0x24, 0x9e}};
+static const IID iid_player2 = {0x3c841218, 0x2123, 0x4fc5, {0x90, 0x82, 0x2f, 0x88, 0x3f, 0x77, 0xbd, 0xf5}};
+static const IID iid_player3 = {0xee0660da, 0x031b, 0x4feb, {0xbd, 0x9b, 0x92, 0xe0, 0xa0, 0xa8, 0xd2, 0x99}};
+static const IID iid_player4 = {0x80035db0, 0x7448, 0x4770, {0xaf, 0xcf, 0x2a, 0x57, 0x45, 0x09, 0x14, 0xc5}};
+static const IID iid_player5 = {0xcfe537fd, 0xf86a, 0x4446, {0xbf, 0x4d, 0xc8, 0xe7, 0x92, 0xb7, 0xb4, 0xb3}};
+static const IID iid_player_source = {0xbd4f8897, 0x1423, 0x4c3e, {0x82, 0xc5, 0x0f, 0xb1, 0xaf, 0x94, 0xf7, 0x15}};
+static const IID iid_player_source2 = {0x82449b9f, 0x7322, 0x4c0b, {0xb0, 0x3b, 0x3e, 0x69, 0xa4, 0x82, 0x60, 0xc5}};
+static const IID iid_session = {0xc32b683d, 0x0407, 0x41ba, {0x89, 0x46, 0x8b, 0x34, 0x5a, 0x5a, 0x54, 0x35}};
+static const IID iid_commands = {0x5acee5a6, 0x5cb6, 0x4a5a, {0x85, 0x21, 0xcc, 0x86, 0xb1, 0xc1, 0xed, 0x37}};
+static const IID iid_failed_args = {0x2744e9b9, 0xa7e3, 0x4f16, {0xba, 0xc4, 0x79, 0x14, 0xeb, 0xc0, 0x83, 0x01}};
+static const IID iid_surface_access = {0xa9b3d012, 0x3df2, 0x4ee3, {0xb8, 0xd1, 0x86, 0x95, 0xf4, 0x57, 0xd3, 0xc1}};
+static const IID iid_closable = {0x30d5a829, 0x7fa4, 0x4026, {0x83, 0xbb, 0xd7, 0x5b, 0xae, 0x4e, 0xa9, 0x9e}};
+
+/* MediaPlayerState and MediaPlaybackState share these numbers. */
+enum { NOTHING, OPENING, BUFFERING, PLAYING, PAUSED };
+
+/* Four events are the player's and the session's alike. */
+enum {
+	MEDIA_OPENED, MEDIA_ENDED, MEDIA_FAILED, STATE_CHANGED, RATE_CHANGED, VOLUME_CHANGED, SEEK_COMPLETED, BUFFERING_STARTED, BUFFERING_ENDED,
+	MUTED_CHANGED, SOURCE_CHANGED, FRAME_AVAILABLE,
+	SESSION_STATE, SESSION_RATE, SESSION_SEEK, SESSION_BUFFERING_STARTED, SESSION_BUFFERING_ENDED, SESSION_BUFFERING, SESSION_DOWNLOAD,
+	SESSION_LENGTH, SESSION_POSITION, SESSION_SIZE, EVENTS
+};
+
+struct player;
+
+/* What the player, its session and the thread of the frames hold together. It outlives the player, which it only knows. */
+struct core {
+	LONG refs;
+	SRWLOCK lock;
+	struct player *player;
+	IMFMediaEngineEx *engine;
+	struct ear *ear;
+	BOOL closed, plays_itself, frames, pumping;
+	INT32 state, category, device;
+	double volume;
+	BOOL muted;
+	/* What is played: the item or the source the program gave, and the source behind it. */
+	IUnknown *given;
+	struct media_item *item;
+	struct media_source *source;
+	struct listeners events[EVENTS];
+};
+
+struct player {
+	struct object base;
+	struct core *core;
+	struct object *session, *commands;
+};
+
+struct session {
+	struct object base;
+	struct core *core;
+	boolean enabled;
+};
+
+static struct core *core_at(void *iface) { return ((struct player *)owner(iface))->core; }
+static struct core *session_core(void *iface) { return ((struct session *)owner(iface))->core; }
+
+static LONGLONG units(double seconds) { return seconds > 0 && seconds < 9e11 ? (LONGLONG)(seconds * 10000000.0 + 0.5) : 0; }
+
+/* ---- The core ---- */
+
+/* What the engine calls. The engine holds it and it only knows the core, so that the core can let the engine go. */
+struct ear {
+	IMFMediaEngineNotify face;
+	LONG refs;
+	SRWLOCK lock;
+	struct core *core;
+};
+
+static ULONG WINAPI ear_reference(IMFMediaEngineNotify *face) { return InterlockedIncrement(&((struct ear *)face)->refs); }
