@@ -444,3 +444,79 @@ static HRESULT WINAPI transform_set_input(IMFTransform *face, DWORD stream, IMFM
 {
 	return set_type(face, stream, type, flags, TAKES);
 }
+
+static HRESULT WINAPI transform_set_output(IMFTransform *face, DWORD stream, IMFMediaType *type, DWORD flags)
+{
+	return set_type(face, stream, type, flags, MAKES);
+}
+
+static HRESULT get_type(IMFTransform *face, DWORD stream, IMFMediaType **out, unsigned side)
+{
+	encoder *const self = owner(face);
+	HRESULT status;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (stream)
+		return MF_E_INVALIDSTREAMNUMBER;
+	EnterCriticalSection(&self->lock);
+	status = self->types[side] ? copy_type(self->types[side], out) : MF_E_TRANSFORM_TYPE_NOT_SET;
+	if (SUCCEEDED(status) && side == MAKES) {
+		learn_header(self);
+		if (self->header)
+			IMFMediaType_SetBlob(*out, &MF_MT_MPEG_SEQUENCE_HEADER, self->header, self->header_size);
+	}
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
+
+static HRESULT WINAPI transform_get_input(IMFTransform *face, DWORD stream, IMFMediaType **out) { return get_type(face, stream, out, TAKES); }
+static HRESULT WINAPI transform_get_output(IMFTransform *face, DWORD stream, IMFMediaType **out) { return get_type(face, stream, out, MAKES); }
+
+static HRESULT WINAPI transform_input_status(IMFTransform *face, DWORD stream, DWORD *flags)
+{
+	encoder *const self = owner(face);
+	HRESULT status;
+	if (!flags)
+		return E_POINTER;
+	if (stream)
+		return MF_E_INVALIDSTREAMNUMBER;
+	EnterCriticalSection(&self->lock);
+	status = self->types[TAKES] && self->types[MAKES] ? S_OK : MF_E_TRANSFORM_TYPE_NOT_SET;
+	*flags = SUCCEEDED(status) && !self->draining ? MFT_INPUT_STATUS_ACCEPT_DATA : 0;
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
+
+static HRESULT WINAPI transform_output_status(IMFTransform *face, DWORD *flags)
+{
+	encoder *const self = owner(face);
+	RavenMediaEncodedAbout about;
+	HRESULT status;
+	if (!flags)
+		return E_POINTER;
+	EnterCriticalSection(&self->lock);
+	status = self->types[TAKES] && self->types[MAKES] ? S_OK : MF_E_TRANSFORM_TYPE_NOT_SET;
+	*flags = self->media && next_sample(self, self->media, self->draining, &about, NULL, 0) == RAVEN_MEDIA_READY ? MFT_OUTPUT_STATUS_SAMPLE_READY : 0;
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
+
+static HRESULT WINAPI transform_bounds(IMFTransform *face, LONGLONG lower, LONGLONG upper) { return E_NOTIMPL; }
+static HRESULT WINAPI transform_event(IMFTransform *face, DWORD stream, IMFMediaEvent *event) { return E_NOTIMPL; }
+
+static HRESULT WINAPI transform_message(IMFTransform *face, MFT_MESSAGE_TYPE message, ULONG_PTR parameter)
+{
+	encoder *const self = owner(face);
+	HRESULT status = S_OK;
+	EnterCriticalSection(&self->lock);
+	if (message == MFT_MESSAGE_COMMAND_FLUSH)
+		close_stream(self);
+	else if (message == MFT_MESSAGE_COMMAND_DRAIN && self->media && !self->draining) {
+		RavenMediaEnd(self->media, 0);
+		self->draining = TRUE;
+	} else if (message == MFT_MESSAGE_SET_D3D_MANAGER)
+		status = parameter ? E_NOTIMPL : S_OK;
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
