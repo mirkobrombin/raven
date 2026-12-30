@@ -206,3 +206,85 @@ enum image32_status image32_normalize(unsigned char *data, size_t size, uint32_t
 		put_32(data + image.optional + 64, checksum(data, size));
 	return image32_done;
 }
+
+static uint32_t moved(const struct image *image, uint32_t rva)
+{
+	size_t low = 0, high = image->rift_count;
+	while (low < high) {
+		size_t middle = low + (high - low) / 2;
+		if (image->rifts[middle].old_rva <= rva)
+			low = middle + 1;
+		else
+			high = middle;
+	}
+	return low ? rva + image->rifts[low - 1].new_rva - image->rifts[low - 1].old_rva : rva;
+}
+
+/* Moves the RVA stored at a file offset; zero stands for none. */
+static void move_at(struct image *image, size_t at)
+{
+	uint32_t rva = get_32(image->source + at);
+	if (rva)
+		put_32(image->target + at, moved(image, rva));
+}
+
+static void move_addresses(struct image *image)
+{
+	for (size_t index = 0; index < image->site_count; index++) {
+		size_t at = locate(image, image->sites[index], 4);
+		if (at == nowhere)
+			continue;
+		uint32_t rva = get_32(image->source + at) - image->base;
+		if (rva < image->image_size)
+			put_32(image->target + at, moved(image, rva) + image->base);
+	}
+}
+
+/* An import by name is the RVA of its name; one by number has the high bit set. */
+static void move_thunks(struct image *image, uint32_t rva)
+{
+	for (size_t at; rva && (at = locate(image, rva, 4)) != nowhere && image->budget; rva += 4, image->budget--) {
+		uint32_t value = get_32(image->source + at);
+		if (!value)
+			return;
+		if (!(value >> 31))
+			move_at(image, at);
+	}
+}
+
+static void move_imports(struct image *image)
+{
+	uint32_t rva, size;
+	if (directory(image, directory_import, &rva, &size) == nowhere)
+		return;
+	for (size_t at; (at = locate(image, rva, 20)) != nowhere && get_32(image->source + at + 12) && image->budget; rva += 20, image->budget--) {
+		uint32_t names = get_32(image->source + at), addresses = get_32(image->source + at + 16);
+		move_thunks(image, names);
+		if (addresses != names)
+			move_thunks(image, addresses);
+		move_at(image, at);
+		move_at(image, at + 12);
+		move_at(image, at + 16);
+	}
+}
+
+static void move_table(struct image *image, uint32_t rva, uint32_t count)
+{
+	for (size_t at; count && (at = locate(image, rva, 4)) != nowhere; rva += 4, count--)
+		move_at(image, at);
+}
+
+static void move_exports(struct image *image)
+{
+	uint32_t rva, size;
+	if (directory(image, directory_export, &rva, &size) == nowhere)
+		return;
+	size_t at = locate(image, rva, 40);
+	if (at == nowhere)
+		return;
+	const unsigned char *exports = image->source + at;
+	move_at(image, at + 12);
+	move_table(image, rva + 28, 3);
+	move_table(image, get_32(exports + 28), get_32(exports + 20));
+	move_table(image, get_32(exports + 32), get_32(exports + 24));
+}
