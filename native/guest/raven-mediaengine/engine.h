@@ -91,8 +91,9 @@ typedef struct {
 	/* Where the film stands while it does not run. */
 	double still, frame;
 	canvas picture;
-	/* A film that stands shows the picture of its place: the player runs without sound until that picture is there. */
-	BOOL priming, primed, waiting, landed, stepping;
+	/* A film that stands shows the picture of its place: the player runs without sound until that picture is there, and those it still gives
+	 * before it has paused are not shown (settled). */
+	BOOL priming, primed, waiting, landed, stepping, settled;
 	LONGLONG target;
 } engine;
 

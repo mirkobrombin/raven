@@ -329,7 +329,7 @@ static void await(engine *self, double place, BOOL silent)
 	self->landed = FALSE;
 	self->waiting = TRUE;
 	self->priming = silent;
-	self->ended = self->primed = FALSE;
+	self->ended = self->primed = self->settled = FALSE;
 	LeaveCriticalSection(&self->guard);
 	silence(self, silent);
 }
@@ -371,7 +371,7 @@ static void play(engine *self)
 		return;
 	if (self->waiting) {
 		/* The player runs already. */
-		self->priming = FALSE;
+		self->priming = self->settled = FALSE;
 		silence(self, FALSE);
 		return;
 	}
@@ -456,8 +456,11 @@ static void film_ready(engine *self)
 
 static void film_ended(engine *self)
 {
-	if (self->waiting)
+	/* No picture covers a place at the very end, which shows the last one. */
+	if (self->waiting) {
+		paint_canvas(&self->picture);
 		arrived(self);
+	}
 	if (self->paused) {
 		self->primed = TRUE;
 		return;
@@ -556,12 +559,18 @@ static HRESULT WINAPI taker_picture(IMFSampleGrabberSinkCallback *face, REFGUID 
 	DWORD size)
 {
 	engine *const self = FROM_TAKER(face);
+	/* The film may start at a picture before the place: the one asked for is on the screen there. */
 	EnterCriticalSection(&self->guard);
-	const BOOL wanted = !self->shut && (!self->waiting || self->landed), first = wanted && self->waiting;
+	const BOOL reached = !self->waiting || (self->landed && (time >= self->target || time + length > self->target));
+	const BOOL wanted = !self->shut && !self->settled && (reached || self->landed), first = wanted && reached && self->waiting;
+	if (first)
+		self->settled = self->priming;
 	LeaveCriticalSection(&self->guard);
 	if (!wanted)
 		return S_OK;
 	put_picture(&self->picture, bytes, size, time);
+	if (!reached)
+		return S_OK;
 	paint_canvas(&self->picture);
 	if (first)
 		ask(self, DO_PICTURE, 0, 0, 0);
