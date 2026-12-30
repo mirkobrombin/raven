@@ -7737,19 +7737,12 @@ static BOOL system_bounds(struct effect *effect, const struct link *inputs, UINT
 	}
 	if (!count || !link_bounds(&inputs[0], bounds, depth))
 		return FALSE;
-	if (same_guid(&effect->clsid, &CLSID_D2D1GaussianBlur)) {
-		/* A soft border lets the blur spread past its input as far as it reaches; a hard one keeps the input's size. */
-		BOOL hard;
-		const LONG reach = blur_reach(effect, NULL, &hard);
-		if (!hard && !rect_empty(bounds)) {
-			if (bounds->left != INFINITE_LEFT)
-				bounds->left -= reach;
-			if (bounds->top != INFINITE_LEFT)
-				bounds->top -= reach;
-			if (bounds->right != INFINITE_RIGHT)
-				bounds->right += reach;
-			if (bounds->bottom != INFINITE_RIGHT)
-				bounds->bottom += reach;
+	if (same_guid(&effect->clsid, &CLSID_D2D1GaussianBlur) || same_guid(&effect->clsid, &CLSID_D2D1Shadow)) {
+		struct blur_plan plan;
+		blur_plan_of(effect, &plan);
+		if (!rect_empty(bounds)) {
+			blur_extent(&plan, &bounds->left, &bounds->right);
+			blur_extent(&plan, &bounds->top, &bounds->bottom);
 		}
 	}
 	if (same_guid(&effect->clsid, &CLSID_D2D1Crop)) {
@@ -7796,8 +7789,8 @@ static void system_render(struct effect *effect, const struct link *inputs, UINT
 	}
 	if (!count)
 		return;
-	if (same_guid(&effect->clsid, &CLSID_D2D1GaussianBlur)) {
-		blur_render(effect, inputs, area, out, depth);
+	if (same_guid(&effect->clsid, &CLSID_D2D1GaussianBlur) || same_guid(&effect->clsid, &CLSID_D2D1Shadow)) {
+		blur_draw(effect, inputs, area, out, depth);
 		return;
 	}
 	if (!system_bounds(effect, inputs, count, &covered, depth))
