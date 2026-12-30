@@ -237,6 +237,10 @@ __declspec(dllexport) LRESULT WINAPI DriverProc(DWORD_PTR id, HDRVR driver, UINT
 		ICOPEN *const how = (ICOPEN *)second;
 		if (how && how->fccType != ICTYPE_VIDEO)
 			return 0;
+		if (how && !this_codec.pack && ((how->dwFlags & 0xf) == ICMODE_COMPRESS || (how->dwFlags & 0xf) == ICMODE_FASTCOMPRESS)) {
+			how->dwError = (DWORD)ICERR_UNSUPPORTED;
+			return 0;
+		}
 		instance *const made = ALLOC(sizeof *made);
 		if (made) {
 			made->kind = &this_codec;
