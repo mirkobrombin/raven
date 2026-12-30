@@ -1000,9 +1000,51 @@ static HRESULT STDMETHODCALLTYPE tl_metrics(IDWriteTextLayout *self, DWRITE_TEXT
 	metrics->lineCount = layout->line_count;
 	return S_OK;
 }
+static float line_top(const TextLayout *layout, UINT32 index);
+/* How far the ink of the text reaches past each side of the layout's box, negative where it stays inside. */
 static HRESULT STDMETHODCALLTYPE tl_overhang(IDWriteTextLayout *self, DWRITE_OVERHANG_METRICS *metrics)
 {
-	memset(metrics, 0, sizeof(*metrics));
+	TextLayout *layout = LAYOUT_OF(self);
+	float left = 0, top = 0, right = 0, bottom = 0;
+	UINT32 line_index, run_index, glyph;
+	BOOL inked = FALSE;
+	relayout(layout);
+	for (line_index = 0; line_index < layout->line_count; ++line_index) {
+		const TextLine *line = &layout->lines[line_index];
+		const float baseline = line_top(layout, line_index) + line->baseline;
+		float pen = alignment_offset(layout, line->width);
+		for (run_index = 0; run_index < line->run_count; ++run_index) {
+			const TextRun *run = &line->runs[run_index];
+			DWRITE_FONT_METRICS font;
+			if (run->inline_object || !run->face) {
+				pen += run->width;
+				continue;
+			}
+			IDWriteFontFace_GetMetrics(run->face, &font);
+			for (glyph = 0; glyph < run->glyph_count; pen += run->advances[glyph++]) {
+				const float scale = run->size / (float)font.designUnitsPerEm;
+				DWRITE_GLYPH_METRICS design;
+				float ink[4];
+				if (FAILED(IDWriteFontFace_GetDesignGlyphMetrics(run->face, &run->glyphs[glyph], 1, &design, FALSE)))
+					continue;
+				ink[0] = pen + (float)design.leftSideBearing * scale;
+				ink[1] = baseline - (float)(design.verticalOriginY - design.topSideBearing) * scale;
+				ink[2] = pen + (float)((INT32)design.advanceWidth - design.rightSideBearing) * scale;
+				ink[3] = baseline - (float)(design.verticalOriginY - (INT32)design.advanceHeight + design.bottomSideBearing) * scale;
+				if (ink[0] >= ink[2] || ink[1] >= ink[3])
+					continue;
+				left = inked ? min(left, ink[0]) : ink[0];
+				top = inked ? min(top, ink[1]) : ink[1];
+				right = inked ? max(right, ink[2]) : ink[2];
+				bottom = inked ? max(bottom, ink[3]) : ink[3];
+				inked = TRUE;
+			}
+		}
+	}
+	metrics->left = -left;
+	metrics->top = -top;
+	metrics->right = right - layout->max_width;
+	metrics->bottom = bottom - layout->max_height;
 	return S_OK;
 }
 
@@ -1751,8 +1793,7 @@ static HRESULT STDMETHODCALLTYPE sign_metrics(IDWriteInlineObject *self, DWRITE_
 }
 static HRESULT STDMETHODCALLTYPE sign_overhang(IDWriteInlineObject *self, DWRITE_OVERHANG_METRICS *overhangs)
 {
-	memset(overhangs, 0, sizeof(*overhangs));
-	return S_OK;
+	return IDWriteTextLayout_GetOverhangMetrics(SIGN_OF(self)->layout, overhangs);
 }
 static HRESULT STDMETHODCALLTYPE sign_breaks(IDWriteInlineObject *self, DWRITE_BREAK_CONDITION *before, DWRITE_BREAK_CONDITION *after)
 {
