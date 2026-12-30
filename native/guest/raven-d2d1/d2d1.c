@@ -7228,6 +7228,7 @@ static void link_render(const struct link *link, const D2D1_RECT_L *area, float 
 /* ---- the system effects done here ----
  * Each works on its input's pixels in place. Those that change colors work on them unpremultiplied, as Direct2D's own do. */
 static float fpow(float x, float y);
+static float fexp(float x);
 
 /* Properties of system effects the headers here leave out, by their documented indices and values. */
 enum {
@@ -7620,8 +7621,9 @@ static void system_pixels(struct effect *effect, float *pixels, size_t count)
 	}
 }
 
+#include "system_effects.inc"
+
 /* What a system effect covers: a crop its rectangle of its input, a flood everything, a composite all its inputs, any other its input. */
-static float fexp(float x);
 
 /* How far a Gaussian blur reaches, in pixels: three standard deviations each way, as Direct2D documents the effect's output growing by
  * that much; no deviation is no blur. */

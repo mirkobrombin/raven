@@ -122,6 +122,7 @@
         "native/guest/raven-d2d1/d2d1_tables.h",
         "native/guest/raven-d2d1/shader_run.c",
         "native/guest/raven-d2d1/shader_run.h",
+        "native/guest/raven-d2d1/system_effects.inc",
         "native/guest/raven-d3d10/d3d10_1.c",
         "native/guest/raven-d3d11/d3d11.c",
         "native/guest/raven-d3d11/partner.c",
