@@ -837,3 +837,26 @@ static void neighbourhood_render(const struct neighbourhood *around, const struc
 			neighbourhood_pixel(around, pixels, &held, x, y, out + ((size_t)(y - area->top) * rect_width(area) + (x - area->left)) * 4);
 	FREE(pixels);
 }
+
+/* The border effect goes on past its input's edges, and the tile effect repeats a part of it: both cover everything. */
+static BOOL repeats_input(const CLSID *clsid) { return same_guid(clsid, &CLSID_D2D1Border) || same_guid(clsid, &CLSID_D2D1Tile); }
+
+static void repeat_input(struct effect *effect, const struct link *input, const D2D1_RECT_L *area, float *out, int depth)
+{
+	UINT32 modes[2] = {D2D1_BORDER_EDGE_MODE_CLAMP, D2D1_BORDER_EDGE_MODE_CLAMP};
+	D2D1_RECT_L tile;
+	D2D1_VECTOR_4F part = {0, 0, 100, 100};
+	if (same_guid(&effect->clsid, &CLSID_D2D1Tile)) {
+		effect_property(effect, D2D1_TILE_PROP_RECT, &part, sizeof(part));
+		tile.left = edge_nearest(part.x);
+		tile.top = edge_nearest(part.y);
+		tile.right = edge_nearest(part.z);
+		tile.bottom = edge_nearest(part.w);
+		border_render(D2D1_EXTEND_MODE_WRAP, D2D1_EXTEND_MODE_WRAP, &tile, input, area, out, depth);
+		return;
+	}
+	/* The edge modes are numbered as the extend modes of brushes are. */
+	effect_property(effect, D2D1_BORDER_PROP_EDGE_MODE_X, &modes[0], sizeof(modes[0]));
+	effect_property(effect, D2D1_BORDER_PROP_EDGE_MODE_Y, &modes[1], sizeof(modes[1]));
+	border_render((D2D1_EXTEND_MODE)modes[0], (D2D1_EXTEND_MODE)modes[1], NULL, input, area, out, depth);
+}

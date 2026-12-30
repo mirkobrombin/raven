@@ -7107,15 +7107,18 @@ static LONG border_coordinate(LONG at, LONG start, LONG end, D2D1_EXTEND_MODE mo
 	return at < start ? start : at >= end ? end - 1 : at;
 }
 
-static void border_render(const struct transform_node *border, const struct link *link, const D2D1_RECT_L *area, float *out, int depth)
+static void border_render(D2D1_EXTEND_MODE extend_x, D2D1_EXTEND_MODE extend_y, const D2D1_RECT_L *tile, const struct link *link,
+	const D2D1_RECT_L *area, float *out, int depth)
 {
 	D2D1_RECT_L covered, source;
 	float *pixels;
 	LONG x, y;
 	if (!link_bounds(link, &covered, depth) || rect_empty(&covered))
 		return;
+	if (tile)
+		covered = *tile;
 	/* Tiles and mirror images repeat the whole input; edges only the input's pixels nearest the area. */
-	if (border->extend_x == D2D1_EXTEND_MODE_CLAMP && border->extend_y == D2D1_EXTEND_MODE_CLAMP) {
+	if (extend_x == D2D1_EXTEND_MODE_CLAMP && extend_y == D2D1_EXTEND_MODE_CLAMP) {
 		source.left = max(min(area->left, covered.right - 1), covered.left);
 		source.top = max(min(area->top, covered.bottom - 1), covered.top);
 		source.right = min(max(area->right, covered.left + 1), covered.right);
@@ -7127,8 +7130,8 @@ static void border_render(const struct transform_node *border, const struct link
 	link_render(link, &source, pixels, depth);
 	for (y = area->top; y < area->bottom; ++y)
 		for (x = area->left; x < area->right; ++x) {
-			const LONG sx = border_coordinate(x, source.left, source.right, border->extend_x);
-			const LONG sy = border_coordinate(y, source.top, source.bottom, border->extend_y);
+			const LONG sx = border_coordinate(x, source.left, source.right, extend_x);
+			const LONG sy = border_coordinate(y, source.top, source.bottom, extend_y);
 			memcpy(out + (((size_t)(y - area->top) * rect_width(area)) + (x - area->left)) * 4,
 				pixels + (((size_t)(sy - source.top) * rect_width(&source)) + (sx - source.left)) * 4, 4 * sizeof(float));
 		}
@@ -7186,7 +7189,7 @@ static void node_render(struct effect_graph *graph, INT32 index, const struct li
 	}
 	case NODE_BORDER:
 		if (count && linked[0])
-			border_render(made, &links[0], area, out, depth + 1);
+			border_render(made->extend_x, made->extend_y, NULL, &links[0], area, out, depth + 1);
 		break;
 	default:
 		break;
@@ -7621,7 +7624,7 @@ static BOOL system_bounds(struct effect *effect, const struct link *inputs, UINT
 	struct placement placed;
 	UINT32 input;
 	*bounds = nothing;
-	if (same_guid(&effect->clsid, &CLSID_D2D1Flood)) {
+	if (same_guid(&effect->clsid, &CLSID_D2D1Flood) || (count && repeats_input(&effect->clsid))) {
 		*bounds = everything;
 		return TRUE;
 	}
@@ -7652,8 +7655,7 @@ static BOOL system_bounds(struct effect *effect, const struct link *inputs, UINT
 	if (same_guid(&effect->clsid, &CLSID_D2D1Crop)) {
 		D2D1_VECTOR_4F crop;
 		if (effect_property(effect, D2D1_CROP_PROP_RECT, &crop, sizeof(crop))) {
-			const D2D1_RECT_L kept = {crop.x <= -2147483520.0f ? INFINITE_LEFT : (LONG)crop.x, crop.y <= -2147483520.0f ? INFINITE_LEFT : (LONG)crop.y,
-				crop.z >= 2147483520.0f ? INFINITE_RIGHT : (LONG)crop.z, crop.w >= 2147483520.0f ? INFINITE_RIGHT : (LONG)crop.w};
+			const D2D1_RECT_L kept = {edge_nearest(crop.x), edge_nearest(crop.y), edge_nearest(crop.z), edge_nearest(crop.w)};
 			*bounds = rect_intersect(bounds, &kept);
 		}
 	}
@@ -7693,6 +7695,10 @@ static void system_render(struct effect *effect, const struct link *inputs, UINT
 	}
 	if (!count)
 		return;
+	if (repeats_input(&effect->clsid)) {
+		repeat_input(effect, &inputs[0], area, out, depth);
+		return;
+	}
 	if (placement_of(effect, &placed)) {
 		placement_render(&placed, &inputs[0], area, out, depth);
 		return;
