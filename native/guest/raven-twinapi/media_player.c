@@ -814,3 +814,91 @@ static void free_player(struct object *base)
 static const struct kind player_kind = {"MediaPlayer", L"Windows.Media.Playback.MediaPlayer", player_iids, free_player};
 
 /* ---- Its session ---- */
+
+#define SESSION_EVENT(name, event) \
+	static HRESULT WINAPI add_##name(void *iface, void *handler, INT64 *token) { return listeners_add(&session_core(iface)->events[event], handler, token); } \
+	static HRESULT WINAPI remove_##name(void *iface, INT64 token) { return listeners_remove(&session_core(iface)->events[event], token); }
+SESSION_EVENT(session_state, SESSION_STATE)
+SESSION_EVENT(session_rate, SESSION_RATE)
+SESSION_EVENT(session_seek, SESSION_SEEK)
+SESSION_EVENT(session_buffering, SESSION_BUFFERING_STARTED)
+SESSION_EVENT(session_buffered, SESSION_BUFFERING_ENDED)
+SESSION_EVENT(session_progress, SESSION_BUFFERING)
+SESSION_EVENT(session_download, SESSION_DOWNLOAD)
+SESSION_EVENT(session_length, SESSION_LENGTH)
+SESSION_EVENT(session_position, SESSION_POSITION)
+SESSION_EVENT(session_size, SESSION_SIZE)
+
+static HRESULT WINAPI session_player(void *iface, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	struct player *const player = living(session_core(iface));
+	*out = player ? face_of(&player->base, 0) : NULL;
+	return S_OK;
+}
+
+static HRESULT WINAPI session_length(void *iface, INT64 *out) { return get_length(session_core(iface), out); }
+static HRESULT WINAPI session_position(void *iface, INT64 *out) { return get_position(session_core(iface), out); }
+static HRESULT WINAPI session_set_position(void *iface, INT64 value) { return set_position(session_core(iface), value); }
+static HRESULT WINAPI session_state(void *iface, INT32 *out) { return get_state(session_core(iface), out); }
+static HRESULT WINAPI session_can(void *iface, boolean *out) { return is_open(session_core(iface), out); }
+static HRESULT WINAPI session_rate(void *iface, double *out) { return get_rate(session_core(iface), out); }
+static HRESULT WINAPI session_set_rate(void *iface, double value) { return set_rate(session_core(iface), value); }
+static HRESULT WINAPI session_progress(void *iface, double *out) { return get_progress(session_core(iface), out); }
+
+static HRESULT natural_size(struct core *core, UINT32 *width, UINT32 *height)
+{
+	DWORD wide = 0, high = 0;
+	ENGINE_OR_LEAVE(core);
+	/* Zero until the film is open, and for sound alone. */
+	IMFMediaEngineEx_GetNativeVideoSize(engine, &wide, &high);
+	*width = wide;
+	*height = high;
+	return S_OK;
+}
+
+static HRESULT WINAPI session_height(void *iface, UINT32 *out)
+{
+	UINT32 other;
+	return out ? natural_size(session_core(iface), &other, out) : E_POINTER;
+}
+
+static HRESULT WINAPI session_width(void *iface, UINT32 *out)
+{
+	UINT32 other;
+	return out ? natural_size(session_core(iface), out, &other) : E_POINTER;
+}
+
+static HRESULT WINAPI session_part(void *iface, struct part *out) { return out ? (*out = (struct part){0, 0, 1, 1}, S_OK) : E_POINTER; }
+
+static HRESULT WINAPI session_set_part(void *iface, struct part part)
+{
+	return part.x || part.y || part.width != 1 || part.height != 1 ? missing("MediaPlaybackSession.NormalizedSourceRect") : S_OK;
+}
+
+static HRESULT WINAPI session_packing(void *iface, INT32 *out) { return out ? (*out = 0, S_OK) : E_POINTER; }
+static HRESULT WINAPI session_set_packing(void *iface, INT32 value) { return value ? missing("MediaPlaybackSession.StereoscopicVideoPackingMode") : S_OK; }
+
+TABLE(session_table, 0, INSPECTABLE, EVENT(session_state), EVENT(session_rate), EVENT(session_seek), EVENT(session_buffering),
+	EVENT(session_buffered), EVENT(session_progress), EVENT(session_download), EVENT(session_length), EVENT(session_position),
+	EVENT(session_size), (const void *)session_player, (const void *)session_length, (const void *)session_position,
+	(const void *)session_set_position, (const void *)session_state, (const void *)session_can, (const void *)session_can,
+	(const void *)player_no, (const void *)session_rate, (const void *)session_set_rate, (const void *)session_progress,
+	(const void *)session_progress, (const void *)session_height, (const void *)session_width, (const void *)session_part,
+	(const void *)session_set_part, (const void *)session_packing, (const void *)session_set_packing);
+static const struct face_iid session_iids[] = {{&iid_session, 0}, {NULL, 0}};
+static void free_session(struct object *base) { core_release(((struct session *)base)->core); }
+static const struct kind session_kind = {"MediaPlaybackSession", L"Windows.Media.Playback.MediaPlaybackSession", session_iids, free_session};
+
+/* ---- Its commands: the keys of a keyboard and of the desktop, which do not reach a player here ---- */
+
+static HRESULT WINAPI commands_enabled(void *iface, boolean *out) { return answer_flag(out, ((struct session *)owner(iface))->enabled); }
+
+static HRESULT WINAPI commands_set_enabled(void *iface, boolean value)
+{
+	((struct session *)owner(iface))->enabled = value != 0;
+	return S_OK;
+}
+
+static HRESULT WINAPI commands_behavior(void *iface, void **out) { return missing("MediaPlaybackCommandManager's behaviors"); }
