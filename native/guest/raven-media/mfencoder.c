@@ -520,3 +520,88 @@ static HRESULT WINAPI transform_message(IMFTransform *face, MFT_MESSAGE_TYPE mes
 	LeaveCriticalSection(&self->lock);
 	return status;
 }
+
+static HRESULT take_picture(encoder *self, IMFSample *sample)
+{
+	const UINT32 size = picture_size(&self->track.given);
+	RavenMediaSampleAbout about = {-1, -1, size, TRUE, FALSE, 0};
+	IMFMediaBuffer *buffer;
+	LONGLONG time;
+	BYTE *bytes;
+	DWORD length;
+	HRESULT status = IMFSample_ConvertToContiguousBuffer(sample, &buffer);
+	if (FAILED(status))
+		return status;
+	if (SUCCEEDED(IMFSample_GetSampleTime(sample, &time)))
+		about.time = time;
+	if (SUCCEEDED(IMFSample_GetSampleDuration(sample, &time)))
+		about.duration = time;
+	if (SUCCEEDED(status = IMFMediaBuffer_Lock(buffer, &bytes, NULL, &length))) {
+		if (length < size)
+			status = MF_E_BUFFERTOOSMALL;
+		else if (!self->media && !(self->media = open_stream(self, &self->track, self->profile)))
+			status = MF_E_TRANSFORM_TYPE_NOT_SET;
+		else if (SUCCEEDED(status = put_picture(self, self->media, &about, bytes)))
+			++self->inside;
+		IMFMediaBuffer_Unlock(buffer);
+	}
+	IMFMediaBuffer_Release(buffer);
+	return status;
+}
+
+static HRESULT WINAPI transform_input(IMFTransform *face, DWORD stream, IMFSample *sample, DWORD flags)
+{
+	encoder *const self = owner(face);
+	HRESULT status;
+	if (!sample || flags)
+		return E_INVALIDARG;
+	if (stream)
+		return MF_E_INVALIDSTREAMNUMBER;
+	EnterCriticalSection(&self->lock);
+	status = !self->types[TAKES] || !self->types[MAKES] ? MF_E_TRANSFORM_TYPE_NOT_SET : self->draining ? MF_E_NOTACCEPTING : take_picture(self, sample);
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
+
+static void describe_sample(IMFSample *sample, const RavenMediaEncodedAbout *about)
+{
+	IMFSample_SetSampleTime(sample, max(about->time, 0));
+	if (about->duration >= 0)
+		IMFSample_SetSampleDuration(sample, about->duration);
+	if (about->decode_time != INT64_MIN)
+		IMFSample_SetUINT64(sample, &MFSampleExtension_DecodeTimestamp, about->decode_time);
+	IMFSample_SetUINT32(sample, &MFSampleExtension_CleanPoint, about->key != 0);
+}
+
+static HRESULT give_sample(encoder *self, IMFSample *sample)
+{
+	/* An encoder that keeps no pictures back has one for each that went in, only a moment later. */
+	const BOOL wait = self->draining || (self->settings[AT_ONCE] && self->inside);
+	RavenMediaEncodedAbout about;
+	IMFMediaBuffer *buffer;
+	DWORD state, room;
+	BYTE *bytes;
+	HRESULT status = IMFSample_GetBufferByIndex(sample, 0, &buffer);
+	if (FAILED(status))
+		return E_INVALIDARG;
+	if (SUCCEEDED(status = IMFMediaBuffer_Lock(buffer, &bytes, &room, NULL))) {
+		state = next_sample(self, self->media, wait, &about, bytes, room);
+		if (state == RAVEN_MEDIA_READY && about.size > room)
+			status = MF_E_BUFFERTOOSMALL;
+		else if (state == RAVEN_MEDIA_READY && !self->header)
+			read_header(self, bytes, about.size);
+		IMFMediaBuffer_Unlock(buffer);
+		if (state != RAVEN_MEDIA_READY)
+			status = state == RAVEN_MEDIA_FAILED ? E_FAIL : MF_E_TRANSFORM_NEED_MORE_INPUT;
+		/* All of the stream is out. Another picture begins the next one. */
+		if (state == RAVEN_MEDIA_ENDED)
+			close_stream(self);
+	}
+	if (SUCCEEDED(status)) {
+		self->inside -= self->inside != 0;
+		IMFMediaBuffer_SetCurrentLength(buffer, about.size);
+		describe_sample(sample, &about);
+	}
+	IMFMediaBuffer_Release(buffer);
+	return status;
+}
