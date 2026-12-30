@@ -92,3 +92,97 @@ static HRESULT WINAPI codec_values(ICodecAPI *face, const GUID *id, VARIANT **va
 	}
 	return S_OK;
 }
+
+static HRESULT WINAPI codec_default(ICodecAPI *face, const GUID *id, VARIANT *value)
+{
+	const setting which = find(id);
+	if (!value)
+		return E_POINTER;
+	if (which == SETTINGS)
+		return E_NOTIMPL;
+	answer(value, which, rules[which].usual);
+	return S_OK;
+}
+
+static HRESULT WINAPI codec_get(ICodecAPI *face, const GUID *id, VARIANT *value)
+{
+	encoder *const self = owner(face);
+	const setting which = find(id);
+	UINT32 now;
+	if (!value)
+		return E_POINTER;
+	if (which == SETTINGS)
+		return E_NOTIMPL;
+	EnterCriticalSection(&self->lock);
+	now = self->settings[which];
+	/* The bitrate of the type counts until another one is set. */
+	if (which == MEAN_RATE && !now)
+		now = self->track.kept.bits_per_second;
+	LeaveCriticalSection(&self->lock);
+	answer(value, which, now);
+	return S_OK;
+}
+
+static HRESULT WINAPI codec_set(ICodecAPI *face, const GUID *id, VARIANT *value)
+{
+	encoder *const self = owner(face);
+	const setting which = find(id);
+	HRESULT status = S_OK;
+	UINT32 wanted;
+	if (!value)
+		return E_POINTER;
+	if (which == SETTINGS)
+		return E_NOTIMPL;
+	if (V_VT(value) == VT_BOOL)
+		wanted = V_BOOL(value) != VARIANT_FALSE;
+	else if (V_VT(value) == VT_UI4)
+		wanted = V_UI4(value);
+	else
+		return E_INVALIDARG;
+	if (wanted < rules[which].least || wanted > rules[which].most)
+		return E_INVALIDARG;
+	EnterCriticalSection(&self->lock);
+	if (self->media)
+		status = E_FAIL;
+	else {
+		self->settings[which] = wanted;
+		forget_header(self);
+	}
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
+
+static HRESULT WINAPI codec_follow(ICodecAPI *face, const GUID *id, LONG_PTR data) { return E_NOTIMPL; }
+static HRESULT WINAPI codec_unfollow(ICodecAPI *face, const GUID *id) { return E_NOTIMPL; }
+
+static HRESULT WINAPI codec_defaults(ICodecAPI *face)
+{
+	encoder *const self = owner(face);
+	HRESULT status = S_OK;
+	EnterCriticalSection(&self->lock);
+	if (self->media)
+		status = E_FAIL;
+	else
+		default_settings(self);
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
+
+/* No setting changes another one. */
+static HRESULT WINAPI codec_set_telling(ICodecAPI *face, const GUID *id, VARIANT *value, GUID **changed, ULONG *count)
+{
+	if (!changed || !count)
+		return E_POINTER;
+	*changed = NULL;
+	*count = 0;
+	return codec_set(face, id, value);
+}
+
+static HRESULT WINAPI codec_defaults_telling(ICodecAPI *face, GUID **changed, ULONG *count) { return E_NOTIMPL; }
+static HRESULT WINAPI codec_store(ICodecAPI *face, IStream *stream) { return E_NOTIMPL; }
+static HRESULT WINAPI codec_load(ICodecAPI *face, IStream *stream) { return E_NOTIMPL; }
+static HRESULT WINAPI codec_load_telling(ICodecAPI *face, IStream *stream, GUID **changed, ULONG *count) { return E_NOTIMPL; }
+
+ICodecAPIVtbl codec_table = {codec_query, codec_reference, codec_release, codec_supported, codec_modifiable, codec_range, codec_values,
+	codec_default, codec_get, codec_set, codec_follow, codec_unfollow, codec_defaults, codec_set_telling, codec_defaults_telling, codec_store,
+	codec_load, codec_load_telling};
