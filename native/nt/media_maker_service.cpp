@@ -24,6 +24,16 @@ public:
 	std::vector<RavenMediaStreamAbout> given;
 	// The next bytes of the file, when the guest asked about them and has not taken them yet.
 	std::optional<MediaEncoder::Piece> next;
+
+	// Takes the next piece unless one waits already; whether there is one now.
+	MediaEncoder::State look()
+	{
+		MediaEncoder::Piece piece;
+		const auto state = next ? MediaEncoder::State::ready : encoder->take(piece);
+		if (!next && state == MediaEncoder::State::ready)
+			next = std::move(piece);
+		return state;
+	}
 };
 
 // The first of some elements the host has. Hosts differ in the encoders they come with.
@@ -169,6 +179,7 @@ uint32_t state_code(MediaEncoder::State state)
 	}
 }
 
+int64_t units(int64_t nanoseconds) { return nanoseconds < 0 ? -1 : (nanoseconds + 50) / 100; }
 int64_t nanoseconds(int64_t units) { return units < 0 || units > INT64_MAX / 100 ? -1 : units * 100; }
 
 }
@@ -240,19 +251,29 @@ void register_media_maker_service(ApiRegistry &registry, KernelContext &context)
 		call.ret(1);
 	});
 	add("RavenMediaMade", 4, RAVEN_MEDIA_FAILED, [](ApiCall &call, GuestMovie &movie) {
-		if (!movie.next) {
-			MediaEncoder::Piece piece;
-			const auto state = movie.encoder->take(piece);
-			if (state != MediaEncoder::State::ready) {
-				call.ret(state_code(state));
-				return;
-			}
-			movie.next = std::move(piece);
+		if (const auto state = movie.look(); state != MediaEncoder::State::ready) {
+			call.ret(state_code(state));
+			return;
 		}
 		const RavenMediaRange range{movie.next->offset, uint32_t(movie.next->bytes.size()), 0};
 		call.write(call[1], {reinterpret_cast<const uint8_t *>(&range), sizeof range});
 		if (call[2] && call.u32(3) >= range.length) {
 			call.write(call[2], movie.next->bytes);
+			movie.next.reset();
+		}
+		call.ret(RAVEN_MEDIA_READY);
+	});
+	add("RavenMediaEncoded", 4, RAVEN_MEDIA_FAILED, [](ApiCall &call, GuestMovie &movie) {
+		if (const auto state = movie.look(); state != MediaEncoder::State::ready) {
+			call.ret(state_code(state));
+			return;
+		}
+		const auto &sample = *movie.next;
+		const RavenMediaEncodedAbout about{units(sample.time), units(sample.duration), 
+			sample.decode_time == INT64_MIN ? INT64_MIN : sample.decode_time / 100, uint32_t(sample.bytes.size()), sample.key};
+		call.write(call[1], {reinterpret_cast<const uint8_t *>(&about), sizeof about});
+		if (call[2] && call.u32(3) >= about.size) {
+			call.write(call[2], sample.bytes);
 			movie.next.reset();
 		}
 		call.ret(RAVEN_MEDIA_READY);

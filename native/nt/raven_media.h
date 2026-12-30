@@ -63,6 +63,20 @@ typedef struct RavenMediaTrack {
 	RavenMediaStreamAbout given, kept;
 } RavenMediaTrack;
 
+/* How pictures are encoded: at a bitrate or for a quality up to 100, with a whole picture at least every so many, so many pictures between two
+ * others that need both, for players of a profile, which has the number of the format's own, and with so much care up to 100. Zero leaves
+ * the distance and the profile to the encoder. */
+enum { RAVEN_MEDIA_BY_BITRATE, RAVEN_MEDIA_BY_QUALITY };
+typedef struct RavenMediaEncoding {
+	uint32_t mode, quality, distance, between, profile, at_once, care, unused;
+} RavenMediaEncoding;
+
+/* An encoded sample. One that others need is decoded before it is shown, the first even before zero; INT64_MIN when that is not known. */
+typedef struct RavenMediaEncodedAbout {
+	int64_t time, duration, decode_time;
+	uint32_t size, key;
+} RavenMediaEncodedAbout;
+
 typedef struct RavenMediaSampleAbout {
 	int64_t time, duration;
 	uint32_t size, key, gap, unused;
@@ -70,7 +84,8 @@ typedef struct RavenMediaSampleAbout {
 
 #ifdef __cplusplus
 static_assert(sizeof(RavenMediaRange) == 16 && sizeof(RavenMediaAbout) == 16 && sizeof(RavenMediaStreamAbout) == 56 && sizeof(RavenMediaChoice) == 32 &&
-	sizeof(RavenMediaSampleAbout) == 32 && sizeof(RavenMediaTrack) == 112, "the media structures have one layout for every guest");
+	sizeof(RavenMediaSampleAbout) == 32 && sizeof(RavenMediaTrack) == 112 && sizeof(RavenMediaEncoding) == 32 && sizeof(RavenMediaEncodedAbout) == 32,
+	"the media structures have one layout for every guest");
 #endif
 
 #ifdef _WIN32
@@ -98,4 +113,9 @@ __declspec(dllimport) BOOL WINAPI RavenMediaEnd(HANDLE media, DWORD track);
 /* The next bytes of the file and where they belong, which may be over earlier ones. They stay the next ones until they are taken, which
  * needs room for all of them. RAVEN_MEDIA_ENDED when the file is whole. */
 __declspec(dllimport) DWORD WINAPI RavenMediaMade(HANDLE media, RavenMediaRange *range, BYTE *bytes, DWORD room);
+
+/* A stream of pictures encoded without a file around it: the samples go in as track 0 of a file that is made, and come out one by one. */
+__declspec(dllimport) HANDLE WINAPI RavenMediaEncode(const RavenMediaTrack *track, const RavenMediaEncoding *how, HANDLE event);
+/* The next encoded sample, which stays the next one until its bytes are taken. */
+__declspec(dllimport) DWORD WINAPI RavenMediaEncoded(HANDLE media, RavenMediaEncodedAbout *about, BYTE *bytes, DWORD room);
 #endif
