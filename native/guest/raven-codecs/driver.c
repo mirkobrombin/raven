@@ -181,6 +181,7 @@ static LRESULT compress(instance *self, const ICCOMPRESS *about)
 	if (fits)
 		return fits;
 	const BOOL whole = about->dwFlags & ICCOMPRESS_KEYFRAME || !about->lpPrev || !about->lpbiPrev;
+	self->asked = about->dwQuality <= ICQUALITY_HIGH ? about->dwQuality : self->quality;
 	about->lpbiOutput->biSizeImage = self->kind->pack(self, about->lpbiInput, about->lpInput, whole ? NULL : about->lpPrev, about->lpbiOutput->biBitCount, about->lpOutput);
 	if (about->lpckid)
 		*about->lpckid = cktypeDIBcompressed;

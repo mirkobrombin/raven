@@ -192,7 +192,7 @@ static BYTE *put_skip(BYTE *at, DWORD *count)
 static DWORD pack(instance *self, const BITMAPINFOHEADER *in, const BYTE *bits, const BYTE *before, WORD depth, BYTE *out)
 {
 	/* What the eye is asked to forgive: none of it at the highest quality. */
-	const int lost = (int)(10000 - min(self->quality, 10000)) / 50, slack = lost * lost / 4 * 10;
+	const int lost = (int)(10000 - min(self->asked, 10000)) / 50, slack = lost * lost / 4 * 10;
 	BYTE *at = out;
 	DWORD kept = 0;
 	for (LONG top = 0; top + 4 <= in->biHeight; top += 4)

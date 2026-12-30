@@ -20,6 +20,8 @@ typedef struct codec codec;
 typedef struct {
 	const codec *kind;
 	DWORD quality;
+	/* How the picture being packed is to look, which its call says. */
+	DWORD asked;
 	/* What a decoder remembers from one picture to the next. */
 	void *memory;
 } instance;
