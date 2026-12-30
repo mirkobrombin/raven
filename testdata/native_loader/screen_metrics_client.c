@@ -71,7 +71,8 @@ static int number(const char **cursor)
 static int metrics(int width, int height, HDC screen)
 {
 	if (GetSystemMetrics(SM_CXSCREEN) != width || GetSystemMetrics(SM_CYSCREEN) != height ||
-		GetSystemMetrics(SM_CXVIRTUALSCREEN) != width || GetSystemMetrics(SM_CYVIRTUALSCREEN) != height) {
+		(GetSystemMetrics(SM_CMONITORS) == 1 ? GetSystemMetrics(SM_CXVIRTUALSCREEN) != width || GetSystemMetrics(SM_CYVIRTUALSCREEN) != height :
+			GetSystemMetrics(SM_CXVIRTUALSCREEN) <= width || GetSystemMetrics(SM_CYVIRTUALSCREEN) < height)) {
 		OutputDebugStringA("Screen metric API mismatch");
 		return 1;
 	}
