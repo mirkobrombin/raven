@@ -392,7 +392,9 @@ private:
 	std::vector<uint8_t> told_cursor;
 	// In the holder's process: the guests shown, inside the client area of `holder` or as popups at their place on the screen; what each
 	// process drew over a holder, and where it was last told the holder is.
-	struct Guest { uint64_t holder; uint32_t process; DesktopRect place; bool popup=false; uint32_t seen=0; };
+	// A drop-down menu is no window: its key here holds its process and its number there, `menu` is the guest it belongs to, which gets its
+	// events, and it opens on the surface of `parent`.
+	struct Guest { uint64_t holder; uint32_t process; DesktopRect place; bool popup=false; uint32_t seen=0; uint64_t menu=0,parent=0; };
 	std::map<uint64_t,Guest> guests;
 	struct GuestDrawing { uint32_t seen=0; DesktopRect told{}; bool shown=false; };
 	std::map<std::pair<uint64_t,uint32_t>,GuestDrawing> guest_drawings;
@@ -421,6 +423,10 @@ private:
 	// False for a menu, or the number of one, that no holder shows.
 	bool lend_menu(const MenuPopup &popup);
 	bool take_back_menu(uint64_t handle);
+	void take_menu(uint64_t holder,uint32_t process_id,const std::vector<uint8_t> &data);
+	void drop_guest_menus(uint64_t holder,uint32_t process_id);
+	// The menu of a guest opened last, 0 with none open.
+	uint64_t open_guest_menu() const;
 	void tell_places(uint64_t handle,Holder &holder);
 	void tell_guest(uint64_t window,uint64_t news,const std::vector<uint8_t> &data);
 	void tell_focus(uint64_t handle);

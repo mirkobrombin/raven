@@ -304,20 +304,28 @@ void NativeWindows::import_guest_frames(bool poll)
 					lay_guest(holder, guest.place, pixels, width, height);
 		}, process_id);
 	}
-	if (!poll || !presentation.owned_popup)
+	if (!poll)
 		return;
 	for (auto &[window, guest] : guests) {
-		if (!guest.popup)
+		const auto &show = guest.menu ? presentation.popup : presentation.owned_popup;
+		if (!guest.popup || !show)
 			continue;
 		const auto root = objects.window_root(guest.holder);
 		const auto *top = std::as_const(objects).window(root);
 		if (!top || !objects.window_visible(root))
 			continue;
-		take_foreign_frame(window, guest.seen, [&, handle = window, place = guest.place](const uint8_t *pixels, uint32_t width, uint32_t height) {
+		const auto above = guests.find(guest.parent);
+		const auto corner = above != guests.end() ? above->second.place : top->outer;
+		const auto parent = above != guests.end() ? above->first : root;
+		take_foreign_frame(window, guest.seen, [&, handle = window, place = guest.place, menu = guest.menu != 0](const uint8_t *pixels,
+			uint32_t width, uint32_t height) {
 			try {
-				presentation.owned_popup(handle, root, place.left - top->outer.left, place.top - top->outer.top, width, height,
-					{pixels, size_t(width) * height * 4});
-			} catch (const std::exception &) {}
+				show(handle, parent, place.left - corner.left, place.top - corner.top, width, height, {pixels, size_t(width) * height * 4});
+			} catch (const std::exception &) {
+				// A menu the host does not show is closed, or its program would wait for a choice nobody can make.
+				if (menu)
+					send_guest_event(handle, {handle, 0, 0, 0, DesktopEventKind::popup_done});
+			}
 		}, guest.process);
 	}
 }
@@ -411,6 +419,59 @@ bool NativeWindows::take_back_menu(uint64_t handle)
 	return true;
 }
 
+void NativeWindows::take_menu(uint64_t holder, uint32_t process_id, const std::vector<uint8_t> &data)
+{
+	Unpacker reader{data};
+	PackedMenu menu;
+	const auto *window = std::as_const(objects).window(holder);
+	if (!reader.take(menu) || !window)
+		return;
+	const auto key = menu_key(process_id, menu.menu);
+	if (menu.width <= 0 || menu.height <= 0) {
+		forget_guest(key);
+		if (guests.erase(key) && presentation.remove)
+			presentation.remove(key);
+		return;
+	}
+	const auto above = guests.find(menu.parent);
+	if (menu.parent != holder && above == guests.end())
+		return;
+	const int32_t x = menu.x + (above != guests.end() ? above->second.place.left : window->x),
+		y = menu.y + (above != guests.end() ? above->second.place.top : window->y);
+	// A guest without the keyboard has not heard of its layout, and its menu takes the keys.
+	if (!guest_focus && !open_guest_menu() && !host_keymap.empty()) {
+		guests[key] = {holder, process_id, {}, true, 0, menu.guest};
+		DesktopEvent layout{0, 0, 0, 0, DesktopEventKind::keymap};
+		layout.keymap = host_keymap;
+		send_guest_event(key, layout);
+	}
+	guests[key] = {holder, process_id, {x, y, x + menu.width, y + menu.height}, true, 0, menu.guest, menu.parent};
+	guest_drawings.try_emplace({holder, process_id});
+}
+
+// The menus of a process that is gone, the one opened last first, as a compositor wants popups closed.
+void NativeWindows::drop_guest_menus(uint64_t holder, uint32_t process_id)
+{
+	for (auto entry = guests.end(); entry != guests.begin();) {
+		--entry;
+		const auto key = entry->first;
+		if (!entry->second.menu || entry->second.holder != holder || (process_id && entry->second.process != process_id))
+			continue;
+		forget_guest(key);
+		entry = guests.erase(entry);
+		if (presentation.remove)
+			presentation.remove(key);
+	}
+}
+
+uint64_t NativeWindows::open_guest_menu() const
+{
+	for (auto entry = guests.rbegin(); entry != guests.rend(); ++entry)
+		if (entry->second.menu)
+			return entry->first;
+	return 0;
+}
+
 // A guest that is gone holds neither the pointer nor the keyboard.
 void NativeWindows::forget_guest(uint64_t handle)
 {
@@ -445,6 +506,7 @@ void NativeWindows::take_guest_news(uint64_t window, uint64_t news, uint64_t sen
 	switch (news) {
 	case news_places: take_places(window, process_id, data); break;
 	case news_popup: take_popup(window, process_id, data); break;
+	case news_menu: take_menu(window, process_id, data); break;
 	case news_focus:
 		if (uint64_t guest = 0; reader.take(guest))
 			focus_guest(window, guest);
@@ -574,7 +636,7 @@ void NativeWindows::tend_guests()
 		const auto process_id = entry->first.second;
 		const auto *window = std::as_const(objects).window(holder);
 		const auto guest = std::find_if(guests.begin(), guests.end(),
-			[&](const auto &item) { return item.second.holder == holder && item.second.process == process_id; });
+			[&](const auto &item) { return item.second.holder == holder && item.second.process == process_id && !item.second.menu; });
 		if (!window || (look && guest != guests.end() && !foreign_window_owner(guest->first))) {
 			drop_guests(holder, process_id);
 			withdraw_drawing(holder, process_id);
@@ -598,6 +660,7 @@ void NativeWindows::tend_guests()
 
 void NativeWindows::drop_guests(uint64_t holder, uint32_t process_id)
 {
+	drop_guest_menus(holder, process_id);
 	for (auto entry = guests.begin(); entry != guests.end();) {
 		const auto [handle, guest] = *entry;
 		if (guest.holder != holder || (process_id && guest.process != process_id)) {
@@ -689,13 +752,15 @@ uint64_t NativeWindows::holder_of(uint64_t guest) const
 
 void NativeWindows::send_guest_event(uint64_t guest, const DesktopEvent &event)
 {
+	const auto found = guests.find(guest);
+	const bool menu = found != guests.end() && found->second.menu;
 	std::vector<uint8_t> data;
 	pack(data, PackedEvent{event.wparam, event.lparam, uint32_t(event.kind), event.message, uint32_t(event.held_keys.size()),
-		uint32_t(event.keymap.size()), event.x, event.y});
+		uint32_t(event.keymap.size()), event.x, event.y, menu ? uint64_t(uint32_t(guest)) : 0});
 	for (const auto key : event.held_keys)
 		pack(data, key);
 	data.insert(data.end(), event.keymap.begin(), event.keymap.end());
-	tell_guest(guest, news_event, data);
+	tell_guest(menu ? found->second.menu : guest, news_event, data);
 }
 
 // An event of the holder's host window arrives in the guest's process as one of its own: positions are those in the holder's client
