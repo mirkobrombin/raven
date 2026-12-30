@@ -7659,6 +7659,14 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_custom_target(button_focus_fixture${width} ALL DEPENDS ${button_focus_client})
                     add_test(NAME native_button_focus_x${width} COMMAND raven --run-process --execution=native ${button_focus_client})
                     set_tests_properties(native_button_focus_x${width} PROPERTIES TIMEOUT 20 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                    set(reserved_values_client ${CMAKE_CURRENT_BINARY_DIR}/reserved-values${width}.exe)
+                    add_custom_command(OUTPUT ${reserved_values_client}
+                        COMMAND ${webservices_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${webservices_entry},--no-insert-timestamp
+                            -o ${reserved_values_client} ${LOADER_SOURCES}/reserved_values_client.c -lkernel32
+                        DEPENDS ${LOADER_SOURCES}/reserved_values_client.c VERBATIM)
+                    add_custom_target(reserved_values_fixture${width} ALL DEPENDS ${reserved_values_client})
+                    add_test(NAME native_reserved_values_x${width} COMMAND raven --run-process --execution=native ${reserved_values_client})
+                    set_tests_properties(native_reserved_values_x${width} PROPERTIES TIMEOUT 20 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                     set(active_stacking_client ${CMAKE_CURRENT_BINARY_DIR}/active-stacking${width}.exe)
                     add_custom_command(OUTPUT ${active_stacking_client}
                         COMMAND ${webservices_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector
