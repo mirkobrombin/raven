@@ -97,7 +97,7 @@ jobs:
           mkdir -p /opt/ci/evidence/html
           find /opt/ci/net-prefix -name '*Setup_*.html' -exec cp {} /opt/ci/evidence/html/ \; || true
           find /opt/ci/net-prefix/drive_c -maxdepth 2 -newer /opt/ci/NDP481-x86-x64-AllOS-ENU.exe | head -50
-          zstd -q --rm -10 /opt/ci/evidence/setup.txt
+          gzip -6 /opt/ci/evidence/setup.txt
           ls -la /opt/ci/evidence
 
       - name: Upload evidence
