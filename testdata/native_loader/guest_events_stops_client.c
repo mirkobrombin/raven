@@ -32,25 +32,31 @@ static DWORD WINAPI several_waiter(void *parameter)
 	return 0;
 }
 
-/* The same for a thread that waits for several events, whose handles are made and closed meanwhile. */
+/* The same for a thread that waits for several events, whose handles are made and closed meanwhile. Returns 0 or the step that failed. */
 static int stops_several(void)
 {
 	stop_flicker = 0;
 	for (int index = 0; index < 3; ++index)
-		if (!(several[index] = CreateEventW(0, FALSE, FALSE, 0)) || !SetEvent(several[index]) || !ResetEvent(several[index])) return 0;
+		if (!(several[index] = CreateEventW(0, FALSE, FALSE, 0)) || !SetEvent(several[index]) || !ResetEvent(several[index])) return 1;
 	for (unsigned round = 0; round < 40; ++round) {
+		if (round % 10 == 0) say("stops: several\n");
 		HANDLE thread = CreateThread(0, 0, several_waiter, 0, 0, 0), other = CreateEventW(0, TRUE, FALSE, 0);
+		if (!thread || !other) return 2;
 		for (unsigned step = 0; step < 20; ++step) {
-			SetEvent(several[step % 3]);
-			if (SuspendThread(thread) == (DWORD)-1 || !SetEvent(other) || !ResetEvent(several[(step + 1) % 3]) || ResumeThread(thread) == (DWORD)-1)
-				return 0;
+			if (!SetEvent(several[step % 3])) return 3;
+			if (SuspendThread(thread) == (DWORD)-1) return 4;
+			if (!SetEvent(other)) return 5;
+			if (!ResetEvent(several[(step + 1) % 3])) return 6;
+			if (ResumeThread(thread) == (DWORD)-1) return 7;
 		}
-		if (!TerminateThread(thread, 0) || WaitForSingleObject(thread, 5000) != WAIT_OBJECT_0 || !CloseHandle(thread) || !CloseHandle(other))
-			return 0;
+		if (!TerminateThread(thread, 0)) return 8;
+		if (WaitForSingleObject(thread, 5000) != WAIT_OBJECT_0) return 9;
+		if (!CloseHandle(thread) || !CloseHandle(other)) return 10;
 	}
+	say("stops: closing\n");
 	for (int index = 0; index < 3; ++index)
-		if (!CloseHandle(several[index])) return 0;
-	return 1;
+		if (!CloseHandle(several[index])) return 11;
+	return 0;
 }
 
 /* A thread the runtime stops or ends in the middle of the sets and resets it makes itself (native/nt/guest_events.h) leaves the event
@@ -89,7 +95,8 @@ int raven_entry(void)
 	}
 	say("stops: terminated\n");
 	if (!SetEvent(flicker) || WaitForSingleObject(flicker, 0) != WAIT_OBJECT_0) return 9;
-	if (!stops_several()) return 10;
+	const int step = stops_several();
+	if (step) return 10 + step;
 	say("stops: done\n");
 	return 0;
 }
