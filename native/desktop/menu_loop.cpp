@@ -17,7 +17,15 @@ using namespace paint;
 namespace {
 
 constexpr uint32_t item_grayed = 3, item_checked = 8, type_separator = 0x800, type_radio = 0x200;
-constexpr int32_t popup_border = 2, gutter = 22, arrow_width = 20, separator_height = 9;
+
+// The spaces in a menu, two pixels of border among them, at the resolution of the screen.
+struct MenuSpaces {
+	explicit MenuSpaces(const DesktopMetrics &screen) :
+		gutter(screen.scaled(22)), arrow_width(screen.scaled(20)), separator_height(screen.scaled(9)), unit(screen.dpi / 96.0) {}
+	static constexpr int32_t popup_border = 2;
+	int32_t gutter, arrow_width, separator_height;
+	double unit;
+};
 
 bool is_enabled(const DesktopMenuItem &item)
 {
@@ -57,6 +65,7 @@ void NativeWindows::menu_render(MenuPopup &popup)
 	auto &renderer = objects.text();
 	const auto &screen = objects.nonclient_metrics();
 	const auto font = interface_font(screen);
+	const MenuSpaces spaces(screen);
 	const auto metrics = renderer.metrics(font);
 	for (size_t index = 0; index < menu->items.size() && index < popup.items.size(); ++index) {
 		const auto &item = menu->items[index];
@@ -77,35 +86,35 @@ void NativeWindows::menu_render(MenuPopup &popup)
 		const auto [text, accelerator] = split_tab(item.text);
 		const auto [label, mnemonic] = menu_label(text);
 		const int32_t text_top = rect.top + (rect.bottom - rect.top - metrics.height) / 2;
-		draw_text(renderer, font, canvas, label, rect.left + gutter, text_top, ink, mnemonic);
+		draw_text(renderer, font, canvas, label, rect.left + spaces.gutter, text_top, ink, mnemonic);
 		if (!accelerator.empty()) {
 			const auto characters = printable(accelerator);
 			const auto width = renderer.extent(font, characters).width;
-			draw_text(renderer, font, canvas, accelerator, rect.right - arrow_width - width, text_top, ink);
+			draw_text(renderer, font, canvas, accelerator, rect.right - spaces.arrow_width - width, text_top, ink);
 		}
 		const int32_t cy = (rect.top + rect.bottom) / 2;
 		if (item.state & item_checked) {
-			const int32_t cx = rect.left + 10;
+			const int32_t cx = rect.left + screen.scaled(10), dot = screen.scaled(2), part = screen.scaled(3);
 			if (item.type & type_radio) {
-				for (int32_t dy = -2; dy <= 2; ++dy)
-					for (int32_t dx = -2; dx <= 2; ++dx)
-						if (dx * dx + dy * dy <= 5)
+				for (int32_t dy = -dot; dy <= dot; ++dy)
+					for (int32_t dx = -dot; dx <= dot; ++dx)
+						if (dx * dx + dy * dy <= dot * dot + 1)
 							canvas.set(cx + dx, cy + dy, ink);
 			} else {
-				for (int32_t step = 0; step < 3; ++step) {
-					canvas.set(cx - 3 + step, cy + step, ink);
-					canvas.set(cx - 3 + step, cy + step + 1, ink);
+				for (int32_t step = 0; step < part; ++step) {
+					canvas.set(cx - part + step, cy + step, ink);
+					canvas.set(cx - part + step, cy + step + 1, ink);
 				}
-				for (int32_t step = 0; step < 5; ++step) {
-					canvas.set(cx - 1 + step, cy + 2 - step, ink);
-					canvas.set(cx - 1 + step, cy + 3 - step, ink);
+				for (int32_t step = 0; step < 2 * part - 1; ++step) {
+					canvas.set(cx - 1 + step, cy + part - 1 - step, ink);
+					canvas.set(cx - 1 + step, cy + part - step, ink);
 				}
 			}
 		}
 		if (item.submenu) {
-			const int32_t ax = rect.right - 10;
-			for (int32_t step = 0; step < 4; ++step)
-				for (int32_t dy = -3 + step; dy <= 3 - step; ++dy)
+			const int32_t ax = rect.right - screen.scaled(10), side = screen.scaled(3);
+			for (int32_t step = 0; step <= side; ++step)
+				for (int32_t dy = -side + step; dy <= side - step; ++dy)
 					canvas.set(ax + step, cy + dy, ink);
 		}
 	}
@@ -133,6 +142,7 @@ void NativeWindows::menu_render_modern(MenuPopup &popup, const DesktopMenu &menu
 	auto &renderer = objects.text();
 	const auto &screen = objects.nonclient_metrics();
 	const auto font = interface_font(screen);
+	const MenuSpaces spaces(screen);
 	const auto metrics = renderer.metrics(font);
 	for (size_t index = 0; index < menu.items.size() && index < popup.items.size(); ++index) {
 		const auto &item = menu.items[index];
@@ -150,22 +160,22 @@ void NativeWindows::menu_render_modern(MenuPopup &popup, const DesktopMenu &menu
 		const auto [text, accelerator] = split_tab(item.text);
 		const auto [label, mnemonic] = menu_label(text);
 		const int32_t text_top = rect.top + (rect.bottom - rect.top - metrics.height) / 2;
-		draw_text(renderer, font, canvas, label, rect.left + gutter + 6, text_top, ink, mnemonic);
+		draw_text(renderer, font, canvas, label, rect.left + spaces.gutter + screen.scaled(6), text_top, ink, mnemonic);
 		if (!accelerator.empty()) {
 			const auto width = renderer.extent(font, printable(accelerator)).width;
-			draw_text(renderer, font, canvas, accelerator, rect.right - arrow_width - width, text_top, enabled ? 0x606060 : 0xa0a0a0);
+			draw_text(renderer, font, canvas, accelerator, rect.right - spaces.arrow_width - width, text_top, enabled ? 0x606060 : 0xa0a0a0);
 		}
-		const double cy = (rect.top + rect.bottom) / 2.0, cx = rect.left + 14.0;
+		const double cy = (rect.top + rect.bottom) / 2.0, unit = spaces.unit, cx = rect.left + 14.0 * unit;
 		if (item.state & item_checked) {
 			if (item.type & type_radio) {
-				shapes.circle(cx, cy, 3, ink, std::nullopt);
+				shapes.circle(cx, cy, 3 * unit, ink, std::nullopt);
 			} else {
-				shapes.segment(cx - 4, cy, cx - 1.5, cy + 3, 1.2, ink);
-				shapes.segment(cx - 1.5, cy + 3, cx + 4, cy - 3.5, 1.2, ink);
+				shapes.segment(cx - 4 * unit, cy, cx - 1.5 * unit, cy + 3 * unit, 1.2 * unit, ink);
+				shapes.segment(cx - 1.5 * unit, cy + 3 * unit, cx + 4 * unit, cy - 3.5 * unit, 1.2 * unit, ink);
 			}
 		}
 		if (item.submenu)
-			shapes.chevron(rect.right - 12.0, cy, 8, 'r', ink);
+			shapes.chevron(rect.right - 12.0 * unit, cy, 8 * unit, 'r', ink);
 	}
 }
 
@@ -179,15 +189,16 @@ void NativeWindows::menu_open_popup(uint64_t menu_handle, uint64_t parent, int32
 	auto &renderer = objects.text();
 	const auto &screen = objects.nonclient_metrics();
 	const auto font = interface_font(screen);
+	const MenuSpaces spaces(screen);
 	const auto metrics = renderer.metrics(font);
 	// Windows 11 spaces its menu items wider than the classic menus.
-	const int32_t item_height = metrics.height + (themed() ? 13 : 5);
-	int32_t label_width = 0, accelerator_width = 0, total = popup_border;
+	const int32_t item_height = metrics.height + screen.scaled(themed() ? 13 : 5);
+	int32_t label_width = 0, accelerator_width = 0, total = spaces.popup_border;
 	std::vector<DesktopRect> rects;
 	for (const auto &item : menu->items) {
 		if (item.type & type_separator) {
-			rects.push_back({popup_border, total, 0, total + separator_height});
-			total += separator_height;
+			rects.push_back({spaces.popup_border, total, 0, total + spaces.separator_height});
+			total += spaces.separator_height;
 			continue;
 		}
 		const auto [text, accelerator] = split_tab(item.text);
@@ -196,13 +207,13 @@ void NativeWindows::menu_open_popup(uint64_t menu_handle, uint64_t parent, int32
 		label_width = std::max(label_width, labels.empty() ? 0 : renderer.extent(font, labels).width);
 		const auto accelerators = printable(accelerator);
 		accelerator_width = std::max(accelerator_width, accelerators.empty() ? 0 : renderer.extent(font, accelerators).width);
-		rects.push_back({popup_border, total, 0, total + item_height});
+		rects.push_back({spaces.popup_border, total, 0, total + item_height});
 		total += item_height;
 	}
-	const int32_t width = popup_border * 2 + gutter + label_width + (accelerator_width ? 16 + accelerator_width : 0) + arrow_width;
-	const int32_t height = total + popup_border;
+	const int32_t width = spaces.popup_border * 2 + spaces.gutter + label_width + (accelerator_width ? screen.scaled(16) + accelerator_width : 0) + spaces.arrow_width;
+	const int32_t height = total + spaces.popup_border;
 	for (auto &rect : rects)
-		rect.right = width - popup_border;
+		rect.right = width - spaces.popup_border;
 	MenuPopup popup{next_popup++, menu_handle, parent, x, y, width, height, std::move(rects), std::nullopt, {}};
 	menu_render(popup);
 	presentation.popup(popup.handle, parent, x, y, uint32_t(width), uint32_t(height), popup.pixels);
