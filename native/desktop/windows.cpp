@@ -2560,6 +2560,11 @@ uint64_t NativeWindows::default_message(std::span<const uint64_t> args)
 	if (!window) throw uint32_t(1400);
 	const auto message=uint32_t(args[1]);
 	if (message==0x200 || message==0x201 || message==0x202 || message==0x204 || message==0x207 || message==0x208) return 0;
+	// The wheel over a child that has no use for it goes on to its parent, whose answer stays there.
+	if (message==0x20a || message==0x20e) {
+		if ((window->style & 0x40000000U) && window->parent) send(window->parent,message,args[2],args[3]);
+		return 0;
+	}
 	// A child that does not answer passes the menu request up to its parent.
 	if (message==0x7b) {
 		if ((window->style & 0x40000000U) && window->parent) send(window->parent,0x7b,args[2],args[3]);

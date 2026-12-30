@@ -1623,8 +1623,11 @@ LRESULT WINAPI RavenEditProcW(HWND window, UINT message, WPARAM wparam, LPARAM l
 		horizontal_scroll(window, state, LOWORD(wparam));
 		return 0;
 	case WM_MOUSEWHEEL: {
+		/* One line has nowhere to scroll, and what is around it may. Many lines keep the wheel, but only move with a scroll bar. */
 		if (!state->multiline)
-			return 0;
+			return DefWindowProcW(window, message, wparam, lparam);
+		if (!(style_of(window) & WS_VSCROLL))
+			return 1;
 		UINT lines = 3;
 		SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0);
 		state->wheel_rest += (short)HIWORD(wparam);
@@ -1632,7 +1635,7 @@ LRESULT WINAPI RavenEditProcW(HWND window, UINT message, WPARAM wparam, LPARAM l
 		state->wheel_rest -= notches * WHEEL_DELTA;
 		if (notches && scroll_lines(window, state, -notches * (lines == WHEEL_PAGESCROLL ? page_lines(state) : (int)lines)))
 			notify(window, state, EN_VSCROLL);
-		return 0;
+		return 1;
 	}
 	case WM_COPY:
 		return copy_selection(window, state);
