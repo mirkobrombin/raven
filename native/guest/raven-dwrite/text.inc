@@ -349,14 +349,36 @@ static HRESULT STDMETHODCALLTYPE tl_set_effect(IDWriteTextLayout *self, IUnknown
 }
 static HRESULT STDMETHODCALLTYPE tl_set_locale(IDWriteTextLayout *self, const WCHAR *name, DWRITE_TEXT_RANGE range) { return S_OK; }
 
-/* Per-position getters report the value at the position and the range it holds over. */
+static const WCHAR *family_at(const TextLayout *layout, UINT32 position) { return layout->families[position] ? layout->families[position] : layout->family; }
+static const InlineSpan *span_at(const TextLayout *layout, UINT32 position)
+{
+	UINT32 index;
+	for (index = 0; index < layout->span_count; ++index)
+		if (position >= layout->spans[index].start && position - layout->spans[index].start < layout->spans[index].length)
+			return &layout->spans[index];
+	return NULL;
+}
+
+static BOOL same_settings(const TextLayout *layout, UINT32 one, UINT32 other)
+{
+	return layout->sizes[one] == layout->sizes[other] && layout->weights[one] == layout->weights[other] && layout->styles[one] == layout->styles[other] &&
+		layout->decorations[one] == layout->decorations[other] && layout->effects[one] == layout->effects[other] &&
+		(family_at(layout, one) == family_at(layout, other) || wequal_fold(family_at(layout, one), family_at(layout, other))) && span_at(layout, one) == span_at(layout, other);
+}
+
+/* Per-position getters report the value at the position and the range whose settings are all the same. */
 static HRESULT position_range(TextLayout *layout, UINT32 position, DWRITE_TEXT_RANGE *range)
 {
 	if (position >= layout->length)
 		return E_INVALIDARG;
 	if (range) {
-		range->startPosition = position;
-		range->length = layout->length - position;
+		UINT32 first = position, end = position + 1;
+		while (first && same_settings(layout, first - 1, position))
+			--first;
+		while (end < layout->length && same_settings(layout, position, end))
+			++end;
+		range->startPosition = first;
+		range->length = end - first;
 	}
 	return S_OK;
 }
@@ -395,7 +417,6 @@ static HRESULT STDMETHODCALLTYPE tl_get_collection_at(IDWriteTextLayout *self, U
 		*collection = get_collection();
 	return result;
 }
-static const WCHAR *family_at(const TextLayout *layout, UINT32 position) { return layout->families[position] ? layout->families[position] : layout->family; }
 static HRESULT STDMETHODCALLTYPE tl_get_family_length_at(IDWriteTextLayout *self, UINT32 position, UINT32 *length, DWRITE_TEXT_RANGE *range)
 {
 	HRESULT result = position_range(LAYOUT_OF(self), position, range);
@@ -491,15 +512,6 @@ static float round_float(float value) { return (float)(int)(value + (value < 0 ?
 static BOOL format_control(UINT32 code)
 {
 	return code == 0xad || (code >= 0x200b && code <= 0x200f) || (code >= 0x202a && code <= 0x202e) || (code >= 0x2060 && code <= 0x2064) || code == 0xfeff;
-}
-
-static const InlineSpan *span_at(const TextLayout *layout, UINT32 position)
-{
-	UINT32 index;
-	for (index = 0; index < layout->span_count; ++index)
-		if (position >= layout->spans[index].start && position - layout->spans[index].start < layout->spans[index].length)
-			return &layout->spans[index];
-	return NULL;
 }
 
 /* Builds a run of the characters [start, end) that share their font settings: glyphs, advances and the font's vertical metrics. */
@@ -612,13 +624,6 @@ static BOOL build_run(TextLayout *layout, UINT32 start, UINT32 end, TextRun *run
 	FREE(codepoints);
 	FREE(silent);
 	return TRUE;
-}
-
-static BOOL same_settings(const TextLayout *layout, UINT32 one, UINT32 other)
-{
-	return layout->sizes[one] == layout->sizes[other] && layout->weights[one] == layout->weights[other] && layout->styles[one] == layout->styles[other] &&
-		layout->decorations[one] == layout->decorations[other] && layout->effects[one] == layout->effects[other] &&
-		(family_at(layout, one) == family_at(layout, other) || wequal_fold(family_at(layout, one), family_at(layout, other))) && span_at(layout, one) == span_at(layout, other);
 }
 
 /* The end of the characters from `start` that one run can hold, whose clusters count in 16 bits. */
