@@ -138,6 +138,45 @@ static int check_colors(void)
 	return table && set(table, D2D1_TABLETRANSFER_PROP_RED_TABLE, ramp, sizeof(ramp)) && shows(table, 5, 5, 0x000000ff) ? 0 : 52;
 }
 
+/* The color, as red, green, blue and alpha, of a pixel of the target. */
+static UINT32 color_at(int x, int y)
+{
+	const WICRect one = {x, y, 1, 1};
+	BYTE bgra[4] = {0};
+	IWICBitmap_CopyPixels(pixels, &one, 4, 4, bgra);
+	return (UINT32)bgra[2] << 24 | (UINT32)bgra[1] << 16 | (UINT32)bgra[0] << 8 | bgra[3];
+}
+
+/* The blend of primitives set on a context, and the composite mode an image is drawn with. */
+static int check_blends(void)
+{
+	static const struct { D2D1_PRIMITIVE_BLEND blend; UINT32 wanted; } blends[] = {{D2D1_PRIMITIVE_BLEND_COPY, 0x00800080},
+		{D2D1_PRIMITIVE_BLEND_MIN, 0x00000080}, {D2D1_PRIMITIVE_BLEND_ADD, 0xff8000ff}, {(D2D1_PRIMITIVE_BLEND)4, 0xff8000ff}};
+	static const D2D1_COLOR_F ground = {1, 0, 0, 1};
+	static const D2D1_POINT_2F corner = {8, 8};
+	static const D2D1_RECT_F place = {8, 8, 48, 38};
+	UINT32 index;
+	for (index = 0; index < ARRAYSIZE(blends); ++index) {
+		ID2D1RenderTarget_BeginDraw(target);
+		ID2D1RenderTarget_Clear(target, &ground);
+		ID2D1DeviceContext_SetPrimitiveBlend(context, blends[index].blend);
+		ID2D1RenderTarget_DrawBitmap(target, green, &place, 1, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, NULL);
+		ID2D1DeviceContext_SetPrimitiveBlend(context, D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+		if (ID2D1RenderTarget_EndDraw(target, NULL, NULL) || color_at(20, 20) != blends[index].wanted || color_at(2, 2) != 0xff0000ff)
+			return 60 + (int)index;
+	}
+	/* A copy leaves nothing outside the image, a bounded one what was there. */
+	for (index = D2D1_COMPOSITE_MODE_SOURCE_COPY; index <= D2D1_COMPOSITE_MODE_BOUNDED_SOURCE_COPY; ++index) {
+		ID2D1RenderTarget_BeginDraw(target);
+		ID2D1RenderTarget_Clear(target, &ground);
+		ID2D1DeviceContext_DrawImage(context, (ID2D1Image *)green, &corner, NULL, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, (D2D1_COMPOSITE_MODE)index);
+		if (ID2D1RenderTarget_EndDraw(target, NULL, NULL) || color_at(20, 20) != 0x00800080 ||
+			color_at(2, 2) != (index == D2D1_COMPOSITE_MODE_SOURCE_COPY ? 0 : 0xff0000ff))
+			return 64;
+	}
+	return 0;
+}
+
 int raven_entry(void)
 {
 	static UINT32 reds[40 * 30], greens[40 * 30];
@@ -164,5 +203,7 @@ int raven_entry(void)
 	failed = check_blurs();
 	if (!failed)
 		failed = check_placing();
+	if (!failed)
+		failed = check_blends();
 	return failed ? failed : check_colors();
 }
