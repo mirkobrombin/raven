@@ -902,3 +902,90 @@ static HRESULT WINAPI commands_set_enabled(void *iface, boolean value)
 }
 
 static HRESULT WINAPI commands_behavior(void *iface, void **out) { return missing("MediaPlaybackCommandManager's behaviors"); }
+
+TABLE(commands_table, 0, INSPECTABLE, (const void *)commands_enabled, (const void *)commands_set_enabled, (const void *)session_player,
+	(const void *)commands_behavior, (const void *)commands_behavior, (const void *)commands_behavior, (const void *)commands_behavior,
+	(const void *)commands_behavior, (const void *)commands_behavior, (const void *)commands_behavior, (const void *)commands_behavior,
+	(const void *)commands_behavior, (const void *)commands_behavior, NEVER, NEVER, NEVER, NEVER, NEVER, NEVER, NEVER, NEVER, NEVER, NEVER);
+static const struct face_iid commands_iids[] = {{&iid_commands, 0}, {NULL, 0}};
+static const struct kind commands_kind = {"MediaPlaybackCommandManager", L"Windows.Media.Playback.MediaPlaybackCommandManager", commands_iids,
+	free_session};
+
+static struct object *new_session(struct core *core, const struct kind *kind, const void *const *table)
+{
+	const void *const *const tables[] = {table};
+	struct session *self = make(sizeof *self, kind, tables, 1);
+	if (!self)
+		return NULL;
+	InterlockedIncrement(&core->refs);
+	self->core = core;
+	self->enabled = TRUE;
+	return &self->base;
+}
+
+/* ---- The class ---- */
+
+static HRESULT start_engine(struct core *core)
+{
+	static const CLSID engines = {0xb44392da, 0x499b, 0x446b, {0xa4, 0xcb, 0x00, 0x5f, 0xea, 0xd0, 0xe6, 0xd5}};
+	const struct media_foundation *foundation = media_foundation();
+	IMFMediaEngineClassFactory *factory = NULL;
+	IMFAttributes *attributes = NULL;
+	IMFMediaEngine *engine = NULL;
+	if (!foundation)
+		return E_FAIL;
+	if (!(core->ear = ALLOC(sizeof *core->ear)))
+		return E_OUTOFMEMORY;
+	core->ear->face.lpVtbl = &ear_table;
+	core->ear->refs = 1;
+	core->ear->core = core;
+	HRESULT result = CoCreateInstance(&engines, NULL, CLSCTX_INPROC_SERVER, &IID_IMFMediaEngineClassFactory, (void **)&factory);
+	if (SUCCEEDED(result))
+		result = foundation->create_attributes((void **)&attributes, 2);
+	if (SUCCEEDED(result))
+		result = IMFAttributes_SetUnknown(attributes, &MF_MEDIA_ENGINE_CALLBACK, (IUnknown *)&core->ear->face);
+	if (SUCCEEDED(result))
+		result = IMFAttributes_SetUINT32(attributes, &MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM);
+	if (SUCCEEDED(result))
+		result = IMFMediaEngineClassFactory_CreateInstance(factory, 0, attributes, &engine);
+	if (SUCCEEDED(result))
+		result = IMFMediaEngine_QueryInterface(engine, &IID_IMFMediaEngineEx, (void **)&core->engine);
+	release(engine);
+	release(attributes);
+	release(factory);
+	return result;
+}
+
+static HRESULT WINAPI make_player(void *iface, IInspectable **out)
+{
+	static const void *const *const tables[] = {player_table.slots, player2_table.slots, player3_table.slots, player4_table.slots,
+		player5_table.slots, player_source_table.slots, player_source2_table.slots, player_closable_table.slots};
+	struct player *self;
+	struct core *core;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (!(core = ALLOC(sizeof *core)))
+		return E_OUTOFMEMORY;
+	core->refs = 1;
+	core->volume = 1;
+	if (!(self = make(sizeof *self, &player_kind, tables, ARRAYSIZE(tables)))) {
+		core_release(core);
+		return E_OUTOFMEMORY;
+	}
+	self->core = core;
+	self->session = new_session(core, &session_kind, session_table.slots);
+	self->commands = new_session(core, &commands_kind, commands_table.slots);
+	core->player = self;
+	const HRESULT result = self->session && self->commands ? start_engine(core) : E_OUTOFMEMORY;
+	if (SUCCEEDED(result))
+		*out = face_of(&self->base, 0);
+	else
+		release(face_of(&self->base, 0));
+	return result;
+}
+
+TABLE(player_factory_table, 0, INSPECTABLE, (const void *)make_player);
+static const struct face_iid player_class_iids[] = {{&iid_factory, 0}, {NULL, 0}};
+static const struct kind player_class_kind = {"MediaPlayer", L"Windows.Media.Playback.MediaPlayer", player_class_iids, NULL};
+struct object media_player_class = {{player_factory_table.slots}, &player_class_kind, 1};
