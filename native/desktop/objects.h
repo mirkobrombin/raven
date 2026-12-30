@@ -350,6 +350,9 @@ struct DesktopWindow {
 	std::optional<uint32_t> border_color{}, caption_fill{}, caption_text{};
 	// A child whose program answered its last WM_NCPAINT without the default handling, drawing its border itself.
 	bool own_frame = false;
+	// The size the program gave each item of the menu bar, and the bar it was asked about (menu_bar.cpp).
+	std::vector<std::pair<int32_t,int32_t>> menu_sizes;
+	std::u16string menu_measured;
 	uint64_t instance = 0,userdata = 0;
 	// The guest thread that created the window: its messages go to that thread's queue and its procedure runs on it.
 	uint32_t thread = 0;

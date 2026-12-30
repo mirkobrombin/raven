@@ -727,6 +727,19 @@ private:
 	FrameLayout frame_layout(const DesktopWindow &window) const;
 	std::vector<DesktopRect> menu_bar_items(const DesktopWindow &window);
 	void paint_nonclient(uint64_t window);
+	// The menu bar as the program sizes and draws it (menu_bar.cpp).
+	int32_t menu_bar_height(const DesktopWindow &window) const;
+	template <typename Messages> void with_menu_bar(uint64_t handle,const Messages &messages);
+	void measure_menu_bar(uint64_t handle);
+	void draw_menu_bar(uint64_t handle);
+	void default_menu_bar(uint64_t handle,uint32_t message);
+	void paint_menu_item(uint64_t handle,const DesktopWindow &window,paint::Canvas &canvas,size_t index,const DesktopRect &rect);
+	// The window whose bar the program drew itself and the item it is drawing, or whether it left the bar to the default procedure.
+	struct DrawnBar {
+		uint64_t window=0;
+		size_t item=0;
+		bool by_default=false;
+	} drawn_bar;
 	void paint_modern_frame(uint64_t handle,const DesktopWindow &window,const FrameLayout &layout,paint::Canvas &canvas,bool is_active,int32_t width,
 		int32_t height);
 	// The surface color of the Windows 11 caption, which also fills the frame a program extends into its client area.
