@@ -88,3 +88,77 @@ static HSTRING text_of(const WCHAR *text)
 	WindowsCreateString(text, lstrlenW(text), &out);
 	return out;
 }
+
+static object *class_of(const WCHAR *name, const GUID *iid)
+{
+	object *out = NULL;
+	RoGetActivationFactory(text_of(name), iid, (void **)&out);
+	return out;
+}
+
+/* The path with its slashes the other way, behind file:. */
+static object *address_of(const WCHAR *path)
+{
+	WCHAR text[MAX_PATH + 8] = L"file:///";
+	object *factory = class_of(L"Windows.Foundation.Uri", &uri_factory), *out = NULL;
+	int length = 8;
+	for (; *path && length < MAX_PATH; ++path)
+		text[length++] = *path == L'\\' ? L'/' : *path;
+	text[length] = 0;
+	if (factory)
+		METHOD(factory, 6, text_method)(factory, text_of(text), &out);
+	return out;
+}
+
+static object *player, *source2, *session, *sources;
+
+static int check_item(const WCHAR *path, object **out)
+{
+	object *factory = class_of(L"Windows.Media.Playback.MediaPlaybackItem", &item_factory);
+	object *statics = class_of(L"Windows.Media.Playback.MediaPlaybackItem", &item_statics);
+	object *source = NULL, *item = NULL, *other = NULL, *tracks = NULL;
+	UINT32 count = 9;
+	BYTE open = 9;
+	CHECK(factory && statics && METHOD(sources, 13, make_method)(sources, address_of(path), &source) == S_OK);
+	CHECK(METHOD(statics, 6, make_method)(statics, source, &item) == S_OK && !item);
+	CHECK(METHOD(factory, 6, make_method)(factory, source, &item) == S_OK && item);
+	/* A source is in one item at most. */
+	CHECK(METHOD(factory, 6, make_method)(factory, source, &other) == E_INVALIDARG && !other);
+	CHECK(METHOD(statics, 6, make_method)(statics, source, &other) == S_OK && other == item);
+	drop(other);
+	CHECK(METHOD(source, 10, flag_method)(source, &open) == S_OK && !open);
+	CHECK(METHOD(item, 14, object_method)(item, &tracks) == S_OK && METHOD(tracks, 7, number_method)(tracks, (INT32 *)&count) == S_OK && !count);
+	drop(tracks);
+	drop(source);
+	*out = item;
+	return 0;
+}
+
+static int check_opened(object *item)
+{
+	object *tracks, *source;
+	INT32 state = 0, count = 0, width = 0, height = 0;
+	INT64 length = 0;
+	BYTE open = 0;
+	CHECK(METHOD(source2, 7, give_method)(source2, item) == S_OK);
+	CHECK(wait_for(&changed) && wait_for(&opened) && changed.sender == player && opened.sender == player);
+	CHECK(METHOD(session, 27, time_method)(session, &length) == S_OK && length > 9000000 && length < 12000000);
+	CHECK(METHOD(session, 39, number_method)(session, &width) == S_OK && METHOD(session, 38, number_method)(session, &height) == S_OK);
+	CHECK(width == 64 && height == 48);
+	CHECK(METHOD(session, 30, number_method)(session, &state) == S_OK && state == PAUSED);
+	CHECK(METHOD(item, 14, object_method)(item, &tracks) == S_OK && METHOD(tracks, 7, number_method)(tracks, &count) == S_OK && count == 1);
+	drop(tracks);
+	CHECK(METHOD(item, 13, object_method)(item, &tracks) == S_OK && METHOD(tracks, 7, number_method)(tracks, &count) == S_OK && count == 1);
+	drop(tracks);
+	CHECK(METHOD(item, 12, object_method)(item, &source) == S_OK && METHOD(source, 10, flag_method)(source, &open) == S_OK && open);
+	drop(source);
+	return 0;
+}
+
+/* ---- The pictures ---- */
+
+static BOOL close_to(DWORD value, DWORD wanted) { return value <= wanted + 45 && wanted <= value + 45; }
+static BOOL is_colour(DWORD pixel, DWORD red, DWORD green, DWORD blue)
+{
+	return close_to(pixel >> 16 & 0xff, red) && close_to(pixel >> 8 & 0xff, green) && close_to(pixel & 0xff, blue);
+}
