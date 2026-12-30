@@ -559,3 +559,88 @@ void NativeWindows::drop_guests(uint64_t holder, uint32_t process_id)
 			expose(holder, moved(guest.place, window->x, window->y), 0);
 	}
 }
+
+// Windows destroys the children of a window that goes, whichever process they are of.
+void NativeWindows::end_guests(uint64_t holder)
+{
+	for (const auto &[handle, guest] : guests)
+		if (guest.holder == holder && !guest.popup)
+			tell_guest(handle, news_ended, {});
+	drop_guests(holder, 0);
+}
+
+void NativeWindows::tend_holders(bool look)
+{
+	std::vector<uint64_t> gone;
+	for (auto &[handle, holder] : holders) {
+		const bool ended = look && !foreign_window_owner(handle);
+		bool held = false;
+		for (const auto other : objects.window_handles()) {
+			const auto *window = std::as_const(objects).window(other);
+			if (window->parent != handle && window->owner != handle)
+				continue;
+			held = true;
+			if (ended && window->parent == handle)
+				ended_guests.insert(other);
+		}
+		if (held)
+			tell_places(handle, holder);
+		else
+			gone.push_back(handle);
+	}
+	// The holder hands on the whole pointer while a guest has captured it.
+	const auto captured = capture ? guest_of(capture) : 0;
+	if (captured != told_capture) {
+		const auto holder = captured ? holder_of(captured) : capture_holder;
+		std::vector<uint8_t> data;
+		pack(data, captured);
+		tell_guest(holder, news_capture, data);
+		told_capture = captured;
+		capture_holder = holder;
+	}
+	for (const auto handle : gone) {
+		tell_places(handle, holders[handle]);
+		drop_stand_in(handle);
+	}
+	const auto me = environment.thread_id();
+	for (const auto handle : std::set<uint64_t>(ended_guests)) {
+		const auto *window = std::as_const(objects).window(handle);
+		if (window && !window->destroying && window->thread && window->thread != me)
+			continue;
+		ended_guests.erase(handle);
+		if (window && !window->destroying)
+			destroy(handle);
+	}
+}
+
+// The guest a window of this process belongs to: the window right inside the holder's, or a popup the holder shows; 0 for any other.
+uint64_t NativeWindows::guest_of(uint64_t handle) const
+{
+	while (const auto *window = std::as_const(objects).window(handle)) {
+		if (!window->parent)
+			return lent_popups.contains(handle) ? handle : 0;
+		if (holders.contains(window->parent))
+			return handle;
+		handle = window->parent;
+	}
+	return 0;
+}
+
+uint64_t NativeWindows::holder_of(uint64_t guest) const
+{
+	if (const auto popup = lent_popups.find(guest); popup != lent_popups.end())
+		return popup->second.holder;
+	const auto *window = std::as_const(objects).window(guest);
+	return window ? window->parent : 0;
+}
+
+void NativeWindows::send_guest_event(uint64_t guest, const DesktopEvent &event)
+{
+	std::vector<uint8_t> data;
+	pack(data, PackedEvent{event.wparam, event.lparam, uint32_t(event.kind), event.message, uint32_t(event.held_keys.size()),
+		uint32_t(event.keymap.size()), event.x, event.y});
+	for (const auto key : event.held_keys)
+		pack(data, key);
+	data.insert(data.end(), event.keymap.begin(), event.keymap.end());
+	tell_guest(guest, news_event, data);
+}
