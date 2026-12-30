@@ -33,6 +33,7 @@
 #define HEADER_ITEM_TOP 3
 #define DEFAULT_COLUMN_WIDTH 10
 #define GROUP_GAP 3
+#define TILE_COLUMNS 20
 #define DEFAULT_LIST_WIDTH 128
 #define EMPTY_LIST_WIDTH 8
 #define ICON_LABEL_LINES 2
@@ -58,6 +59,8 @@ typedef struct {
 	/* Its place under the groups before scrolling, and its turn on the screen; -1 for one that does not show. */
 	POINT under;
 	int rank;
+	/* The columns whose texts a tile shows under the name. */
+	UINT *tile_columns, tile_count;
 	UINT state;
 	LPARAM param;
 	POINT at;
@@ -140,6 +143,8 @@ typedef struct {
 	/* The items that show, in the order of the screen, and how much room they and the headers take. */
 	int *order, order_count;
 	SIZE grouped_extent;
+	/* What was set of the tiles; the sides that are not fixed go by the font and the images. */
+	LVTILEVIEWINFO tiles;
 	WCHAR tip_text[TEXT_LIMIT];
 } list_state;
 
@@ -674,6 +679,17 @@ static int small_box_width(const list_state *list)
 	return list->state_cx + list->small_cx + (list->sixth ? 16 * list->letter_width : DEFAULT_LIST_WIDTH);
 }
 
+/* The size of a tile, by the rule measured on Windows for the sides that are not fixed. */
+static SIZE tile_size(const list_state *list)
+{
+	SIZE size = list->tiles.sizeTile;
+	if (!(list->tiles.dwFlags & LVTVIF_FIXEDWIDTH))
+		size.cx = list->normal_cx + 20 * ((list->widest_letter + 2) / 3) + 8;
+	if (!(list->tiles.dwFlags & LVTVIF_FIXEDHEIGHT))
+		size.cy = max((list->tiles.cLines + 1) * list->font_height, list->normal_cy) + 4;
+	return size;
+}
+
 /* The room one item takes among icons. */
 static SIZE cell_of(const list_state *list)
 {
@@ -681,6 +697,9 @@ static SIZE cell_of(const list_state *list)
 	if (list->view == LV_VIEW_SMALLICON) {
 		cell.cx = small_box_width(list);
 		cell.cy = list->item_height;
+	}
+	else if (list->view == LV_VIEW_TILE) {
+		cell = tile_size(list);
 	}
 	cell.cx = max(cell.cx, 1);
 	cell.cy = max(cell.cy, 1);
@@ -690,7 +709,7 @@ static SIZE cell_of(const list_state *list)
 /* Whether the items lie where they were put, as they do among icons. */
 static BOOL placed_freely(const list_state *list)
 {
-	return list->view == LV_VIEW_ICON || list->view == LV_VIEW_SMALLICON;
+	return list->view == LV_VIEW_ICON || list->view == LV_VIEW_SMALLICON || list->view == LV_VIEW_TILE;
 }
 
 static void slot_position(list_state *list, int slot, const RECT *client, POINT *at)
@@ -2160,6 +2179,8 @@ static int sorted_position(list_state *list, const WCHAR *text)
 	return list->count;
 }
 
+static BOOL set_tile_columns(item_record *item, UINT count, const UINT *columns);
+
 static int insert_item(list_state *list, const LVITEMW *source)
 {
 	item_record *item;
@@ -2208,6 +2229,8 @@ static int insert_item(list_state *list, const LVITEMW *source)
 	item->group = I_GROUPIDNONE;
 	if (source->mask & LVIF_GROUPID)
 		join_group(list, item, source->iGroupId);
+	if (source->mask & LVIF_COLUMNS)
+		set_tile_columns(item, source->cColumns, source->puColumns);
 	item->id = list->next_id++;
 	item->state = wanted & ~(LVIS_FOCUSED | LVIS_SELECTED);
 	if (list->extended & LVS_EX_CHECKBOXES)
@@ -2292,6 +2315,8 @@ static BOOL set_item(list_state *list, const LVITEMW *source)
 		changed |= LVIF_INDENT;
 	if (source->mask & LVIF_GROUPID)
 		join_group(list, item, source->iGroupId);
+	if ((source->mask & LVIF_COLUMNS) && set_tile_columns(item, source->cColumns, source->puColumns))
+		invalidate_item(list, index);
 
 	if (changed) {
 		LPARAM param = (changed & LVIF_PARAM) ? source->lParam : item->param;
@@ -2361,7 +2386,37 @@ static BOOL get_item(list_state *list, LVITEMW *target, BOOL wide)
 		target->state = view.state & target->stateMask;
 	if ((target->mask & LVIF_GROUPID) && !list->owner_data)
 		target->iGroupId = list->items[index]->group;
+	if ((target->mask & LVIF_COLUMNS) && !list->owner_data)
+		tell_tile_columns(list->items[index], &target->cColumns, target->puColumns);
 	return TRUE;
+}
+
+static BOOL set_tile_columns(item_record *item, UINT count, const UINT *columns)
+{
+	UINT *copy = NULL;
+	/* As many as a tile can show; asking for them later is not supported and leaves none. */
+	if (count == I_COLUMNSCALLBACK || !columns)
+		count = 0;
+	if (count > TILE_COLUMNS)
+		return FALSE;
+	if (count) {
+		copy = allocate(count * sizeof(*copy));
+		if (!copy)
+			return FALSE;
+		CopyMemory(copy, columns, count * sizeof(*copy));
+	}
+	release(item->tile_columns);
+	item->tile_columns = copy;
+	item->tile_count = count;
+	return TRUE;
+}
+
+/* Copies as many columns as there is room for and tells how many there are. */
+static void tell_tile_columns(const item_record *item, UINT *count, UINT *columns)
+{
+	if (columns)
+		CopyMemory(columns, item->tile_columns, min(*count, item->tile_count) * sizeof(*columns));
+	*count = item->tile_count;
 }
 
 static void free_item(item_record *item)
@@ -2371,6 +2426,7 @@ static void free_item(item_record *item)
 	for (cell = 0; cell < item->cell_count; cell++)
 		release_text(item->cells[cell].text);
 	release(item->cells);
+	release(item->tile_columns);
 	release(item);
 }
 
@@ -4967,7 +5023,7 @@ static LRESULT list_message(list_state *list, HWND window, UINT message, WPARAM 
 	case LVM_GETSELECTEDCOLUMN:
 		return list->selected_column;
 	case LVM_SETVIEW:
-		if (wparam > LV_VIEW_LIST)
+		if (wparam > LV_VIEW_LIST && (wparam != LV_VIEW_TILE || !list->sixth || list->owner_data))
 			return -1;
 		if ((int)wparam != list->view) {
 			list->view = (int)wparam;
@@ -5025,6 +5081,7 @@ static LRESULT CALLBACK list_proc(HWND window, UINT message, WPARAM wparam, LPAR
 		list->window = window;
 		list->parent = create->hwndParent;
 		list->sixth = made_by_sixth();
+		list->tiles.cLines = 1;
 		list->focus = list->mark = list->hot = list->tip_item = NO_ITEM;
 		list->edit_item = NO_ITEM;
 		list->selected_column = NO_ITEM;
