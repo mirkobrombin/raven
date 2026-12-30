@@ -414,9 +414,10 @@ static HWND create_dialog(HINSTANCE instance, const void *resource, HWND owner, 
 		SetWindowPos(window, NULL, 0, 0, whole.right - whole.left, whole.bottom - whole.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
 	}
 
-	/* The documentation of WM_INITDIALOG: wparam is the control to get the focus, and the procedure returns whether the system sets it. */
+	/* The documentation of WM_INITDIALOG: wparam is the control to get the focus, and the procedure returns whether the system sets it. It is
+	 * sent as a message, since the procedure may have put another in its place at WM_SETFONT. */
 	HWND first = GetNextDlgTabItem(window, NULL, FALSE);
-	if (procedure && call_procedure(window, procedure, WM_INITDIALOG, (WPARAM)first, parameter, ansi)) {
+	if (procedure && SendMessageW(window, WM_INITDIALOG, (WPARAM)first, parameter)) {
 		first = GetNextDlgTabItem(window, NULL, FALSE);
 		if (first && IsWindow(window)) {
 			SetFocus(first);
