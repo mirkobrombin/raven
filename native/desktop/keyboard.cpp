@@ -39,6 +39,14 @@ void KeyboardMap::load(std::string_view text)
 	state->map=map; state->keys=keys;
 	state->physical=xkb_keymap_key_by_name(map,"ESC")!=XKB_KEYCODE_INVALID || xkb_keymap_key_by_name(map,"AE01")!=XKB_KEYCODE_INVALID ||
 		xkb_keymap_key_by_name(map,"AC01")!=XKB_KEYCODE_INVALID;
+	std::vector<KeyboardLayout> found;
+	for (xkb_layout_index_t index=0;index<xkb_keymap_num_layouts(map);++index) {
+		const char *name=xkb_keymap_layout_get_name(map,index);
+		found.push_back(windows_keyboard_layout(name ? name : ""));
+	}
+	if (found.empty()) found.emplace_back();
+	known_layouts=std::move(found);
+	current=0;
 #else
 	(void)text; throw std::runtime_error("native keyboard keymap support not built");
 #endif
@@ -50,6 +58,7 @@ void KeyboardMap::modifiers(uint32_t depressed,uint32_t latched,uint32_t locked,
 	// Modifier updates that precede the first keymap (or name a missing layout) carry nothing a guest could observe.
 	if (!state->keys || group>=xkb_keymap_num_layouts(state->map)) return;
 	xkb_state_update_mask(state->keys,depressed,latched,locked,0,0,group);
+	current=group;
 #else
 	(void)depressed; (void)latched; (void)locked; (void)group;
 	throw std::runtime_error("native keyboard keymap support not built");
