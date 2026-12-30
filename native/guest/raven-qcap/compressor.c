@@ -80,3 +80,86 @@ static HRESULT WINAPI bag_load(IPersistPropertyBag *self, IPropertyBag *from, IE
 	VariantClear(&value);
 	return open_codec(mine, handler);
 }
+
+static HRESULT WINAPI bag_save(IPersistPropertyBag *self, IPropertyBag *to, BOOL clear, BOOL all)
+{
+	const compressor *const mine = of_bag(self);
+	WCHAR name[5] = {0};
+	VARIANT value = {0};
+	(void)clear, (void)all;
+	if (!to)
+		return E_POINTER;
+	if (!mine->codec)
+		return E_UNEXPECTED;
+	for (UINT at = 0; at < 4; ++at)
+		name[at] = ((const BYTE *)&mine->about.fccHandler)[at];
+	value.vt = VT_BSTR;
+	if (!(value.bstrVal = SysAllocString(name)))
+		return E_OUTOFMEMORY;
+	const HRESULT status = IPropertyBag_Write(to, L"FccHandler", &value);
+	VariantClear(&value);
+	return status;
+}
+
+static IPersistPropertyBagVtbl bag_table = {bag_query, bag_reference, bag_release, bag_class, bag_new, bag_load, bag_save};
+
+/* ---- the types ---- */
+
+static HRESULT compressor_takes(converter *self, const AM_MEDIA_TYPE *type)
+{
+	const compressor *const mine = (const compressor *)self;
+	if (!mine->codec)
+		return E_UNEXPECTED;
+	return has_picture(type) && ICCompressQuery(mine->codec, header_of(type), NULL) == ICERR_OK ? S_OK : VFW_E_TYPE_NOT_ACCEPTED;
+}
+
+static HRESULT compressor_gives(converter *self, const AM_MEDIA_TYPE *type)
+{
+	const compressor *const mine = (const compressor *)self;
+	return has_picture(type) && ICCompressQuery(mine->codec, header_of(&input_of(self)->type), header_of(type)) == ICERR_OK ? S_OK : VFW_E_TYPE_NOT_ACCEPTED;
+}
+
+static HRESULT compressor_offer(converter *self, ULONG index, AM_MEDIA_TYPE *out)
+{
+	compressor *const mine = (compressor *)self;
+	const AM_MEDIA_TYPE *const input = &input_of(self)->type;
+	const LONG size = index ? 0 : (LONG)ICCompressGetFormatSize(mine->codec, header_of(input));
+	BITMAPINFOHEADER *const made = size >= (LONG)sizeof *made ? LocalAlloc(LPTR, size) : NULL;
+	HRESULT status = VFW_S_NO_MORE_ITEMS;
+	if (made && ICCompressGetFormat(mine->codec, header_of(input), made) == ICERR_OK) {
+		GUID subtype = MEDIASUBTYPE_YUY2;
+		subtype.Data1 = made->biCompression;
+		if (SUCCEEDED(status = picture_type(input, made, &subtype, made + 1, size - sizeof *made, out))) {
+			out->bTemporalCompression = (mine->about.dwFlags & VIDCF_TEMPORAL) != 0;
+			out->bFixedSizeSamples = FALSE;
+			out->lSampleSize = 0;
+		}
+	}
+	LocalFree(made);
+	return status;
+}
+
+static LONG compressor_room(converter *self)
+{
+	return (LONG)ICCompressGetSize(((compressor *)self)->codec, header_of(&input_of(self)->type), header_of(&output_of(self)->type));
+}
+
+/* ---- the stream ---- */
+
+static DWORD codec_value(const compressor *self, UINT message, DWORD otherwise)
+{
+	DWORD value = 0;
+	return ICSendMessage(self->codec, message, (DWORD_PTR)&value, sizeof value) == ICERR_OK ? value : otherwise;
+}
+
+static void compressor_end(converter *self)
+{
+	compressor *const mine = (compressor *)self;
+	if (mine->before)
+		ICDecompressEnd(mine->codec);
+	ICCompressEnd(mine->codec);
+	LocalFree(mine->before);
+	LocalFree(mine->packed);
+	mine->before = NULL;
+	mine->packed = NULL;
+}
