@@ -387,3 +387,93 @@ static int take_from_direct(cl_object queue, memory *self)
 	}
 	return status;
 }
+
+/* Direct3D takes nothing but what the processor writes into a dynamic resource. */
+static int give_to_direct(cl_object queue, memory *self)
+{
+	ID3D11DeviceContext *const immediate = self->immediate;
+	ID3D11Resource *const target = self->dynamic ? self->resource : self->copy;
+	const UINT part = self->dynamic ? self->part : 0;
+	D3D11_MAPPED_SUBRESOURCE mapped;
+	int status;
+	if (self->unwritten)
+		return 0;
+	if (FAILED(ID3D11DeviceContext_Map(immediate, target, part, self->dynamic ? D3D11_MAP_WRITE_DISCARD : D3D11_MAP_WRITE, 0, &mapped)))
+		return OUT_OF_RESOURCES;
+	status = move(queue, self, READ, &mapped);
+	ID3D11DeviceContext_Unmap(immediate, target, part);
+	if (!status && !self->dynamic)
+		ID3D11DeviceContext_CopySubresourceRegion(immediate, self->resource, self->part, 0, 0, 0, self->copy, 0, NULL);
+	return status;
+}
+
+static int check_objects(UINT version, cl_object queue, UINT count, const cl_object *list, BOOL acquire)
+{
+	cl_object owner = NULL;
+	const context *found;
+	UINT index;
+	if (open_cl()->queue_info(queue, QUEUE_CONTEXT, sizeof owner, &owner, NULL))
+		return INVALID_QUEUE;
+	if (!(found = find_context(owner)) || found->version != version)
+		return INVALID_CONTEXT;
+	for (index = 0; index < count; ++index) {
+		const memory *const self = find_memory(list[index], version);
+		if (!self || self->context != owner)
+			return INVALID_MEMORY;
+		if (self->acquired == acquire)
+			return ERROR_OF(version, acquire ? ALREADY_ACQUIRED : NOT_ACQUIRED);
+	}
+	return 0;
+}
+
+static int pass(UINT version, cl_object queue, UINT count, const cl_object *list, UINT waits, const cl_object *wait, cl_object *event, BOOL acquire)
+{
+	const compute *const cl = open_cl();
+	ID3D11Multithread *guard = NULL;
+	UINT index;
+	int status;
+	if (!count != !list)
+		return INVALID_VALUE;
+	if (!waits != !wait)
+		return INVALID_WAIT_LIST;
+	if (!count)
+		return 0;
+	EnterCriticalSection(&lock);
+	/* The commands before a release come to their end first, and those after an acquire wait for it, on any queue. */
+	if (!(status = check_objects(version, queue, count, list, acquire)) && !(status = cl->barrier(queue, waits, wait, NULL))) {
+		if ((guard = find_memory(list[0], version)->guard))
+			ID3D11Multithread_Enter(guard);
+		for (index = 0; !status && index < count; ++index) {
+			memory *const self = find_memory(list[index], version);
+			if (!(status = acquire ? take_from_direct(queue, self) : give_to_direct(queue, self)))
+				self->acquired = acquire;
+		}
+		if (!acquire)
+			ID3D11DeviceContext_Flush(find_memory(list[0], version)->immediate);
+		if (guard)
+			ID3D11Multithread_Leave(guard);
+	}
+	if (!status && !(status = cl->barrier(queue, 0, NULL, event)) && event)
+		RavenComputeLabel(*event, (acquire ? COMMAND_ACQUIRE : COMMAND_RELEASE) + (version == 11 ? 9 : 0));
+	LeaveCriticalSection(&lock);
+	return status;
+}
+
+/* ---- the functions of each version ---- */
+
+#define VERSION(number) \
+	int WINAPI clGetDeviceIDsFromD3D##number##KHR(cl_object platform, UINT source, void *object, UINT set, UINT room, cl_object *list, UINT *count) \
+	{ return list_devices(number, platform, source, object, set, room, list, count); } \
+	cl_object WINAPI clCreateFromD3D##number##BufferKHR(cl_object owner, ULONGLONG flags, IUnknown *given, int *error) \
+	{ return make(number, owner, flags, given, 0, D3D11_RESOURCE_DIMENSION_BUFFER, error); } \
+	cl_object WINAPI clCreateFromD3D##number##Texture2DKHR(cl_object owner, ULONGLONG flags, IUnknown *given, UINT part, int *error) \
+	{ return make(number, owner, flags, given, part, D3D11_RESOURCE_DIMENSION_TEXTURE2D, error); } \
+	cl_object WINAPI clCreateFromD3D##number##Texture3DKHR(cl_object owner, ULONGLONG flags, IUnknown *given, UINT part, int *error) \
+	{ return make(number, owner, flags, given, part, D3D11_RESOURCE_DIMENSION_TEXTURE3D, error); } \
+	int WINAPI clEnqueueAcquireD3D##number##ObjectsKHR(cl_object queue, UINT count, const cl_object *list, UINT waits, const cl_object *wait, cl_object *event) \
+	{ return pass(number, queue, count, list, waits, wait, event, TRUE); } \
+	int WINAPI clEnqueueReleaseD3D##number##ObjectsKHR(cl_object queue, UINT count, const cl_object *list, UINT waits, const cl_object *wait, cl_object *event) \
+	{ return pass(number, queue, count, list, waits, wait, event, FALSE); }
+
+VERSION(10)
+VERSION(11)
