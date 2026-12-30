@@ -633,3 +633,92 @@ static HRESULT WINAPI player_pause(void *iface)
 }
 
 static HRESULT WINAPI player_set_uri(void *iface, void *uri) { return set_made(core_at(iface), media_source_from_uri, uri); }
+
+static HRESULT WINAPI player_transport(void *iface, void **out) { return missing("MediaPlayer.SystemMediaTransportControls"); }
+static HRESULT WINAPI player_category(void *iface, INT32 *out) { return out ? (*out = core_at(iface)->category, S_OK) : E_POINTER; }
+static HRESULT WINAPI player_set_category(void *iface, INT32 value) { return core_at(iface)->category = value, S_OK; }
+static HRESULT WINAPI player_device_type(void *iface, INT32 *out) { return out ? (*out = core_at(iface)->device, S_OK) : E_POINTER; }
+static HRESULT WINAPI player_set_device_type(void *iface, INT32 value) { return core_at(iface)->device = value, S_OK; }
+
+static HRESULT WINAPI player_balance(void *iface, double *out)
+{
+	ENGINE_OR_LEAVE(core_at(iface));
+	return out ? (*out = IMFMediaEngineEx_GetBalance(engine), S_OK) : E_POINTER;
+}
+
+static HRESULT WINAPI player_set_balance(void *iface, double value)
+{
+	ENGINE_OR_LEAVE(core_at(iface));
+	return value >= -1 && value <= 1 ? IMFMediaEngineEx_SetBalance(engine, value) : E_INVALIDARG;
+}
+
+static HRESULT WINAPI player_real_time(void *iface, boolean *out)
+{
+	WINBOOL on = FALSE;
+	ENGINE_OR_LEAVE(core_at(iface));
+	IMFMediaEngineEx_GetRealTimeMode(engine, &on);
+	return answer_flag(out, on != 0);
+}
+
+static HRESULT WINAPI player_set_real_time(void *iface, boolean value)
+{
+	ENGINE_OR_LEAVE(core_at(iface));
+	return IMFMediaEngineEx_SetRealTimeMode(engine, value != 0);
+}
+
+/* Pictures for one eye. */
+static HRESULT WINAPI player_stereo(void *iface, INT32 *out) { return out ? (*out = 0, S_OK) : E_POINTER; }
+static HRESULT WINAPI player_set_stereo(void *iface, INT32 value) { return value ? missing("MediaPlayer.StereoscopicVideoRenderMode") : S_OK; }
+static HRESULT WINAPI player_breaks(void *iface, void **out) { return missing("MediaPlayer.BreakManager"); }
+
+static HRESULT WINAPI player_commands(void *iface, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	reference(*out = face_of(((struct player *)owner(iface))->commands, 0));
+	return S_OK;
+}
+
+/* The default device, which is what nothing means. */
+static HRESULT WINAPI player_device(void *iface, void **out) { return answer_null(out); }
+static HRESULT WINAPI player_set_device(void *iface, void *value) { return value ? missing("MediaPlayer.AudioDevice") : S_OK; }
+static HRESULT WINAPI player_timeline(void *iface, void **out) { return answer_null(out); }
+static HRESULT WINAPI player_set_timeline(void *iface, void *value) { return value ? missing("MediaPlayer.TimelineController") : S_OK; }
+static HRESULT WINAPI player_offset(void *iface, INT64 *out) { return out ? (*out = 0, S_OK) : E_POINTER; }
+static HRESULT WINAPI player_set_offset(void *iface, INT64 value) { return value ? missing("MediaPlayer.TimelineControllerPositionOffset") : S_OK; }
+
+static HRESULT WINAPI player_session(void *iface, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	reference(*out = face_of(((struct player *)owner(iface))->session, 0));
+	return S_OK;
+}
+
+static HRESULT WINAPI player_forward(void *iface)
+{
+	ENGINE_OR_LEAVE(core_at(iface));
+	return IMFMediaEngineEx_FrameStep(engine, TRUE);
+}
+
+static HRESULT WINAPI player_backward(void *iface)
+{
+	ENGINE_OR_LEAVE(core_at(iface));
+	return IMFMediaEngineEx_FrameStep(engine, FALSE);
+}
+
+static HRESULT WINAPI player_casting(void *iface, void **out) { return missing("MediaPlayer.GetAsCastingSource"); }
+
+struct extent {
+	float width, height;
+};
+struct part {
+	float x, y, width, height;
+};
+
+static HRESULT WINAPI player_surface_size(void *iface, struct extent size) { return S_OK; }
+static HRESULT WINAPI player_surface(void *iface, void *compositor, void **out) { return missing("MediaPlayer.GetSurface"); }
+
+static HRESULT WINAPI player_frames(void *iface, boolean *out) { return answer_flag(out, core_at(iface)->frames); }
+static HRESULT WINAPI player_set_frames(void *iface, boolean value) { return want_frames(core_at(iface), value != 0); }
+static HRESULT WINAPI player_copy(void *iface, void *surface) { return copy_frame(core_at(iface), surface, NULL); }
