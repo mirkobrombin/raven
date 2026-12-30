@@ -505,3 +505,72 @@ static HRESULT WINAPI engine_statistics(IMFMediaEngineEx *face, MF_MEDIA_ENGINE_
 	status = call; \
 	IMFPMediaItem_Release(film); \
 	return status
+
+static HRESULT WINAPI engine_characteristics(IMFMediaEngineEx *face, DWORD *out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = 0;
+	FILM(IMFPMediaItem_GetCharacteristics(film, out));
+}
+static HRESULT WINAPI engine_attribute(IMFMediaEngineEx *face, REFGUID name, PROPVARIANT *out) { FILM(IMFPMediaItem_GetPresentationAttribute(film, name, out)); }
+static HRESULT WINAPI engine_streams(IMFMediaEngineEx *face, DWORD *count) { FILM(count ? IMFPMediaItem_GetNumberOfStreams(film, count) : E_POINTER); }
+static HRESULT WINAPI engine_stream_attribute(IMFMediaEngineEx *face, DWORD index, REFGUID name, PROPVARIANT *out)
+{
+	FILM(IMFPMediaItem_GetStreamAttribute(film, index, name, out));
+}
+static HRESULT WINAPI engine_selection(IMFMediaEngineEx *face, DWORD index, WINBOOL *chosen)
+{
+	FILM(chosen ? IMFPMediaItem_GetStreamSelection(film, index, chosen) : E_POINTER);
+}
+static HRESULT WINAPI engine_select(IMFMediaEngineEx *face, DWORD index, WINBOOL chosen) { FILM(IMFPMediaItem_SetStreamSelection(film, index, chosen)); }
+static HRESULT WINAPI engine_apply_selections(IMFMediaEngineEx *face)
+{
+	engine *const self = ENGINE(face);
+	const double place = place_now(self);
+	const HRESULT entered = enter(self);
+	if (FAILED(entered))
+		return entered;
+	self->still = place;
+	leave(self, S_OK);
+	FILM(IMFPMediaPlayer_SetMediaItem(self->player, film));
+}
+static HRESULT WINAPI engine_protected(IMFMediaEngineEx *face, WINBOOL *out)
+{
+	if (!out)
+		return E_POINTER;
+	FILM(IMFPMediaItem_IsProtected(film, out));
+}
+
+static HRESULT WINAPI engine_add_effect(IMFMediaEngineEx *face, IUnknown *effect, WINBOOL optional)
+{
+	return ENGINE(face)->shut ? MF_E_SHUTDOWN : IMFPMediaPlayer_InsertEffect(ENGINE(face)->player, effect, optional);
+}
+static HRESULT WINAPI engine_remove_effects(IMFMediaEngineEx *face)
+{
+	return ENGINE(face)->shut ? MF_E_SHUTDOWN : IMFPMediaPlayer_RemoveAllEffects(ENGINE(face)->player);
+}
+
+/* ---- The mark in time ---- */
+
+static HRESULT set_marker(engine *self, double place)
+{
+	const HRESULT status = enter(self);
+	if (FAILED(status))
+		return status;
+	self->marker = place;
+	leave(self, S_OK);
+	SetEvent(self->bell);
+	return S_OK;
+}
+static HRESULT WINAPI engine_set_marker(IMFMediaEngineEx *face, double place) { return place >= 0 ? set_marker(ENGINE(face), place) : E_INVALIDARG; }
+static HRESULT WINAPI engine_cancel_marker(IMFMediaEngineEx *face) { return set_marker(ENGINE(face), -1); }
+static HRESULT WINAPI engine_marker(IMFMediaEngineEx *face, double *out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = ENGINE(face)->marker < 0 ? 0 : ENGINE(face)->marker;
+	return S_OK;
+}
+
+/* ---- What a flat screen and one speaker leave without a choice ---- */
