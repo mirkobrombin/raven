@@ -84,3 +84,79 @@ std::shared_ptr<NativeWindows::PenTrail> NativeWindows::pen_sample(uint32_t flag
 	sample.target = pen.over;
 	return std::make_shared<PenTrail>(1, sample);
 }
+
+// Queues one message of the pen for the window it is over. An update the program has not retrieved yet takes the newer one in: the message
+// tells the last place, and the history all of them.
+void NativeWindows::queue_pen(uint32_t message, uint32_t flags, uint32_t change)
+{
+	if (!pen.over || !own_window(pen.over) || messages.size() >= longest_queue)
+		return;
+	const bool framed = pen.hit != 1 && message >= pointer_update && message <= pointer_up;
+	if (framed)
+		message -= frame_messages;
+	auto trail = pen_sample(flags, change);
+	const auto &sample = trail->back();
+	const auto x = int32_t(std::floor(pen.x)), y = int32_t(std::floor(pen.y));
+	Message input{pen.over, sample.id | uint64_t(framed ? pen.hit : sample.flags & 0xffff) << 16, place(x, y), message, sample.time, x, y};
+	pen_last = trail;
+	input.pen = trail;
+	const uint32_t kinds = 0x1000 | (flags & (flag_down | flag_up) ? 4 : 2);
+	if (flags & flag_update) {
+		const auto thread = owner(pen.over);
+		for (auto pending = messages.rbegin(); pending != messages.rend(); ++pending) {
+			if (pending->thread != thread || !(pending->kinds & 0x1007))
+				continue;
+			if (pending->message != message || pending->window != pen.over || pending->wparam != input.wparam || !pending->pen ||
+				pending->pen->size() >= longest_history)
+				break;
+			pending->pen->push_back(sample);
+			pending->lparam = input.lparam;
+			pending->time = input.time;
+			pending->x = x;
+			pending->y = y;
+			pen_last = pending->pen;
+			queue_changed(thread, kinds);
+			return;
+		}
+	}
+	queue(input, kinds);
+}
+
+// Moves the pen from the window it was over to another one, 0 for none; the first says goodbye before the other hears of it.
+void NativeWindows::pen_over(uint64_t window, bool arrives)
+{
+	if (window == pen.over)
+		return;
+	queue_pen(pointer_leave, 0, 0);
+	pen.over = window;
+	pen.hit = 1;
+	queue_pen(pointer_enter, arrives ? flag_new : 0, 0);
+}
+
+void NativeWindows::receive_pen(const DesktopEvent &event)
+{
+	if (!event.pen)
+		return;
+	const auto before = std::exchange(pen.state, *event.pen);
+	const auto &now = pen.state;
+	if (now.contact && !before.contact)
+		pen.button = tip_button(now);
+	if (now.in_range && !before.in_range)
+		pen.id = pen.id >= 0xfffe ? 2 : pen.id + 1;
+	++pen.frame;
+	if ((menu_active() || !pen.held) && pen_as_mouse(event, now.contact != before.contact)) {
+		pen.held = 0;
+		pen_over(0, false);
+		return;
+	}
+	// The program runs while it is asked about the point and the press, and may take input in: that comes after this.
+	placing_pointer = true;
+	try {
+		place_pen(event, before);
+	} catch (...) {
+		placing_pointer = false;
+		held_input.clear();
+		throw;
+	}
+	release_held_input();
+}
