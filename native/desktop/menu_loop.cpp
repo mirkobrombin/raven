@@ -55,7 +55,9 @@ void NativeWindows::menu_render(MenuPopup &popup)
 	canvas.fill({0, 0, popup.width, popup.height}, menu_background(*menu, color(4)));
 	canvas.edge({0, 0, popup.width, popup.height}, color(22), color(21), color(20), color(16));
 	auto &renderer = objects.text();
-	const auto metrics = renderer.metrics(interface_font());
+	const auto &screen = objects.nonclient_metrics();
+	const auto font = interface_font(screen);
+	const auto metrics = renderer.metrics(font);
 	for (size_t index = 0; index < menu->items.size() && index < popup.items.size(); ++index) {
 		const auto &item = menu->items[index];
 		const auto rect = popup.items[index];
@@ -75,11 +77,11 @@ void NativeWindows::menu_render(MenuPopup &popup)
 		const auto [text, accelerator] = split_tab(item.text);
 		const auto [label, mnemonic] = menu_label(text);
 		const int32_t text_top = rect.top + (rect.bottom - rect.top - metrics.height) / 2;
-		draw_text(renderer, canvas, label, rect.left + gutter, text_top, ink, mnemonic);
+		draw_text(renderer, font, canvas, label, rect.left + gutter, text_top, ink, mnemonic);
 		if (!accelerator.empty()) {
 			const auto characters = printable(accelerator);
-			const auto width = renderer.extent(interface_font(), characters).width;
-			draw_text(renderer, canvas, accelerator, rect.right - arrow_width - width, text_top, ink);
+			const auto width = renderer.extent(font, characters).width;
+			draw_text(renderer, font, canvas, accelerator, rect.right - arrow_width - width, text_top, ink);
 		}
 		const int32_t cy = (rect.top + rect.bottom) / 2;
 		if (item.state & item_checked) {
@@ -129,7 +131,9 @@ void NativeWindows::menu_render_modern(MenuPopup &popup, const DesktopMenu &menu
 	canvas.fill({0, 0, popup.width, popup.height}, menu_background(menu, 0xf9f9f9));
 	shapes.rounded(0, 0, popup.width, popup.height, 0, std::nullopt, 0xd6d6d6);
 	auto &renderer = objects.text();
-	const auto metrics = renderer.metrics(interface_font());
+	const auto &screen = objects.nonclient_metrics();
+	const auto font = interface_font(screen);
+	const auto metrics = renderer.metrics(font);
 	for (size_t index = 0; index < menu.items.size() && index < popup.items.size(); ++index) {
 		const auto &item = menu.items[index];
 		const auto rect = popup.items[index];
@@ -146,10 +150,10 @@ void NativeWindows::menu_render_modern(MenuPopup &popup, const DesktopMenu &menu
 		const auto [text, accelerator] = split_tab(item.text);
 		const auto [label, mnemonic] = menu_label(text);
 		const int32_t text_top = rect.top + (rect.bottom - rect.top - metrics.height) / 2;
-		draw_text(renderer, canvas, label, rect.left + gutter + 6, text_top, ink, mnemonic);
+		draw_text(renderer, font, canvas, label, rect.left + gutter + 6, text_top, ink, mnemonic);
 		if (!accelerator.empty()) {
-			const auto width = renderer.extent(interface_font(), printable(accelerator)).width;
-			draw_text(renderer, canvas, accelerator, rect.right - arrow_width - width, text_top, enabled ? 0x606060 : 0xa0a0a0);
+			const auto width = renderer.extent(font, printable(accelerator)).width;
+			draw_text(renderer, font, canvas, accelerator, rect.right - arrow_width - width, text_top, enabled ? 0x606060 : 0xa0a0a0);
 		}
 		const double cy = (rect.top + rect.bottom) / 2.0, cx = rect.left + 14.0;
 		if (item.state & item_checked) {
@@ -173,7 +177,8 @@ void NativeWindows::menu_open_popup(uint64_t menu_handle, uint64_t parent, int32
 	if (popups.size() >= 8)
 		throw uint32_t(120);
 	auto &renderer = objects.text();
-	const auto font = interface_font();
+	const auto &screen = objects.nonclient_metrics();
+	const auto font = interface_font(screen);
 	const auto metrics = renderer.metrics(font);
 	// Windows 11 spaces its menu items wider than the classic menus.
 	const int32_t item_height = metrics.height + (themed() ? 13 : 5);

@@ -161,11 +161,10 @@ std::vector<DesktopRect> NativeWindows::menu_bar_items(const DesktopWindow &wind
 		return rects;
 	const auto layout = frame_layout(window);
 	auto &renderer = objects.text();
-	const auto font = interface_font();
-	(void)font;
+	const auto font = interface_font(objects.nonclient_metrics());
 	std::vector<int32_t> widths;
 	for (const auto &item : menu->items)
-		widths.push_back(text_width(renderer, menu_label(item.text).first) + 2 * 8);
+		widths.push_back(text_width(renderer, font, menu_label(item.text).first) + 2 * objects.nonclient_metrics().scaled(8));
 	// The first right-justified item and every item after it sit against the right edge of the bar.
 	size_t split = menu->items.size();
 	int32_t trailing = 0;
@@ -224,6 +223,7 @@ void NativeWindows::paint_nonclient(uint64_t handle)
 	const auto color = [&](int index) { return rgb(objects.system_color(index)); };
 	// A program that draws its own frame answers WM_NCCALCSIZE with a client area over part of the frame: what it drew there stays, and
 	// the frame shows only around it.
+	const auto &screen = objects.nonclient_metrics();
 	const int32_t client_left = std::max(window->x - window->outer.left, 0), client_top = std::max(window->y - window->outer.top, 0);
 	const int32_t client_right = std::min(client_left + window->width, int32_t(bitmap->width));
 	const int32_t client_bottom = std::min(client_top + window->height, int32_t(bitmap->height));
@@ -265,13 +265,14 @@ void NativeWindows::paint_nonclient(uint64_t handle)
 		canvas.fill({layout.caption.left, layout.caption.bottom, layout.caption.right, layout.caption.bottom + 1}, color(color_button_face));
 		auto &renderer = objects.text();
 		const auto text_color = color(is_active ? color_caption_text : color_inactive_text);
-		const int32_t text_left = layout.caption.left + (window->style & 0x80000U ? 20 : 4);
+		const int32_t text_left = layout.caption.left + screen.scaled(window->style & 0x80000U ? 20 : 4);
 		int32_t text_right = layout.caption.right - 2;
 		for (const auto &button : {layout.minimize, layout.maximize, layout.close})
 			if (button.right > button.left)
 				text_right = std::min(text_right, button.left - 4);
-		const auto metrics = renderer.metrics(interface_font());
-		draw_text(renderer, canvas, window->title, text_left, layout.caption.top + (layout.caption.bottom - layout.caption.top - metrics.height) / 2,
+		const auto font = interface_font(screen);
+		const auto metrics = renderer.metrics(font);
+		draw_text(renderer, font, canvas, window->title, text_left, layout.caption.top + (layout.caption.bottom - layout.caption.top - metrics.height) / 2,
 			text_color, std::nullopt, text_right - text_left);
 		const auto button = [&](DesktopRect rect, int glyph) {
 			if (rect.right <= rect.left)
@@ -295,7 +296,8 @@ void NativeWindows::paint_nonclient(uint64_t handle)
 	if (layout.menu_height) {
 		canvas.fill(layout.menu_bar, color(color_menu_bar));
 		auto &renderer = objects.text();
-		const auto metrics = renderer.metrics(interface_font());
+		const auto font = interface_font(screen);
+		const auto metrics = renderer.metrics(font);
 		const auto *menu = objects.menu(window->menu);
 		const auto rects = menu_bar_items(*window);
 		for (size_t index = 0; menu && index < rects.size() && index < menu->items.size(); ++index) {
@@ -306,9 +308,9 @@ void NativeWindows::paint_nonclient(uint64_t handle)
 			const bool open = open_menu_item && open_menu_window == handle && *open_menu_item == index;
 			if (open) {
 				canvas.fill(rect, color(13));
-				draw_text(renderer, canvas, label, rect.left + 8, rect.top + (rect.bottom - rect.top - metrics.height) / 2, color(14), mnemonic);
+				draw_text(renderer, font, canvas, label, rect.left + screen.scaled(8), rect.top + (rect.bottom - rect.top - metrics.height) / 2, color(14), mnemonic);
 			} else {
-				draw_text(renderer, canvas, label, rect.left + 8, rect.top + (rect.bottom - rect.top - metrics.height) / 2, color(color_menu_text), mnemonic);
+				draw_text(renderer, font, canvas, label, rect.left + screen.scaled(8), rect.top + (rect.bottom - rect.top - metrics.height) / 2, color(color_menu_text), mnemonic);
 			}
 		}
 	}
@@ -395,6 +397,7 @@ void NativeWindows::paint_modern_frame(uint64_t handle, const DesktopWindow &win
 	const uint32_t title = caption_color(window, is_active);
 	const uint32_t ink = window.caption_text ? *window.caption_text : dark ? (is_active ? shade(0xff, 0xff, 0xff) : shade(0x9a, 0x9a, 0x9a))
 		: is_active ? shade(0x1a, 0x1a, 0x1a) : shade(0x8a, 0x8a, 0x8a);
+	const auto &screen = objects.nonclient_metrics();
 	const int32_t client_top = layout.border + layout.caption_height + layout.menu_height;
 	// The ring, the caption and the menu bar share one surface color.
 	canvas.fill({0, 0, width, client_top}, title);
@@ -406,19 +409,21 @@ void NativeWindows::paint_modern_frame(uint64_t handle, const DesktopWindow &win
 			: dark ? (is_active ? shade(0x4a, 0x4a, 0x4a) : shade(0x3c, 0x3c, 0x3c)) : is_active ? shade(0xb9, 0xbf, 0xc7) : shade(0xd2, 0xd2, 0xd2));
 	if (layout.caption_height) {
 		auto &renderer = objects.text();
-		const int32_t text_left = layout.caption.left + (window.style & 0x80000U ? 22 : 8);
-		int32_t text_right = layout.caption.right - 8;
+		const int32_t text_left = layout.caption.left + screen.scaled(window.style & 0x80000U ? 22 : 8);
+		int32_t text_right = layout.caption.right - screen.scaled(8);
 		for (const auto &button : {layout.minimize, layout.maximize, layout.close})
 			if (button.right > button.left)
-				text_right = std::min(text_right, button.left - 8);
-		const auto metrics = renderer.metrics(interface_font());
-		draw_text(renderer, canvas, window.title, text_left, layout.caption.top + (layout.caption.bottom - layout.caption.top - metrics.height) / 2,
+				text_right = std::min(text_right, button.left - screen.scaled(8));
+		const auto font = interface_font(screen);
+		const auto metrics = renderer.metrics(font);
+		draw_text(renderer, font, canvas, window.title, text_left, layout.caption.top + (layout.caption.bottom - layout.caption.top - metrics.height) / 2,
 			ink, std::nullopt, text_right - text_left);
 		paint_caption_buttons(handle, window, layout, canvas, is_active);
 	}
 	if (layout.menu_height) {
 		auto &renderer = objects.text();
-		const auto metrics = renderer.metrics(interface_font());
+		const auto font = interface_font(screen);
+		const auto metrics = renderer.metrics(font);
 		const auto *menu = objects.menu(window.menu);
 		const auto rects = menu_bar_items(window);
 		for (size_t index = 0; menu && index < rects.size() && index < menu->items.size(); ++index) {
@@ -429,7 +434,7 @@ void NativeWindows::paint_modern_frame(uint64_t handle, const DesktopWindow &win
 			if (open_menu_item && open_menu_window == handle && *open_menu_item == index)
 				shapes.rounded(rect.left + 1, rect.top + 2, rect.right - 1, rect.bottom - 2, 4, dark ? shade(0x3a, 0x3a, 0x3a) : shade(0xe0, 0xe4, 0xea),
 					std::nullopt);
-			draw_text(renderer, canvas, label, rect.left + 8, rect.top + (rect.bottom - rect.top - metrics.height) / 2,
+			draw_text(renderer, font, canvas, label, rect.left + screen.scaled(8), rect.top + (rect.bottom - rect.top - metrics.height) / 2,
 				(menu->items[index].state & 3) ? (dark ? shade(0x6e, 0x6e, 0x6e) : shade(0xa0, 0xa0, 0xa0)) : dark ? shade(0xff, 0xff, 0xff)
 				: shade(0x1a, 0x1a, 0x1a), mnemonic);
 		}
