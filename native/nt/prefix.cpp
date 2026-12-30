@@ -14,6 +14,8 @@
 #include <stdexcept>
 #include <string>
 
+#include <unistd.h>
+
 namespace raven {
 
 NativePrefix::NativePrefix(std::filesystem::path root) : directory(std::move(root))
@@ -77,13 +79,30 @@ void NativePrefix::place_runtime_components(const std::filesystem::path &runtime
 		if (const std::string kept{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()}; !kept.empty() && kept == component_stamp(runtime, directory))
 			return;
 	}
-	for (const auto &[source, folder] : {std::pair{runtime, "system32"}, std::pair{runtime / "x86", "syswow64"}})
+	for (const auto &[source, folder] : {std::pair{runtime, "system32"}, std::pair{runtime / "x86", "syswow64"}}) {
 		for (const auto name : runtime_components) {
 			std::error_code error;
 			const auto from = source / name;
 			if (std::filesystem::is_regular_file(from, error))
 				std::filesystem::copy_file(from, windows / folder / name, std::filesystem::copy_options::update_existing, error);
 		}
+		// ICU stands there on Windows too, and LoadLibrary finds these copies when the program does not ship its own. All files of a release
+		// have the same old time, so the bytes tell a newer one. The rename keeps the file that another process has loaded.
+		for (const std::string_view name : {"icuuc.dll", "icuin.dll"}) {
+			const auto bytes = [](const std::filesystem::path &path) {
+				std::ifstream file(path, std::ios::binary);
+				return std::string(std::istreambuf_iterator<char>(file), {});
+			};
+			std::error_code error;
+			const auto from = source / name, to = windows / folder / name;
+			if (!std::filesystem::is_regular_file(from, error) || bytes(from) == bytes(to))
+				continue;
+			auto temporary = to;
+			temporary += "." + std::to_string(::getpid());
+			if (std::filesystem::copy_file(from, temporary, std::filesystem::copy_options::overwrite_existing, error))
+				std::filesystem::rename(temporary, to, error);
+		}
+	}
 	// The libraries the runtime answers for itself stand there as files too.
 	place_system_files(directory);
 	// The Windows Runtime metadata stands in each system directory's WinMetadata folder, where the type resolution of the Windows Runtime
