@@ -340,6 +340,9 @@ def main():
         dwrite_support = repo / "native/guest/raven-dwrite"
         dwrite_objects = [objects / "dwrite.o", objects / "dwrite_crt.o"]
         dwrite_flags = ["-O2", "-Wall", "-Wno-unused-function", "-Wno-unused-variable", "-ffreestanding", "-fno-builtin", f"-ffile-prefix-map={repo}=raven"]
+        if x86:
+            # Widths are kept as they are stored: the x87 registers would compare them with more digits than the caller was told.
+            dwrite_flags += ["-msse2", "-mfpmath=sse", "-mincoming-stack-boundary=2"]
         run([triple + "-gcc", "-c", *dwrite_flags, "-I" + str(dwrite_support), dwrite_support / "dwrite.c", "-o", dwrite_objects[0]])
         run([triple + "-gcc", "-c", *dwrite_flags, dwrite_support / "crt.c", "-o", dwrite_objects[1]])
         factory_export = definition_line("DWriteCreateFactory", decorated(dwrite_objects)["DWriteCreateFactory"])

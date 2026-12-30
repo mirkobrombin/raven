@@ -202,5 +202,5 @@ int raven_entry(void)
 		failed = check_drawing();
 	if (!failed)
 		failed = check_smoothing();
-	ExitProcess((UINT)failed);
+	return failed;
 }
