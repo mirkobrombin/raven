@@ -269,3 +269,78 @@ static int check_film(const WCHAR *path)
 	AVIStreamRelease(film);
 	return failed;
 }
+
+/* Four words from a place in the file. */
+static BOOL words_at(HANDLE file, ULONGLONG at, DWORD out[4])
+{
+	DWORD done;
+	return SetFilePointerEx(file, (LARGE_INTEGER){.QuadPart = (LONGLONG)at}, NULL, FILE_BEGIN) && ReadFile(file, out, 16, &done, NULL) && done == 16;
+}
+
+/* What follows the first list of chunks: the older index when it was asked for, and the end of the file or another part. */
+static int check_parts(const WCHAR *path, BOOL old_index, BOOL more)
+{
+	const HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+	DWORD head[4], size;
+	ULONGLONG at = 12;
+	int failed = 0;
+	if (file == INVALID_HANDLE_VALUE || !words_at(file, 0, head) || head[0] != FOURCC_RIFF || head[2] != formtypeAVI)
+		return 50;
+	const ULONGLONG end = 8 + (ULONGLONG)head[1];
+	BOOL indexed = FALSE;
+	while (at + 16 <= end && words_at(file, at, head)) {
+		indexed |= head[0] == ckidAVINEWINDEX;
+		at += 8 + (ULONGLONG)head[1] + (head[1] & 1);
+	}
+	LARGE_INTEGER whole;
+	GetFileSizeEx(file, &whole);
+	if (at != end || indexed != old_index)
+		failed = 51;
+	else if (!more)
+		failed = (ULONGLONG)whole.QuadPart == end ? 0 : 52;
+	else if (end > 0x40000000 || !words_at(file, end, head) || head[0] != FOURCC_RIFF || head[2] != mmioFOURCC('A', 'V', 'I', 'X') || head[3] != FOURCC_LIST ||
+		end + 8 + head[1] != (ULONGLONG)whole.QuadPart)
+		failed = 53;
+	/* The frames of the first part alone are in the main header. */
+	else if (!words_at(file, 48, head) || (size = head[0]) >= 12 || size < 8)
+		failed = 54;
+	CloseHandle(file);
+	return failed;
+}
+
+static void drop(IBaseFilter **filters, int count)
+{
+	for (int index = 0; index < count; ++index) {
+		IPin *pin = pin_of(filters[index], PINDIR_INPUT);
+		if (pin) {
+			IPin_Disconnect(pin);
+			IPin_Release(pin);
+		}
+		if ((pin = pin_of(filters[index], PINDIR_OUTPUT))) {
+			IPin_Disconnect(pin);
+			IPin_Release(pin);
+		}
+	}
+	for (int index = 0; index < count; ++index)
+		IBaseFilter_Release(filters[index]);
+}
+
+static int packed_film(BOOL old_index)
+{
+	VIDEOINFOHEADER video;
+	const AM_MEDIA_TYPE type = picture_type(&video, WIDTH, HEIGHT);
+	IBaseFilter *filters[3];
+	int failed = find_codec(&filters[0]);
+	if (failed || (failed = set_codec(filters[0])))
+		return failed;
+	if (!make_file(L"recorded.avi", old_index, &filters[1], &filters[2]))
+		return 35;
+	failed = record(filters, 3, &type, FRAMES);
+	drop(filters, 3);
+	if (!failed)
+		failed = check_film(L"recorded.avi");
+	if (!failed)
+		failed = check_parts(L"recorded.avi", old_index, FALSE);
+	DeleteFileW(L"recorded.avi");
+	return failed;
+}
