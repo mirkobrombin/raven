@@ -182,3 +182,79 @@ static void announce(struct core *self, unsigned event, void *arguments)
 	listeners_raise(&self->events[event], face_of(event < SESSION_STATE ? &player->base : player->session, 0), arguments);
 	release(face_of(&player->base, 0));
 }
+
+static void set_state(struct core *self, INT32 state)
+{
+	const INT32 before = InterlockedExchange((LONG *)&self->state, state);
+	if (before == state)
+		return;
+	if (state == BUFFERING) {
+		announce(self, BUFFERING_STARTED, NULL);
+		announce(self, SESSION_BUFFERING_STARTED, NULL);
+	}
+	announce(self, STATE_CHANGED, NULL);
+	announce(self, SESSION_STATE, NULL);
+	if (before == BUFFERING) {
+		announce(self, BUFFERING_ENDED, NULL);
+		announce(self, SESSION_BUFFERING_ENDED, NULL);
+	}
+}
+
+/* ---- What went wrong ---- */
+
+struct failure {
+	struct object base;
+	INT32 error;
+	HRESULT cause;
+};
+
+static void free_failure(struct object *base) {}
+static HRESULT WINAPI failure_error(void *iface, INT32 *out) { return out ? (*out = ((struct failure *)owner(iface))->error, S_OK) : E_POINTER; }
+static HRESULT WINAPI failure_cause(void *iface, HRESULT *out) { return out ? (*out = ((struct failure *)owner(iface))->cause, S_OK) : E_POINTER; }
+static HRESULT WINAPI failure_text(void *iface, HSTRING *out) { return out ? (*out = NULL, S_OK) : E_POINTER; }
+TABLE(failure_table, 0, INSPECTABLE, (const void *)failure_error, (const void *)failure_cause, (const void *)failure_text);
+static const struct face_iid failure_iids[] = {{&iid_failed_args, 0}, {NULL, 0}};
+static const struct kind failure_kind = {"MediaPlayerFailedEventArgs", L"Windows.Media.Playback.MediaPlayerFailedEventArgs", failure_iids, free_failure};
+
+static void fail(struct core *self, INT32 error, HRESULT cause)
+{
+	static const void *const *const tables[] = {failure_table.slots};
+	struct failure *arguments = make(sizeof *arguments, &failure_kind, tables, 1);
+	struct media_item *item;
+	struct media_source *const source = film_now(self, &item);
+	if (source)
+		media_source_told(source, FAILED(cause) ? cause : E_FAIL, 0);
+	film_done(source, item);
+	set_state(self, NOTHING);
+	if (!arguments)
+		return;
+	arguments->error = error;
+	arguments->cause = cause;
+	announce(self, MEDIA_FAILED, face_of(&arguments->base, 0));
+	release(face_of(&arguments->base, 0));
+}
+
+/* ---- What the engine says ---- */
+
+static void opened(struct core *self)
+{
+	IMFMediaEngineEx *const engine = self->engine;
+	INT64 start = 0, limit = 0;
+	struct media_item *item;
+	struct media_source *const source = film_now(self, &item);
+	if (source)
+		media_source_told(source, S_OK, units(IMFMediaEngineEx_GetDuration(engine)));
+	if (item) {
+		media_item_told(item, IMFMediaEngineEx_HasVideo(engine), IMFMediaEngineEx_HasAudio(engine));
+		media_item_part(item, &start, &limit);
+	}
+	film_done(source, item);
+	if (start)
+		IMFMediaEngineEx_SetCurrentTime(engine, start / 10000000.0);
+	announce(self, SESSION_LENGTH, NULL);
+	if (IMFMediaEngineEx_HasVideo(engine))
+		announce(self, SESSION_SIZE, NULL);
+	if (self->state == OPENING)
+		set_state(self, IMFMediaEngineEx_IsPaused(engine) ? PAUSED : BUFFERING);
+	announce(self, MEDIA_OPENED, NULL);
+}
