@@ -1956,6 +1956,16 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
             add_dependencies(mixed_scales_test mixed_scales_fixture raven-bootstrap)
             add_test(NAME native_mixed_scales COMMAND mixed_scales_test $<TARGET_FILE:raven-bootstrap> ${MIXED_SCALES_FIXTURE})
             set_tests_properties(native_mixed_scales PROPERTIES TIMEOUT 45)
+            set(DIALOG_SCALE_FIXTURE ${CMAKE_CURRENT_BINARY_DIR}/dialog-scale.exe)
+            add_custom_command(OUTPUT ${DIALOG_SCALE_FIXTURE}
+                COMMAND ${RAVEN_MINGW64} -O2 -nostdlib -fno-builtin -fno-stack-protector
+                    -Wl,--entry,raven_entry,--no-insert-timestamp
+                    -o ${DIALOG_SCALE_FIXTURE} ${PROJECT_SOURCE_DIR}/testdata/native_loader/dialog_scale_client.c -lkernel32 -luser32 -lgdi32
+                DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/dialog_scale_client.c VERBATIM)
+            add_custom_target(dialog_scale_fixture ALL DEPENDS ${DIALOG_SCALE_FIXTURE})
+            add_dependencies(mixed_scales_test dialog_scale_fixture)
+            add_test(NAME native_dialog_scale COMMAND mixed_scales_test $<TARGET_FILE:raven-bootstrap> ${DIALOG_SCALE_FIXTURE} hidden)
+            set_tests_properties(native_dialog_scale PROPERTIES TIMEOUT 45)
             set(MAXIMIZED_BORDER_FIXTURE ${CMAKE_CURRENT_BINARY_DIR}/maximized-border.exe)
             add_custom_command(OUTPUT ${MAXIMIZED_BORDER_FIXTURE}
                 COMMAND ${RAVEN_MINGW64} -O2 -nostdlib -fno-stack-protector
