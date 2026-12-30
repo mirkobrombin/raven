@@ -99,7 +99,6 @@ void NativeWindows::set_presentation(DesktopPresentation backend)
 {
 	presentation=std::move(backend);
 	take_resolution();
-	refresh_screen();
 	if (presentation.poll) {
 		auto poll=presentation.poll;
 		presentation.poll=[this,poll=std::move(poll)](std::chrono::milliseconds budget) {

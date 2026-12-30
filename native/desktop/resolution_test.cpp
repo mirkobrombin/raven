@@ -29,8 +29,8 @@ int main(int argc, char **argv)
 		presentation.present = [](uint64_t, std::string_view, uint32_t, uint32_t, std::span<const uint8_t>) {};
 		presentation.remove = [](uint64_t) {};
 		presentation.screen_size = [&] { return std::optional(real ? std::pair{1400, 700} : std::pair{800, 400}); };
-		presentation.resolution = [&](bool wanted) {
-			real = wanted;
+		presentation.resolution = [&](uint32_t awareness) {
+			real = awareness != 0;
 			return real ? 168U : 96U;
 		};
 		const auto result = raven::run_native_process(modules, entry, argv[1], std::chrono::seconds(15), {}, {}, presentation);

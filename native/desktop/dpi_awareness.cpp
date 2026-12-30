@@ -125,11 +125,9 @@ void NativeWindows::publish_process_context()
 
 void NativeWindows::take_resolution()
 {
-	const bool aware = dpi_context::awareness(process_context) != 0;
-	const bool changed = objects.set_resolution(presentation.resolution ? presentation.resolution(aware) : 96);
+	const bool changed = objects.set_resolution(presentation.resolution ? presentation.resolution(dpi_context::awareness(process_context)) : 96);
 	publish_process_context();
-	if (changed)
-		refresh_screen(true);
+	refresh_screen(changed);
 }
 
 void NativeWindows::start_process_context(std::optional<uint32_t> asked)
