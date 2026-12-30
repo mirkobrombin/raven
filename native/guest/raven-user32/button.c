@@ -524,6 +524,8 @@ static void paint_check(HWND window, HDC dc, DWORD style, UINT kind, const RECT 
 		InflateRect(&measure, 1, 1);
 		if (measure.left < label.left)
 			measure.left = label.left;
+		/* A text at an edge of the control leaves no room around it: every side of the rectangle stays inside. */
+		IntersectRect(&measure, &measure, client);
 		DrawFocusRect(dc, &measure);
 	}
 }
