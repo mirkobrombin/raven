@@ -2623,8 +2623,15 @@ void register_file_api(ApiRegistry &registry, KernelContext &context)
 			call.fail(error_of(errno));
 			return;
 		}
-		struct stat metadata{};
+		struct stat metadata{}, there{};
 		::fstat(source, &metadata);
+		// A file copied onto itself, under this name or another, is refused before the target is emptied: the source is open without a
+		// share for writing.
+		if (to.exists && ::stat(to.host.c_str(), &there) == 0 && there.st_dev == metadata.st_dev && there.st_ino == metadata.st_ino) {
+			::close(source);
+			call.fail(32);
+			return;
+		}
 		const int target = open_host(to.host, O_WRONLY | O_CREAT | O_TRUNC, metadata.st_mode & 0777);
 		if (target < 0) {
 			const int error = errno;
