@@ -4193,7 +4193,10 @@ bool NativeWindows::dispatch_call(std::string_view name)
 			if (class_extra>4096 || window_extra>4096) throw uint32_t(120);
 			const auto background=read(bytes,5*P+8+shift,P);
 			if (background && background>31 && !objects.brush(background)) throw uint32_t(background<=32 ? 120 : 6);
-			const auto procedure=wide_procedure(read(bytes,P+shift,P)), instance=read(bytes,2*P+8+shift,P);
+			const auto procedure=wide_procedure(read(bytes,P+shift,P));
+			auto instance=read(bytes,2*P+8+shift,P);
+			// A class registered without a module is the program's: PEB.ImageBaseAddress.
+			if (!instance) instance=read(process.read_memory(environment.peb()+(narrow ? 8 : 0x10),P),0,P);
 			auto class_name=text(read(bytes,7*P+8+shift,P));
 			if (!procedure || class_name.empty()) throw uint32_t(87);
 			// Inside an activation context whose assembly declares the class, it registers under its versioned name.
