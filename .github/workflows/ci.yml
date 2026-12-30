@@ -221,7 +221,7 @@ jobs:
         run: |
           python3 testdata/native_loader/mspatcha_fixtures.py /tmp/patches
           gcc -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Inative/guest/raven-mspatcha -o /tmp/patch-apply \
-            native/fuzz/patch_apply.c native/guest/raven-mspatcha/pa19.c native/guest/raven-mspatcha/lzxd.c
+            native/fuzz/patch_apply.c native/guest/raven-mspatcha/{pa19,image32,lzxd}.c
           /tmp/patch-apply /tmp/patches 40000
 
   # Provision: the pinned external inputs, each in its own job because they share nothing and some take long. A component is

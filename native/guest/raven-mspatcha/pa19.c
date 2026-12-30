@@ -8,16 +8,18 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "image32.h"
 #include "patch.h"
 
 enum {
 	signature = 0x39314150,
 	option_large = 0x4,
 	option_no_rebase = 0x00040000,
+	option_no_checksum = 0x00200000,
 	/* For decoding it means the opposite: the header carries the new file's time. */
 	option_no_timestamp = 0x00800000,
 	option_extra_flags = 0x80000000,
-	options_known = 0x1 | 0x2 | option_large | 0x00010000 | 0x00020000 | option_no_rebase | 0x00080000 | 0x00100000 | 0x00200000 | 0x00400000 |
+	options_known = 0x1 | 0x2 | option_large | 0x00010000 | 0x00020000 | option_no_rebase | 0x00080000 | 0x00100000 | option_no_checksum | 0x00400000 |
 		option_no_timestamp | option_extra_flags,
 	ranges_limit = 255,
 };
@@ -34,11 +36,15 @@ struct source
 	const unsigned char *stream;
 	unsigned ignore_count, retain_count;
 	struct range ignore[ranges_limit], retain[ranges_limit];
+	struct image32_rift *rifts;
+	size_t rift_count;
 };
 
 struct header
 {
 	uint32_t options, stamp;
+	/* What a 32-bit executable was given before it was compared, unless option_no_rebase. */
+	uint32_t image_base, image_stamp;
 	size_t new_size;
 	uint32_t new_crc;
 	unsigned count;
@@ -147,6 +153,29 @@ static int place(size_t base, int64_t delta, size_t length, size_t size, size_t 
 	return *offset <= size && length <= size - *offset;
 }
 
+/* Each rift is given as its distance from the one before: the old address forward, the new one either way. */
+static enum patch_status read_rifts(struct cursor *cursor, struct source *source)
+{
+	uint64_t count = read_unsigned(cursor);
+	if (cursor->failed || count > (size_t)(cursor->end - cursor->at) / 2)
+		return patch_corrupt;
+	if (!count)
+		return patch_done;
+	source->rifts = malloc((size_t)count * sizeof(*source->rifts));
+	if (!source->rifts)
+		return patch_no_memory;
+	uint32_t old_rva = 0, new_rva = 0;
+	for (; source->rift_count < count; source->rift_count++) {
+		uint64_t forward = read_unsigned(cursor);
+		if (forward > UINT32_MAX - old_rva)
+			return patch_corrupt;
+		old_rva += (uint32_t)forward;
+		new_rva += (uint32_t)read_signed(cursor);
+		source->rifts[source->rift_count] = (struct image32_rift){ old_rva, new_rva };
+	}
+	return cursor->failed ? patch_corrupt : patch_done;
+}
+
 static enum patch_status read_source(struct cursor *cursor, struct header *header, unsigned index)
 {
 	struct source *source = &header->sources[index];
@@ -183,9 +212,9 @@ static enum patch_status read_source(struct cursor *cursor, struct header *heade
 			return patch_corrupt;
 	}
 
-	/* Pairs that undo the rewriting of 32-bit executables before they were compared; that rewriting is not done here. */
-	if (read_unsigned(cursor))
-		return patch_unsupported;
+	enum patch_status status = read_rifts(cursor, source);
+	if (status != patch_done)
+		return status;
 	source->stream_size = (size_t)read_unsigned(cursor);
 	return cursor->failed ? patch_corrupt : patch_done;
 }
@@ -204,9 +233,11 @@ static enum patch_status read_header(const unsigned char *patch, size_t size, st
 		read_32(&cursor);
 	if (header->options & option_no_timestamp)
 		header->stamp = read_32(&cursor);
-	/* The base a 32-bit executable was rebased to before it was compared. */
-	if (!(header->options & option_no_rebase))
-		read_unsigned(&cursor);
+	if (!(header->options & option_no_rebase)) {
+		header->image_base = read_byte(&cursor) << 16;
+		header->image_base |= (uint32_t)read_byte(&cursor) << 24;
+		header->image_stamp = header->stamp - (uint32_t)read_signed(&cursor);
+	}
 	header->new_size = (size_t)read_unsigned(&cursor);
 	header->new_crc = read_32(&cursor);
 	header->count = read_byte(&cursor);
@@ -294,6 +325,13 @@ static enum patch_status decode(struct header *header, struct source *source, co
 		return patch_no_memory;
 	if (source->size)
 		memcpy(buffer, old, source->size);
+	if (source->rift_count) {
+		enum image32_status rewritten = image32_rewrite(buffer, source->size, source->rifts, source->rift_count);
+		if (rewritten != image32_done) {
+			free(buffer);
+			return rewritten == image32_no_memory ? patch_no_memory : patch_unsupported;
+		}
+	}
 	for (unsigned index = 0; index < source->ignore_count; index++)
 		memset(buffer + source->ignore[index].old_offset, 0, source->ignore[index].length);
 	for (unsigned index = 0; index < source->retain_count; index++)
@@ -335,6 +373,7 @@ enum patch_status patch_apply(const unsigned char *patch, size_t patch_size, con
 	if (!old)
 		old_size = 0;
 	struct header header = { 0 };
+	unsigned char *normalized = NULL;
 	enum patch_status status = read_header(patch, patch_size, &header);
 	if (status != patch_done)
 		goto done;
@@ -342,6 +381,20 @@ enum patch_status patch_apply(const unsigned char *patch, size_t patch_size, con
 	result->has_stamp = (header.options & option_no_timestamp) != 0;
 	result->stamp = header.stamp;
 
+	/* Old files are known, and referred to, by what they were turned into; anything but a 32-bit executable stays as it is. */
+	if (!(header.options & option_no_rebase) && old_size) {
+		status = patch_no_memory;
+		normalized = malloc(old_size);
+		if (!normalized)
+			goto done;
+		memcpy(normalized, old, old_size);
+		enum image32_status changed = image32_normalize(normalized, old_size, header.image_base, header.image_stamp,
+			!(header.options & option_no_checksum));
+		if (changed == image32_no_memory)
+			goto done;
+		if (changed == image32_done)
+			old = normalized;
+	}
 	struct source *source = NULL;
 	for (unsigned index = 0; index < header.count && !source; index++)
 		if (header.sources[index].size == old_size && source_crc(&header.sources[index], old) == header.sources[index].crc)
@@ -364,6 +417,9 @@ enum patch_status patch_apply(const unsigned char *patch, size_t patch_size, con
 		goto done;
 	status = decode(&header, source, old, options, result, progress, context);
 done:
+	for (unsigned index = 0; header.sources && index < header.count; index++)
+		free(header.sources[index].rifts);
 	free(header.sources);
+	free(normalized);
 	return status;
 }

@@ -7,12 +7,14 @@ CRC-32, decodes the LZX DELTA stream of [MS-PATCH] over a window that starts wit
 carries the retained ranges across and checks the new file's CRC-32.
 
 - `pa19.c`: the patch file header, the choice of old file and the checks around the decoding.
+- `image32.c`: what the maker of a patch does to an old 32-bit executable before comparing it: the new file's base
+  address and time stamp, then every address moved by the patch's list of rifts.
 - `lzxd.c`: the LZX DELTA decoder, with its uncompressed, verbatim and aligned blocks, long matches
   and the x86 call translation.
 - `api.c`: the exports, over file names, handles and buffers.
 
-Patches for 32-bit executables whose old file was rewritten before it was compared, and old files
-larger than the decoding window, fail with `ERROR_PATCH_PACKAGE_UNSUPPORTED`. The signature
+Old files larger than the decoding window fail with `ERROR_PATCH_PACKAGE_UNSUPPORTED`. A few updates
+move the addresses of 32-bit executables in a way not known here; the closing CRC-32 refuses them. The signature
 functions (`GetFilePatchSignature*`, `NormalizeFileForPatchSignature`) fail with
 `ERROR_CALL_NOT_IMPLEMENTED`.
 
