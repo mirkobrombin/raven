@@ -42,6 +42,9 @@ typedef struct {
 	float *sizes;
 	UINT32 *weights, *styles;
 	WCHAR **families;
+	/* Whether each character is underlined or struck through, and what the program gave to draw it with. */
+	BYTE *decorations;
+	IUnknown **effects;
 	DWRITE_FONT_STRETCH stretch;
 	DWRITE_TEXT_ALIGNMENT alignment;
 	DWRITE_PARAGRAPH_ALIGNMENT paragraph;
@@ -167,6 +170,11 @@ static ULONG STDMETHODCALLTYPE tl_release(IDWriteTextLayout *self)
 		if (layout->families)
 			for (index = 0; index < layout->length; ++index)
 				FREE(layout->families[index]);
+		for (index = 0; layout->effects && index < layout->length; ++index)
+			if (layout->effects[index])
+				IUnknown_Release(layout->effects[index]);
+		FREE(layout->effects);
+		FREE(layout->decorations);
 		FREE(layout->families);
 		FREE(layout->text);
 		FREE(layout->family);
@@ -306,9 +314,39 @@ static HRESULT STDMETHODCALLTYPE tl_set_size(IDWriteTextLayout *self, FLOAT valu
 	layout->dirty = TRUE;
 	return S_OK;
 }
-static HRESULT STDMETHODCALLTYPE tl_set_underline(IDWriteTextLayout *self, WINBOOL value, DWRITE_TEXT_RANGE range) { return S_OK; }
-static HRESULT STDMETHODCALLTYPE tl_set_strikethrough(IDWriteTextLayout *self, WINBOOL value, DWRITE_TEXT_RANGE range) { return S_OK; }
-static HRESULT STDMETHODCALLTYPE tl_set_effect(IDWriteTextLayout *self, IUnknown *effect, DWRITE_TEXT_RANGE range) { return S_OK; }
+enum { UNDERLINED = 1, STRUCK = 2 };
+static HRESULT decorate(TextLayout *layout, BYTE decoration, BOOL value, DWRITE_TEXT_RANGE range)
+{
+	UINT32 index;
+	clamp_range(layout, &range);
+	for (index = range.startPosition; index < range.startPosition + range.length; ++index)
+		layout->decorations[index] = (BYTE)(value ? layout->decorations[index] | decoration : layout->decorations[index] & ~decoration);
+	layout->dirty = TRUE;
+	return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE tl_set_underline(IDWriteTextLayout *self, WINBOOL value, DWRITE_TEXT_RANGE range)
+{
+	return decorate(LAYOUT_OF(self), UNDERLINED, value, range);
+}
+static HRESULT STDMETHODCALLTYPE tl_set_strikethrough(IDWriteTextLayout *self, WINBOOL value, DWRITE_TEXT_RANGE range)
+{
+	return decorate(LAYOUT_OF(self), STRUCK, value, range);
+}
+static HRESULT STDMETHODCALLTYPE tl_set_effect(IDWriteTextLayout *self, IUnknown *effect, DWRITE_TEXT_RANGE range)
+{
+	TextLayout *layout = LAYOUT_OF(self);
+	UINT32 index;
+	clamp_range(layout, &range);
+	for (index = range.startPosition; index < range.startPosition + range.length; ++index) {
+		if (effect)
+			IUnknown_AddRef(effect);
+		if (layout->effects[index])
+			IUnknown_Release(layout->effects[index]);
+		layout->effects[index] = effect;
+	}
+	layout->dirty = TRUE;
+	return S_OK;
+}
 static HRESULT STDMETHODCALLTYPE tl_set_locale(IDWriteTextLayout *self, const WCHAR *name, DWRITE_TEXT_RANGE range) { return S_OK; }
 
 /* Per-position getters report the value at the position and the range it holds over. */
@@ -383,14 +421,22 @@ static HRESULT STDMETHODCALLTYPE tl_get_underline_at(IDWriteTextLayout *self, UI
 {
 	HRESULT result = position_range(LAYOUT_OF(self), position, range);
 	if (SUCCEEDED(result))
-		*value = FALSE;
+		*value = (LAYOUT_OF(self)->decorations[position] & UNDERLINED) != 0;
+	return result;
+}
+static HRESULT STDMETHODCALLTYPE tl_get_strikethrough_at(IDWriteTextLayout *self, UINT32 position, WINBOOL *value, DWRITE_TEXT_RANGE *range)
+{
+	HRESULT result = position_range(LAYOUT_OF(self), position, range);
+	if (SUCCEEDED(result))
+		*value = (LAYOUT_OF(self)->decorations[position] & STRUCK) != 0;
 	return result;
 }
 static HRESULT STDMETHODCALLTYPE tl_get_effect_at(IDWriteTextLayout *self, UINT32 position, IUnknown **effect, DWRITE_TEXT_RANGE *range)
 {
 	HRESULT result = position_range(LAYOUT_OF(self), position, range);
 	if (SUCCEEDED(result))
-		*effect = NULL;
+		if ((*effect = LAYOUT_OF(self)->effects[position]))
+			IUnknown_AddRef(*effect);
 	return result;
 }
 static HRESULT STDMETHODCALLTYPE tl_get_locale_length_at(IDWriteTextLayout *self, UINT32 position, UINT32 *length, DWRITE_TEXT_RANGE *range)
@@ -571,6 +617,7 @@ static BOOL build_run(TextLayout *layout, UINT32 start, UINT32 end, TextRun *run
 static BOOL same_settings(const TextLayout *layout, UINT32 one, UINT32 other)
 {
 	return layout->sizes[one] == layout->sizes[other] && layout->weights[one] == layout->weights[other] && layout->styles[one] == layout->styles[other] &&
+		layout->decorations[one] == layout->decorations[other] && layout->effects[one] == layout->effects[other] &&
 		(family_at(layout, one) == family_at(layout, other) || wequal_fold(family_at(layout, one), family_at(layout, other))) && span_at(layout, one) == span_at(layout, other);
 }
 
@@ -1376,7 +1423,7 @@ static void init_text_tables(void)
 	SET(IDWriteTextLayout_GetFontCollection, tl_get_collection_at); SET(IDWriteTextLayout_GetFontFamilyNameLength, tl_get_family_length_at);
 	SET(IDWriteTextLayout_GetFontFamilyName, tl_get_family_at); SET(IDWriteTextLayout_GetFontWeight, tl_get_weight_at);
 	SET(IDWriteTextLayout_GetFontStyle, tl_get_style_at); SET(IDWriteTextLayout_GetFontStretch, tl_get_stretch_at); SET(IDWriteTextLayout_GetFontSize, tl_get_size_at);
-	SET(GetUnderline, tl_get_underline_at); SET(GetStrikethrough, tl_get_underline_at); SET(GetDrawingEffect, tl_get_effect_at);
+	SET(GetUnderline, tl_get_underline_at); SET(GetStrikethrough, tl_get_strikethrough_at); SET(GetDrawingEffect, tl_get_effect_at);
 	SET(IDWriteTextLayout_GetLocaleNameLength, tl_get_locale_length_at); SET(IDWriteTextLayout_GetLocaleName, tl_get_locale_at);
 	SET(Draw, tl_draw); SET(GetLineMetrics, tl_line_metrics); SET(GetMetrics, tl_metrics); SET(GetOverhangMetrics, tl_overhang);
 	SET(GetClusterMetrics, tl_clusters); SET(DetermineMinWidth, tl_min_width); SET(HitTestPoint, tl_hit_point);
@@ -1423,7 +1470,10 @@ static TextLayout *make_layout(const WCHAR *text, UINT32 length, const WCHAR *fa
 	layout->weights = ALLOC((length + 1) * sizeof(UINT32));
 	layout->styles = ALLOC((length + 1) * sizeof(UINT32));
 	layout->families = ALLOC((length + 1) * sizeof(WCHAR *));
-	if (!layout->text || !layout->family || !layout->locale || !layout->sizes || !layout->weights || !layout->styles || !layout->families) {
+	layout->decorations = ALLOC(length + 1);
+	layout->effects = ALLOC((length + 1) * sizeof(IUnknown *));
+	if (!layout->text || !layout->family || !layout->locale || !layout->sizes || !layout->weights || !layout->styles || !layout->families || !layout->decorations ||
+		!layout->effects) {
 		tl_release((IDWriteTextLayout *)layout);
 		return NULL;
 	}
