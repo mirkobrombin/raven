@@ -568,12 +568,6 @@ static BOOL build_run(TextLayout *layout, UINT32 start, UINT32 end, TextRun *run
 	return TRUE;
 }
 
-/* May a line end after the character at `position`? */
-static BOOL can_break_after(const TextLayout *layout, UINT32 position)
-{
-	return position + 1 >= layout->length || break_between(layout->text[position], layout->text[position + 1]) != DWRITE_BREAK_CONDITION_MAY_NOT_BREAK;
-}
-
 static BOOL same_settings(const TextLayout *layout, UINT32 one, UINT32 other)
 {
 	return layout->sizes[one] == layout->sizes[other] && layout->weights[one] == layout->weights[other] && layout->styles[one] == layout->styles[other] &&
@@ -882,41 +876,47 @@ static HRESULT STDMETHODCALLTYPE tl_overhang(IDWriteTextLayout *self, DWRITE_OVE
 	return S_OK;
 }
 
+/* Where the characters of a run that share the glyph of the one at `unit` end. */
+static UINT32 cluster_end(const TextRun *run, UINT32 unit)
+{
+	const UINT16 glyph = run->cluster_map[unit];
+	while (++unit < run->length && run->cluster_map[unit] == glyph) {}
+	return unit;
+}
+
 /* One cluster per character, with the width of its glyph. */
 static HRESULT STDMETHODCALLTYPE tl_clusters(IDWriteTextLayout *self, DWRITE_CLUSTER_METRICS *metrics, UINT32 max, UINT32 *count)
 {
 	TextLayout *layout = LAYOUT_OF(self);
-	UINT32 line_index, total = 0;
+	UINT32 line_index, run_index, total = 0;
 	relayout(layout);
 	for (line_index = 0; line_index < layout->line_count; ++line_index) {
 		const TextLine *line = &layout->lines[line_index];
-		UINT32 run_index;
 		for (run_index = 0; run_index < line->run_count; ++run_index) {
 			const TextRun *run = &line->runs[run_index];
-			UINT32 glyph;
-			for (glyph = 0; glyph < run->glyph_count; ++glyph) {
+			UINT32 unit, next;
+			for (unit = 0; unit < run->length; unit = next, ++total) {
+				next = cluster_end(run, unit);
 				if (metrics && total < max) {
-					UINT32 unit, first = run->length;
 					DWRITE_CLUSTER_METRICS *item = &metrics[total];
 					memset(item, 0, sizeof(*item));
-					for (unit = 0; unit < run->length; ++unit)
-						if (run->cluster_map[unit] == glyph) {
-							first = unit;
-							break;
-						}
-					item->width = run->advances[glyph];
-					item->length = (run->glyph_count && glyph + 1 < run->glyph_count) ? 1 : 1;
-					if (first < run->length) {
-						WCHAR c = layout->text[run->start + first];
-						item->isWhitespace = c == ' ' || c == '\t';
-						item->isNewline = c == '\n' || c == '\r';
-						item->canWrapLineAfter = can_break_after(layout, run->start + first);
-						if (c >= 0xd800 && c < 0xdc00)
-							item->length = 2;
-					}
+					item->width = run->advances[run->cluster_map[unit]];
+					item->length = (UINT16)(next - unit);
+					item->isWhitespace = !run->inline_object && is_space(layout->text[run->start + unit]);
+					item->isSoftHyphen = layout->text[run->start + unit] == 0xad;
+					item->canWrapLineAfter = line_may_end(layout, run->start + next - 1);
 				}
-				++total;
 			}
+		}
+		/* A line break is a cluster of its own, without a width. */
+		if (line->newline) {
+			if (metrics && total < max) {
+				DWRITE_CLUSTER_METRICS *item = &metrics[total];
+				memset(item, 0, sizeof(*item));
+				item->length = (UINT16)line->newline;
+				item->isNewline = item->isWhitespace = item->canWrapLineAfter = TRUE;
+			}
+			++total;
 		}
 	}
 	*count = total;
