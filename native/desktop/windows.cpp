@@ -98,6 +98,7 @@ void NativeWindows::set_call(std::function<NativeResult(uint64_t,std::span<const
 
 void NativeWindows::set_presentation(DesktopPresentation backend)
 {
+	const DesktopScope desktop_scope;
 	presentation=std::move(backend);
 	take_resolution();
 	if (presentation.poll) {
