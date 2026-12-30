@@ -535,3 +535,85 @@ static void placement_render(const struct placement *placed, const struct link *
 		}
 	FREE(pixels);
 }
+
+/* ---- effects on the color of each pixel ----
+ * Those that are a matrix over red, green and blue do the same to premultiplied colors as to others. */
+static BOOL color_matrix_of(struct effect *effect, float m[3][3])
+{
+	static const float weights[3] = {0.213f, 0.715f, 0.072f}, turned[3][3] = {{-0.213f, -0.715f, 0.928f}, {0.143f, 0.140f, -0.283f}, {-0.787f, 0.715f, 0.072f}};
+	const CLSID *clsid = &effect->clsid;
+	const BOOL saturation_effect = same_guid(clsid, &CLSID_D2D1Saturation), hue = same_guid(clsid, &CLSID_D2D1HueRotation);
+	float value = saturation_effect ? 0.5f : 0, sine = 0, cosine = 1;
+	int row, column;
+	if (!saturation_effect && !hue && !same_guid(clsid, &CLSID_D2D1Grayscale))
+		return FALSE;
+	effect_property(effect, 0, &value, sizeof(value));
+	if (hue) {
+		D2D1SinCos(value * 3.14159265f / 180, &sine, &cosine);
+		value = cosine;
+	}
+	/* Each output channel is the luminance, moved toward the channel itself by the saturation, or turned around the grays by the angle. */
+	for (row = 0; row < 3; ++row)
+		for (column = 0; column < 3; ++column)
+			m[row][column] = weights[column] + value * ((row == column) - weights[column]) + sine * turned[row][column];
+	return TRUE;
+}
+
+/* The transfer effects: a function of its own for each channel of a color that is not premultiplied, unless it is turned off. */
+enum transfer { TRANSFER_NONE, TRANSFER_LINEAR, TRANSFER_GAMMA, TRANSFER_TABLE, TRANSFER_DISCRETE };
+static enum transfer transfer_of(const CLSID *clsid)
+{
+	return same_guid(clsid, &CLSID_D2D1LinearTransfer) ? TRANSFER_LINEAR : same_guid(clsid, &CLSID_D2D1GammaTransfer) ? TRANSFER_GAMMA :
+		same_guid(clsid, &CLSID_D2D1TableTransfer) ? TRANSFER_TABLE : same_guid(clsid, &CLSID_D2D1DiscreteTransfer) ? TRANSFER_DISCRETE : TRANSFER_NONE;
+}
+
+static float transferred(enum transfer kind, const float *values, UINT32 count, float in)
+{
+	const float at = clamp01(in);
+	UINT32 step;
+	if (kind == TRANSFER_LINEAR)
+		return values[0] + in * values[1];
+	if (kind == TRANSFER_GAMMA)
+		return values[0] * fpow(max(in, 0), values[1]) + values[2];
+	if (!count)
+		return in;
+	step = min((UINT32)(at * (float)(kind == TRANSFER_TABLE ? count - 1 : count)), count - 1);
+	if (kind == TRANSFER_DISCRETE || step + 1 >= count)
+		return values[step];
+	return values[step] + (at * (float)(count - 1) - (float)step) * (values[step + 1] - values[step]);
+}
+
+static void transfer_pixels(struct effect *effect, enum transfer kind, float *pixels, size_t count)
+{
+	/* How many properties a channel has: its values, then whether it is turned off. */
+	const UINT32 numbers = kind == TRANSFER_LINEAR ? 2 : kind == TRANSFER_GAMMA ? 3 : 1;
+	static const float identity[2] = {0, 1};
+	BOOL clamp = FALSE;
+	size_t at;
+	UINT32 channel, index;
+	effect_property(effect, 4 * (numbers + 1), &clamp, sizeof(clamp));
+	for (at = 0; at < count; ++at)
+		unpremultiply(pixels + at * 4);
+	for (channel = 0; channel < 4; ++channel) {
+		const UINT32 first = channel * (numbers + 1);
+		float simple[3] = {kind == TRANSFER_GAMMA ? 1.0f : 0.0f, 1, 0};
+		const float *values = simple;
+		UINT32 entries = 2;
+		BOOL off = FALSE;
+		effect_property(effect, first + numbers, &off, sizeof(off));
+		if (kind == TRANSFER_TABLE || kind == TRANSFER_DISCRETE) {
+			const struct effect_value *table = effect_value_at(effect, first);
+			values = table ? (const float *)table->data : identity;
+			entries = table ? table->size / sizeof(float) : 2;
+		} else
+			for (index = 0; index < numbers; ++index)
+				effect_property(effect, first + index, &simple[index], sizeof(float));
+		for (at = 0; !off && at < count; ++at)
+			pixels[at * 4 + channel] = transferred(kind, values, entries, pixels[at * 4 + channel]);
+	}
+	for (at = 0; at < count; ++at) {
+		for (channel = 0; clamp && channel < 4; ++channel)
+			pixels[at * 4 + channel] = clamp01(pixels[at * 4 + channel]);
+		premultiply(pixels + at * 4);
+	}
+}
