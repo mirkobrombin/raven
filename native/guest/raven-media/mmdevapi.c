@@ -49,7 +49,6 @@
 #define E_BUFDURATION_PERIOD_NOT_EQUAL ((HRESULT)0x88890013L)
 #define E_BUFFER_SIZE_ERROR ((HRESULT)0x88890016L)
 #define E_EVENTHANDLE_NOT_EXPECTED ((HRESULT)0x88890011L)
-#define E_EXCLUSIVE_NOT_ALLOWED ((HRESULT)0x8889000EL)
 #define E_EVENTHANDLE_NOT_SET ((HRESULT)0x88890014L)
 #define E_INVALID_DEVICE_PERIOD ((HRESULT)0x88890020L)
 #define E_NOT_FOUND ((HRESULT)0x80070490L)
@@ -697,6 +696,8 @@ static UINT64 stream_taken(struct stream *self)
  * play them out first when a program needs that. */
 static UINT32 stream_padding(struct stream *self)
 {
+	if (self->period_frames)
+		return (UINT32)(self->written - self->consumed);
 	const UINT64 heard = stream_taken(self);
 	UINT64 read = heard;
 	if (self->started)
@@ -707,6 +708,8 @@ static UINT32 stream_padding(struct stream *self)
 		self->read = read;
 	return (UINT32)(self->written - self->read);
 }
+
+#include "exclusive.inc"
 
 /* While the stream lives: buffers that played are freed, and a stream driven by an event is told every period that it may write. */
 static DWORD WINAPI stream_worker(void *parameter)
@@ -808,6 +811,9 @@ static void stream_close(struct stream *self)
 	capture_close(self);
 	if (self->wave_event)
 		CloseHandle(self->wave_event);
+	if (self->exclusive)
+		InterlockedExchange(exclusive_held + (self->input ? 1 : 0), 0);
+	self->exclusive = FALSE;
 	FREE(self->staging);
 	FREE(self->format);
 }
@@ -865,18 +871,24 @@ static HRESULT open_stream(struct stream *self, DWORD flags, REFERENCE_TIME dura
 	self->format->cbSize = (WORD)(size - sizeof(WAVEFORMATEX));
 	self->kind = kind;
 	self->flags = flags;
-	/* The buffer holds what was asked for, and at least two periods. */
-	if (duration < 2 * PERIOD)
+	/* The buffer holds what was asked for, and at least two periods; one of an exclusive stream with an event is a period. */
+	if (duration < 2 * PERIOD && !self->period_frames)
 		duration = 2 * PERIOD;
-	self->frames = (UINT32)((duration * format->nSamplesPerSec + 9999999) / 10000000);
+	self->frames = self->period_frames ? self->period_frames : (UINT32)((duration * format->nSamplesPerSec + 9999999) / 10000000);
+	const LPTHREAD_START_ROUTINE worker = self->period_frames ? exclusive_worker : stream_worker;
 	self->wave_event = CreateEventW(NULL, FALSE, FALSE, NULL);
 	if (!self->wave_event)
 		return E_OUTOFMEMORY;
 	if (self->input) {
+		/* What a beat hands over when the wave input has nothing yet. */
+		if (self->period_frames && !(self->staging = ALLOC((SIZE_T)self->frames * format->nBlockAlign)))
+			return E_OUTOFMEMORY;
+		if (self->period_frames && kind == SAMPLE_U8)
+			memset(self->staging, 0x80, (SIZE_T)self->frames * format->nBlockAlign);
 		const HRESULT opened = capture_open(self);
 		if (FAILED(opened))
 			return opened;
-		self->worker = CreateThread(NULL, 0, stream_worker, self, 0, NULL);
+		self->worker = CreateThread(NULL, 0, worker, self, 0, NULL);
 		if (!self->worker)
 			return E_OUTOFMEMORY;
 		self->initialized = TRUE;
@@ -891,7 +903,7 @@ static HRESULT open_stream(struct stream *self, DWORD flags, REFERENCE_TIME dura
 		return E_UNSUPPORTED_FORMAT;
 	}
 	waveOutPause(self->wave);
-	self->worker = CreateThread(NULL, 0, stream_worker, self, 0, NULL);
+	self->worker = CreateThread(NULL, 0, worker, self, 0, NULL);
 	if (!self->worker)
 		return E_OUTOFMEMORY;
 	self->initialized = TRUE;
@@ -904,14 +916,22 @@ static HRESULT WINAPI client_initialize(IAudioClient3 *iface, AUDCLNT_SHAREMODE 
 	struct stream *self = OWNER(struct stream, client, iface);
 	if (!format)
 		return E_POINTER;
-	if (mode == AUDCLNT_SHAREMODE_EXCLUSIVE)
-		return E_EXCLUSIVE_NOT_ALLOWED;
-	if (mode != AUDCLNT_SHAREMODE_SHARED || duration < 0)
+	if ((mode != AUDCLNT_SHAREMODE_SHARED && mode != AUDCLNT_SHAREMODE_EXCLUSIVE) || duration < 0 || periodicity < 0)
 		return E_INVALIDARG;
 	EnterCriticalSection(&self->lock);
 	HRESULT result = E_ALREADY_INITIALIZED;
 	if (!self->initialized) {
-		result = open_stream(self, flags, duration, format);
+		result = S_OK;
+		self->period_frames = 0;
+		if (mode == AUDCLNT_SHAREMODE_EXCLUSIVE && SUCCEEDED(result = exclusive_sizes(self, flags, duration, periodicity, format))) {
+			/* One program has the endpoint at a time. */
+			if (InterlockedCompareExchange(exclusive_held + (self->input ? 1 : 0), 1, 0))
+				result = E_DEVICE_IN_USE;
+			else
+				self->exclusive = TRUE;
+		}
+		if (SUCCEEDED(result))
+			result = open_stream(self, flags, duration, format);
 		if (FAILED(result))
 			stream_close(self), self->worker = NULL, self->wave = NULL, self->wave_event = NULL, self->staging = NULL, self->format = NULL,
 				self->wave_in = NULL, self->packets = NULL;
@@ -939,7 +959,8 @@ static HRESULT WINAPI client_latency(IAudioClient3 *iface, REFERENCE_TIME *laten
 		return E_POINTER;
 	if (!self->initialized)
 		return E_NOT_INITIALIZED;
-	*latency = 10000000 / AHEAD_DIVISOR + PERIOD;
+	*latency = self->period_frames ? (REFERENCE_TIME)(lead_frames(self) + self->period_frames) * 10000000 / self->format->nSamplesPerSec :
+		10000000 / AHEAD_DIVISOR + PERIOD;
 	return S_OK;
 }
 
@@ -966,8 +987,11 @@ static HRESULT WINAPI client_supported(IAudioClient3 *iface, AUDCLNT_SHAREMODE m
 		return E_POINTER;
 	if (mode != AUDCLNT_SHAREMODE_SHARED && mode != AUDCLNT_SHAREMODE_EXCLUSIVE)
 		return E_INVALIDARG;
-	if (mode == AUDCLNT_SHAREMODE_EXCLUSIVE || sample_kind(format) >= 0)
-		return mode == AUDCLNT_SHAREMODE_EXCLUSIVE ? E_UNSUPPORTED_FORMAT : S_OK;
+	/* A device that is one program's own takes a format or does not: there is no closest one. */
+	if (mode == AUDCLNT_SHAREMODE_EXCLUSIVE)
+		return sample_kind(format) >= 0 && device_rate(format->nSamplesPerSec) ? S_OK : E_UNSUPPORTED_FORMAT;
+	if (sample_kind(format) >= 0)
+		return S_OK;
 	/* A format the device cannot play: the mix format is the closest one. */
 	WAVEFORMATEXTENSIBLE *nearest = CoTaskMemAlloc(sizeof(*nearest));
 	if (!nearest)
@@ -1018,7 +1042,12 @@ static HRESULT WINAPI client_start(IAudioClient3 *iface)
 			waveInStart(self->wave_in);
 		else
 			waveOutRestart(self->wave);
-		if (self->event)
+		/* A device's first event comes once it took the buffer written before the start. */
+		self->beat = beat_now();
+		self->first_beat = self->beat + (self->period_frames ? beat_length(self) / 2.0 : 0.0);
+		if (self->period_frames)
+			SetEvent(self->wave_event);
+		else if (self->event)
 			SetEvent(self->event);
 	}
 	LeaveCriticalSection(&self->lock);
@@ -1036,7 +1065,9 @@ static HRESULT WINAPI client_stop(IAudioClient3 *iface)
 		result = S_FALSE;
 	else {
 		/* What the engine read ahead while the stream ran stays read. */
-		if (!self->input)
+		if (self->period_frames)
+			self->consumed = self->written;
+		else if (!self->input)
 			stream_padding(self);
 		self->started = FALSE;
 		InterlockedDecrement(&streams_started);
@@ -1068,12 +1099,15 @@ static HRESULT WINAPI client_reset(IAudioClient3 *iface)
 			waveInAddBuffer(self->wave_in, self->packets + index, sizeof(WAVEHDR));
 		self->head = 0;
 		self->released = 0;
+		self->exposed = 0;
 	} else {
 		++self->generation;
 		waveOutReset(self->wave);
 		waveOutPause(self->wave);
 		self->written = self->played = self->speaker = self->read = 0;
 		self->last_sample = 0;
+		self->consumed = self->silence = self->sounded = self->told = 0;
+		self->drift = 0.0;
 	}
 	LeaveCriticalSection(&self->lock);
 	return result;
@@ -1213,7 +1247,10 @@ static HRESULT WINAPI render_buffer(IAudioRenderClient *iface, UINT32 frames, BY
 	stream_reap(self);
 	if (self->pending)
 		result = E_OUT_OF_ORDER;
-	else if (frames > self->frames - stream_padding(self))
+	else if (self->period_frames && frames && frames != self->frames)
+		result = E_BUFFER_SIZE_ERROR;
+	/* The device plays one buffer while the program writes the other. */
+	else if (self->period_frames ? stream_padding(self) > self->frames : frames > self->frames - stream_padding(self))
 		result = E_BUFFER_TOO_LARGE;
 	else if (frames) {
 		self->pending = frames;
@@ -1257,8 +1294,12 @@ static HRESULT WINAPI render_commit(IAudioRenderClient *iface, UINT32 frames, DW
 	HRESULT result = S_OK;
 	if (frames > self->pending)
 		result = self->pending ? E_INVALID_SIZE : E_OUT_OF_ORDER;
-	else if (frames && SUCCEEDED(result = queue_block(self, flags & AUDCLNT_BUFFERFLAGS_SILENT ? NULL : self->staging, frames)))
-		self->written += frames;
+	else if (frames) {
+		if (self->period_frames)
+			lay_silence(self);
+		if (SUCCEEDED(result = queue_block(self, flags & AUDCLNT_BUFFERFLAGS_SILENT ? NULL : self->staging, frames)))
+			self->written += frames;
+	}
 	/* A size that is too large leaves the buffer with the program, which may release it again. */
 	if (result != E_INVALID_SIZE)
 		self->pending = 0;
@@ -1438,6 +1479,8 @@ static HRESULT WINAPI clock_position(IAudioClock *iface, UINT64 *position, UINT6
 	EnterCriticalSection(&self->lock);
 	if (self->input)
 		*position = (self->released + capture_ready(self)) * self->format->nBlockAlign;
+	else if (self->period_frames)
+		*position = beat_position(self) * self->format->nBlockAlign;
 	else {
 		stream_taken(self);
 		*position = self->speaker * self->format->nBlockAlign;
