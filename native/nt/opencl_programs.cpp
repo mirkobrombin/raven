@@ -6,13 +6,21 @@ namespace raven::opencl {
 
 namespace {
 
-// The properties of a context: names and values as wide as a pointer, up to a zero.
-std::vector<uint64_t> context_properties(Parameters &given, uint64_t list)
+// The properties of a context: names and values as wide as a pointer, up to a zero. The host has none for a device of Direct3D.
+std::vector<uint64_t> context_properties(Parameters &given, uint64_t list, Shared &with)
 {
-	constexpr uint64_t platform = 0x1084;
+	constexpr uint64_t platform = 0x1084, device_10 = 0x4014, device_11 = 0x401d;
 	std::vector<uint64_t> properties;
 	for (uint64_t place = list; place && properties.size() < 32; place += 2 * given.width) {
 		const auto name = given.call.load_pointer(place);
+		if (name == device_10 || name == device_11) {
+			const auto device = given.call.load_pointer(place + given.width);
+			if (device && with.resource)
+				given.refuse(invalid_operation);
+			if (device)
+				with = {device, 0, name == device_10 ? 10U : 11U};
+			continue;
+		}
 		properties.push_back(name);
 		if (!name)
 			break;
@@ -40,10 +48,11 @@ void create_context(Parameters &given)
 	given.pointer();
 	given.pointer();
 	const auto error_at = given.pointer();
-	const auto properties = context_properties(given, list);
+	Shared with;
+	const auto properties = context_properties(given, list, with);
 	int32_t error = given.refused;
 	const auto context = error ? 0 : given.state.library.make("clCreateContext", error, list ? at(properties.data()) : 0, count, at(devices.data()), 0, 0);
-	given.made(context, Kind::context, error_at, error);
+	made_context(given, context, with, error_at, error);
 }
 
 void create_context_from_type(Parameters &given)
@@ -53,10 +62,11 @@ void create_context_from_type(Parameters &given)
 	given.pointer();
 	given.pointer();
 	const auto error_at = given.pointer();
-	const auto properties = context_properties(given, list);
+	Shared with;
+	const auto properties = context_properties(given, list, with);
 	int32_t error = given.refused;
 	const auto context = error ? 0 : given.state.library.make("clCreateContextFromType", error, list ? at(properties.data()) : 0, type, 0, 0);
-	given.made(context, Kind::context, error_at, error);
+	made_context(given, context, with, error_at, error);
 }
 
 void create_from_source(Parameters &given)
@@ -316,9 +326,12 @@ void register_opencl_api(ApiRegistry &registry, KernelContext &context)
 	add_memory(add);
 	add_commands(add);
 	add_programs(add);
+	add_sharing(add);
 	// Functions asked for by name are those the library has.
 	const auto by_name = [&registry, &context](Parameters &given, uint64_t name) {
 		const auto text = name ? given.call.narrow(name) : std::string();
+		if (shares_by_name(text))
+			return given.call.ret(given.state.sharing.find(context.process, context.modules, context.call, text));
 		given.call.ret(text.starts_with("cl") && registry.has(text) ? context.modules.resolve(PEImport{"opencl.dll", text, 0, false, 0}) : 0);
 	};
 	add("clGetExtensionFunctionAddress", 1, 0, [by_name](Parameters &given) { by_name(given, given.pointer()); });

@@ -141,7 +141,10 @@ void ask(Parameters &given, const Question &question)
 	if (question.kind == Kind::program && !question.device && what == program_binaries)
 		return put_binaries(given, object, room, value, needed);
 	int32_t error = 0;
-	auto bytes = question.device || question.index ? host_value(given.state, question.name, {object, second}, what, error)
+	std::vector<uint8_t> bytes;
+	if (answer_shared(given, question.kind, object, what, bytes, error))
+		return error ? given.done(error) : answer(given, bytes, room, value, needed);
+	bytes = question.device || question.index ? host_value(given.state, question.name, {object, second}, what, error)
 		: host_value(given.state, question.name, {object}, what, error);
 	if (error)
 		return given.done(error);
@@ -313,6 +316,8 @@ void add_questions(const Adder &add)
 				std::lock_guard guard(given.state.lock);
 				++given.state.event_holds[object];
 			}
+			if (object && !error)
+				given.state.count_shared(one.kind, object, true);
 			given.done(error);
 		});
 		add(one.release, 1, 0, [&one](Parameters &given) {
@@ -330,11 +335,18 @@ void add_questions(const Adder &add)
 				if (!last && !--held->second)
 					state.event_holds.erase(held);
 			}
+			const auto number = given.call[0];
+			const bool unshared = state.count_shared(one.kind, object, false);
 			const auto error = state.library.status(one.release, object);
+			if (unshared)
+				state.share("RavenShareForget", {number});
+			last = last || unshared;
 			if (last && !error) {
 				state.handles.forget(object, one.kind);
 				std::lock_guard guard(state.lock);
 				state.host_pointers.erase(object);
+				if (one.kind == Kind::event)
+					state.labels.erase(object);
 			}
 			given.done(error);
 		});
