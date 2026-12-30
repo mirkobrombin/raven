@@ -54,6 +54,9 @@ typedef struct {
 	WCHAR *text;
 	/* The group it is in and how many had joined one before it: a group shows its items in that order. */
 	int image, indent, id, group, joined;
+	/* Its place under the groups before scrolling, and its turn on the screen; -1 for one that does not show. */
+	POINT under;
+	int rank;
 	UINT state;
 	LPARAM param;
 	POINT at;
@@ -129,10 +132,13 @@ typedef struct {
 	RECT work_areas[LV_MAX_WORKAREAS];
 	int work_area_count;
 	/* Groups belong to the sixth version of the controls. */
-	BOOL sixth, group_view;
+	BOOL sixth, group_view, themed;
 	list_groups groups;
 	LVGROUPMETRICS group_metrics;
 	int next_join;
+	/* The items that show, in the order of the screen, and how much room they and the headers take. */
+	int *order, order_count;
+	SIZE grouped_extent;
 	WCHAR tip_text[TEXT_LIMIT];
 } list_state;
 
@@ -245,6 +251,34 @@ static void repaint(list_state *list)
 }
 
 /* Groups */
+
+static BOOL grouped(const list_state *list)
+{
+	return list->group_view && list->view != LV_VIEW_LIST && !list->owner_data;
+}
+
+static BOOL shows(const list_state *list, int index)
+{
+	return !grouped(list) || list->items[index]->rank >= 0;
+}
+
+/* The turn of an item on the screen, and the item at a turn. */
+static int rank_of(const list_state *list, int index)
+{
+	return grouped(list) ? list->items[index]->rank : index;
+}
+
+static int shown_count(const list_state *list)
+{
+	return grouped(list) ? list->order_count : list->count;
+}
+
+static int item_at(const list_state *list, int rank)
+{
+	if (rank < 0 || rank >= shown_count(list))
+		return NO_ITEM;
+	return grouped(list) ? list->order[rank] : rank;
+}
 
 /* A group that is not there yet does not get the item later on either. */
 static void join_group(list_state *list, item_record *item, int id)
@@ -649,6 +683,32 @@ static void slot_position(list_state *list, int slot, const RECT *client, POINT 
 		at->x = ICON_MARGIN + slot % columns * cx;
 		at->y = ICON_MARGIN + slot / columns * cy;
 	}
+}
+
+typedef struct {
+	int group, joined, index;
+} member;
+
+static BOOL goes_before(const member *left, const member *right)
+{
+	return left->group != right->group ? left->group < right->group : left->joined < right->joined;
+}
+
+/* Sorts by group and turn of joining; answers whichever of the two arrays ends up sorted. */
+static member *sort_members(member *from, member *to, int count)
+{
+	int width, start;
+	for (width = 1; width < count; width *= 2) {
+		member *swap = from;
+		for (start = 0; start < count; start += 2 * width) {
+			int middle = min(start + width, count), end = min(start + 2 * width, count), left = start, right = middle, at = start;
+			while (at < end)
+				to[at++] = left < middle && (right >= end || !goes_before(&from[right], &from[left])) ? from[left++] : from[right++];
+		}
+		from = to;
+		to = swap;
+	}
+	return from;
 }
 
 static void place_items(list_state *list, const RECT *client)
@@ -3959,6 +4019,7 @@ static LRESULT list_create(list_state *list, HWND window, const CREATESTRUCTW *c
 static void free_state(list_state *list)
 {
 	groups_release(&list->groups);
+	release(list->order);
 	release(list->items);
 	release(list->columns);
 	release(list->ranges);
