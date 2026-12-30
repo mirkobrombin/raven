@@ -146,3 +146,59 @@ static BOOL draw(ID2D1Factory *factory, ID2D1Bitmap *bitmap)
 	ID2D1SolidColorBrush_Release(paint);
 	return TRUE;
 }
+
+int raven_entry(void)
+{
+	typedef HRESULT (WINAPI *create_function)(D2D1_FACTORY_TYPE, REFIID, const D2D1_FACTORY_OPTIONS *, void **);
+	static const UINT32 checks[4] = {0xff102030, 0xffc0d0e0, 0xffc0d0e0, 0xff102030};
+	static const D2D1_COLOR_F white = {1, 1, 1, 1};
+	const create_function create = (create_function)GetProcAddress(LoadLibraryW(L"d2d1.dll"), "D2D1CreateFactory");
+	const D2D1_PIXEL_FORMAT format = {DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED};
+	const D2D1_RENDER_TARGET_PROPERTIES about = {D2D1_RENDER_TARGET_TYPE_DEFAULT, format, 96, 96, D2D1_RENDER_TARGET_USAGE_NONE, D2D1_FEATURE_LEVEL_DEFAULT};
+	const D2D1_BITMAP_PROPERTIES plain = {format, 96, 96};
+	const D2D1_SIZE_U two = {2, 2};
+	const WICRect whole = {0, 0, SIZE, SIZE};
+	IWICImagingFactory *imaging;
+	ID2D1Factory *factory;
+	ID2D1Bitmap *bitmap;
+	ID2D1CommandList *list;
+	ID2D1Image *before;
+	CHECK(SUCCEEDED(CoInitialize(NULL)));
+	CHECK(create && SUCCEEDED(create(D2D1_FACTORY_TYPE_SINGLE_THREADED, &IID_ID2D1Factory, NULL, (void **)&factory)));
+	CHECK(SUCCEEDED(CoCreateInstance(&CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER, &IID_IWICImagingFactory, (void **)&imaging)));
+	CHECK(SUCCEEDED(IWICImagingFactory_CreateBitmap(imaging, SIZE, SIZE, &GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, &pixels)));
+	CHECK(SUCCEEDED(ID2D1Factory_CreateWicBitmapRenderTarget(factory, pixels, &about, &target)));
+	CHECK(SUCCEEDED(ID2D1RenderTarget_QueryInterface(target, &IID_ID2D1DeviceContext, (void **)&context)));
+	CHECK(SUCCEEDED(ID2D1RenderTarget_CreateBitmap(target, two, checks, 8, &plain, &bitmap)));
+	CHECK(SUCCEEDED(ID2D1DeviceContext_CreateCommandList(context, &list)));
+	ID2D1DeviceContext_GetTarget(context, &before);
+	ID2D1RenderTarget_BeginDraw(target);
+	ID2D1DeviceContext_SetTarget(context, (ID2D1Image *)list);
+	CHECK(draw(factory, bitmap));
+	CHECK(stream(list) == D2DERR_WRONG_STATE && !begun);
+	CHECK(SUCCEEDED(((HRESULT (STDMETHODCALLTYPE *)(void *))(*(void ***)list)[5])(list)));
+	ID2D1DeviceContext_SetTarget(context, before);
+	ID2D1RenderTarget_Clear(target, &white);
+	ID2D1DeviceContext_DrawImage(context, (ID2D1Image *)list, NULL, NULL, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
+	CHECK(SUCCEEDED(ID2D1RenderTarget_EndDraw(target, NULL, NULL)));
+	CHECK(SUCCEEDED(IWICBitmap_CopyPixels(pixels, &whole, SIZE * 4, sizeof direct, (BYTE *)direct)));
+	ID2D1RenderTarget_BeginDraw(target);
+	ID2D1RenderTarget_Clear(target, &white);
+	CHECK(stream(list) == S_OK);
+	CHECK(SUCCEEDED(ID2D1RenderTarget_EndDraw(target, NULL, NULL)));
+	CHECK(SUCCEEDED(IWICBitmap_CopyPixels(pixels, &whole, SIZE * 4, sizeof streamed, (BYTE *)streamed)));
+	CHECK(begun == 1 && ended == 1 && lines == 1 && rectangles == 2 && shapes == 1 && bitmaps == 1 && clips == 1 && layers == 1);
+	CHECK(first.left == 4 && first.top == 4 && first.right == 20 && first.bottom == 12);
+	/* The list blends its colors on nothing and then on the white, the sink on the white at once: they may differ by a rounding. */
+	CHECK((direct[8 * SIZE + 8] & 0xffffff) != 0xffffff && (direct[36 * SIZE + 20] & 0xffffff) != 0xffffff);
+	for (int index = 0; index < SIZE * SIZE * 4; ++index) {
+		const int apart = ((BYTE *)direct)[index] - ((BYTE *)streamed)[index];
+		CHECK(apart >= -3 && apart <= 3);
+	}
+	/* A sink that fails ends the streaming with its error. */
+	refused = E_ABORT;
+	ID2D1RenderTarget_BeginDraw(target);
+	CHECK(stream(list) == E_ABORT && ended == 1 && clips == 1 && begun == 2);
+	ID2D1RenderTarget_EndDraw(target, NULL, NULL);
+	return 0;
+}
