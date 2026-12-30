@@ -10,7 +10,7 @@
 
 namespace raven {
 
-static uint64_t &message_extra_info()
+uint64_t &message_extra_info()
 {
 	thread_local uint64_t value = 0;
 	return value;

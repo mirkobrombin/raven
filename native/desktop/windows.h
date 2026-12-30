@@ -32,6 +32,9 @@ void record_key(std::array<uint8_t,256> &state,uint32_t code,uint64_t lparam,boo
 
 namespace paint { struct Canvas; }
 
+// What GetMessageExtraInfo answers on this thread.
+uint64_t &message_extra_info();
+
 // The time that messages carry, in milliseconds.
 inline uint32_t message_time()
 {
@@ -291,6 +294,14 @@ private:
 	// Top-level windows shown inside a window of another program on the host (RavenEmbedWindow).
 	std::set<uint64_t> embedded;
 	void remove_host_window(uint64_t handle);
+	// A pen as one of its messages found it, on the screen, and all that a message stands for, the newest last (pen_input.cpp).
+	struct PenSample {
+		PenState state;
+		uint32_t id=0,frame=0,flags=0,change=0,time=0,keys=0,button=0;
+		uint64_t counter=0,target=0;
+		double x=0,y=0;
+	};
+	using PenTrail=std::vector<PenSample>;
 	struct Message {
 		uint64_t window, wparam, lparam;
 		uint32_t message, time;
@@ -299,6 +310,9 @@ private:
 		// The guest thread whose queue holds the message; zero for one any thread may take.
 		uint32_t thread=0;
 		uint32_t kinds=0x108;
+		// What GetMessageExtraInfo answers once the message was retrieved.
+		uint64_t extra=0;
+		std::shared_ptr<PenTrail> pen{};
 	};
 	// The posted messages of every guest thread, each marked with the thread that owns it; HWNDs and drawing resources stay in
 	// DesktopObjects.
@@ -615,9 +629,39 @@ private:
 	void register_input_api(ApiRegistry &registry);
 	void register_pointer_api(ApiRegistry &registry);
 	void write_pointer_info(ApiCall &call,uint64_t address);
+	void write_pen_info(ApiCall &call,uint64_t address,const PenSample &sample,size_t history,bool whole);
+	void write_pen_history(ApiCall &call,uint64_t address,const PenTrail &trail,size_t count,bool whole);
+	std::shared_ptr<PenTrail> pen_trail(uint32_t id) const;
+	size_t tablet_of(ApiCall &call) const;
+	void register_pen_api(ApiRegistry &registry);
+	void register_tablet_api(ApiRegistry &registry);
 	void type_key(uint32_t vk,uint32_t scan,uint32_t flags);
 	void type_mouse(int32_t dx,int32_t dy,uint32_t data,uint32_t flags);
 	void type_pointer(DesktopEventKind kind,uint32_t message,uint64_t wparam);
+	// The pen (pen_input.cpp): how it is, the window it is over, and the one its tip came down on, which hears of it until it goes up.
+	struct Pen {
+		PenState state;
+		uint32_t id=1,frame=0,button=0;
+		double x=0,y=0;
+		uint64_t over=0,held=0,hit=1;
+		// The press was one the window did not want to hear of, or one the program left to the default procedure.
+		bool eaten=false,left_to_mouse=false;
+	} pen;
+	uint32_t arrival_pen_button=0;
+	// The newest message of the pen, and the last one each thread retrieved.
+	std::shared_ptr<PenTrail> pen_last;
+	std::map<uint32_t,std::shared_ptr<PenTrail>> pen_read;
+	void note_pen(const PenState &state);
+	void receive_pen(const DesktopEvent &event);
+	void place_pen(const DesktopEvent &event,const PenState &before);
+	bool pen_as_mouse(const DesktopEvent &event,bool tip_moved);
+	std::shared_ptr<PenTrail> pen_sample(uint32_t flags,uint32_t change);
+	void queue_pen(uint32_t message,uint32_t flags,uint32_t change);
+	void pen_over(uint64_t window,bool arrives);
+	void aim_pen(uint64_t root,bool arrives);
+	void press_with_pen();
+	bool pen_makes_mouse(uint32_t message,uint32_t id);
+	bool pen_for_mouse_loop(uint64_t window,uint32_t minimum,uint32_t maximum,bool look_only);
 	// Set while a host thread takes arriving input in, which leaves the screen as it is (see take_arriving_input).
 	bool taking_arrivals=false;
 	std::optional<Message> key_translation;
