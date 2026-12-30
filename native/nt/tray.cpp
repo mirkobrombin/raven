@@ -147,4 +147,80 @@ void TrayIcons::read_answers()
 	}
 }
 
+// The mouse messages come under every version. From version 3 on the program also hears of what the click means, and from version 4 on the
+// message carries the place and the icon beside the event.
+void TrayIcons::tell(const Icon &icon, uint32_t event, int32_t x, int32_t y)
+{
+	if (!icon.callback)
+		return;
+	if (icon.version >= 4)
+		heard.push_back({icon.window, icon.callback, uint16_t(x) | uint64_t(uint16_t(y)) << 16, event | uint64_t(uint16_t(icon.id)) << 16});
+	else
+		heard.push_back({icon.window, icon.callback, icon.id, event});
+}
+
+void TrayIcons::told(const TrayAnswer &answer)
+{
+	if (answer.kind == TrayTold::chosen || answer.kind == TrayTold::closed) {
+		if (open == answer.icon)
+			answered = answer.kind == TrayTold::chosen ? answer.entry : 0;
+		return;
+	}
+	const auto found = std::find_if(icons.begin(), icons.end(), [&](const auto &item) { return item.second.number == answer.icon; });
+	if (found == icons.end())
+		return;
+	auto &icon = found->second;
+	const bool drawn = answer.x == tray_drawn;
+	const int32_t x = drawn ? 0 : answer.x, y = drawn ? 0 : answer.y;
+	if (answer.kind == TrayTold::menu_wanted) {
+		if (drawn) {
+			waits = icon.number;
+			waits_since = std::chrono::steady_clock::now();
+		}
+		tell(icon, right_down, x, y);
+		tell(icon, right_up, x, y);
+		if (icon.version >= 3)
+			tell(icon, context_menu, x, y);
+	} else if (answer.kind == TrayTold::middle) {
+		tell(icon, middle_down, x, y);
+		tell(icon, middle_up, x, y);
+	} else if (answer.kind == TrayTold::activated) {
+		// The tray tells of each click alone: two in a row are what Windows calls a double click.
+		const auto now = std::chrono::steady_clock::now();
+		const bool twice = now - icon.clicked < 500ms;
+		icon.clicked = twice ? std::chrono::steady_clock::time_point{} : now;
+		tell(icon, twice ? left_twice : left_down, x, y);
+		tell(icon, left_up, x, y);
+		if (icon.version >= 3)
+			tell(icon, icon_selected, x, y);
+	}
+}
+
+TrayLink TrayIcons::link()
+{
+	return {[this] {
+		const std::lock_guard held(lock);
+		open = std::exchange(waits, 0);
+		answered.reset();
+		return open && socket >= 0 && std::chrono::steady_clock::now() - waits_since < 3s;
+	}, [this](const std::vector<TrayMenuItem> &items) {
+		const std::lock_guard held(lock);
+		std::string bytes;
+		uint32_t count = 0;
+		for (const auto &item : items) {
+			const auto text = to_utf8(item.text.substr(0, 256));
+			if (count == tray_most_entries || bytes.size() + text.size() + 256 > tray_message)
+				break;
+			append(bytes, TrayMenuEntry{item.owner, item.flags, uint32_t(text.size())});
+			bytes += text;
+			++count;
+		}
+		send({TrayAsk::menu, open, 0, 0, 0, 0, count}, bytes);
+	}, [this] {
+		take();
+		const std::lock_guard held(lock);
+		return answered;
+	}};
+}
+
 }
