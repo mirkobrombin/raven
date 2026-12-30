@@ -122,6 +122,11 @@ void NativeWindows::publish_process_context()
 	if (!screen_block)
 		return;
 	__atomic_store_n(reinterpret_cast<uint32_t *>(screen_block + system_context_at), system, __ATOMIC_RELEASE);
+	const auto &metrics = objects.nonclient_metrics();
+	bool same = true;
+	for (size_t index = 0; index < metrics.monitor_count(); ++index)
+		same = same && metrics.monitor(index).dpi == metrics.dpi;
+	__atomic_store_n(reinterpret_cast<uint32_t *>(screen_block + window_dpi_at), same ? metrics.dpi : 0, __ATOMIC_RELEASE);
 	__atomic_store_n(reinterpret_cast<uint32_t *>(screen_block + process_context_at), process_context, __ATOMIC_RELEASE);
 }
 

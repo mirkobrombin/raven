@@ -682,8 +682,8 @@ raven_prelude_window_dpi:
 	add r11, rax
 	cmp rcx, qword ptr [r11]
 	jne .Lwindow_dpi_slow
-	mov eax, dword ptr [r10 + 0x764]
-	shr eax, 0x8
+	mov eax, dword ptr [r10 + 0x778]
+	test eax, eax
 	je .Lwindow_dpi_slow
 	ret
 .Lwindow_dpi_slow:

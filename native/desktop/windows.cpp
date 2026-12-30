@@ -175,6 +175,7 @@ void NativeWindows::refresh_screen(bool redraw)
 		moved=objects.set_other_monitors(other_screens()) || moved;
 	}
 	if (!resized && !moved && !redraw) return;
+	publish_process_context();
 	if (system_table) set_system_table(system_table);
 	if (auto *window=objects.window(desktop)) {
 		window->outer={0,0,size->first,size->second};

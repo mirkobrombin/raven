@@ -114,6 +114,8 @@ public:
 	static constexpr size_t process_context_at = 0x760;
 	// After it, the context of a program aware of the system's resolution, which holds that resolution.
 	static constexpr size_t system_context_at = 0x764;
+	// The dots per inch every window is drawn at, zero where they are not all drawn at the same.
+	static constexpr size_t window_dpi_at = 0x778;
 	// The desktop's tray, which draws the menus the program opens for its icons there.
 	void set_tray(TrayLink link) { tray = std::move(link); }
 	// The picture of an icon, made smaller when a side has more pixels than `largest`.
