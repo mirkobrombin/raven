@@ -87,3 +87,93 @@ static void watch(struct context *context, DWORD place)
 		flags |= RAVEN_TABLET_MOVES;
 	RavenTabletWatch(context->id, context->window, settings->message_base, flags);
 }
+
+/* What each context is to the others, after the order or one of them changed. */
+static void refresh(void)
+{
+	BOOL covered = FALSE;
+	for (int index = 0; index < CONTEXTS && order[index]; ++index) {
+		struct context *context = find_context((HANDLE)(ULONG_PTR)order[index]);
+		if (!context)
+			continue;
+		context->about.settings.status = (index ? 0 : CXS_ONTOP) | (context->on ? 0 : CXS_DISABLED) | (covered ? CXS_OBSCURED : 0);
+		covered = covered || context->on;
+	}
+}
+
+static void set(struct context *context, const struct description *about)
+{
+	context->about = *about;
+	context->about.name[CONTEXT_NAME - 1] = 0;
+	context->about.settings.items &= PK_ALL;
+	context->about.settings.relative &= context->about.settings.items;
+	context->about.settings.locks = 0;
+}
+
+static HANDLE open_context(HWND window, struct description *about, BOOL enable)
+{
+	struct context *free = NULL;
+	const UINT device = about->settings.device, count = tablets();
+	/* A context on any tablet names the device -1. The place of one whose window is gone, which its owner can no longer close, is free. */
+	if (!IsWindow(window) || !count || (device >= count && device != (UINT)-1))
+		return NULL;
+	EnterCriticalSection(&contexts_lock);
+	for (int index = 0; !free && index < CONTEXTS; ++index)
+		if (!contexts[index].id || (contexts[index].window && !IsWindow(contexts[index].window)))
+			free = &contexts[index];
+	if (free) {
+		if (free->id) {
+			RavenTabletWatch(free->id, NULL, 0, 0);
+			take_from_order(free->id);
+		}
+		ZeroMemory(free, sizeof(*free));
+		free->id = ++last_id;
+		free->window = window;
+		free->on = enable != 0;
+		free->queue = 128;
+		set(free, about);
+		put_in_order(free->id, TRUE);
+		refresh();
+		*about = free->about;
+		watch(free, RAVEN_TABLET_TOP);
+		tell(free, 1);
+	}
+	LeaveCriticalSection(&contexts_lock);
+	return free ? (HANDLE)(ULONG_PTR)free->id : NULL;
+}
+
+static void widen(struct description *to, const struct description_narrow *from)
+{
+	char name[CONTEXT_NAME + 1] = {0};
+	memcpy(name, from->name, CONTEXT_NAME - 1);
+	ZeroMemory(to->name, sizeof(to->name));
+	MultiByteToWideChar(CP_ACP, 0, name, -1, to->name, CONTEXT_NAME);
+	to->settings = from->settings;
+}
+
+static void narrow(struct description_narrow *to, const struct description *from)
+{
+	char name[CONTEXT_NAME * 2 + 1] = {0};
+	WideCharToMultiByte(CP_ACP, 0, from->name, -1, name, sizeof(name), NULL, NULL);
+	name[CONTEXT_NAME - 1] = 0;
+	memcpy(to->name, name, CONTEXT_NAME);
+	to->settings = from->settings;
+}
+
+HANDLE WINAPI WTOpenW(HWND window, struct description *about, BOOL enable)
+{
+	return about ? open_context(window, about, enable) : NULL;
+}
+
+HANDLE WINAPI WTOpenA(HWND window, struct description_narrow *about, BOOL enable)
+{
+	struct description wide;
+	HANDLE made;
+	if (!about)
+		return NULL;
+	widen(&wide, about);
+	made = open_context(window, &wide, enable);
+	if (made)
+		about->settings = wide.settings;
+	return made;
+}
