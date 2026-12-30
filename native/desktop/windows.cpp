@@ -196,6 +196,8 @@ void NativeWindows::refresh_screen(bool redraw)
 		const auto area=objects.nonclient_metrics().monitor(objects.nonclient_metrics().nearest_monitor(window->outer)).area;
 		if ((window->style & 0x21000000U)==0x01000000U)
 			pending_events.push_back({handle,0,0,0,DesktopEventKind::resize,area.right-area.left,area.bottom-area.top});
+		// The monitor it is on may have another resolution now.
+		if (dpi_context::awareness(process_context)==2) pending_events.push_back({handle,0,0,0,DesktopEventKind::moved,area.left,area.top});
 		post(handle,0x7e,32,uint16_t(size->first) | (uint64_t(uint16_t(size->second))<<16));
 	}
 }
@@ -2911,6 +2913,10 @@ uint64_t NativeWindows::create(std::span<const uint64_t> args)
 	DesktopWindow record{class_atom,definition->procedure,{},x,y,width,height};
 	record.thread=environment.thread_id();
 	record.dpi_context=child && parent ? parent->dpi_context : context_of_new_window();
+	if (!child && dpi_context::awareness(process_context)==2) {
+		const auto &screens=objects.nonclient_metrics();
+		record.dpi=screens.monitor(screens.nearest_monitor(record.outer)).dpi;
+	}
 	record.instance=args[10]; record.style=effective_style | (child ? 0U : 0x04000000U);record.ex_style=ex_style;
 	record.parent=child ? args[8] : 0;record.child_id=child ? args[9] : 0;record.client_ready=false;
 	record.owner=child ? 0 : owner_handle;

@@ -49,28 +49,46 @@ void NativeWindows::follow_monitor(uint64_t handle, int32_t x, int32_t y)
 		return;
 	const auto from = metrics.nearest_monitor(window->outer);
 	for (size_t to = 0; to < metrics.monitor_count(); ++to) {
-		const auto [area, work, dpi] = metrics.monitor(to);
+		const auto monitor = metrics.monitor(to);
+		const auto area = monitor.area;
+		const auto dpi = monitor.dpi;
 		if (area.left != x || area.top != y)
 			continue;
-		if (to == from)
+		const auto drawn = window_dpi(*window);
+		const bool rescaled = dpi != drawn && dpi_context::awareness(process_context) == 2;
+		if (to == from && !rescaled)
 			return;
+		// How far into the monitor something is stays the same in inches.
 		const auto before = metrics.monitor(from).area;
-		const int32_t across = area.left - before.left, down = area.top - before.top;
+		const auto size = [=](int32_t length) { return rescaled ? int32_t(int64_t(length) * dpi / drawn) : length; };
+		const auto follow = [&](const DesktopRect &rect) {
+			const int32_t left = area.left + size(rect.left - before.left), top = area.top + size(rect.top - before.top);
+			return DesktopRect{left, top, left + size(rect.right - rect.left), top + size(rect.bottom - rect.top)};
+		};
 		auto outer = window->outer;
 		if (window->style & 0x01000000U)
-			outer = work;
+			outer = monitor.work;
 		else if (full_screen(*window))
 			outer = area;
 		else
-			outer = {outer.left + across, outer.top + down, outer.right + across, outer.bottom + down};
+			outer = follow(outer);
 		auto &restore = objects.window(handle)->restore;
-		restore = {restore.left + across, restore.top + down, restore.right + across, restore.bottom + down};
+		restore = follow(restore);
 		// The host already shows the window there, so it stays and receives the next frame.
 		const struct Kept {
 			bool &flag;
 			~Kept() { flag = false; }
 		} kept{keep_host_window};
 		keep_host_window = true;
+		if (rescaled) {
+			rescale_window(handle, dpi, outer);
+			// A program that does not take the place it is offered keeps the window's size, not its monitor.
+			window = std::as_const(objects).window(handle);
+			if (!window || objects.nonclient_metrics().nearest_monitor(window->outer) == to)
+				return;
+			outer.right = outer.left + (window->outer.right - window->outer.left);
+			outer.bottom = outer.top + (window->outer.bottom - window->outer.top);
+		}
 		place_window(handle, outer, 0, 0x14);
 		return;
 	}

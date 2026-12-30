@@ -531,6 +531,7 @@ void NativeWindows::place_window(uint64_t handle, DesktopRect outer, uint64_t in
 		if (foreign) {
 			// The scratch memory stays mapped until the window's thread has taken the message.
 			notify(handle, 0x47, 0, scratch, scratch);
+			follow_resolution(handle, true);
 			return;
 		}
 		send(handle, 0x47, 0, scratch);
@@ -539,6 +540,8 @@ void NativeWindows::place_window(uint64_t handle, DesktopRect outer, uint64_t in
 		throw;
 	}
 	process.return_memory(scratch);
+	if (shifted || resized)
+		follow_resolution(handle, false);
 }
 
 uint64_t NativeWindows::foreign_top_level(const std::u16string &class_name, bool titled, const std::u16string &title) const
