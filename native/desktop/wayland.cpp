@@ -1642,7 +1642,9 @@ struct WaylandPresentation::State {
 		// or in a strip the compositor keeps free for a panel. Crop it with a viewport when that shows.
 		auto seen_width=width,seen_height=height;
 		window.density=density_of(handle);
+		const auto zoom=window.zoom;
 		fill_screen(window,seen_width,seen_height);
+		if (window.zoom!=zoom && !window.first_frame) apply_limits(handle,window);
 		if (window.zoom==1) xdg_surface_set_window_geometry(window.shell,part[0],part[1],int32_t(shown_width),int32_t(shown_height));
 		else if (window.zoom==1/window.density) xdg_surface_set_window_geometry(window.shell,zoomed(part[0],window.zoom),zoomed(part[1],window.zoom),
 			std::max(zoomed(int32_t(shown_width),window.zoom),1),std::max(zoomed(int32_t(shown_height),window.zoom),1));

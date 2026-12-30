@@ -200,7 +200,7 @@ bool NativeWindows::show_window(uint64_t handle, uint32_t command)
 			throw uint32_t(1400);
 		window->restore = window->outer;
 		window->style |= ws_maximize;
-		place_window(handle, adjust_window_rect(objects.nonclient_metrics(), {parent->x, parent->y, parent->x + parent->width, parent->y + parent->height},
+		place_window(handle, adjust_window_rect(metrics_of(*window), {parent->x, parent->y, parent->x + parent->width, parent->y + parent->height},
 			window->style & ~ws_visible, false, window->ex_style), 0, 0x14);
 		window = objects.window(handle);
 	} else if (window->parent && (command == 9 || command == 1 || command == 10) && (window->style & ws_maximize)) {

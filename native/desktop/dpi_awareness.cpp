@@ -230,6 +230,8 @@ void NativeWindows::rescale_window(uint64_t handle, uint32_t dpi, DesktopRect pl
 	// Its frame has other sizes now, which the client area must follow also where the window kept its own.
 	if (const auto *now = std::as_const(objects).window(handle))
 		place_window(handle, now->outer, 0, 0x37);
+	if (objects.window_visible(handle))
+		tell_limits(handle);
 }
 
 void NativeWindows::follow_resolution(uint64_t handle, bool foreign)
