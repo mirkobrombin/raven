@@ -7623,7 +7623,7 @@ static void system_pixels(struct effect *effect, float *pixels, size_t count)
 
 #include "system_effects.inc"
 
-/* What a system effect covers: a crop its rectangle of its input, a flood everything, a composite all its inputs, any other its input. */
+/* What a system effect covers: a crop its rectangle of its input, a flood everything, one that puts images together all of them, any other its input. */
 static BOOL system_bounds(struct effect *effect, const struct link *inputs, UINT32 count, D2D1_RECT_L *bounds, int depth)
 {
 	UINT32 input;
@@ -7632,7 +7632,7 @@ static BOOL system_bounds(struct effect *effect, const struct link *inputs, UINT
 		*bounds = everything;
 		return TRUE;
 	}
-	if (same_guid(&effect->clsid, &CLSID_D2D1Composite)) {
+	if (mixes_inputs(&effect->clsid)) {
 		for (input = 0; input < count; ++input) {
 			D2D1_RECT_L covered;
 			if (link_bounds(&inputs[input], &covered, depth))
@@ -7677,17 +7677,15 @@ static void system_render(struct effect *effect, const struct link *inputs, UINT
 		}
 		return;
 	}
-	if (same_guid(&effect->clsid, &CLSID_D2D1Composite)) {
-		/* Each input over the ones before it; the other modes Direct2D has are drawn as that. */
-		UINT32 input, mode = D2D1_COMPOSITE_MODE_SOURCE_OVER;
-		float *layer = plane_alloc(area);
-		effect_property(effect, D2D1_COMPOSITE_PROP_MODE, &mode, sizeof(mode));
-		if (mode != D2D1_COMPOSITE_MODE_SOURCE_OVER)
-			unimplemented("ID2D1Effect", "a composite of a mode other than source over");
-		for (input = 0; layer && input < count; ++input) {
+	if (mixes_inputs(&effect->clsid)) {
+		UINT32 input;
+		float *layer = count > 1 ? plane_alloc(area) : NULL;
+		if (count)
+			link_render(&inputs[0], area, out, depth);
+		for (input = 1; layer && input < count; ++input) {
 			memset(layer, 0, pixels * 4 * sizeof(float));
 			link_render(&inputs[input], area, layer, depth);
-			source_over(layer, out, pixels);
+			mix_pixels(effect, layer, out, pixels);
 		}
 		FREE(layer);
 		return;
