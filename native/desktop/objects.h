@@ -361,6 +361,10 @@ struct DesktopWindow {
 	uint32_t ex_style = 0;
 	// How the window takes to scaling (see dpi_awareness.h).
 	uint32_t dpi_context = 0x6010;
+	// The resolution a top-level window of a program that draws for each monitor is drawn at, 0 for that of the program, and whether
+	// the program asked for a frame of that resolution, which it has anyway in the second version of that awareness.
+	uint32_t dpi = 0;
+	bool scaled_frame = false;
 	// SetWindowDisplayAffinity: whether the window asks to be left out of screen captures.
 	uint32_t display_affinity = 0;
 	// The help topic SetWindowContextHelpId gave the window.

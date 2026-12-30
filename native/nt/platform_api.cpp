@@ -661,10 +661,8 @@ void register_platform_api(ApiRegistry &registry, KernelContext &context, Native
 		call.ret(1);
 	});
 
-	// A logical palette has nothing to realize on a true colour display. Non-client areas are scaled with the window's DPI by the
-	// frame drawing itself.
+	// A logical palette has nothing to realize on a true colour display.
 	registry.add("UnrealizeObject", 1, [](ApiCall &call) { call.ret(1); });
-	registry.add("EnableNonClientDpiScaling", 1, [](ApiCall &call) { call.ret(1); });
 
 	// A clipboard listener is told when the clipboard changes; registering one succeeds, and a window not registered cannot be removed.
 	// A system library Raven serves from the host has no COM classes of its own to hand out, as Windows answers for one it does not know.

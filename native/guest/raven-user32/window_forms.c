@@ -348,16 +348,6 @@ BOOL WINAPI SetDialogControlDpiChangeBehavior(HWND control, UINT mask, UINT valu
 UINT WINAPI GetDialogControlDpiChangeBehavior(HWND control) { return (UINT)(UINT_PTR)GetPropW(control, control_behavior); }
 int WINAPI GetWindowDpiHostingBehavior(HWND window) { return IsWindow(window) ? 0 : -1; }
 
-BOOL WINAPI GetDpiForMonitorInternal(HMONITOR monitor, UINT kind, UINT *across, UINT *down)
-{
-	if (!across || !down) {
-		SetLastError(ERROR_INVALID_PARAMETER);
-		return FALSE;
-	}
-	*across = *down = GetDpiForSystem();
-	return TRUE;
-}
-
 /* No attribute of a window's composition is told. */
 BOOL WINAPI GetWindowCompositionAttribute(HWND window, void *asked)
 {

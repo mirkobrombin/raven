@@ -149,6 +149,25 @@ bool NativeWindows::choose_process_context(uint32_t context)
 	return true;
 }
 
+uint32_t NativeWindows::window_dpi(const DesktopWindow &window) const
+{
+	const auto &metrics = objects.nonclient_metrics();
+	if (dpi_context::awareness(process_context) != 2)
+		return metrics.dpi;
+	const auto *root = &window;
+	while (const auto *parent = root->parent ? std::as_const(objects).window(root->parent) : nullptr)
+		root = parent;
+	return root->dpi ? root->dpi : metrics.dpi;
+}
+
+DesktopMetrics NativeWindows::metrics_of(const DesktopWindow &window) const
+{
+	auto metrics = objects.nonclient_metrics();
+	if (window.scaled_frame || window.dpi_context == dpi_context::per_monitor_second)
+		metrics.dpi = window_dpi(window);
+	return metrics;
+}
+
 uint32_t NativeWindows::context_of_new_window() const { return current_context() & ~dpi_context::of_process; }
 
 NativeWindows::ContextScope::ContextScope(NativeWindows &windows, uint32_t context) : windows(windows)
@@ -260,32 +279,58 @@ void NativeWindows::register_dpi_awareness(ApiRegistry &registry)
 	});
 	registry.add("GetDpiForSystem", 0, [this](ApiCall &call) { call.ret(objects.nonclient_metrics().dpi); });
 	registry.add("GetSystemDpiForProcess", 1, [this](ApiCall &call) { call.ret(objects.nonclient_metrics().dpi); });
-	// Every monitor has the scale the program draws at.
-	registry.add("GetDpiForMonitor", 4, [this](ApiCall &call) {
-		if (!call[2] || !call[3]) {
+	// A monitor has a resolution of its own for a program that draws for each; every other one draws at the same everywhere.
+	const auto monitor_dpi = [this](uint64_t handle) {
+		const auto &metrics = objects.nonclient_metrics();
+		return handle && handle <= metrics.monitor_count() ? metrics.monitor(size_t(handle - 1)).dpi : 0;
+	};
+	registry.add("GetDpiForMonitor", 4, [=](ApiCall &call) {
+		const auto dpi = monitor_dpi(call[0]);
+		if (!call[2] || !call[3] || !dpi || call.u32(1) > 2) {
 			call.ret(0x80070057U);
 			return;
 		}
-		call.store<uint32_t>(call[2], objects.nonclient_metrics().dpi);
-		call.store<uint32_t>(call[3], objects.nonclient_metrics().dpi);
+		call.store<uint32_t>(call[2], dpi);
+		call.store<uint32_t>(call[3], dpi);
 		call.ret(0);
 	});
+	registry.add("GetDpiForMonitorInternal", 4, [=](ApiCall &call) {
+		const auto dpi = monitor_dpi(call[0]);
+		if (!call[2] || !call[3] || !dpi || call.u32(1) > 2) {
+			call.fail(87);
+			return;
+		}
+		call.store<uint32_t>(call[2], dpi);
+		call.store<uint32_t>(call[3], dpi);
+		call.ret(1);
+	});
+	registry.add("EnableNonClientDpiScaling", 1, [this](ApiCall &call) {
+		auto *window = objects.window(call[0]);
+		if (!window) {
+			call.fail(1400);
+			return;
+		}
+		window->scaled_frame = true;
+		call.ret(1);
+	});
 	// The scale of a monitor in percent, which for 96 dots per inch is SCALE_100_PERCENT.
-	const auto percent = [this] { return (objects.nonclient_metrics().dpi * 100 + 48) / 96; };
-	registry.add("GetScaleFactorForMonitor", 2, [percent](ApiCall &call) {
+	const auto percent = [this](uint32_t dpi) { return ((dpi ? dpi : objects.nonclient_metrics().dpi) * 100 + 48) / 96; };
+	registry.add("GetScaleFactorForMonitor", 2, [=](ApiCall &call) {
 		if (!call[1]) {
 			call.ret(0x80070057U);
 			return;
 		}
-		call.store<uint32_t>(call[1], percent());
+		call.store<uint32_t>(call[1], percent(monitor_dpi(call[0])));
 		call.ret(0);
 	});
 	// The same for a kind of device, the primary display or one that is held in a hand: the scale itself is the answer.
-	registry.add("GetScaleFactorForDevice", 1, [percent](ApiCall &call) { call.ret(percent()); });
+	registry.add("GetScaleFactorForDevice", 1, [percent](ApiCall &call) { call.ret(percent(0)); });
 	registry.add("GetDpiForWindow", 1, [this](ApiCall &call) {
 		if (!call[0])
 			call.fail(87);
-		else if (std::as_const(objects).window(call[0]) || foreign_window_size(call[0]))
+		else if (const auto *window = std::as_const(objects).window(call[0]))
+			call.ret(window_dpi(*window));
+		else if (foreign_window_size(call[0]))
 			call.ret(objects.nonclient_metrics().dpi);
 		else
 			call.fail(1400);

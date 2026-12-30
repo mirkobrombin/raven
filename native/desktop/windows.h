@@ -265,6 +265,9 @@ private:
 	void take_resolution();
 	// The host moved a window to the monitor whose corner is given.
 	void follow_monitor(uint64_t window,int32_t x,int32_t y);
+	// The dots per inch a window is drawn at, and the sizes of the parts of its frame, which only follow where the program lets them.
+	uint32_t window_dpi(const DesktopWindow &window) const;
+	DesktopMetrics metrics_of(const DesktopWindow &window) const;
 	std::vector<DesktopMonitor> other_screens() const;
 	// The dots per inch of the primary output for a program that draws for each output, else 0.
 	uint32_t primary_resolution() const;

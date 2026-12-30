@@ -169,7 +169,6 @@ GetDlgItem
 GetDlgItemInt
 GetDlgItemTextA
 GetDlgItemTextW
-GetDpiForMonitorInternal
 GetEnhMetaFileA
 GetEnhMetaFileW
 GetGestureConfig
