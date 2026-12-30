@@ -161,3 +161,84 @@ static BOOL begins(const WCHAR *text, const WCHAR *with)
 	const int length = lstrlenW(with);
 	return CompareStringOrdinal(text, min(lstrlenW(text), length), with, length, TRUE) == CSTR_EQUAL;
 }
+
+static HRESULT WINAPI engine_can_play(IMFMediaEngineEx *face, BSTR type, MF_MEDIA_ENGINE_CANPLAY *out)
+{
+	static const WCHAR *const pictures[] = {L"video/mp4", L"video/x-m4v", L"video/quicktime", L"video/webm", L"video/x-ms-wmv", L"video/x-ms-asf", L"video/mpeg",
+		L"video/avi", L"video/x-msvideo", L"video/ogg"};
+	static const WCHAR *const sounds[] = {L"audio/mp4", L"audio/x-m4a", L"audio/aac", L"audio/mpeg", L"audio/mp3", L"audio/wav", L"audio/x-wav", L"audio/webm",
+		L"audio/x-ms-wma", L"audio/flac", L"audio/ogg"};
+	engine *const self = ENGINE(face);
+	BOOL known = FALSE, codecs = FALSE;
+	if (!type || !out)
+		return E_POINTER;
+	*out = MF_MEDIA_ENGINE_CANPLAY_NOT_SUPPORTED;
+	if (self->shut)
+		return MF_E_SHUTDOWN;
+	if (self->extension && SUCCEEDED(IMFMediaEngineExtension_CanPlayType(self->extension, (self->flags & MF_MEDIA_ENGINE_AUDIOONLY) != 0, type, out)) &&
+		*out != MF_MEDIA_ENGINE_CANPLAY_NOT_SUPPORTED)
+		return S_OK;
+	for (UINT32 index = 0; index < ARRAYSIZE(sounds); ++index)
+		known |= begins(type, sounds[index]);
+	for (UINT32 index = 0; !(self->flags & MF_MEDIA_ENGINE_AUDIOONLY) && index < ARRAYSIZE(pictures); ++index)
+		known |= begins(type, pictures[index]);
+	/* A container alone may hold what cannot be decoded; one that names its codecs is taken at its word. */
+	for (const WCHAR *at = type; *at; ++at)
+		codecs |= begins(at, L"codecs=");
+	if (known)
+		*out = codecs ? MF_MEDIA_ENGINE_CANPLAY_PROBABLY : MF_MEDIA_ENGINE_CANPLAY_MAYBE;
+	return S_OK;
+}
+
+/* ---- Its state ---- */
+
+static HRESULT WINAPI engine_error(IMFMediaEngineEx *face, IMFMediaError **out)
+{
+	engine *const self = ENGINE(face);
+	HRESULT status = !out ? E_POINTER : enter(self);
+	if (FAILED(status))
+		return status;
+	*out = NULL;
+	if (self->error && SUCCEEDED(status = make_error(out))) {
+		IMFMediaError_SetErrorCode(*out, self->error);
+		IMFMediaError_SetExtendedErrorCode(*out, self->cause);
+	}
+	return leave(self, status);
+}
+
+static HRESULT WINAPI engine_set_error(IMFMediaEngineEx *face, MF_MEDIA_ENGINE_ERR error)
+{
+	engine *const self = ENGINE(face);
+	const HRESULT status = (unsigned)error > MF_MEDIA_ENGINE_ERR_ENCRYPTED ? E_INVALIDARG : enter(self);
+	if (FAILED(status))
+		return status;
+	self->error = error;
+	return leave(self, S_OK);
+}
+
+/* Up to the length of the film, once it is known: all of a file can be reached. */
+static HRESULT whole_range(engine *self, double end, IMFMediaTimeRange **out)
+{
+	HRESULT status;
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (self->shut)
+		return MF_E_SHUTDOWN;
+	if (SUCCEEDED(status = make_range(out)) && self->ready && end > 0)
+		status = IMFMediaTimeRange_AddRange(*out, 0, end);
+	return status;
+}
+
+static HRESULT WINAPI engine_buffered(IMFMediaEngineEx *face, IMFMediaTimeRange **out) { return whole_range(ENGINE(face), ENGINE(face)->length, out); }
+static HRESULT WINAPI engine_seekable(IMFMediaEngineEx *face, IMFMediaTimeRange **out) { return whole_range(ENGINE(face), ENGINE(face)->length, out); }
+static HRESULT WINAPI engine_played(IMFMediaEngineEx *face, IMFMediaTimeRange **out) { return whole_range(ENGINE(face), place_now(ENGINE(face)), out); }
+
+static USHORT WINAPI engine_network(IMFMediaEngineEx *face) { return ENGINE(face)->network; }
+static USHORT WINAPI engine_ready(IMFMediaEngineEx *face) { return ENGINE(face)->ready; }
+static MF_MEDIA_ENGINE_PRELOAD WINAPI engine_preload(IMFMediaEngineEx *face) { return ENGINE(face)->preload; }
+static HRESULT WINAPI engine_set_preload(IMFMediaEngineEx *face, MF_MEDIA_ENGINE_PRELOAD preload)
+{
+	ENGINE(face)->preload = preload;
+	return S_OK;
+}
