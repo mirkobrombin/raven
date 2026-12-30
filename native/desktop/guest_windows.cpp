@@ -155,18 +155,18 @@ void NativeWindows::drop_stand_in(uint64_t handle)
 }
 
 // Copies the part of a window's frame that changed into the pixels the holder reads; a surface made anew takes the whole.
-bool NativeWindows::lend_frame(uint64_t handle, std::shared_ptr<ForeignSurface> &surface, const DesktopBitmap &bitmap,
+bool NativeWindows::lend_frame(uint64_t handle, std::shared_ptr<ForeignSurface> &surface, uint32_t width, uint32_t height,
 	std::span<const uint8_t> pixels, std::optional<DesktopRect> part)
 {
-	const DesktopRect whole{0, 0, int32_t(bitmap.width), int32_t(bitmap.height)};
-	if (!surface || surface->width != bitmap.width || surface->height != bitmap.height) {
-		surface = ForeignSurface::open_for_drawing(handle, bitmap.width, bitmap.height, uint32_t(::getpid()));
+	const DesktopRect whole{0, 0, int32_t(width), int32_t(height)};
+	if (!surface || surface->width != width || surface->height != height) {
+		surface = ForeignSurface::open_for_drawing(handle, width, height, uint32_t(::getpid()));
 		part.reset();
 	}
 	if (!surface)
 		return false;
 	const auto area = part ? common(*part, whole) : whole;
-	const size_t stride = size_t(bitmap.width) * 4;
+	const size_t stride = size_t(width) * 4;
 	auto target = surface->pixels->data();
 	for (int32_t row = area.top; row < area.bottom && area.left < area.right; ++row) {
 		const size_t at = size_t(row) * stride + size_t(area.left) * 4;
@@ -186,7 +186,7 @@ void NativeWindows::present_stand_in(uint64_t handle)
 	const auto *bitmap = window ? objects.bitmap(window->bitmap) : nullptr;
 	if (found == holders.end() || !bitmap)
 		return;
-	lend_frame(handle, found->second.surface, *bitmap, bitmap->pixels(), presenting);
+	lend_frame(handle, found->second.surface, bitmap->width, bitmap->height, bitmap->pixels(), presenting);
 	tell_places(handle, found->second);
 }
 
@@ -194,7 +194,7 @@ void NativeWindows::present_guest_popup(uint64_t handle, uint64_t holder, const 
 {
 	const auto place = std::as_const(objects).window(handle)->outer;
 	auto &popup = lent_popups[handle];
-	if (!lend_frame(handle, popup.surface, bitmap, pixels, presenting))
+	if (!lend_frame(handle, popup.surface, bitmap.width, bitmap.height, pixels, presenting))
 		return;
 	const bool clear = clear_windows.contains(handle);
 	if (popup.holder == holder && popup.place == place && popup.clear == clear)

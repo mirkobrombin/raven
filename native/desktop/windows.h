@@ -402,7 +402,7 @@ private:
 	void drop_stand_in(uint64_t handle);
 	void place_stand_in(uint64_t handle,const DesktopRect &place,bool shown);
 	void present_stand_in(uint64_t handle);
-	bool lend_frame(uint64_t handle,std::shared_ptr<ForeignSurface> &surface,const DesktopBitmap &bitmap,std::span<const uint8_t> pixels,
+	bool lend_frame(uint64_t handle,std::shared_ptr<ForeignSurface> &surface,uint32_t width,uint32_t height,std::span<const uint8_t> pixels,
 		std::optional<DesktopRect> part);
 	void present_guest_popup(uint64_t handle,uint64_t holder,const DesktopBitmap &bitmap,std::span<const uint8_t> pixels);
 	void hide_guest_popup(uint64_t handle);
