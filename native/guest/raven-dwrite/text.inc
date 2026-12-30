@@ -82,18 +82,21 @@ static TextLayout *layout_of(const void *self)
 }
 #define LAYOUT_OF(self) layout_of(self)
 
+static void free_run(TextRun *run)
+{
+	if (run->face)
+		IDWriteFontFace_Release(run->face);
+	FREE(run->glyphs);
+	FREE(run->cluster_map);
+	FREE(run->advances);
+}
+
 static void free_lines(TextLayout *layout)
 {
 	UINT32 line, run;
 	for (line = 0; line < layout->line_count; ++line) {
-		for (run = 0; run < layout->lines[line].run_count; ++run) {
-			TextRun *item = &layout->lines[line].runs[run];
-			if (item->face)
-				IDWriteFontFace_Release(item->face);
-			FREE(item->glyphs);
-			FREE(item->cluster_map);
-			FREE(item->advances);
-		}
+		for (run = 0; run < layout->lines[line].run_count; ++run)
+			free_run(&layout->lines[line].runs[run]);
 		FREE(layout->lines[line].runs);
 	}
 	FREE(layout->lines);
@@ -569,13 +572,50 @@ static BOOL can_break_after(const TextLayout *layout, UINT32 position)
 	return position + 1 >= layout->length || break_between(layout->text[position], layout->text[position + 1]) != DWRITE_BREAK_CONDITION_MAY_NOT_BREAK;
 }
 
+static BOOL same_settings(const TextLayout *layout, UINT32 one, UINT32 other)
+{
+	return layout->sizes[one] == layout->sizes[other] && layout->weights[one] == layout->weights[other] && layout->styles[one] == layout->styles[other] &&
+		(family_at(layout, one) == family_at(layout, other) || wequal_fold(family_at(layout, one), family_at(layout, other))) && span_at(layout, one) == span_at(layout, other);
+}
+
+/* The end of the characters from `start` that one run can hold, whose clusters count in 16 bits. */
+static UINT32 run_end_from(const TextLayout *layout, UINT32 start, UINT32 limit)
+{
+	UINT32 end = start + 1;
+	while (end < limit && end - start < 0x8000 && same_settings(layout, start, end))
+		++end;
+	if (end < limit && end - start > 1 && layout->text[end] >= 0xdc00 && layout->text[end] < 0xe000)
+		--end;
+	return end;
+}
+
+/* The advance of every character of the text; the second half of a surrogate pair and what follows the first character of an object have none. */
+static float *measure_text(TextLayout *layout)
+{
+	float *advances = ALLOC((layout->length + 1) * sizeof(float));
+	UINT32 start, end, unit;
+	for (start = 0; advances && start < layout->length; start = end) {
+		TextRun run;
+		end = run_end_from(layout, start, layout->length);
+		if (build_run(layout, start, end, &run))
+			for (unit = 0; unit < end - start; ++unit)
+				if (!unit || run.cluster_map[unit] != run.cluster_map[unit - 1])
+					advances[start + unit] = run.advances[run.cluster_map[unit]];
+		free_run(&run);
+	}
+	return advances;
+}
+
 static void relayout(TextLayout *layout)
 {
 	UINT32 position = 0, capacity = 0;
+	float *advances;
 	float limit = layout->wrapping == DWRITE_WORD_WRAPPING_NO_WRAP ? 3.4e38f : layout->max_width;
 	if (!layout->dirty)
 		return;
 	free_lines(layout);
+	if (!(advances = measure_text(layout)))
+		return;
 	layout->dirty = FALSE;
 	layout->total_height = layout->widest = layout->widest_with_space = 0;
 	while (position < layout->length || (!layout->line_count && !layout->length)) {
@@ -586,21 +626,10 @@ static void relayout(TextLayout *layout)
 		/* Find where the line ends: at a line break, or at the last break opportunity before the text overflows. */
 		while (end < layout->length) {
 			WCHAR c = layout->text[end];
-			float advance = 0;
+			float advance = advances[end];
 			if (c == '\r' || c == '\n') {
 				hard = TRUE;
 				break;
-			}
-			{
-				/* The advance of one character, from a one-character run of its settings. */
-				TextRun probe;
-				if (build_run(layout, end, end + 1, &probe)) {
-					advance = probe.advances[0];
-					IDWriteFontFace_Release(probe.face);
-					FREE(probe.glyphs);
-					FREE(probe.cluster_map);
-					FREE(probe.advances);
-				}
 			}
 			if (c == '\t' && layout->tab > 0)
 				advance = layout->tab - (float)(int)(width / layout->tab) * layout->tab;
@@ -635,8 +664,10 @@ static void relayout(TextLayout *layout)
 			TextLine *grown;
 			capacity = capacity ? capacity * 2 : 8;
 			grown = ALLOC(capacity * sizeof(TextLine));
-			if (!grown)
+			if (!grown) {
+				FREE(advances);
 				return;
+			}
 			if (layout->lines) {
 				memcpy(grown, layout->lines, layout->line_count * sizeof(TextLine));
 				FREE(layout->lines);
@@ -655,12 +686,8 @@ static void relayout(TextLayout *layout)
 			UINT32 runs = 0, limit_runs = 4;
 			line->runs = ALLOC(limit_runs * sizeof(TextRun));
 			while (run_start < end) {
-				UINT32 run_end = run_start + 1;
+				const UINT32 run_end = run_end_from(layout, run_start, end);
 				TextRun *run;
-				while (run_end < end && layout->sizes[run_end] == layout->sizes[run_start] && layout->weights[run_end] == layout->weights[run_start] &&
-					layout->styles[run_end] == layout->styles[run_start] && family_at(layout, run_end) == family_at(layout, run_start) &&
-					span_at(layout, run_end) == span_at(layout, run_start))
-					++run_end;
 				if (runs == limit_runs) {
 					TextRun *grown = ALLOC(limit_runs * 2 * sizeof(TextRun));
 					memcpy(grown, line->runs, runs * sizeof(TextRun));
@@ -736,6 +763,7 @@ static void relayout(TextLayout *layout)
 		if (!layout->length)
 			break;
 	}
+	FREE(advances);
 }
 
 static HRESULT STDMETHODCALLTYPE tl_line_metrics(IDWriteTextLayout *self, DWRITE_LINE_METRICS *metrics, UINT32 max, UINT32 *count)
