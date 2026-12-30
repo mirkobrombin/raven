@@ -94,7 +94,7 @@ typedef struct {
 	UINT callback_mask;
 	DWORD extended, last_style;
 	BOOL created, owner_data, unicode, redraw, dirty, columns_dirty, in_layout, has_focus;
-	int header_quiet, busy;
+	int header_quiet, busy, wheel_rest;
 	BOOL dead;
 	HFONT font, own_font, underline_font;
 	HIMAGELIST normal_list, small_list, state_list, own_state_list;
@@ -3946,11 +3946,19 @@ static LRESULT list_message(list_state *list, HWND window, UINT message, WPARAM 
 		scroll_message(list, SB_HORZ, LOWORD(wparam));
 		return 0;
 	case WM_MOUSEWHEEL: {
-		int notches = GET_WHEEL_DELTA_WPARAM(wparam) / WHEEL_DELTA;
 		UINT lines = 3;
+		int notches;
+		/* The list keeps the wheel even when it cannot scroll and says so with 1; with Ctrl it is for the parent. */
+		if (LOWORD(wparam) & MK_CONTROL)
+			return DefWindowProcW(window, message, wparam, lparam);
 		SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0);
+		if (lines == WHEEL_PAGESCROLL)
+			lines = (UINT)SendMessageW(window, LVM_GETCOUNTPERPAGE, 0, 0);
+		list->wheel_rest += GET_WHEEL_DELTA_WPARAM(wparam);
+		notches = list->wheel_rest / WHEEL_DELTA;
+		list->wheel_rest -= notches * WHEEL_DELTA;
 		if (!notches)
-			return 0;
+			return 1;
 		note_scroll(list, LVN_BEGINSCROLL, 0, 0);
 		if (list->view == LV_VIEW_LIST)
 			scroll_view(list, -notches * list->list_width, 0);
@@ -3958,7 +3966,7 @@ static LRESULT list_message(list_state *list, HWND window, UINT message, WPARAM 
 			scroll_view(list, 0, -notches * (int)lines * list->item_height);
 		if (!list->dead)
 			note_scroll(list, LVN_ENDSCROLL, 0, 0);
-		return 0;
+		return 1;
 	}
 	case WM_KEYDOWN:
 		key_down(list, wparam, lparam);
