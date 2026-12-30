@@ -261,7 +261,7 @@ int raven_entry(void)
 	DWORD code=0;
 	CHECK(6,WaitForSingleObject(waiter,30)==WAIT_TIMEOUT);
 	CHECK(7,GetExitCodeThread(waiter,&code) && code==STILL_ACTIVE);
-	SetEvent(gate_event);
+	CHECK(151,SignalObjectAndWait(gate_event,waiter,5000,FALSE)==WAIT_OBJECT_0);
 	CHECK(8,WaitForSingleObject(waiter,5000)==WAIT_OBJECT_0);
 	CHECK(9,GetExitCodeThread(waiter,&code) && code==42);
 	CloseHandle(waiter);
@@ -338,6 +338,39 @@ int raven_entry(void)
 	LONG previous=-1;
 	CHECK(29,ReleaseSemaphore(semaphore,3,&previous) && previous==0);
 	CHECK(30,!ReleaseSemaphore(semaphore,1,0) && GetLastError()==ERROR_TOO_MANY_POSTS);
+
+	// A failed signal must leave the wait object alone. A timeout must keep the signal.
+	HANDLE turn_event=CreateEventW(0,FALSE,TRUE,0);
+	CHECK(130,turn_event && ResetEvent(gate_event));
+	CHECK(131,SignalObjectAndWait(NULL,turn_event,0,FALSE)==WAIT_FAILED && GetLastError()==ERROR_INVALID_HANDLE);
+	CHECK(132,SignalObjectAndWait(semaphore,turn_event,0,FALSE)==WAIT_FAILED && GetLastError()==ERROR_TOO_MANY_POSTS);
+	CHECK(133,SignalObjectAndWait(mutex,turn_event,0,FALSE)==WAIT_FAILED && GetLastError()==ERROR_NOT_OWNER);
+	CHECK(134,SignalObjectAndWait(gate_event,NULL,0,FALSE)==WAIT_FAILED && GetLastError()==ERROR_INVALID_HANDLE);
+	CHECK(135,WaitForSingleObject(gate_event,0)==WAIT_TIMEOUT);
+	CHECK(136,SignalObjectAndWait(gate_event,turn_event,0,FALSE)==WAIT_OBJECT_0);
+	CHECK(137,WaitForSingleObject(gate_event,0)==WAIT_OBJECT_0 && WaitForSingleObject(turn_event,0)==WAIT_TIMEOUT);
+	CHECK(138,WaitForSingleObject(semaphore,0)==WAIT_OBJECT_0);
+	CHECK(139,SignalObjectAndWait(semaphore,turn_event,0,FALSE)==WAIT_TIMEOUT);
+	CHECK(140,!ReleaseSemaphore(semaphore,1,0) && GetLastError()==ERROR_TOO_MANY_POSTS);
+	CHECK(141,WaitForSingleObject(mutex,0)==WAIT_OBJECT_0);
+	CHECK(142,SignalObjectAndWait(mutex,gate_event,0,FALSE)==WAIT_OBJECT_0);
+	CHECK(143,!ReleaseMutex(mutex) && GetLastError()==ERROR_NOT_OWNER);
+	CHECK(144,WaitForSingleObject(semaphore,0)==WAIT_OBJECT_0 && QueueUserAPC(apc,GetCurrentThread(),42));
+	CHECK(145,SignalObjectAndWait(semaphore,turn_event,1000,TRUE)==WAIT_IO_COMPLETION && apc_value==42);
+	CHECK(146,!ReleaseSemaphore(semaphore,1,0) && GetLastError()==ERROR_TOO_MANY_POSTS);
+	HANDLE wait_only=CreateEventExW(0,NULL,0,SYNCHRONIZE),set_only=CreateEventExW(0,NULL,0,EVENT_MODIFY_STATE);
+	CHECK(147,wait_only && set_only);
+	CHECK(148,SignalObjectAndWait(wait_only,turn_event,0,FALSE)==WAIT_FAILED && GetLastError()==ERROR_ACCESS_DENIED);
+	CHECK(149,SignalObjectAndWait(turn_event,set_only,0,FALSE)==WAIT_FAILED && GetLastError()==ERROR_ACCESS_DENIED);
+	CHECK(150,WaitForSingleObject(turn_event,0)==WAIT_TIMEOUT);
+	// Generic rights include SYNCHRONIZE.
+	HANDLE generic_timer=CreateWaitableTimerExW(0,NULL,0,GENERIC_ALL);
+	CHECK(152,generic_timer && ResetEvent(gate_event) && SignalObjectAndWait(gate_event,generic_timer,0,FALSE)==WAIT_TIMEOUT);
+	CHECK(153,WaitForSingleObject(gate_event,0)==WAIT_OBJECT_0);
+	CloseHandle(generic_timer);
+	CloseHandle(wait_only);
+	CloseHandle(set_only);
+	CloseHandle(turn_event);
 
 	CHECK(31,QueueUserAPC(apc,GetCurrentThread(),123));
 	CHECK(32,SleepEx(1000,TRUE)==WAIT_IO_COMPLETION && apc_value==123);

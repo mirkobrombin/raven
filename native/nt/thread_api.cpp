@@ -733,10 +733,30 @@ void register_thread_api(ApiRegistry &registry, KernelContext &context)
 	registry.add("WaitMessage", 0, [message_wait](ApiCall &call) {
 		call.ret(message_wait(call, 0, 0, UINT32_MAX, 0x1cff, 0) == wait_failed ? 0 : 1);
 	});
-	registry.add("SignalObjectAndWait", 4, [wait, &objects](ApiCall &call) {
-		if (objects.signaled(call[0], 0) == -2) {
+	registry.add("SignalObjectAndWait", 4, [wait, &objects, &registry, &threads](ApiCall &call) {
+		const auto type = objects.type_name(call[0]);
+		// The answers of the wait: -3 for a handle without SYNCHRONIZE, another negative number for one that cannot be waited for.
+		const int state = objects.signaled(call[1], threads.current_id());
+		if ((type != u"Event" && type != u"Semaphore" && type != u"Mutant") || (state < 0 && state != -3)) {
 			call.fail(6, wait_failed);
 			return;
+		}
+		if (state == -3 || (type == u"Semaphore" && !(objects.access_of(call[0]) & 2))) {
+			call.fail(5, wait_failed);
+			return;
+		}
+		if (type == u"Event") {
+			if (const auto status = objects.set_event(call[0], true).status) {
+				call.fail(status == 0xc0000022U ? 5 : 6, wait_failed);
+				return;
+			}
+		} else {
+			auto release = call.with({call[0], 1, 0});
+			registry.handler(type == u"Semaphore" ? "ReleaseSemaphore" : "ReleaseMutex")(release);
+			if (!release.result) {
+				call.ret(wait_failed);
+				return;
+			}
 		}
 		call.ret(wait(call, {call[1]}, false, call.u32(2), call.u32(3)));
 	});
