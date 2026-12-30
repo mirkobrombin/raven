@@ -1,5 +1,5 @@
 /* A film of one second, 64x48 at 10 pictures a second with mono sound, whose path is the last word of the command line, played by the
- * media engine: its pictures are taken into a bitmap, then shown in a window. The pictures are colour bars, light grey at the left and
+ * media engine: its pictures are taken into a bitmap, then shown in a window. The pictures are colour bars, white at the left and
  * blue at the right. The exit code is the line of the first check that failed. */
 #undef _WIN32_WINNT
 #define _WIN32_WINNT 0x0A00
@@ -128,7 +128,7 @@ static int check_picture(IMFMediaEngine *engine)
 	CHECK(IMFMediaEngine_TransferVideoFrame(engine, (IUnknown *)bitmap, NULL, NULL, &green) == S_OK);
 	CHECK(IWICBitmap_CopyPixels(bitmap, NULL, 512, sizeof pixels, (BYTE *)pixels) == S_OK);
 	CHECK(pixels[10 * 128 + 31] == 0xff00ff00u && pixels[10 * 128 + 96] == 0xff00ff00u);
-	CHECK(is_colour(pixels[10 * 128 + 36], 191, 191, 191) && is_colour(pixels[10 * 128 + 92], 0, 0, 191) && pixels[10 * 128 + 36] >> 24 == 255);
+	CHECK(is_colour(pixels[10 * 128 + 36], 255, 255, 255) && is_colour(pixels[10 * 128 + 92], 0, 0, 255) && pixels[10 * 128 + 36] >> 24 == 255);
 	IWICBitmap_Release(bitmap);
 	IWICImagingFactory_Release(imaging);
 	return 0;
@@ -193,7 +193,7 @@ static int check_window(void)
 	left = GetPixel(shown, 8, 20);
 	right = GetPixel(shown, 120, 20);
 	ReleaseDC(window, shown);
-	CHECK(close_to(GetRValue(left), 191) && close_to(GetBValue(left), 191) && close_to(GetRValue(right), 0) && close_to(GetBValue(right), 191));
+	CHECK(close_to(GetRValue(left), 255) && close_to(GetBValue(left), 255) && close_to(GetRValue(right), 0) && close_to(GetBValue(right), 255));
 	IMFMediaEngineEx_Release(more);
 	/* What cannot be opened says so with an error, and the engine can still be used. */
 	forget();

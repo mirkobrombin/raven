@@ -11242,8 +11242,17 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                                 -lruntimeobject -lole32 -lkernel32 -lgcc
                             DEPENDS ${LOADER_SOURCES}/winrt_player_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
                         add_custom_target(winrt_player_fixture${width} ALL DEPENDS ${winrt_player_client})
-                        add_test(NAME native_winrt_player_x${width} COMMAND raven --run-process --execution=native --timeout-ms=60000 ${winrt_player_client} -- ${film_path})
-                        set_tests_properties(native_winrt_player_x${width} PROPERTIES TIMEOUT 90 ENVIRONMENT RAVEN_AUDIO=null PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                        # Its pictures go to a surface of Direct3D 11, which is DXVK over a Vulkan driver.
+                        if(RAVEN_DXVK_PE${width}_DIR AND EXISTS ${RAVEN_DXVK_PE${width}_DIR}/d3d11.dll)
+                            set(winrt_player_environment RAVEN_AUDIO=null RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/winrt-player-x${width}-prefix
+                                RAVEN_D3D_DIRECTORY=${RAVEN_DXVK_PE${width}_DIR})
+                            if(RAVEN_LAVAPIPE_ICD)
+                                list(APPEND winrt_player_environment VK_DRIVER_FILES=${RAVEN_LAVAPIPE_ICD})
+                            endif()
+                            add_test(NAME native_winrt_player_x${width} COMMAND raven --run-process --execution=native --timeout-ms=60000 ${winrt_player_client} -- ${film_path})
+                            set_tests_properties(native_winrt_player_x${width} PROPERTIES TIMEOUT 90 ENVIRONMENT "${winrt_player_environment}"
+                                PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                        endif()
                         set(quartz_client ${CMAKE_CURRENT_BINARY_DIR}/quartz-client${width}.exe)
                         add_custom_command(OUTPUT ${quartz_client}
                             COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -fno-builtin

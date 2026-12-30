@@ -1,6 +1,6 @@
 /* A film of one second, 64x48 at 10 pictures a second with mono sound, whose path is the last word of the command line, played by the
  * Windows Runtime's MediaPlayer out of an address and out of a stream, its pictures copied into a surface of Direct3D. They are colour
- * bars, light grey at the left and blue at the right. The exit code is the line of the first check that failed. */
+ * bars, white at the left and blue at the right. The exit code is the line of the first check that failed. */
 #define INITGUID
 #define COBJMACROS
 #define CINTERFACE
@@ -187,7 +187,7 @@ static int check_picture(object *player5)
 	ID3D11DeviceContext_CopyResource(context, (ID3D11Resource *)copy, (ID3D11Resource *)picture);
 	CHECK(ID3D11DeviceContext_Map(context, (ID3D11Resource *)copy, 0, D3D11_MAP_READ, 0, &bits) == S_OK);
 	const DWORD *row = (const DWORD *)((const BYTE *)bits.pData + 10 * bits.RowPitch);
-	CHECK(is_colour(row[4], 191, 191, 191) && is_colour(row[60], 0, 0, 191));
+	CHECK(is_colour(row[4], 255, 255, 255) && is_colour(row[60], 0, 0, 255));
 	ID3D11DeviceContext_Unmap(context, (ID3D11Resource *)copy, 0);
 	drop(surface);
 	drop(shown);
