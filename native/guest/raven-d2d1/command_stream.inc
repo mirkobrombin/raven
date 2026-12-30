@@ -139,3 +139,84 @@ static struct geometry *geometry_again(IUnknown *factory, const struct command *
 	}
 	return geometry;
 }
+
+/* Whether a path is what path_rectangle() makes of a rectangle. */
+static BOOL is_rectangle(const float *path, UINT32 count, D2D1_RECT_F *rect)
+{
+	const D2D1_RECT_F read = count == 13 ? (D2D1_RECT_F){path[1], path[2], path[4], path[8]} : (D2D1_RECT_F){0};
+	*rect = read;
+	return count == 13 && path[0] == 0 && path[3] == 1 && path[6] == 1 && path[9] == 1 && path[12] == 4 &&
+		path[5] == read.top && path[7] == read.right && path[10] == read.left && path[11] == read.bottom;
+}
+
+/* Gives the sink the transform, in the program's units: a command's ends in pixels. */
+static HRESULT stream_place(struct stream *self, D2D1_MATRIX_3X2_F m)
+{
+	const struct bitmap *pixels = self->list->bitmap;
+	D2D1_MATRIX_3X2_F scale = identity;
+	if (pixels) {
+		scale._11 = 96 / pixels->dpi_x;
+		scale._22 = 96 / pixels->dpi_y;
+	}
+	m = multiply(&m, &scale);
+	if (self->placed && !memcmp(&m, &self->transform, sizeof(m)))
+		return S_OK;
+	self->placed = TRUE;
+	self->transform = m;
+	return self->to->SetTransform(self->sink, &m);
+}
+
+/* The blends past the first two are a later sink's. */
+static HRESULT stream_blend(struct stream *self, UINT32 blend)
+{
+	void *newer = NULL;
+	HRESULT result;
+	if (blend == self->blend)
+		return S_OK;
+	self->blend = blend;
+	if (blend <= D2D1_PRIMITIVE_BLEND_COPY)
+		return self->to->SetPrimitiveBlend(self->sink, (D2D1_PRIMITIVE_BLEND)blend);
+	if (FAILED(result = IUnknown_QueryInterface((IUnknown *)self->sink, &IID_ID2D1CommandSink1, &newer)))
+		return result;
+	result = (*(const struct sink_methods **)newer)->SetPrimitiveBlend1(newer, (D2D1_PRIMITIVE_BLEND)blend);
+	IUnknown_Release((IUnknown *)newer);
+	return result;
+}
+
+static HRESULT stream_antialias(struct stream *self, D2D1_ANTIALIAS_MODE mode)
+{
+	if (self->antialias == (UINT32)mode)
+		return S_OK;
+	self->antialias = mode;
+	return self->to->SetAntialiasMode(self->sink, mode);
+}
+
+static HRESULT stream_path(struct stream *self, const struct record *record)
+{
+	const struct command *command = &record->command;
+	IUnknown *const factory = self->list->base.factory;
+	const BOOL stroke = command->op == OP_STROKE_PATH;
+	const float *data = (const float *)record->data;
+	struct brush *const brush = brush_again(factory, record, command->opacity, &data);
+	struct geometry *geometry = NULL;
+	void *style = NULL;
+	D2D1_RECT_F rect;
+	HRESULT result = E_OUTOFMEMORY;
+	if (!brush || (stroke && FAILED(stroke_again(factory, command, &data, &style))))
+		;
+	else if (is_rectangle(data, command->path_floats, &rect))
+		result = stroke ? self->to->DrawRectangle(self->sink, &rect, brush, command->stroke_width, style) : self->to->FillRectangle(self->sink, &rect, brush);
+	else if (stroke && command->path_floats == 6 && data[0] == 0 && data[3] == 1) {
+		const D2D1_POINT_2F from = {data[1], data[2]}, to = {data[4], data[5]};
+		result = self->to->DrawLine(self->sink, from, to, brush, command->stroke_width, style);
+	} else if ((geometry = geometry_again(factory, command, data)))
+		result = stroke ? self->to->DrawGeometry(self->sink, geometry, brush, command->stroke_width, style) :
+			self->to->FillGeometry(self->sink, geometry, brush, NULL);
+	if (geometry)
+		object_Release(geometry);
+	if (style)
+		object_Release(style);
+	if (brush)
+		object_Release(brush);
+	return result;
+}
