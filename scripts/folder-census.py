@@ -5,7 +5,7 @@ tools = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(tools)
 folder, listing, runtime = map(Path, sys.argv[1:4])
 served = collections.defaultdict(set)
-for line in listing.read_text().splitlines():
+for line in listing.read_text().splitlines() if listing.exists() else []:
     library, _, name = line.partition("!")
     served[library.lower()].add(name)
 shared = set()
@@ -19,6 +19,14 @@ for path in runtime.rglob("*.dll"):
 everything = shared.union(*served.values())
 files = [path for path in folder.rglob("*") if path.is_file() and path.suffix.lower() in (".dll", ".exe")]
 own = {path.name.lower() for path in files}
+import json
+raw = {}
+for path in files:
+    try:
+        raw[path.name] = {library: sorted(names) for library, names in tools.imports(path.read_bytes()).items()}
+    except (ValueError, struct.error, IndexError):
+        pass
+listing.with_name("imports.json").write_text(json.dumps(raw))
 absent, missing = collections.defaultdict(set), collections.defaultdict(set)
 for path in files:
     try:
