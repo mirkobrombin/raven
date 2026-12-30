@@ -255,3 +255,29 @@ static int check_failure(void)
 	drop(closing);
 	return 0;
 }
+
+int raven_entry(void)
+{
+	const WCHAR *line = GetCommandLineW(), *path = line;
+	object *made = NULL, *item = NULL, *player3 = NULL;
+	int wrong;
+	for (; *line; ++line)
+		if (*line == L' ')
+			path = line + 1;
+	CHECK(SUCCEEDED(RoInitialize(RO_INIT_MULTITHREADED)));
+	CHECK((sources = class_of(L"Windows.Media.Core.MediaSource", &source_statics)));
+	CHECK(RoActivateInstance(text_of(L"Windows.Media.Playback.MediaPlayer"), (IInspectable **)&made) == S_OK && query(made, &player_iid, &player) == S_OK);
+	CHECK(query(player, &player3_iid, &player3) == S_OK && query(player, &player_source2, &source2) == S_OK);
+	CHECK(METHOD(player3, 24, object_method)(player3, &session) == S_OK && listen(player3, 8, &changed) == S_OK);
+	CHECK(listen(player, 25, &opened) == S_OK && listen(player, 27, &ended) == S_OK && listen(player, 29, &failed) == S_OK);
+	if ((wrong = check_item(path, &item)) || (wrong = check_opened(item)) || (wrong = check_playing()) || (wrong = check_stream(path))
+		|| (wrong = check_failure()))
+		return wrong;
+	drop(item);
+	drop(player3);
+	drop(source2);
+	drop(session);
+	drop(player);
+	drop(made);
+	return 0;
+}
