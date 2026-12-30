@@ -20,6 +20,16 @@ DesktopRect rect_at(ApiCall &call, uint64_t address)
 	return {sides[0], sides[1], sides[2], sides[3]};
 }
 
+// What MonitorFromPoint and the like answer for a rectangle: the monitor that shows most of it. For one on no monitor the caller chooses:
+// none, the primary one or the nearest.
+uint64_t monitor_from(const DesktopMetrics &metrics, const DesktopRect &rect, uint32_t otherwise)
+{
+	constexpr uint32_t primary = 1;
+	if (metrics.on_a_monitor(rect))
+		return handle_of(metrics.nearest_monitor(rect));
+	return !otherwise ? 0 : otherwise & primary ? handle_of(0) : handle_of(metrics.nearest_monitor(rect));
+}
+
 }
 
 void NativeWindows::register_monitors(ApiRegistry &registry)
@@ -32,7 +42,14 @@ void NativeWindows::register_monitors(ApiRegistry &registry)
 		const struct Lent {
 			NativeProcess &process;
 			uint64_t memory;
-			~Lent() { process.return_memory(memory); }
+			~Lent()
+			{
+				// Fails only for a process that is gone, and its memory with it.
+				try {
+					process.return_memory(memory);
+				} catch (...) {
+				}
+			}
 		} lent{process, scratch};
 		for (size_t index = 0; index < metrics.monitor_count(); ++index) {
 			const auto area = metrics.monitor(index).area;
@@ -77,6 +94,22 @@ void NativeWindows::register_monitors(ApiRegistry &registry)
 			call.write(call[1], bytes);
 			call.ret(1);
 		});
+	// A point is one pixel, passed as one 64-bit argument.
+	registry.add("MonitorFromPoint", 2, [this](ApiCall &call) {
+		const int32_t x = int32_t(call[0]), y = int32_t(call[0] >> 32);
+		call.ret(monitor_from(objects.nonclient_metrics(), {x, y, x, y}, call.u32(1)));
+	});
+	registry.add("MonitorFromRect", 2, [this](ApiCall &call) {
+		call.ret(monitor_from(objects.nonclient_metrics(), rect_at(call, call[0]), call.u32(1)));
+	});
+	// A minimized window is on the monitor it goes back to, and a window that is gone on none.
+	registry.add("MonitorFromWindow", 2, [this](ApiCall &call) {
+		const auto *window = std::as_const(objects).window(objects.window_root(call[0]));
+		if (!window)
+			call.ret(call.u32(1) ? handle_of(0) : 0);
+		else
+			call.ret(monitor_from(objects.nonclient_metrics(), window->style & 0x20000000U ? window->restore : window->outer, call.u32(1)));
+	});
 }
 
 }
