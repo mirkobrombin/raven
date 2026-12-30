@@ -69,3 +69,51 @@ void made_context(Parameters &given, uint64_t context, const Shared &with, uint6
 	}
 	given.made(context, Kind::context, error_at, error);
 }
+
+bool answer_shared(Parameters &given, Kind kind, uint64_t object, uint32_t what, std::vector<uint8_t> &bytes, int32_t &error)
+{
+	constexpr uint32_t resources[]{0x4015, 0x401e}, parts[]{0x4016, 0x401f}, prefers_shared[]{0x402c, 0x402d}, command_type = 0x11d1;
+	const auto among = [what](const uint32_t (&list)[2]) { return what == list[0] || what == list[1]; };
+	if (kind == Kind::event && what == command_type) {
+		std::lock_guard guard(given.state.lock);
+		const auto label = given.state.labels.find(object);
+		if (label == given.state.labels.end())
+			return false;
+		bytes = bytes_of(label->second);
+		return true;
+	}
+	// Resources of either kind pass through the same copy.
+	if (kind == Kind::context && among(prefers_shared)) {
+		bytes = bytes_of(uint32_t(0));
+		return true;
+	}
+	if (kind != Kind::memory || (!among(resources) && !among(parts)))
+		return false;
+	const uint32_t version = what == resources[0] || what == parts[0] ? 10 : 11;
+	const auto found = given.state.shares(kind, object);
+	if (!found || found->version != version)
+		error = version == 10 ? -1003 : -1007;  // CL_INVALID_D3D10_RESOURCE_KHR, CL_INVALID_D3D11_RESOURCE_KHR
+	else
+		bytes = among(parts) ? bytes_of(found->part) : bytes_of(found->resource, given.width);
+	return true;
+}
+
+void add_sharing(const Adder &add)
+{
+	add.registry.add("RavenComputeShare", 4, [state = add.state](ApiCall &call) {
+		if (const auto memory = state->handles.take(call[0], Kind::memory)) {
+			std::lock_guard guard(state->lock);
+			state->shared[{Kind::memory, *memory}] = {call[1], call.u32(2), call.u32(3)};
+		}
+		call.ret(0);
+	});
+	add.registry.add("RavenComputeLabel", 2, [state = add.state](ApiCall &call) {
+		if (const auto event = state->handles.take(call[0], Kind::event)) {
+			std::lock_guard guard(state->lock);
+			state->labels[*event] = call.u32(1);
+		}
+		call.ret(0);
+	});
+}
+
+}
