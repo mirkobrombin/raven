@@ -49,7 +49,7 @@ void NativeWindows::follow_monitor(uint64_t handle, int32_t x, int32_t y)
 		return;
 	const auto from = metrics.nearest_monitor(window->outer);
 	for (size_t to = 0; to < metrics.monitor_count(); ++to) {
-		const auto [area, work] = metrics.monitor(to);
+		const auto [area, work, dpi] = metrics.monitor(to);
 		if (area.left != x || area.top != y)
 			continue;
 		if (to == from)
@@ -135,7 +135,7 @@ void NativeWindows::register_monitors(ApiRegistry &registry)
 				return;
 			}
 			std::vector<uint8_t> bytes(size);
-			const auto [area, work] = metrics.monitor(size_t(call[0] - 1));
+			const auto [area, work, dpi] = metrics.monitor(size_t(call[0] - 1));
 			const int32_t values[10] = {int32_t(size), area.left, area.top, area.right, area.bottom, work.left, work.top, work.right, work.bottom,
 				call[0] == handle_of(0)};
 			std::memcpy(bytes.data(), values, 40);

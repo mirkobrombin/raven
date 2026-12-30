@@ -28,7 +28,7 @@ int32_t DesktopMetrics::get(int32_t index) const
 
 DesktopMonitor DesktopMetrics::monitor(size_t index) const
 {
-	return index && index<=other_count ? others[index-1] : DesktopMonitor{{0,0,screen_x,screen_y},work_area()};
+	return index && index<=other_count ? others[index-1] : DesktopMonitor{{0,0,screen_x,screen_y},work_area(),primary_dpi ? primary_dpi : dpi};
 }
 
 size_t DesktopMetrics::nearest_monitor(const DesktopRect &rect) const

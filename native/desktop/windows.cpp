@@ -130,22 +130,37 @@ void NativeWindows::take_arriving_input()
 }
 
 // The outputs beside the primary one, without those larger than any window can be and those there is no room for.
-std::vector<DesktopRect> NativeWindows::other_screens() const
+std::vector<DesktopMonitor> NativeWindows::other_screens() const
 {
-	std::vector<DesktopRect> screens;
+	std::vector<DesktopMonitor> screens;
 	if (!presentation.other_screens) return screens;
-	for (const auto &[left,top,right,bottom] : presentation.other_screens())
-		if (right>left && bottom>top && right-left<=8192 && bottom-top<=8192 && screens.size()<DesktopMetrics{}.others.size())
-			screens.push_back({left,top,right,bottom});
+	const auto areas=presentation.other_screens();
+	const bool each=!areas.empty() && dpi_context::awareness(process_context)==2 && presentation.resolutions;
+	const auto resolutions=each ? presentation.resolutions() : std::vector<uint32_t>{};
+	const auto &metrics=std::as_const(objects).nonclient_metrics();
+	for (size_t index=0;index<areas.size();++index) {
+		const auto &[left,top,right,bottom]=areas[index];
+		const DesktopRect area{left,top,right,bottom};
+		if (right>left && bottom>top && right-left<=8192 && bottom-top<=8192 && screens.size()<metrics.others.size())
+			screens.push_back({area,area,index+1<resolutions.size() ? resolutions[index+1] : metrics.dpi});
+	}
 	return screens;
+}
+
+uint32_t NativeWindows::primary_resolution() const
+{
+	if (dpi_context::awareness(process_context)!=2 || !presentation.resolutions) return 0;
+	const auto known=presentation.resolutions();
+	return known.empty() ? 0 : known[0];
 }
 
 bool NativeWindows::other_screens_changed() const
 {
 	const auto &metrics=std::as_const(objects).nonclient_metrics();
-	const auto areas=other_screens();
-	return !std::equal(areas.begin(),areas.end(),metrics.others.begin(),metrics.others.begin()+ptrdiff_t(metrics.other_count),
-		[](const DesktopRect &area,const DesktopMonitor &known) { return area==known.area; });
+	if (const auto primary=primary_resolution(); primary && primary!=metrics.monitor(0).dpi) return true;
+	const auto screens=other_screens();
+	return !std::equal(screens.begin(),screens.end(),metrics.others.begin(),metrics.others.begin()+ptrdiff_t(metrics.other_count),
+		[](const DesktopMonitor &screen,const DesktopMonitor &known) { return screen.area==known.area && screen.dpi==known.dpi; });
 }
 
 void NativeWindows::refresh_screen(bool redraw)
@@ -154,7 +169,11 @@ void NativeWindows::refresh_screen(bool redraw)
 	const auto size=chosen_mode ? std::optional(std::pair{chosen_mode->width,chosen_mode->height}) : std::optional(own_screen());
 	if (!size) return;
 	const bool resized=objects.set_screen_size(size->first,size->second);
-	const bool moved=other_screens_changed() && objects.set_other_monitors(other_screens());
+	bool moved=false;
+	if (other_screens_changed()) {
+		moved=objects.set_primary_resolution(primary_resolution());
+		moved=objects.set_other_monitors(other_screens()) || moved;
+	}
 	if (!resized && !moved && !redraw) return;
 	if (system_table) set_system_table(system_table);
 	if (auto *window=objects.window(desktop)) {

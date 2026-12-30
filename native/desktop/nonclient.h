@@ -9,6 +9,7 @@ namespace raven {
 // A monitor on the desktop, whose origin is the corner of the primary one, and the part of it that windows maximized there fill.
 struct DesktopMonitor {
 	DesktopRect area{},work{};
+	uint32_t dpi=96;
 };
 
 struct DesktopMetrics {
@@ -29,6 +30,8 @@ struct DesktopMetrics {
 	bool swapped_buttons=false,menus_to_the_left=false,show_sounds=false;
 	// A size at 96 dots per inch in the pixels of this resolution.
 	int32_t scaled(int64_t size) const { return int32_t(dpi==96 ? size : (size*dpi+(size<0 ? -48 : 48))/96); }
+	// The resolution of the primary monitor for a program that draws for each monitor, when it is not the one above any more. 0 is that.
+	uint32_t primary_dpi=0;
 	// The monitors beside the primary one.
 	std::array<DesktopMonitor,15> others{};
 	size_t other_count=0;

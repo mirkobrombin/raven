@@ -547,7 +547,9 @@ public:
 	// The dots per inch the interface is drawn at; says whether they changed.
 	bool set_resolution(uint32_t dpi);
 	// The monitors beside the primary one; says whether they changed.
-	bool set_other_monitors(const std::vector<DesktopRect> &areas);
+	bool set_other_monitors(const std::vector<DesktopMonitor> &monitors);
+	// The resolution of the primary monitor, which need not stay the one the interface is drawn at.
+	bool set_primary_resolution(uint32_t dpi);
 	// The size windows maximized on a monitor fill.
 	void set_work_area(size_t monitor,int32_t width,int32_t height);
 	void set_nonclient_metrics(const DesktopMetrics &metrics);

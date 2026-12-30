@@ -884,6 +884,8 @@ struct WaylandPresentation::State {
 	}
 
 	std::vector<uint32_t> resolutions() const {
+		const auto *main=main_output();
+		if (main && outputs.size()==1) return {dots(density_on(*main))};
 		std::vector<uint32_t> known;
 		for (const auto &monitor : monitors()) known.push_back(dots(density_on(*monitor.output)));
 		return known;

@@ -265,7 +265,9 @@ private:
 	void take_resolution();
 	// The host moved a window to the monitor whose corner is given.
 	void follow_monitor(uint64_t window,int32_t x,int32_t y);
-	std::vector<DesktopRect> other_screens() const;
+	std::vector<DesktopMonitor> other_screens() const;
+	// The dots per inch of the primary output for a program that draws for each output, else 0.
+	uint32_t primary_resolution() const;
 	bool other_screens_changed() const;
 	NativeProcess &process;
 	NativeEnvironment &environment;

@@ -100,14 +100,22 @@ bool DesktopObjects::set_resolution(uint32_t dpi)
 	return window_metrics.dpi!=before;
 }
 
-bool DesktopObjects::set_other_monitors(const std::vector<DesktopRect> &areas)
+bool DesktopObjects::set_primary_resolution(uint32_t dpi)
+{
+	const TableHold hold(*this, true);
+	const auto before=window_metrics.monitor(0).dpi;
+	window_metrics.primary_dpi=dpi;
+	return window_metrics.monitor(0).dpi!=before;
+}
+
+bool DesktopObjects::set_other_monitors(const std::vector<DesktopMonitor> &monitors)
 {
 	const TableHold hold(*this, true);
 	auto &known=window_metrics.others;
-	const auto count=std::min(areas.size(),known.size());
-	if (std::equal(areas.begin(),areas.begin()+ptrdiff_t(count),known.begin(),known.begin()+ptrdiff_t(window_metrics.other_count),
-		[](const DesktopRect &area,const DesktopMonitor &monitor) { return area==monitor.area; })) return false;
-	std::transform(areas.begin(),areas.begin()+ptrdiff_t(count),known.begin(),[](const DesktopRect &area) { return DesktopMonitor{area,area}; });
+	const auto count=std::min(monitors.size(),known.size());
+	if (std::equal(monitors.begin(),monitors.begin()+ptrdiff_t(count),known.begin(),known.begin()+ptrdiff_t(window_metrics.other_count),
+		[](const DesktopMonitor &monitor,const DesktopMonitor &before) { return monitor.area==before.area && monitor.dpi==before.dpi; })) return false;
+	std::copy_n(monitors.begin(),count,known.begin());
 	window_metrics.other_count=count;
 	return true;
 }
@@ -115,7 +123,7 @@ bool DesktopObjects::set_other_monitors(const std::vector<DesktopRect> &areas)
 void DesktopObjects::set_work_area(size_t monitor,int32_t width,int32_t height)
 {
 	if (monitor && monitor<=window_metrics.other_count) {
-		auto &[area,work]=window_metrics.others[monitor-1];
+		auto &[area,work,dpi]=window_metrics.others[monitor-1];
 		work={area.left,area.top,area.left+width,area.top+height};
 		return;
 	}
