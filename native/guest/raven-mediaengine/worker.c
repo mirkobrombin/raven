@@ -82,7 +82,8 @@ static HRESULT WINAPI opened_parameters(IMFAsyncCallback *face, DWORD *flags, DW
 static HRESULT WINAPI opened_invoke(IMFAsyncCallback *face, IMFAsyncResult *result)
 {
 	opened *const self = (opened *)face;
-	IMFAsyncResult_AddRef(self->result = result);
+	self->result = result;
+	IMFAsyncResult_AddRef(result);
 	SetEvent(self->done);
 	return S_OK;
 }

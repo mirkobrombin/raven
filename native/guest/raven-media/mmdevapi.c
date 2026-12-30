@@ -1860,8 +1860,9 @@ static HRESULT WINAPI activation_result(IActivateAudioInterfaceAsyncOperation *i
 	if (!InterlockedCompareExchange(&self->completed, 0, 0))
 		return E_ILLEGAL_METHOD_CALL;
 	*result = self->result;
+	*activated = self->activated;
 	if (self->activated)
-		IUnknown_AddRef(*activated = self->activated);
+		IUnknown_AddRef(self->activated);
 	return S_OK;
 }
 

@@ -34,7 +34,6 @@ static inline void endpoint_path_write(WCHAR *path, const WCHAR *identifier, con
 /* Whether a path names the endpoint, spelled by identifier or as the device interface of either class. */
 static inline BOOL endpoint_path_names(const WCHAR *path, const WCHAR *identifier)
 {
-	static const WCHAR separator[] = L"#";
 	const size_t prefix = ARRAYSIZE(endpoint_path_prefix) - 1, length = lstrlenW(identifier);
 	if (lstrlenW(path) <= prefix + length || path[prefix + length] != L'#' ||
 		CompareStringOrdinal(path, (int)prefix, endpoint_path_prefix, (int)prefix, TRUE) != CSTR_EQUAL ||

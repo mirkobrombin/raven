@@ -293,7 +293,8 @@ static HRESULT WINAPI transform_attributes(IMFTransform *face, IMFAttributes **o
 {
 	if (!out)
 		return E_POINTER;
-	IMFAttributes_AddRef(*out = owner(face)->attributes);
+	*out = owner(face)->attributes;
+	IMFAttributes_AddRef(*out);
 	return S_OK;
 }
 
