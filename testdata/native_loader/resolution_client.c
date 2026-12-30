@@ -26,6 +26,7 @@ int raven_entry(void)
 {
 	static NONCLIENTMETRICSW sizes, plain;
 	static TEXTMETRICW text;
+	static WNDCLASSW type;
 	const HDC screen = GetDC(NULL);
 	const int height = GetSystemMetrics(SM_CYSCREEN), caption = GetSystemMetrics(SM_CYCAPTION);
 	HWND window;
@@ -53,9 +54,12 @@ int raven_entry(void)
 		return 7;
 	if (!GetTextMetricsW(screen, &text) || text.tmDigitizedAspectX != 168)
 		return 8;
+	type.lpfnWndProc = DefWindowProcW;
+	type.lpszClassName = L"Scaled";
+	RegisterClassW(&type);
 	menu = CreateMenu();
 	AppendMenuW(menu, MF_STRING, 7, L"&File");
-	window = CreateWindowExW(0, L"Static", L"scaled", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 100, 80, 700, 420, NULL, menu, NULL, NULL);
+	window = CreateWindowExW(0, L"Scaled", L"scaled", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 100, 80, 700, 420, NULL, menu, NULL, NULL);
 	if (!window || GetDpiForWindow(window) != 168)
 		return 9;
 	if (!frame_is(window, WS_OVERLAPPEDWINDOW))

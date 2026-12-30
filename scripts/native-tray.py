@@ -103,6 +103,8 @@ def drive(tray):
     tray.call("/Menu", MENU, "AboutToShow", GLib.Variant("(i)", (0,)))
     tray.event(0, "closed")
     wait_for("the closed menu", lambda: tray.look()["Title"] == "closed")
+    # The first click is longer ago than a double click takes.
+    time.sleep(0.6)
     for _ in range(2):
         tray.call("/StatusNotifierItem", ITEM, "Activate", GLib.Variant("(ii)", (10, 20)))
 
