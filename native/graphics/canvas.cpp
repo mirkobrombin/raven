@@ -1,5 +1,6 @@
 #include "canvas.h"
 #include "include/core/SkBitmap.h"
+#include "include/core/SkBlender.h"
 #include "include/core/SkCanvas.h"
 #include "include/core/SkImage.h"
 #include "include/core/SkPaint.h"
@@ -7,6 +8,7 @@
 #include "include/core/SkShader.h"
 #include "include/effects/SkDashPathEffect.h"
 #include "include/effects/SkGradient.h"
+#include "include/effects/SkRuntimeEffect.h"
 #include "include/pathops/SkPathOps.h"
 #include "include/core/SkPathUtils.h"
 #include <algorithm>
@@ -123,9 +125,40 @@ bool build_floats(std::span<const float> data, uint32_t fill, SkPath &path)
 }
 
 // The paint of a brush: its color and opacity, or the shader a gradient or a bitmap gives, in brush space mapped by its transform.
+// The blends of primitives Skia has no mode for: the least or the most of each channel, the alpha's too.
+sk_sp<SkBlender> channel_blender(bool least)
+{
+	static const auto make = [](const char *code) {
+		const auto made = SkRuntimeEffect::MakeForBlender(SkString(code));
+		return made.effect ? made.effect->makeBlender(nullptr) : nullptr;
+	};
+	static const sk_sp<SkBlender> smallest = make("half4 main(half4 s, half4 d) { return min(s, d); }");
+	static const sk_sp<SkBlender> largest = make("half4 main(half4 s, half4 d) { return max(s, d); }");
+	return least ? smallest : largest;
+}
+
+void set_blend(uint32_t blend, SkPaint &paint)
+{
+	static constexpr SkBlendMode composites[] = {SkBlendMode::kSrcOver, SkBlendMode::kDstOver, SkBlendMode::kSrcIn, SkBlendMode::kDstIn,
+		SkBlendMode::kSrcOut, SkBlendMode::kDstOut, SkBlendMode::kSrcATop, SkBlendMode::kDstATop, SkBlendMode::kXor, SkBlendMode::kPlus,
+		SkBlendMode::kSrc, SkBlendMode::kSrc, SkBlendMode::kExclusion};
+	if (blend == 1)
+		paint.setBlendMode(SkBlendMode::kSrc);
+	else if (blend == 3)
+		paint.setBlendMode(SkBlendMode::kPlus);
+	else if (blend == 2 || blend == 4)
+		paint.setBlender(channel_blender(blend == 2));
+	else if (blend >= 16 && blend - 16 < std::size(composites))
+		paint.setBlendMode(composites[blend - 16]);
+}
+
+// Whether a composite mode changes what the source does not reach too: source in, destination in, source out, destination atop and copy.
+bool unbounded(uint32_t blend) { return blend == 18 || blend == 19 || blend == 20 || blend == 23 || blend == 26; }
+
 bool brush_paint(const Command &command, const Parts &parts, SkPaint &paint)
 {
 	paint.setAntiAlias(command.antialias != 0);
+	set_blend(command.blend, paint);
 	const float opacity = std::clamp(command.opacity, 0.0f, 1.0f);
 	const auto brush = Brush(command.brush);
 	if (brush == Brush::solid || brush == Brush::none) {
@@ -472,6 +505,15 @@ bool draw(uint32_t handle, const Command &command, std::span<const uint8_t> data
 		paint.setAlphaf(std::clamp(command.opacity, 0.0f, 1.0f));
 		paint.setAntiAlias(command.antialias != 0);
 		const SkRect from = SkRect::MakeXYWH(command.source[0], command.source[1], command.source[2], command.source[3]);
+		// A mode that changes what lies outside the image is applied to a layer that holds the image alone.
+		std::optional<SkAutoCanvasRestore> whole;
+		if (unbounded(command.blend)) {
+			SkPaint over;
+			set_blend(command.blend, over);
+			whole.emplace(&canvas, false);
+			canvas.saveLayer(nullptr, &over);
+		} else
+			set_blend(command.blend, paint);
 		canvas.setMatrix(transform);
 		// A source rectangle reaching past the bitmap repeats its edge pixels there, as Direct2D draws it: a program fills a tile from a
 		// one-pixel bitmap this way. Skia would cut the source to the bitmap and shrink the destination with it.

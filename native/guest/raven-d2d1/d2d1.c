@@ -156,8 +156,11 @@ struct command {
 	float dash_offset;
 	float rect[4];
 	UINT32 path_floats, fill_mode, mask_width, mask_height;
+	/* A blend of primitives, or a composite mode counted from COMPOSITE_MODES. */
+	UINT32 blend;
 };
-typedef char command_size_check[sizeof(struct command) == 204 ? 1 : -1];
+enum { COMPOSITE_MODES = 16 };
+typedef char command_size_check[sizeof(struct command) == 208 ? 1 : -1];
 
 /* A growing buffer of bytes: the variable parts after a command record. */
 struct bytes {
@@ -2662,6 +2665,8 @@ struct target {
 	D2D1_TEXT_ANTIALIAS_MODE text_antialias;
 	D2D1_UNIT_MODE unit;
 	D2D1_PRIMITIVE_BLEND blend;
+	/* While DrawImage draws with a composite mode of its own: that mode, counted from COMPOSITE_MODES. */
+	UINT32 composite;
 	D2D1_RENDERING_CONTROLS controls;
 	D2D1_TAG tag1, tag2;
 	IDWriteRenderingParams *params;
@@ -2799,6 +2804,8 @@ static void command_start(const struct target *self, struct command *command, UI
 	command->antialias = self->antialias == D2D1_ANTIALIAS_MODE_PER_PRIMITIVE;
 	put_matrix(command->transform, &m);
 	command->opacity = 1;
+	if (op == OP_FILL_PATH || op == OP_STROKE_PATH || op == OP_DRAW_BITMAP || op == OP_FILL_MASK)
+		command->blend = self->composite ? self->composite : (UINT32)self->blend;
 }
 
 static void mark_changed(struct target *self, const struct command *command);
@@ -3249,10 +3256,9 @@ static void draw_effect(struct target *self, struct effect *effect, const D2D1_P
 	D2D1_INTERPOLATION_MODE interpolation);
 
 /* DrawImage of a bitmap, or of what a command list drew, at an offset; an effect draws the input it passes through. */
-static void STDMETHODCALLTYPE target_DrawImage(void *iface, ID2D1Image *image, const D2D1_POINT_2F *offset, const D2D1_RECT_F *rect,
-	D2D1_INTERPOLATION_MODE interpolation, D2D1_COMPOSITE_MODE mode)
+static void draw_image(struct target *self, ID2D1Image *image, const D2D1_POINT_2F *offset, const D2D1_RECT_F *rect,
+	D2D1_INTERPOLATION_MODE interpolation)
 {
-	struct target *self = target_of(iface);
 	ID2D1Bitmap *bitmap = NULL;
 	struct bitmap *b;
 	D2D1_RECT_F destination, source;
@@ -3268,7 +3274,7 @@ static void STDMETHODCALLTYPE target_DrawImage(void *iface, ID2D1Image *image, c
 		}
 		/* An effect that passes an input through draws that input; any other is rendered. */
 		if (input && input != image)
-			target_DrawImage(iface, input, offset, rect, interpolation, mode);
+			draw_image(self, input, offset, rect, interpolation);
 		else
 			draw_effect(self, effect, offset, rect, interpolation);
 		return;
@@ -3287,6 +3293,16 @@ static void STDMETHODCALLTYPE target_DrawImage(void *iface, ID2D1Image *image, c
 	destination.bottom = destination.top + source.bottom - source.top;
 	draw_bitmap(self, b, &destination, 1, interpolation, &source);
 	object_Release(bitmap);
+}
+
+static void STDMETHODCALLTYPE target_DrawImage(void *iface, ID2D1Image *image, const D2D1_POINT_2F *offset, const D2D1_RECT_F *rect,
+	D2D1_INTERPOLATION_MODE interpolation, D2D1_COMPOSITE_MODE mode)
+{
+	struct target *self = target_of(iface);
+	/* A mode of its own goes before the blend of primitives set on the target. */
+	self->composite = mode == D2D1_COMPOSITE_MODE_SOURCE_OVER ? 0 : COMPOSITE_MODES + (UINT32)mode;
+	draw_image(self, image, offset, rect, interpolation);
+	self->composite = 0;
 }
 
 /* The coverage of a mask bitmap (its alpha) painted with a brush into a destination rectangle. */
@@ -8079,7 +8095,7 @@ static void draw_effect(struct target *self, struct effect *effect, const D2D1_P
 		/* A target over a texture that can be drawn into, with nothing pushed on it and nothing but a whole-pixel move between the
 		   image and its pixels, has the drawing made in the texture when the frame ends (see held_draw). */
 		struct bitmap *onto = self->bitmap;
-		const BOOL holds = onto->dxgi && clips_hold(self, &area, &world) && self->blend == D2D1_PRIMITIVE_BLEND_SOURCE_OVER &&
+		const BOOL holds = onto->dxgi && clips_hold(self, &area, &world) && self->blend == D2D1_PRIMITIVE_BLEND_SOURCE_OVER && !self->composite &&
 			onto->held_count < HELD_DRAWS &&
 			world._11 == 1 && world._22 == 1 && world._12 == 0 && world._21 == 0 && world._31 == (float)(INT32)world._31 &&
 			world._32 == (float)(INT32)world._32 && self->dpi_x == 96 && self->dpi_y == 96 && texture_drawable(onto);

@@ -33,10 +33,13 @@ struct Command {
 	float dash_offset;
 	float rect[4];
 	uint32_t path_floats, fill_mode, mask_width, mask_height;
+	// How what is drawn meets what is there: 0 lays it over; 1 to 4 are copy, least, sum and most, Direct2D's blends of primitives; from
+	// 16 on Direct2D's composite modes, in their order.
+	uint32_t blend;
 	// Followed by `stops` stops of five floats (position, red, green, blue, alpha), `dashes` floats, `path_floats` floats, then a mask
 	// of mask_width * mask_height coverage bytes.
 };
-static_assert(sizeof(Command) == 204);
+static_assert(sizeof(Command) == 208);
 
 uint32_t create(uint32_t width, uint32_t height);
 void destroy(uint32_t surface);
