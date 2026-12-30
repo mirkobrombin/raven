@@ -12431,6 +12431,18 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         $<TARGET_FILE:raven> ${FRAME_RESTORE_FIXTURE} ${CMAKE_CURRENT_BINARY_DIR}/host-maximize)
                     set_tests_properties(native_host_maximize PROPERTIES TIMEOUT 90 RESOURCE_LOCK raven_compositor)
                 endif()
+                # A desktop of two monitors: a window the compositor puts on the second one, and a popup that fills it.
+                if(TARGET raven_wayland AND RAVEN_LABWC AND RAVEN_GRIM AND RAVEN_WLR_RANDR)
+                    set(MONITOR_CHANGE_FIXTURE ${CMAKE_CURRENT_BINARY_DIR}/monitor-change.exe)
+                    add_custom_command(OUTPUT ${MONITOR_CHANGE_FIXTURE}
+                        COMMAND ${RAVEN_MINGW64} -O2 -nostdlib -fno-builtin -fno-stack-protector -Wl,--entry,raven_entry,--no-insert-timestamp
+                            -o ${MONITOR_CHANGE_FIXTURE} ${LOADER_SOURCES}/monitor_change_client.c -lgdi32 -luser32 -lkernel32
+                        DEPENDS ${LOADER_SOURCES}/monitor_change_client.c VERBATIM)
+                    add_custom_target(monitor_change_fixture ALL DEPENDS ${MONITOR_CHANGE_FIXTURE})
+                    add_test(NAME native_monitor_change COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/native-monitors.py
+                        $<TARGET_FILE:raven> ${MONITOR_CHANGE_FIXTURE} ${CMAKE_CURRENT_BINARY_DIR}/monitor-change)
+                    set_tests_properties(native_monitor_change PROPERTIES TIMEOUT 120)
+                endif()
                 # A maximized window that places its sizing border past the edges of the work area shows, and takes a click where it shows.
                 if(TARGET raven_wayland AND TARGET maximized_border_fixture AND RAVEN_LABWC AND RAVEN_WLRCTL AND RAVEN_GRIM)
                     add_test(NAME native_maximized_border COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/native-maximized-border.py
