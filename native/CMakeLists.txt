@@ -10886,6 +10886,19 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     DEPENDS ${mfplay_source}/mfplay.h ${mfplay_sources} VERBATIM)
                 add_custom_target(mfplay_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/mfplay.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/mfplay.dll)
                 set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/mfplay.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/mfplay.dll)
+                # mfmediaengine.dll, a player that gives its pictures to a window or to the program's own surfaces, for each width.
+                set(mfengine_source ${PROJECT_SOURCE_DIR}/native/guest/raven-mediaengine)
+                set(mfengine_sources ${mfengine_source}/engine.c ${mfengine_source}/worker.c ${mfengine_source}/canvas.c ${mfengine_source}/factory.c)
+                set(mfengine_libraries -lmfplay -lmf -lmfplat -lole32 -loleaut32 -lgdi32 -luser32 -luuid -lkernel32 -lgcc)
+                add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/mfmediaengine.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/mfmediaengine.dll
+                    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
+                    COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/mfmediaengine.dll
+                        ${mfengine_sources} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c ${mfengine_libraries}
+                    COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--kill-at,--no-insert-timestamp
+                        -o ${CMAKE_CURRENT_BINARY_DIR}/x86/mfmediaengine.dll ${mfengine_sources} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c ${mfengine_libraries}
+                    DEPENDS ${mfengine_source}/engine.h ${mfengine_sources} VERBATIM)
+                add_custom_target(mfengine_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/mfmediaengine.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/mfmediaengine.dll)
+                set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/mfmediaengine.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/mfmediaengine.dll)
                 foreach(part clock topology device audio)
                     foreach(width 64 32)
                         set(mf_client ${CMAKE_CURRENT_BINARY_DIR}/mf-${part}-client${width}.exe)
