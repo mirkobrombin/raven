@@ -11184,6 +11184,16 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         add_custom_target(mf_engine_fixture${width} ALL DEPENDS ${mf_engine_client})
                         add_test(NAME native_mf_engine_x${width} COMMAND raven --run-process --execution=native --timeout-ms=60000 ${mf_engine_client} -- ${film_path})
                         set_tests_properties(native_mf_engine_x${width} PROPERTIES TIMEOUT 90 ENVIRONMENT RAVEN_AUDIO=null PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                        set(winrt_player_client ${CMAKE_CURRENT_BINARY_DIR}/winrt-player-client${width}.exe)
+                        add_custom_command(OUTPUT ${winrt_player_client}
+                            COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                                -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                                -o ${winrt_player_client} ${LOADER_SOURCES}/winrt_player_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                                -lruntimeobject -lole32 -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/winrt_player_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                        add_custom_target(winrt_player_fixture${width} ALL DEPENDS ${winrt_player_client})
+                        add_test(NAME native_winrt_player_x${width} COMMAND raven --run-process --execution=native --timeout-ms=60000 ${winrt_player_client} -- ${film_path})
+                        set_tests_properties(native_winrt_player_x${width} PROPERTIES TIMEOUT 90 ENVIRONMENT RAVEN_AUDIO=null PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                         set(quartz_client ${CMAKE_CURRENT_BINARY_DIR}/quartz-client${width}.exe)
                         add_custom_command(OUTPUT ${quartz_client}
                             COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -fno-builtin
