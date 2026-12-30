@@ -11006,10 +11006,10 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 # qcap.dll: the builder of graphs, the filters that copy a stream, and those that write one to a file.
                 set(qcap_source ${PROJECT_SOURCE_DIR}/native/guest/raven-qcap)
                 set(qcap_sources ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c)
-                foreach(part builder main mixer tee writer)
+                foreach(part builder compressor main mixer tee writer)
                     list(APPEND qcap_sources ${qcap_source}/${part}.c)
                 endforeach()
-                foreach(part classes filter joint pace pass pin position sample types)
+                foreach(part classes convert filter joint pace pass pin position sample types)
                     list(APPEND qcap_sources ${quartz_source}/${part}.c)
                 endforeach()
                 add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/qcap.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/qcap.dll

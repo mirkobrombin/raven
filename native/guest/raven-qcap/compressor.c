@@ -316,3 +316,76 @@ static HRESULT WINAPI settings_set_quality(IAMVideoCompression *self, double qua
 static HRESULT WINAPI settings_quality(IAMVideoCompression *self, double *out) { return out ? (*out = of_settings(self)->quality, S_OK) : E_POINTER; }
 static HRESULT WINAPI settings_set_window(IAMVideoCompression *self, DWORDLONG size) { return (void)self, (void)size, E_NOTIMPL; }
 static HRESULT WINAPI settings_window(IAMVideoCompression *self, DWORDLONG *out) { return (void)self, out ? E_NOTIMPL : E_POINTER; }
+
+/* The sizes are in bytes, and what the codec does by itself goes with what it can do. */
+static HRESULT WINAPI settings_about(IAMVideoCompression *self, LPWSTR version, int *version_size, LPWSTR description, int *description_size, LONG *keys, LONG *between,
+	double *quality, LONG *can)
+{
+	const compressor *const mine = of_settings(self);
+	if (!mine->codec)
+		return E_UNEXPECTED;
+	if (version && version_size)
+		lstrcpynW(version, mine->about.szName, *version_size / (int)sizeof(WCHAR));
+	if (version_size)
+		*version_size = (lstrlenW(mine->about.szName) + 1) * (int)sizeof(WCHAR);
+	if (description && description_size)
+		lstrcpynW(description, mine->about.szDescription, *description_size / (int)sizeof(WCHAR));
+	if (description_size)
+		*description_size = (lstrlenW(mine->about.szDescription) + 1) * (int)sizeof(WCHAR);
+	if (keys)
+		*keys = (LONG)codec_value(mine, ICM_GETDEFAULTKEYFRAMERATE, 0);
+	if (between)
+		*between = 0;
+	if (quality)
+		*quality = (double)codec_value(mine, ICM_GETDEFAULTQUALITY, ICQUALITY_HIGH) / ICQUALITY_HIGH;
+	if (can)
+		*can = (mine->about.dwFlags & VIDCF_QUALITY ? CompressionCaps_CanQuality : 0) | (mine->about.dwFlags & VIDCF_CRUNCH ? CompressionCaps_CanCrunch : 0) |
+			(mine->about.dwFlags & VIDCF_TEMPORAL ? CompressionCaps_CanKeyFrame : 0);
+	return S_OK;
+}
+
+static HRESULT WINAPI settings_make_whole(IAMVideoCompression *self, LONG frame) { return InterlockedExchange(&of_settings(self)->whole, frame), S_OK; }
+static HRESULT WINAPI settings_set_size(IAMVideoCompression *self, LONG frame, LONG size) { return (void)self, (void)frame, (void)size, E_NOTIMPL; }
+
+static IAMVideoCompressionVtbl settings_table = {settings_query, settings_reference, settings_release, settings_set_keys, settings_keys, settings_set_between, settings_between,
+	settings_set_quality, settings_quality, settings_set_window, settings_window, settings_about, settings_make_whole, settings_set_size};
+
+/* ---- the filter ---- */
+
+static HRESULT compressor_query(converter *self, REFIID iid, void **out)
+{
+	compressor *const mine = (compressor *)self;
+	*out = same(iid, &IID_IPersistPropertyBag) ? (void *)&mine->bag : same(iid, &compress_dialogs) ? (void *)&mine->dialogs : NULL;
+	return *out ? reference_compressor(mine), S_OK : E_NOINTERFACE;
+}
+
+static HRESULT compressor_query_output(converter *self, REFIID iid, void **out)
+{
+	compressor *const mine = (compressor *)self;
+	*out = same(iid, &IID_IAMVideoCompression) ? &mine->settings : NULL;
+	return *out ? reference_compressor(mine), S_OK : E_NOINTERFACE;
+}
+
+static void compressor_destroy(converter *self)
+{
+	if (((compressor *)self)->codec)
+		ICClose(((compressor *)self)->codec);
+}
+
+static const conversion compression = {.input_name = L"Input", .output_name = L"Output", .takes = compressor_takes, .gives = compressor_gives, .offer = compressor_offer,
+	.room = compressor_room, .begin = compressor_begin, .end = compressor_end, .convert = compressor_convert, .query = compressor_query,
+	.query_output = compressor_query_output, .destroy = compressor_destroy};
+
+HRESULT new_compressor(REFCLSID identity, IUnknown *outer, REFIID iid, void **out)
+{
+	compressor *const made = (compressor *)make_converter(sizeof *made, identity, outer, &compression);
+	if (!made)
+		return E_OUTOFMEMORY;
+	made->bag.lpVtbl = &bag_table;
+	made->dialogs.lpVtbl = &dialogs_table;
+	made->settings.lpVtbl = &settings_table;
+	made->key_rate = -1;
+	made->quality = -1;
+	made->whole = -1;
+	return hand_over(&made->base.filter, iid, out);
+}

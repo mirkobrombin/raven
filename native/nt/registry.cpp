@@ -279,10 +279,12 @@ void NativeRegistry::register_runtime_classes()
 		{u"{62BE5D10-60EB-11D0-BD3B-00A0C911CE86}", u"devenum.dll"}, {u"{4315D437-5B8C-11D0-BD3B-00A0C911CE86}", u"devenum.dll"},
 		{u"{C1F400A0-3F08-11D3-9F0B-006008039E37}", u"qedit.dll"}, {u"{C1F400A4-3F08-11D3-9F0B-006008039E37}", u"qedit.dll"},
 		{u"{65BD0711-24D2-4FF7-9324-ED2E5D3ABAFA}", u"qedit.dll"},
-		// qcap.dll: both builders of graphs, the two filters that copy a stream, the one that writes a file and the one that makes AVI; mp3dmod.dll.
+		// qcap.dll: both builders of graphs, the two filters that copy a stream, the one that writes a file, the one that makes AVI and the one
+		// that packs pictures with an installed codec; mp3dmod.dll.
 		{u"{BF87B6E0-8C27-11D0-B3F0-00AA003761C5}", u"qcap.dll"}, {u"{BF87B6E1-8C27-11D0-B3F0-00AA003761C5}", u"qcap.dll"},
 		{u"{F8388A40-D5BB-11D0-BE5A-0080C706568E}", u"qcap.dll"}, {u"{CC58E280-8AA1-11D1-B3F1-00AA003761C5}", u"qcap.dll"},
 		{u"{8596E5F0-0DA5-11D0-BD21-00A0C911CE86}", u"qcap.dll"}, {u"{E2510970-F137-11CE-8B67-00AA00A3F1A6}", u"qcap.dll"},
+		{u"{D76E2820-1563-11CF-AC98-00AA004C0FA9}", u"qcap.dll"},
 		{u"{BBEEA841-0A63-4F52-A7AB-A9B3A84ED38A}", u"mp3dmod.dll"},
 		// dsdmo.dll: the effects of DirectSound.
 		{u"{DAFD8210-5711-4B91-9FE3-F75B7AE279BF}", u"dsdmo.dll"}, {u"{EFE6629C-81F7-4281-BD91-C9D604A95AF6}", u"dsdmo.dll"},
