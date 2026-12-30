@@ -7569,6 +7569,14 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_custom_target(wheel_controls_fixture${width} ALL DEPENDS ${wheel_controls_client})
                     add_test(NAME native_wheel_controls_x${width} COMMAND raven --run-process --execution=native --timeout-ms=20000 ${wheel_controls_client})
                     set_tests_properties(native_wheel_controls_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                    set(window_stacking_client ${CMAKE_CURRENT_BINARY_DIR}/window-stacking${width}.exe)
+                    add_custom_command(OUTPUT ${window_stacking_client}
+                        COMMAND ${webservices_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${webservices_entry},--no-insert-timestamp
+                            -o ${window_stacking_client} ${LOADER_SOURCES}/window_stacking_client.c -luser32 -lkernel32
+                        DEPENDS ${LOADER_SOURCES}/window_stacking_client.c VERBATIM)
+                    add_custom_target(window_stacking_fixture${width} ALL DEPENDS ${window_stacking_client})
+                    add_test(NAME native_window_stacking_x${width} COMMAND raven --run-process --execution=native --timeout-ms=20000 ${window_stacking_client})
+                    set_tests_properties(native_window_stacking_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                     # An icon of the notification area on a session bus of the test's own, whose tray the script plays.
                     if(RAVEN_DBUS_TESTS)
                         set(tray_icon_client ${CMAKE_CURRENT_BINARY_DIR}/tray-icon${width}.exe)
