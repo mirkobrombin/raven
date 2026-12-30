@@ -9488,6 +9488,15 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_custom_target(d2d1_layers_fixture${width} ALL DEPENDS ${d2d1_layers_client})
                     add_test(NAME native_d2d1_layers_x${width} COMMAND raven --run-process --execution=native ${d2d1_layers_client})
                     set_tests_properties(native_d2d1_layers_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                    # How a DirectWrite text layout measures, breaks, shortens and draws its lines.
+                    set(dwrite_layout_client ${CMAKE_CURRENT_BINARY_DIR}/dwrite-layout${width}.exe)
+                    add_custom_command(OUTPUT ${dwrite_layout_client}
+                        COMMAND ${twinapi_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${twinapi_entry},--no-insert-timestamp
+                            -o ${dwrite_layout_client} ${LOADER_SOURCES}/dwrite_layout_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/dwrite_layout_client.c VERBATIM)
+                    add_custom_target(dwrite_layout_fixture${width} ALL DEPENDS ${dwrite_layout_client})
+                    add_test(NAME native_dwrite_layout_x${width} COMMAND raven --run-process --execution=native ${dwrite_layout_client})
+                    set_tests_properties(native_dwrite_layout_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                     # DIB sections made one after the other: each starts clear, and none shares its pixels with one that is still there.
                     set(section_reuse_client ${CMAKE_CURRENT_BINARY_DIR}/section-reuse${width}.exe)
                     add_custom_command(OUTPUT ${section_reuse_client}
