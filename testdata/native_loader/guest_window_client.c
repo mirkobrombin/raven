@@ -33,6 +33,10 @@ static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPAR
 	case WM_KEYDOWN:
 		typed = (int)wparam;
 		return 0;
+	case WM_DESTROY:
+		if (window == guest)
+			PostQuitMessage(0);
+		return 0;
 	case WM_KILLFOCUS:
 		lost = 1;
 		break;
