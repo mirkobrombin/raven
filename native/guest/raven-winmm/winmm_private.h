@@ -17,6 +17,7 @@
 #include <string.h>
 
 #include "../../nt/raven_audio.h"
+#include "../raven-audio/endpoints.h"
 
 #define EXPORT __declspec(dllexport)
 

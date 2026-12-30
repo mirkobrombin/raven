@@ -20,6 +20,7 @@
 #include <string.h>
 
 #include "../../nt/raven_audio.h"
+#include "../raven-audio/endpoints.h"
 
 /* The heap functions need the guest RTL component, which a build may not provision; LocalAlloc is always served. */
 #define ALLOC(size) LocalAlloc(LPTR, (size))
@@ -37,8 +38,8 @@ static const GUID subtype_pcm = {0x00000001, 0x0000, 0x0010, {0x80, 0x00, 0x00, 
 static const GUID subtype_float = {0x00000003, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}};
 
 /* The endpoints mmdevapi.dll reports, so a program that matches DirectSound's devices to the Core Audio ones finds them. */
-static const GUID render_guid = {0x5a1d0e01, 0x7a3c, 0x4b8e, {0x9a, 0x52, 0x52, 0x41, 0x56, 0x45, 0x4e, 0x01}};
-static const GUID capture_guid = {0x5a1d0e02, 0x7a3c, 0x4b8e, {0x9a, 0x52, 0x52, 0x41, 0x56, 0x45, 0x4e, 0x02}};
+static const GUID render_guid = RAVEN_SPEAKERS_GUID;
+static const GUID capture_guid = RAVEN_MICROPHONE_GUID;
 
 static inline BOOL same_guid(const GUID *first, const GUID *second) { return !memcmp(first, second, sizeof(GUID)); }
 

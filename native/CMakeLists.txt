@@ -10052,7 +10052,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         ${layer3_object_sources} -lmsdmo -lole32 -luuid -lkernel32 -lgcc
                     COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--kill-at,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/x86/mp3dmod.dll
                         ${layer3_object_sources} -lmsdmo -lole32 -luuid -lkernel32 -lgcc
-                    DEPENDS ${layer3_object_sources} ${encoder_sources} ${media_source}/mfencoder.h ${media_source}/avrt.c ${msacm_sources} ${msacm_source}/manager.h ${msacm_source}/driver.h ${mfplat_sources} ${media_source}/mfplat.h ${media_source}/mfactivate.h ${media_source}/mfattributes.h ${media_source}/mfclock.h ${media_source}/mfformats.h ${media_source}/mfsource.h ${media_source}/ravenhost64.def ${media_source}/ravenhost32.def ${PROJECT_SOURCE_DIR}/native/nt/raven_media.h ${media_source}/mmdevapi.c ${media_source}/exclusive.inc ${PROJECT_SOURCE_DIR}/native/guest/raven-media/endpoint_path.h ${media_source}/mmdevapi64.def ${media_source}/mmdevapi32.def ${media_source}/resampledmo.c
+                    DEPENDS ${layer3_object_sources} ${PROJECT_SOURCE_DIR}/native/guest/raven-audio/endpoints.h ${encoder_sources} ${media_source}/mfencoder.h ${media_source}/avrt.c ${msacm_sources} ${msacm_source}/manager.h ${msacm_source}/driver.h ${mfplat_sources} ${media_source}/mfplat.h ${media_source}/mfactivate.h ${media_source}/mfattributes.h ${media_source}/mfclock.h ${media_source}/mfformats.h ${media_source}/mfsource.h ${media_source}/ravenhost64.def ${media_source}/ravenhost32.def ${PROJECT_SOURCE_DIR}/native/nt/raven_media.h ${media_source}/mmdevapi.c ${media_source}/exclusive.inc ${PROJECT_SOURCE_DIR}/native/guest/raven-media/endpoint_path.h ${media_source}/mmdevapi64.def ${media_source}/mmdevapi32.def ${media_source}/resampledmo.c
                         ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
                 add_custom_target(media_component ALL DEPENDS ${media_components})
                 set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${media_components})
@@ -11389,7 +11389,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--kill-at,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-winmm.dll
                         ${winmm_files} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
                         ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-audio32.a -lkernel32 -lgcc
-                    DEPENDS ${winmm_files} ${winmm_source}/winmm_private.h ${winmm_source}/synth.h ${winmm_source}/mci.h ${PROJECT_SOURCE_DIR}/native/nt/raven_audio.h
+                    DEPENDS ${winmm_files} ${PROJECT_SOURCE_DIR}/native/guest/raven-audio/endpoints.h ${winmm_source}/winmm_private.h ${winmm_source}/synth.h ${winmm_source}/mci.h ${PROJECT_SOURCE_DIR}/native/nt/raven_audio.h
                         ${PROJECT_SOURCE_DIR}/native/nt/raven_gamepad.h audio_imports
                     VERBATIM)
                 add_custom_target(winmm_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/raven-winmm.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-winmm.dll)
@@ -11427,7 +11427,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         -o ${CMAKE_CURRENT_BINARY_DIR}/x86/dsound.dll
                         ${dsound_source}/dsound.def ${dsound_files} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
                         ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-audio32.a -lole32 -luuid -lkernel32 -lgcc
-                    DEPENDS ${dsound_files} ${dsound_source}/dsound_private.h ${dsound_source}/dsound.def ${PROJECT_SOURCE_DIR}/native/guest/raven-audio/samples.h
+                    DEPENDS ${dsound_files} ${dsound_source}/dsound_private.h ${dsound_source}/dsound.def ${PROJECT_SOURCE_DIR}/native/guest/raven-audio/samples.h ${PROJECT_SOURCE_DIR}/native/guest/raven-audio/endpoints.h
                         ${PROJECT_SOURCE_DIR}/native/nt/raven_audio.h audio_imports
                     VERBATIM)
                 add_custom_target(dsound_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/dsound.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/dsound.dll)

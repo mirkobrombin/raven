@@ -30,6 +30,7 @@
 #include <functiondiscoverykeys_devpkey.h>
 #include <stddef.h>
 #include "endpoint_path.h"
+#include "../raven-audio/endpoints.h"
 
 #define ALLOC(size) HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, (size))
 #define FREE(block) HeapFree(GetProcessHeap(), 0, (block))
@@ -69,8 +70,8 @@ DEFINE_GUID(CLSID_RavenMMDeviceEnumerator, 0xbcde0395, 0xe52f, 0x467c, 0x8e, 0x3
 DEFINE_GUID(SUBTYPE_PCM, 0x00000001, 0x0000, 0x0010, 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71);
 DEFINE_GUID(SUBTYPE_FLOAT, 0x00000003, 0x0000, 0x0010, 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71);
 
-static const WCHAR render_id[] = L"{0.0.0.00000000}.{52415645-4e00-4155-4449-4f0000000001}";
-static const WCHAR capture_id[] = L"{0.0.1.00000000}.{52415645-4e00-4155-4449-4f0000000002}";
+static const WCHAR render_id[] = L"" RAVEN_SPEAKERS_ID;
+static const WCHAR capture_id[] = L"" RAVEN_MICROPHONE_ID;
 
 static LONG objects;
 
@@ -1639,9 +1640,9 @@ static HRESULT WINAPI endpoint_flow(IMMEndpoint *iface, EDataFlow *flow)
 static const IMMEndpointVtbl endpoint_flow_table = {endpoint_flow_query, (void *)static_reference, (void *)static_release, endpoint_flow};
 
 static struct device speakers = {{(IMMDeviceVtbl *)&device_table}, {(IMMEndpointVtbl *)&endpoint_flow_table},
-	{(IPropertyStoreVtbl *)&store_table}, eRender, render_id, L"Speakers (Raven)", L"Speakers", Speakers};
+	{(IPropertyStoreVtbl *)&store_table}, eRender, render_id, L"" RAVEN_SPEAKERS_NAME, L"Speakers", Speakers};
 static struct device microphone = {{(IMMDeviceVtbl *)&device_table}, {(IMMEndpointVtbl *)&endpoint_flow_table},
-	{(IPropertyStoreVtbl *)&store_table}, eCapture, capture_id, L"Microphone (Raven Audio)", L"Microphone", Microphone};
+	{(IPropertyStoreVtbl *)&store_table}, eCapture, capture_id, L"" RAVEN_MICROPHONE_NAME, L"Microphone", Microphone};
 
 static HRESULT WINAPI device_query(IMMDevice *iface, REFIID iid, void **out)
 {

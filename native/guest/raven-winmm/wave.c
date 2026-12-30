@@ -541,7 +541,7 @@ static void output_caps(UINT_PTR id, WAVEOUTCAPSW *caps)
 	caps->wMid = MM_MICROSOFT;
 	caps->wPid = id == 0 ? MM_MSFT_WSS_WAVEOUT : MM_WAVE_MAPPER;
 	caps->vDriverVersion = 0x0500;
-	lstrcpynW(caps->szPname, id == 0 ? L"Speakers (Raven Audio)" : L"Microsoft Sound Mapper", MAXPNAMELEN);
+	lstrcpynW(caps->szPname, id == 0 ? L"" RAVEN_SPEAKERS_NAME : L"Microsoft Sound Mapper", MAXPNAMELEN);
 	caps->dwFormats = 0x000fffff;
 	caps->wChannels = 2;
 	caps->dwSupport = WAVECAPS_VOLUME | WAVECAPS_SAMPLEACCURATE;
@@ -707,7 +707,7 @@ static void input_caps(UINT_PTR id, WAVEINCAPSW *caps)
 	caps->wMid = MM_MICROSOFT;
 	caps->wPid = id == 0 ? MM_MSFT_WSS_WAVEIN : MM_WAVE_MAPPER;
 	caps->vDriverVersion = 0x0500;
-	lstrcpynW(caps->szPname, id == 0 ? L"Microphone (Raven Audio)" : L"Microsoft Sound Mapper", MAXPNAMELEN);
+	lstrcpynW(caps->szPname, id == 0 ? L"" RAVEN_MICROPHONE_NAME : L"Microsoft Sound Mapper", MAXPNAMELEN);
 	caps->dwFormats = 0x000fffff;
 	caps->wChannels = 2;
 }

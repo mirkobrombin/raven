@@ -7,9 +7,6 @@
 
 CRITICAL_SECTION ds_lock;
 
-#define RENDER_ID "{0.0.0.00000000}.{5A1D0E01-7A3C-4B8E-9A52-524156454E01}"
-#define CAPTURE_ID "{0.0.1.00000000}.{5A1D0E02-7A3C-4B8E-9A52-524156454E02}"
-
 /* ----- Arithmetic without a C library ----- */
 
 static double exp_of(double value)
@@ -594,7 +591,7 @@ HRESULT WINAPI DirectSoundEnumerateA(LPDSENUMCALLBACKA callback, void *context)
 		return DSERR_INVALIDPARAM;
 	GUID device = render_guid;
 	if (callback(NULL, "Primary Sound Driver", "", context))
-		callback(&device, "Speakers (Raven Audio)", RENDER_ID, context);
+		callback(&device, RAVEN_SPEAKERS_NAME, RAVEN_SPEAKERS_ID, context);
 	return DS_OK;
 }
 
@@ -604,7 +601,7 @@ HRESULT WINAPI DirectSoundEnumerateW(LPDSENUMCALLBACKW callback, void *context)
 		return DSERR_INVALIDPARAM;
 	GUID device = render_guid;
 	if (callback(NULL, L"Primary Sound Driver", L"", context))
-		callback(&device, L"Speakers (Raven Audio)", L"" RENDER_ID, context);
+		callback(&device, L"" RAVEN_SPEAKERS_NAME, L"" RAVEN_SPEAKERS_ID, context);
 	return DS_OK;
 }
 
@@ -614,7 +611,7 @@ HRESULT WINAPI DirectSoundCaptureEnumerateA(LPDSENUMCALLBACKA callback, void *co
 		return DSERR_INVALIDPARAM;
 	GUID device = capture_guid;
 	if (callback(NULL, "Primary Sound Capture Driver", "", context))
-		callback(&device, "Microphone (Raven Audio)", CAPTURE_ID, context);
+		callback(&device, RAVEN_MICROPHONE_NAME, RAVEN_MICROPHONE_ID, context);
 	return DS_OK;
 }
 
@@ -624,7 +621,7 @@ HRESULT WINAPI DirectSoundCaptureEnumerateW(LPDSENUMCALLBACKW callback, void *co
 		return DSERR_INVALIDPARAM;
 	GUID device = capture_guid;
 	if (callback(NULL, L"Primary Sound Capture Driver", L"", context))
-		callback(&device, L"Microphone (Raven Audio)", L"" CAPTURE_ID, context);
+		callback(&device, L"" RAVEN_MICROPHONE_NAME, L"" RAVEN_MICROPHONE_ID, context);
 	return DS_OK;
 }
 

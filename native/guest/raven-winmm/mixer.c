@@ -248,7 +248,7 @@ static MMRESULT line_info(MIXERLINEW *info, DWORD query)
 	info->Target.wPid = found->target == MIXERLINE_TARGETTYPE_WAVEOUT ? MM_MSFT_WSS_WAVEOUT : MM_MSFT_WSS_WAVEIN;
 	info->Target.vDriverVersion = 0x0500;
 	lstrcpynW(info->Target.szPname,
-		found->target == MIXERLINE_TARGETTYPE_WAVEOUT ? L"Speakers (Raven Audio)" : L"Microphone (Raven Audio)", MAXPNAMELEN);
+		found->target == MIXERLINE_TARGETTYPE_WAVEOUT ? L"" RAVEN_SPEAKERS_NAME : L"" RAVEN_MICROPHONE_NAME, MAXPNAMELEN);
 	return MMSYSERR_NOERROR;
 }
 

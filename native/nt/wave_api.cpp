@@ -14,6 +14,8 @@
 #include <thread>
 #include <vector>
 
+#include "../guest/raven-audio/endpoints.h"
+
 namespace raven {
 
 namespace {
@@ -343,7 +345,7 @@ void register_wave_api(ApiRegistry &registry, KernelContext &context)
 			const uint16_t manufacturer = 1, product = 2;
 			std::memcpy(caps.data(), &manufacturer, 2);
 			std::memcpy(caps.data() + 2, &product, 2);
-			const std::string name = "Speakers (Raven)";
+			const std::string name = RAVEN_SPEAKERS_NAME;
 			for (size_t index = 0; index < name.size(); ++index)
 				caps[8 + index * (wide ? 2 : 1)] = uint8_t(name[index]);
 			const size_t after = wide ? 72 : 40;
