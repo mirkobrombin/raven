@@ -605,3 +605,96 @@ static HRESULT give_sample(encoder *self, IMFSample *sample)
 	IMFMediaBuffer_Release(buffer);
 	return status;
 }
+
+static HRESULT WINAPI transform_output(IMFTransform *face, DWORD flags, DWORD count, MFT_OUTPUT_DATA_BUFFER *out, DWORD *happened)
+{
+	encoder *const self = owner(face);
+	HRESULT status;
+	if (!out || !happened || count != 1 || flags)
+		return E_INVALIDARG;
+	if (out->dwStreamID)
+		return MF_E_INVALIDSTREAMNUMBER;
+	*happened = 0;
+	out->dwStatus = 0;
+	out->pEvents = NULL;
+	EnterCriticalSection(&self->lock);
+	status = !self->types[TAKES] || !self->types[MAKES] ? MF_E_TRANSFORM_TYPE_NOT_SET : !self->media ? MF_E_TRANSFORM_NEED_MORE_INPUT :
+		out->pSample ? give_sample(self, out->pSample) : E_INVALIDARG;
+	LeaveCriticalSection(&self->lock);
+	return status;
+}
+
+static IMFTransformVtbl transform_table = {transform_query, transform_reference, transform_release, transform_limits, transform_count,
+	transform_ids, transform_input_info, transform_output_info, transform_attributes, transform_stream_attributes, transform_stream_attributes,
+	transform_delete_input, transform_add_inputs, transform_offer_input, transform_offer_output, transform_set_input, transform_set_output,
+	transform_get_input, transform_get_output, transform_input_status, transform_output_status, transform_bounds, transform_event,
+	transform_message, transform_input, transform_output};
+
+/* ---- the classes ---- */
+
+static HRESULT make_encoder(BOOL hevc, REFIID iid, void **out)
+{
+	encoder *const self = CoTaskMemAlloc(sizeof *self);
+	HRESULT status;
+	if (!self)
+		return E_OUTOFMEMORY;
+	ZeroMemory(self, sizeof *self);
+	self->transform.lpVtbl = &transform_table;
+	self->codec.lpVtbl = &codec_table;
+	self->references = 1;
+	self->hevc = hevc;
+	InitializeCriticalSection(&self->lock);
+	InterlockedIncrement(&objects);
+	default_settings(self);
+	self->news = CreateEventW(NULL, FALSE, FALSE, NULL);
+	status = self->news ? MFCreateAttributes(&self->attributes, 1) : E_OUTOFMEMORY;
+	if (SUCCEEDED(status))
+		status = transform_query(&self->transform, iid, out);
+	transform_release(&self->transform);
+	return status;
+}
+
+static HRESULT WINAPI class_query(IClassFactory *face, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = IsEqualGUID(iid, &IID_IUnknown) || IsEqualGUID(iid, &IID_IClassFactory) ? face : NULL;
+	return *out ? S_OK : E_NOINTERFACE;
+}
+static ULONG WINAPI class_reference(IClassFactory *face) { return 2; }
+static ULONG WINAPI class_release(IClassFactory *face) { return 1; }
+static HRESULT WINAPI class_create(IClassFactory *face, IUnknown *outer, REFIID iid, void **out);
+static HRESULT WINAPI class_lock(IClassFactory *face, WINBOOL lock)
+{
+	lock ? InterlockedIncrement(&objects) : InterlockedDecrement(&objects);
+	return S_OK;
+}
+static IClassFactoryVtbl class_table = {class_query, class_reference, class_release, class_create, class_lock};
+static IClassFactory classes[2] = {{&class_table}, {&class_table}};
+
+static HRESULT WINAPI class_create(IClassFactory *face, IUnknown *outer, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	return outer ? CLASS_E_NOAGGREGATION : make_encoder(face == &classes[1], iid, out);
+}
+
+EXPORT HRESULT WINAPI DllGetClassObject(REFCLSID wanted, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = NULL;
+	if (IsEqualGUID(wanted, &CLSID_RavenH264))
+		return class_query(&classes[0], iid, out);
+	return IsEqualGUID(wanted, &CLSID_RavenHevc) ? class_query(&classes[1], iid, out) : CLASS_E_CLASSNOTAVAILABLE;
+}
+
+EXPORT HRESULT WINAPI DllCanUnloadNow(void) { return objects ? S_FALSE : S_OK; }
+
+BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved)
+{
+	if (reason == DLL_PROCESS_ATTACH)
+		DisableThreadLibraryCalls(instance);
+	return TRUE;
+}
