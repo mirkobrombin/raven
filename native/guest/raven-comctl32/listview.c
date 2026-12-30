@@ -4235,6 +4235,59 @@ static BOOL group_message(list_state *list, UINT message, WPARAM wparam, LPARAM 
 	return group_change_message(list, message, wparam, lparam, answer);
 }
 
+/* The messages about tiles; FALSE for any other message. */
+static BOOL tile_message(list_state *list, UINT message, LPARAM lparam, LRESULT *answer)
+{
+	LVTILEVIEWINFO *all = (LVTILEVIEWINFO *)lparam;
+	LVTILEINFO *one = (LVTILEINFO *)lparam;
+	const BOOL about_all = message == LVM_SETTILEVIEWINFO || message == LVM_GETTILEVIEWINFO;
+
+	if (!about_all && message != LVM_SETTILEINFO && message != LVM_GETTILEINFO)
+		return FALSE;
+	*answer = FALSE;
+	if (!lparam || (about_all ? all->cbSize != sizeof(*all) : one->cbSize < LVTILEINFO_V5_SIZE))
+		return TRUE;
+	if (!about_all && (list->owner_data || one->iItem < 0 || one->iItem >= list->count))
+		return TRUE;
+	*answer = TRUE;
+	if (message == LVM_GETTILEVIEWINFO) {
+		ensure_layout(list);
+		if (all->dwMask & LVTVIM_TILESIZE) {
+			all->dwFlags = list->tiles.dwFlags;
+			all->sizeTile = tile_size(list);
+		}
+		if (all->dwMask & LVTVIM_COLUMNS)
+			all->cLines = list->tiles.cLines;
+		if (all->dwMask & LVTVIM_LABELMARGIN)
+			all->rcLabelMargin = list->tiles.rcLabelMargin;
+		return TRUE;
+	}
+	if (message == LVM_GETTILEINFO) {
+		tell_tile_columns(list->items[one->iItem], &one->cColumns, one->puColumns);
+		return TRUE;
+	}
+	if (message == LVM_SETTILEINFO) {
+		*answer = set_tile_columns(list->items[one->iItem], one->cColumns, one->puColumns);
+	}
+	else {
+		int index;
+		if (all->dwMask & LVTVIM_TILESIZE) {
+			list->tiles.dwFlags = all->dwFlags;
+			list->tiles.sizeTile = all->sizeTile;
+		}
+		if (all->dwMask & LVTVIM_COLUMNS)
+			list->tiles.cLines = max(min(all->cLines, TILE_COLUMNS), 0);
+		if (all->dwMask & LVTVIM_LABELMARGIN)
+			list->tiles.rcLabelMargin = all->rcLabelMargin;
+		list->next_slot = 0;
+		for (index = 0; list->view == LV_VIEW_TILE && index < list->count; index++)
+			list->items[index]->placed = FALSE;
+	}
+	mark_dirty(list);
+	repaint(list);
+	return TRUE;
+}
+
 /* Message procedure */
 
 static LRESULT with_wide_item(list_state *list, UINT message, WPARAM wparam, const LVITEMA *source)
@@ -5056,6 +5109,8 @@ static LRESULT list_message(list_state *list, HWND window, UINT message, WPARAM 
 	}
 	{
 		LRESULT answer;
+		if (list->sixth && tile_message(list, message, lparam, &answer))
+			return answer;
 		if (list->sixth && group_message(list, message, wparam, lparam, &answer))
 			return answer;
 	}
