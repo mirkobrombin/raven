@@ -90,3 +90,95 @@ struct ear {
 };
 
 static ULONG WINAPI ear_reference(IMFMediaEngineNotify *face) { return InterlockedIncrement(&((struct ear *)face)->refs); }
+
+static ULONG WINAPI ear_release(IMFMediaEngineNotify *face)
+{
+	const LONG left = InterlockedDecrement(&((struct ear *)face)->refs);
+	if (!left)
+		FREE(face);
+	return left;
+}
+
+static HRESULT WINAPI ear_query(IMFMediaEngineNotify *face, REFIID iid, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	*out = same(iid, &iid_unknown) || same(iid, &iid_agile) || same(iid, &IID_IMFMediaEngineNotify) ? face : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	ear_reference(face);
+	return S_OK;
+}
+
+/* Another reference to something that is only known, unless its last one is gone. */
+static BOOL hold_known(LONG *count)
+{
+	LONG refs = *(volatile LONG *)count;
+	while (refs) {
+		const LONG seen = InterlockedCompareExchange(count, refs + 1, refs);
+		if (seen == refs)
+			return TRUE;
+		refs = seen;
+	}
+	return FALSE;
+}
+
+static void core_release(struct core *self)
+{
+	if (InterlockedDecrement(&self->refs))
+		return;
+	if (self->ear) {
+		AcquireSRWLockExclusive(&self->ear->lock);
+		self->ear->core = NULL;
+		ReleaseSRWLockExclusive(&self->ear->lock);
+		ear_release(&self->ear->face);
+	}
+	if (self->engine)
+		IMFMediaEngineEx_Shutdown(self->engine);
+	release(self->engine);
+	for (unsigned index = 0; index < EVENTS; ++index)
+		listeners_free(&self->events[index]);
+	release(self->given);
+	media_item_drop(self->item);
+	media_source_drop(self->source);
+	FREE(self);
+}
+
+/* What is played now, each with a reference: the program may set another film meanwhile. */
+static struct media_source *film_now(struct core *self, struct media_item **item)
+{
+	AcquireSRWLockShared(&self->lock);
+	struct media_source *const source = self->source;
+	*item = self->item;
+	if (source)
+		object_reference(face_of((struct object *)source, 0));
+	if (*item)
+		object_reference(face_of((struct object *)*item, 0));
+	ReleaseSRWLockShared(&self->lock);
+	return source;
+}
+
+static void film_done(struct media_source *source, struct media_item *item)
+{
+	media_source_drop(source);
+	media_item_drop(item);
+}
+
+/* The player with a reference, unless the program let it go. */
+static struct player *living(struct core *self)
+{
+	AcquireSRWLockShared(&self->lock);
+	struct player *const player = self->player && hold_known(&self->player->base.refs) ? self->player : NULL;
+	ReleaseSRWLockShared(&self->lock);
+	return player;
+}
+
+/* The sender is the player or its session, by the event. */
+static void announce(struct core *self, unsigned event, void *arguments)
+{
+	struct player *const player = living(self);
+	if (!player)
+		return;
+	listeners_raise(&self->events[event], face_of(event < SESSION_STATE ? &player->base : player->session, 0), arguments);
+	release(face_of(&player->base, 0));
+}
