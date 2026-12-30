@@ -284,5 +284,12 @@ BOOL about_type(IMFMediaType *type, RavenMediaStreamAbout *about)
 	about->bits = number(type, &MF_MT_AUDIO_BITS_PER_SAMPLE, about->format == RAVEN_MEDIA_FLOAT ? 32 : 16);
 	about->block = number(type, &MF_MT_AUDIO_BLOCK_ALIGNMENT, 0);
 	about->bits_per_second = number(type, &MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 0) * 8;
+	if (about->format == RAVEN_MEDIA_AAC) {
+		BYTE data[12 + 64];
+		UINT32 size = 0;
+		about->aac_payload = number(type, &MF_MT_AAC_PAYLOAD_TYPE, 0);
+		if (SUCCEEDED(IMFMediaType_GetBlob(type, &MF_MT_USER_DATA, data, sizeof data, &size)) && size > 12)
+			memcpy(&about->aac_configuration, data + 12, size < 16 ? size - 12 : 4);
+	}
 	return TRUE;
 }

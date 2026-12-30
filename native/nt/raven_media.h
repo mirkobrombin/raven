@@ -43,6 +43,9 @@ typedef struct RavenMediaStreamAbout {
 	uint32_t rate, channels, bits, block, bits_per_second;
 	/* The size of the decoder's own data. */
 	uint32_t extra;
+	/* AAC that a program hands over: how its blocks are laid out, 0 for bare ones and 1 for ADTS, and the first four bytes of the decoder's
+	 * configuration, the first one lowest; zero when the program does not say. */
+	uint32_t aac_payload, aac_configuration;
 } RavenMediaStreamAbout;
 
 /* Zero leaves the member as the stream has it. */
@@ -83,8 +86,8 @@ typedef struct RavenMediaSampleAbout {
 } RavenMediaSampleAbout;
 
 #ifdef __cplusplus
-static_assert(sizeof(RavenMediaRange) == 16 && sizeof(RavenMediaAbout) == 16 && sizeof(RavenMediaStreamAbout) == 56 && sizeof(RavenMediaChoice) == 32 &&
-	sizeof(RavenMediaSampleAbout) == 32 && sizeof(RavenMediaTrack) == 112 && sizeof(RavenMediaEncoding) == 32 && sizeof(RavenMediaEncodedAbout) == 32,
+static_assert(sizeof(RavenMediaRange) == 16 && sizeof(RavenMediaAbout) == 16 && sizeof(RavenMediaStreamAbout) == 64 && sizeof(RavenMediaChoice) == 32 &&
+	sizeof(RavenMediaSampleAbout) == 32 && sizeof(RavenMediaTrack) == 128 && sizeof(RavenMediaEncoding) == 32 && sizeof(RavenMediaEncodedAbout) == 32,
 	"the media structures have one layout for every guest");
 #endif
 

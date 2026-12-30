@@ -102,6 +102,46 @@ std::optional<std::string> sound_encoder(const RavenMediaStreamAbout &kept)
 
 bool raw(uint32_t format) { return format && format < RAVEN_MEDIA_H264; }
 
+// The configuration of an AAC decoder: the program's own, or the one of the low complexity profile at the rate and the channels it says.
+std::optional<std::string> aac_configuration(const RavenMediaStreamAbout &given)
+{
+	static constexpr uint32_t rates[] = {96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350};
+	uint32_t bytes = given.aac_configuration;
+	if (!bytes) {
+		const auto rate = std::ranges::find(rates, given.rate);
+		if (rate == std::end(rates) || !given.channels || given.channels > 8 || given.channels == 7)
+			return std::nullopt;
+		const uint32_t bits = 2U << 11 | uint32_t(rate - rates) << 7 | (given.channels == 8 ? 7 : given.channels) << 3;
+		bytes = bits >> 8 | (bits & 0xff) << 8;
+	}
+	std::string digits;
+	for (uint32_t index = 0; index < (bytes >> 16 ? 4U : 2U); ++index)
+		for (const uint32_t half : {bytes >> (index * 8 + 4) & 15, bytes >> (index * 8) & 15})
+			digits += "0123456789abcdef"[half];
+	return digits;
+}
+
+// Sound that the program encoded itself, and the element that brings it to the form the file wants.
+std::optional<MediaTrack> encoded_sound(const RavenMediaStreamAbout &given)
+{
+	const std::string sound = ",rate=" + std::to_string(given.rate) + ",channels=" + std::to_string(given.channels);
+	if (!given.rate || !given.channels)
+		return std::nullopt;
+	switch (given.format) {
+	case RAVEN_MEDIA_AAC: {
+		const std::string caps = "audio/mpeg,mpegversion=4,framed=true" + sound;
+		const auto configuration = aac_configuration(given);
+		if (given.aac_payload == 1)
+			return MediaTrack{caps + ",stream-format=adts", "aacparse"};
+		return given.aac_payload || !configuration ? std::nullopt :
+			std::optional(MediaTrack{caps + ",stream-format=raw,codec_data=(buffer)" + *configuration, "aacparse"});
+	}
+	case RAVEN_MEDIA_MP3: return MediaTrack{"audio/mpeg,mpegversion=1,layer=3" + sound, "mpegaudioparse"};
+	case RAVEN_MEDIA_AC3: return MediaTrack{"audio/x-ac3" + sound, "ac3parse"};
+	default: return std::nullopt;
+	}
+}
+
 // The caps with the members a decoder's choice does not have.
 std::optional<std::string> given_caps(const RavenMediaStreamAbout &given)
 {
@@ -122,6 +162,8 @@ std::optional<std::string> given_caps(const RavenMediaStreamAbout &given)
 std::optional<MediaTrack> track_of(const RavenMediaTrack &wanted)
 {
 	const auto &given = wanted.given, &kept = wanted.kept;
+	if (!given.video && !kept.video && !raw(given.format))
+		return given.format == kept.format ? encoded_sound(given) : std::nullopt;
 	const auto caps = given_caps(given);
 	if (!caps || !given.video != !kept.video)
 		return std::nullopt;
