@@ -144,16 +144,17 @@ struct XcbPresentation::State {
 	std::shared_ptr<const CursorPicture> cursor_picture;
 	xcb_cursor_t picture_cursor=XCB_NONE;
 	XcbCursorMaker cursor_maker;
-	std::optional<std::pair<int32_t,int32_t>> primary;
+	// The monitors by their rectangles on the root (left, top, right, bottom), the primary one first.
+	std::vector<std::array<int32_t,4>> monitors;
 
 	// The screen as Windows reports it is the primary monitor, not the root that spans all of them: a program that fills the screen
 	// or lays out for it would stretch across every monitor. RandR 1.5 lists the monitors and marks the primary one, else the one at
 	// the root's origin stands for it; a server without the extension, or that answers otherwise, gives the root.
-	std::pair<int32_t,int32_t> primary_size() {
-		if (primary) return *primary;
-		primary=std::pair{int32_t(screen->width_in_pixels),int32_t(screen->height_in_pixels)};
+	void read_monitors() {
+		if (!monitors.empty()) return;
+		monitors={std::array<int32_t,4>{0,0,int32_t(screen->width_in_pixels),int32_t(screen->height_in_pixels)}};
 		const auto *extension=xcb_get_extension_data(connection,&randr_extension);
-		if (!extension || !extension->present) return *primary;
+		if (!extension || !extension->present) return;
 		const auto ask=[&](uint8_t opcode,void *request,size_t size) -> uint8_t * {
 			iovec parts[3]{};
 			parts[2].iov_base=request; parts[2].iov_len=size;
@@ -166,31 +167,50 @@ struct XcbPresentation::State {
 		// RRQueryVersion first: the server answers RRGetMonitors only to a client that announced 1.5.
 		struct { uint8_t major,minor; uint16_t length; uint32_t want_major,want_minor; } version{0,0,3,1,5};
 		Reply<uint8_t> agreed(ask(0,&version,sizeof version));
-		if (!agreed) return *primary;
+		if (!agreed) return;
 		uint32_t major=0,minor=0;
 		std::memcpy(&major,agreed.value+8,4); std::memcpy(&minor,agreed.value+12,4);
-		if (major<1 || (major==1 && minor<5)) return *primary;
+		if (major<1 || (major==1 && minor<5)) return;
 		struct { uint8_t major,minor; uint16_t length; uint32_t window; uint8_t active,pad[3]; } request{0,42,3,screen->root,1,{}};
-		Reply<uint8_t> monitors(ask(42,&request,sizeof request));
-		if (!monitors) return *primary;
+		Reply<uint8_t> listed(ask(42,&request,sizeof request));
+		if (!listed) return;
 		uint32_t count=0,words=0;
-		std::memcpy(&words,monitors.value+4,4); std::memcpy(&count,monitors.value+12,4);
+		std::memcpy(&words,listed.value+4,4); std::memcpy(&count,listed.value+12,4);
 		const size_t end=32+size_t(words)*4;
-		std::optional<std::pair<int32_t,int32_t>> marked,at_origin;
+		std::vector<std::array<int32_t,4>> found;
+		std::optional<size_t> marked,at_origin;
 		for (size_t at=32;count-- && at+24<=end;) {
 			uint16_t outputs=0,width=0,height=0;
 			int16_t x=0,y=0;
-			std::memcpy(&outputs,monitors.value+at+6,2); std::memcpy(&x,monitors.value+at+8,2); std::memcpy(&y,monitors.value+at+10,2);
-			std::memcpy(&width,monitors.value+at+12,2); std::memcpy(&height,monitors.value+at+14,2);
+			std::memcpy(&outputs,listed.value+at+6,2); std::memcpy(&x,listed.value+at+8,2); std::memcpy(&y,listed.value+at+10,2);
+			std::memcpy(&width,listed.value+at+12,2); std::memcpy(&height,listed.value+at+14,2);
 			if (width && height) {
-				if (monitors.value[at+4] && !marked) marked=std::pair{int32_t(width),int32_t(height)};
-				if (!x && !y && !at_origin) at_origin=std::pair{int32_t(width),int32_t(height)};
+				if (listed.value[at+4] && !marked) marked=found.size();
+				if (!x && !y && !at_origin) at_origin=found.size();
+				found.push_back({x,y,x+width,y+height});
 			}
 			at+=24+size_t(outputs)*4;
 		}
-		if (marked) primary=marked;
-		else if (at_origin) primary=at_origin;
-		return *primary;
+		const auto first=marked ? marked : at_origin;
+		if (!first) return;
+		std::rotate(found.begin(),found.begin()+ptrdiff_t(*first),found.begin()+ptrdiff_t(*first)+1);
+		monitors=std::move(found);
+	}
+
+	std::pair<int32_t,int32_t> primary_size() {
+		read_monitors();
+		return {monitors[0][2]-monitors[0][0],monitors[0][3]-monitors[0][1]};
+	}
+
+	std::vector<std::array<int32_t,4>> other_screens() {
+		read_monitors();
+		std::vector<std::array<int32_t,4>> screens;
+		const auto left=monitors[0][0],top=monitors[0][1];
+		for (size_t index=1;index<monitors.size();++index) {
+			const auto &place=monitors[index];
+			screens.push_back({place[0]-left,place[1]-top,place[2]-left,place[3]-top});
+		}
+		return screens;
 	}
 	xcb_font_t cursor_font=0;
 
@@ -1317,6 +1337,7 @@ DesktopPresentation XcbPresentation::callbacks()
 	result.transient_for=[this](uint64_t handle,uint64_t owner) { state->transient_for(handle,owner); };
 	result.embed=[this](uint64_t handle,uint64_t host) { state->embed(handle,host); };
 	result.limits=[this](uint64_t handle,std::array<int32_t,4> sizes) { state->limit(handle,sizes); };
+	result.other_screens=[this] { state->connect(); return state->other_screens(); };
 	result.full_screen=[this](uint64_t handle,bool wanted) { state->full_screen(handle,wanted); };
 	return result;
 }
