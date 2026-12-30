@@ -1944,6 +1944,18 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
             add_dependencies(resolution_test resolution_fixture raven-bootstrap)
             add_test(NAME native_resolution COMMAND resolution_test $<TARGET_FILE:raven-bootstrap> ${RESOLUTION_FIXTURE})
             set_tests_properties(native_resolution PROPERTIES TIMEOUT 30)
+            set(MIXED_SCALES_FIXTURE ${CMAKE_CURRENT_BINARY_DIR}/mixed-scales.exe)
+            add_custom_command(OUTPUT ${MIXED_SCALES_FIXTURE}
+                COMMAND ${RAVEN_MINGW64} -O2 -nostdlib -fno-builtin -fno-stack-protector
+                    -Wl,--entry,raven_entry,--no-insert-timestamp
+                    -o ${MIXED_SCALES_FIXTURE} ${PROJECT_SOURCE_DIR}/testdata/native_loader/mixed_scales_client.c -lkernel32 -luser32 -lgdi32
+                DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/mixed_scales_client.c VERBATIM)
+            add_custom_target(mixed_scales_fixture ALL DEPENDS ${MIXED_SCALES_FIXTURE})
+            add_executable(mixed_scales_test desktop/mixed_scales_test.cpp)
+            target_link_libraries(mixed_scales_test PRIVATE raven_cpu)
+            add_dependencies(mixed_scales_test mixed_scales_fixture raven-bootstrap)
+            add_test(NAME native_mixed_scales COMMAND mixed_scales_test $<TARGET_FILE:raven-bootstrap> ${MIXED_SCALES_FIXTURE})
+            set_tests_properties(native_mixed_scales PROPERTIES TIMEOUT 45)
             set(MAXIMIZED_BORDER_FIXTURE ${CMAKE_CURRENT_BINARY_DIR}/maximized-border.exe)
             add_custom_command(OUTPUT ${MAXIMIZED_BORDER_FIXTURE}
                 COMMAND ${RAVEN_MINGW64} -O2 -nostdlib -fno-stack-protector
@@ -12472,6 +12484,12 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                             $<TARGET_FILE:raven> ${scaled_output_fixture} ${program} ${CMAKE_CURRENT_BINARY_DIR}/scaled-output-${program})
                         set_tests_properties(native_scaled_output_${program} PROPERTIES TIMEOUT 120)
                     endforeach()
+                    # Beside an output at 100%, for a program that draws for each: the desktop moves its window, and its popup fills the scaled one.
+                    if(TARGET mixed_scales_fixture)
+                        add_test(NAME native_mixed_scales_output COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/native-scale.py
+                            $<TARGET_FILE:raven> ${MIXED_SCALES_FIXTURE} beside ${CMAKE_CURRENT_BINARY_DIR}/mixed-scales-output)
+                        set_tests_properties(native_mixed_scales_output PROPERTIES TIMEOUT 120)
+                    endif()
                 endif()
                 # A maximized window that places its sizing border past the edges of the work area shows, and takes a click where it shows.
                 if(TARGET raven_wayland AND TARGET maximized_border_fixture AND RAVEN_LABWC AND RAVEN_WLRCTL AND RAVEN_GRIM)
