@@ -11,11 +11,22 @@
 
 namespace raven {
 
+bool is_system_directory(const NativePaths &paths, const std::filesystem::path &folder)
+{
+	auto path = to_utf8(paths.dos(folder));
+	for (auto &character : path)
+		if (character >= 'A' && character <= 'Z')
+			character = static_cast<char>(character + ('a' - 'A'));
+	while (path.ends_with('\\'))
+		path.pop_back();
+	return path == "c:\\windows\\system32" || path == "c:\\windows\\syswow64";
+}
+
 ProgramLibraries::ProgramLibraries(std::u16string_view image_path, bool is_64) : is_64(is_64)
 {
 	const auto prefix = NativePrefix::from_environment();
 	const NativePaths paths(prefix);
-	if (const auto program = paths.resolve(image_path); program && program->exists)
+	if (const auto program = paths.resolve(image_path); program && program->exists && !is_system_directory(paths, program->host.parent_path()))
 		folder = program->host.parent_path();
 }
 

@@ -30,6 +30,10 @@ void load_initial_dependencies(ModuleSet &modules,
 	const std::function<std::optional<ModuleBytes>(std::string_view)> &source,
 	std::span<const std::string_view> native_modules,bool is_64=true,bool tolerate_missing=false);
 
+// Whether a host folder is the prefix's system directory of either width. What carries a system library's name there is the runtime's own
+// stand-in for programs that look at the file (see place_system_files), never a copy that a program there, as msiexec.exe, ships.
+bool is_system_directory(const NativePaths &paths, const std::filesystem::path &folder);
+
 // The copies of system libraries that a program ships beside its executable and that load instead of the runtime's (program_may_replace).
 // Only the names asked about are looked for: the folder is listed once, on the first such name, and only a file that answers a name is
 // read, to see that it is a DLL of the program's width.
