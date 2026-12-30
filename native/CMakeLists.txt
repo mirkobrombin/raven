@@ -11439,6 +11439,25 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     VERBATIM)
                 add_custom_target(winmm_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/raven-winmm.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-winmm.dll)
                 set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/raven-winmm.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-winmm.dll)
+                # wintab32.dll for each width: the pens of the host for the programs that read a tablet through Wintab.
+                set(wintab_source ${PROJECT_SOURCE_DIR}/native/guest/raven-wintab)
+                set(wintab_files ${wintab_source}/info.c ${wintab_source}/context.c ${wintab_source}/packets.c ${wintab_source}/manager.c)
+                add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/wintab32.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/wintab32.dll
+                    BYPRODUCTS ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-tablet64.a ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-tablet32.a
+                    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
+                    COMMAND ${RAVEN_DLLTOOL} -d ${wintab_source}/ravenhost64.def -l ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-tablet64.a
+                    COMMAND ${RAVEN_DLLTOOL32} -k -d ${wintab_source}/ravenhost32.def -l ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-tablet32.a
+                    COMMAND ${RAVEN_MINGW64} ${accprop_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/wintab32.dll
+                        ${wintab_source}/wintab32.def ${wintab_files} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                        ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-tablet64.a -luser32 -lkernel32 -lgcc
+                    COMMAND ${RAVEN_MINGW32} ${accprop_flags} -Wl,--entry,_DllMain@12,--kill-at,--enable-stdcall-fixup,--no-insert-timestamp
+                        -o ${CMAKE_CURRENT_BINARY_DIR}/x86/wintab32.dll
+                        ${wintab_source}/wintab32.def ${wintab_files} ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                        ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-tablet32.a -luser32 -lkernel32 -lgcc
+                    DEPENDS ${wintab_files} ${wintab_source}/wintab.h ${wintab_source}/wintab32.def ${wintab_source}/ravenhost64.def
+                        ${wintab_source}/ravenhost32.def ${PROJECT_SOURCE_DIR}/native/nt/raven_tablet.h VERBATIM)
+                add_custom_target(wintab_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/wintab32.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/wintab32.dll)
+                set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/wintab32.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/wintab32.dll)
                 # raven-ntdll.dll for each width: the part of the native API that stands on the Win32 one, and the calls of kernel32.dll and
                 # advapi32.dll that go with it.
                 set(ntdll_source ${PROJECT_SOURCE_DIR}/native/guest/raven-ntdll)

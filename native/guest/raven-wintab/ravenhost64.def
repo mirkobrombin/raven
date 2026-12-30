@@ -1,0 +1,5 @@
+LIBRARY ravenhost.dll
+EXPORTS
+	RavenTabletName
+	RavenTabletWatch
+	RavenTabletRead
