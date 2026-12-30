@@ -408,6 +408,8 @@
         "native/guest/raven-mspatcha/README.md",
         "native/guest/raven-mspatcha/api.c",
         "native/guest/raven-mspatcha/exports.txt",
+        "native/guest/raven-mspatcha/image32.c",
+        "native/guest/raven-mspatcha/image32.h",
         "native/guest/raven-mspatcha/lzxd.c",
         "native/guest/raven-mspatcha/lzxd.h",
         "native/guest/raven-mspatcha/pa19.c",
