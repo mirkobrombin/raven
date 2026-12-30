@@ -78,3 +78,33 @@ class Sample:
             table += struct.pack(f"<II{len(entries)}H", page, 8 + 2 * len(entries), *entries)
         self.memory[0x6000:0x6000 + len(table)] = table
         self.table_size = len(table)
+
+    def file(self, stamp):
+        """The image as a file, with an odd byte after its sections."""
+        out = bytearray(0x400)
+        out[:2] = b"MZ"
+        struct.pack_into("<I", out, 60, 0x80)
+        struct.pack_into("<4sHHIIIHH", out, 0x80, b"PE\0\0", 0x14C, len(SECTIONS), stamp, 0, 0, 224, 0x2102)
+        struct.pack_into("<HBBIIIIIIIII", out, 0x98, 0x10B, 10, 0, 0x2000, 0x1000, 0, 0x1000, 0x1000, 0x4000, self.base, 0x1000, 0x200)
+        struct.pack_into("<II", out, 0x98 + 56, 0x7000, 0x400)
+        struct.pack_into("<I", out, 0x98 + 92, 16)
+        for index, place in ((0, (0x4200, 0x100)), (1, (0x4000, 60)), (2, (0x5000, 0x200)), (5, (0x6000, self.table_size))):
+            struct.pack_into("<II", out, 0x98 + 96 + 8 * index, *place)
+        for index, (name, start, size, flags) in enumerate(SECTIONS):
+            # A little less than on disk, so that branches end where the section does and not its last sector.
+            struct.pack_into("<8s6IHHI", out, 0x178 + 40 * index, name, size - 24, start, size, len(out), 0, 0, 0, 0, flags)
+            out += self.memory[start:start + size]
+        return bytes(out) + b"!"
+
+    def rifts(self):
+        """Every table moves by some amount, and the code by a different one every few hundred bytes."""
+        starts = sorted(self.random.sample(range(0x1000, 0x5800), 24))
+        return [(start, start + self.random.choice((-0xC00, -48, -5, 0, 3, 16, 130, 0x2340))) for start in starts]
+
+
+def sample(seed, old_base, new_base, stamp, with_checksum):
+    """An old file, what it is compared as, the rifts and what the patch refers back to."""
+    source = Sample(seed, old_base)
+    old, rifts = source.file(0x4F000000 + seed), source.rifts()
+    compared = pe32_rifts.normalized(old, new_base, stamp, with_checksum)
+    return old, compared, rifts, pe32_rifts.rewritten(compared, rifts)

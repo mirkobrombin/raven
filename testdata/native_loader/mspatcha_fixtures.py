@@ -4,7 +4,7 @@
 The LZX DELTA streams are made here, from [MS-PATCH], by a small encoder that is told what to emit: literals, matches into the old file
 or the new one, uncompressed runs. It covers the three block types, chunks of 32 KiB crossed by blocks and by uncompressed runs,
 repeated and long matches and the x86 call translation; the headers cover two old files with ignored and retained ranges, a time stamp,
-a patch between identical files and one that carries only its header.
+a patch between identical files, one that carries only its header and 32-bit executables whose addresses moved.
 
 usage: mspatcha_fixtures.py OUTPUT_DIR
 """
@@ -15,8 +15,11 @@ import sys
 import zlib
 from pathlib import Path
 
+import pe32_samples
+
 CHUNK = 32768
 NO_REBASE = 0x00040000
+NO_CHECKSUM = 0x00200000
 NO_TIMESTAMP = 0x00800000
 LZX_B = 0x2
 
@@ -341,13 +344,16 @@ def zeroed(data, ranges):
     return bytes(out)
 
 
-def patch_file(new, sources, options=LZX_B | NO_REBASE, stamp=None, header_only=False):
-    """sources: (old, stream, ignore ranges, retain ranges as (old offset, new offset, length)) for each old file."""
+def patch_file(new, sources, options=LZX_B | NO_REBASE, stamp=None, header_only=False, image=(0, 0), rifts=()):
+    """sources: (old, stream, ignore ranges, retain ranges as (old offset, new offset, length)) for each old file. Without NO_REBASE, image
+    has the base and the time stamp of the new executable; rifts are the pairs of RVAs the old one was rewritten by."""
     if stamp is not None:
         options |= NO_TIMESTAMP
     head = bytearray(b"PA19" + struct.pack("<I", options))
     if stamp is not None:
         head += struct.pack("<I", stamp)
+    if not options & NO_REBASE:
+        head += struct.pack("<H", image[0] >> 16) + signed_number((stamp or 0) - image[1])
     retained_new = [(new_offset, length) for _, new_offset, length in sources[0][3]]
     head += unsigned_number(len(new)) + struct.pack("<I", crc32(zeroed(new, retained_new))) + bytes([len(sources)])
     for old, stream, ignore, retain in sources:
@@ -363,7 +369,12 @@ def patch_file(new, sources, options=LZX_B | NO_REBASE, stamp=None, header_only=
         for old_offset, new_offset, length in retain:
             head += signed_number(old_offset - previous) + signed_number(new_offset - old_offset) + unsigned_number(length)
             previous = old_offset + length
-        head += unsigned_number(0) + unsigned_number(len(stream))
+        head += unsigned_number(len(rifts))
+        previous = (0, 0)
+        for rift in rifts:
+            head += unsigned_number(rift[0] - previous[0]) + signed_number(rift[1] - previous[1])
+            previous = rift
+        head += unsigned_number(len(stream))
     if not header_only:
         for _, stream, _, _ in sources:
             head += stream
@@ -458,6 +469,17 @@ def main():
 
     # Between identical files: no stream at all.
     (out / "same.pa19").write_bytes(patch_file(old, [(old, b"", [], [])]))
+
+    # 32-bit executables, the last two at another base: the new file is the old one with its addresses moved, but for the first bytes.
+    for seed, (old_base, new_base, options) in enumerate(((0x400000, 0x400000, 0), (0x400000, 0x400000, NO_CHECKSUM),
+                                                          (0x10000000, 0x23410000, 0), (0x7FF00000, 0x80010000, 0))):
+        old_file, compared, rifts, reference = pe32_samples.sample(seed, old_base, new_base, 0x50D0BF2E, not options)
+        operations = [("literal", b"MZ of another file"), ("match", len(reference), len(reference) - 18)]
+        stream = compressed_stream(reference, operations, [1])
+        (out / f"image-{seed}.exe").write_bytes(old_file)
+        (out / f"image-{seed}-new.exe").write_bytes(apply_operations(reference, operations))
+        (out / f"image-{seed}.pa19").write_bytes(patch_file(apply_operations(reference, operations), [(compared, stream, [], [])],
+                                                          LZX_B | options, 1700000000, image=(new_base, 0x50D0BF2E), rifts=rifts))
 
 
 if __name__ == "__main__":
