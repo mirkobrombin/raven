@@ -106,6 +106,9 @@ jobs:
           du -sh $P
           A=$(find $P -ipath '*Program Files*affinity*' -iname 'Affinity.exe' | head -1); echo "program $A"
           export RAVEN_D3D_DIRECTORY=$G/dxvk/pe64:$G/vkd3d-proton/pe64
+          dnf install -y -q --setopt=install_weak_deps=False mingw64-binutils > /dev/null 2>&1
+          RAVEN_PREFIX=$P RAVEN_LIST_SERVED=$E/served.txt timeout 120 "$R" --run-process --execution=native "${BUILD}/native/guest-events-stops.exe" > /dev/null 2>&1
+          python3 scripts/folder-census.py "$(dirname "$A")" $E/served.txt "${BUILD}/native" > $E/census.txt 2>&1; wc -l $E/census.txt $E/served.txt
           [ -z "$A" ] || timeout 900 python3 scripts/probe-app.py "$R" $P "$E/app" 420 "$A" || true
           [ -z "$A" ] || { tail -c 60000000 "$E/app/out.txt" | gzip > "$E/app/out.gz"; rm "$E/app/out.txt"; }
           df -h /opt/ci | tail -1
