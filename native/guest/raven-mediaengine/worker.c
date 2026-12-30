@@ -172,3 +172,90 @@ static HRESULT make_taker(engine *self, IMFActivate **out)
 	IMFMediaType_Release(type);
 	return status;
 }
+
+static BOOL two_numbers(IMFPMediaItem *film, DWORD index, REFGUID name, UINT32 *first, UINT32 *second)
+{
+	PROPVARIANT value;
+	PropVariantInit(&value);
+	const BOOL known = SUCCEEDED(IMFPMediaItem_GetStreamAttribute(film, index, name, &value)) && value.vt == VT_UI8;
+	if (known) {
+		*first = value.uhVal.HighPart;
+		*second = value.uhVal.LowPart;
+	}
+	PropVariantClear(&value);
+	return known;
+}
+
+/* The first stream of pictures goes to the program's window or surface. */
+static HRESULT add_pictures(engine *self, IMFPMediaItem *film)
+{
+	DWORD count = 0;
+	WINBOOL any = FALSE, chosen = FALSE;
+	IMFPMediaItem_HasVideo(film, &any, &chosen);
+	if (!any || !chosen || !self->shows)
+		return S_OK;
+	IMFPMediaItem_GetNumberOfStreams(film, &count);
+	for (DWORD index = 0; index < count; ++index) {
+		UINT32 width = 0, height = 0, wide = 1, high = 1, rate = 0, scale = 0;
+		IMFActivate *taker;
+		HRESULT status;
+		if (!two_numbers(film, index, &MF_MT_FRAME_SIZE, &width, &height) || !width || !height)
+			continue;
+		if (!two_numbers(film, index, &MF_MT_PIXEL_ASPECT_RATIO, &wide, &high) || !wide || !high)
+			wide = high = 1;
+		if (two_numbers(film, index, &MF_MT_FRAME_RATE, &rate, &scale) && rate)
+			self->frame = (double)scale / rate;
+		if (FAILED(status = size_canvas(&self->picture, width, height, (UINT32)((UINT64)width * wide / high))) || FAILED(status = make_taker(self, &taker)))
+			return status;
+		status = IMFPMediaItem_SetStreamSink(film, index, (IUnknown *)taker);
+		IMFActivate_Release(taker);
+		self->has_video = SUCCEEDED(status);
+		return status;
+	}
+	return S_OK;
+}
+
+static void fail(engine *self, MF_MEDIA_ENGINE_ERR error, HRESULT cause)
+{
+	EnterCriticalSection(&self->guard);
+	self->error = error;
+	self->cause = cause;
+	self->network = self->ready ? MF_MEDIA_ENGINE_NETWORK_IDLE : MF_MEDIA_ENGINE_NETWORK_NO_SOURCE;
+	self->waiting = self->priming = self->seeking = FALSE;
+	LeaveCriticalSection(&self->guard);
+	tell(self, MF_MEDIA_ENGINE_EVENT_ERROR, error, (DWORD)cause);
+}
+
+/* The film before goes, with all that was known of it. */
+static void unload(engine *self)
+{
+	IMFPMediaItem *before;
+	EnterCriticalSection(&self->guard);
+	before = self->item;
+	self->item = NULL;
+	self->error = MF_MEDIA_ENGINE_ERR_NOERROR;
+	self->cause = S_OK;
+	self->ready = MF_MEDIA_ENGINE_READY_HAVE_NOTHING;
+	self->ended = self->seeking = self->priming = self->primed = self->waiting = self->has_video = self->has_audio = FALSE;
+	self->still = self->length = 0;
+	LeaveCriticalSection(&self->guard);
+	if (!before)
+		return;
+	IMFPMediaPlayer_ClearMediaItem(self->player);
+	IMFPMediaItem_Release(before);
+	size_canvas(&self->picture, 0, 0, 0);
+	tell(self, MF_MEDIA_ENGINE_EVENT_ABORT, 0, 0);
+	tell(self, MF_MEDIA_ENGINE_EVENT_EMPTIED, 0, 0);
+}
+
+/* A program that reads its own state in turns says when it stands still, by setting the event it is given. */
+static void wait_for_program(engine *self)
+{
+	const HANDLE stable = self->flags & MF_MEDIA_ENGINE_WAITFORSTABLE_STATE ? CreateEventW(NULL, TRUE, FALSE, NULL) : NULL;
+	const HANDLE either[2] = {stable, self->closing};
+	if (!stable)
+		return;
+	tell(self, MF_MEDIA_ENGINE_EVENT_NOTIFYSTABLESTATE, (DWORD_PTR)stable, 0);
+	WaitForMultipleObjects(2, either, FALSE, INFINITE);
+	CloseHandle(stable);
+}
