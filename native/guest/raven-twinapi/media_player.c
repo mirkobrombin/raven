@@ -539,3 +539,97 @@ static HRESULT set_rate(struct core *core, double rate)
 	IMFMediaEngineEx_SetDefaultPlaybackRate(engine, rate);
 	return IMFMediaEngineEx_SetPlaybackRate(engine, rate);
 }
+
+static HRESULT is_open(struct core *core, boolean *out) { return answer_flag(out, core->state > OPENING); }
+static HRESULT get_state(struct core *core, INT32 *out) { return out ? (*out = core->state, S_OK) : E_POINTER; }
+static HRESULT get_progress(struct core *core, double *out) { return out ? (*out = core->state > BUFFERING, S_OK) : E_POINTER; }
+
+/* ---- The player ---- */
+
+#define PLAYER_EVENT(name, event) \
+	static HRESULT WINAPI add_##name(void *iface, void *handler, INT64 *token) { return listeners_add(&core_at(iface)->events[event], handler, token); } \
+	static HRESULT WINAPI remove_##name(void *iface, INT64 token) { return listeners_remove(&core_at(iface)->events[event], token); }
+PLAYER_EVENT(opened, MEDIA_OPENED)
+PLAYER_EVENT(ended, MEDIA_ENDED)
+PLAYER_EVENT(failed, MEDIA_FAILED)
+PLAYER_EVENT(state, STATE_CHANGED)
+PLAYER_EVENT(rate, RATE_CHANGED)
+PLAYER_EVENT(volume, VOLUME_CHANGED)
+PLAYER_EVENT(seek, SEEK_COMPLETED)
+PLAYER_EVENT(buffering, BUFFERING_STARTED)
+PLAYER_EVENT(buffered, BUFFERING_ENDED)
+PLAYER_EVENT(muted, MUTED_CHANGED)
+PLAYER_EVENT(source, SOURCE_CHANGED)
+PLAYER_EVENT(frame, FRAME_AVAILABLE)
+
+static HRESULT WINAPI player_autoplay(void *iface, boolean *out) { return answer_flag(out, core_at(iface)->plays_itself); }
+
+static HRESULT WINAPI player_set_autoplay(void *iface, boolean value)
+{
+	ENGINE_OR_LEAVE(core_at(iface));
+	core_at(iface)->plays_itself = value != 0;
+	return IMFMediaEngineEx_SetAutoPlay(engine, value != 0);
+}
+
+static HRESULT WINAPI player_length(void *iface, INT64 *out) { return get_length(core_at(iface), out); }
+static HRESULT WINAPI player_position(void *iface, INT64 *out) { return get_position(core_at(iface), out); }
+static HRESULT WINAPI player_set_position(void *iface, INT64 value) { return set_position(core_at(iface), value); }
+static HRESULT WINAPI player_progress(void *iface, double *out) { return get_progress(core_at(iface), out); }
+static HRESULT WINAPI player_state(void *iface, INT32 *out) { return get_state(core_at(iface), out); }
+static HRESULT WINAPI player_can(void *iface, boolean *out) { return is_open(core_at(iface), out); }
+static HRESULT WINAPI player_no(void *iface, boolean *out) { return answer_flag(out, FALSE); }
+
+static HRESULT WINAPI player_loops(void *iface, boolean *out)
+{
+	ENGINE_OR_LEAVE(core_at(iface));
+	return answer_flag(out, IMFMediaEngineEx_GetLoop(engine) != 0);
+}
+
+static HRESULT WINAPI player_set_loops(void *iface, boolean value)
+{
+	ENGINE_OR_LEAVE(core_at(iface));
+	return IMFMediaEngineEx_SetLoop(engine, value != 0);
+}
+
+static HRESULT WINAPI player_muted(void *iface, boolean *out)
+{
+	ENGINE_OR_LEAVE(core_at(iface));
+	return answer_flag(out, IMFMediaEngineEx_GetMuted(engine) != 0);
+}
+
+static HRESULT WINAPI player_set_muted(void *iface, boolean value)
+{
+	ENGINE_OR_LEAVE(core_at(iface));
+	return IMFMediaEngineEx_SetMuted(engine, value != 0);
+}
+
+static HRESULT WINAPI player_rate(void *iface, double *out) { return get_rate(core_at(iface), out); }
+static HRESULT WINAPI player_set_rate(void *iface, double value) { return set_rate(core_at(iface), value); }
+
+static HRESULT WINAPI player_volume(void *iface, double *out)
+{
+	ENGINE_OR_LEAVE(core_at(iface));
+	return out ? (*out = IMFMediaEngineEx_GetVolume(engine), S_OK) : E_POINTER;
+}
+
+static HRESULT WINAPI player_set_volume(void *iface, double value)
+{
+	ENGINE_OR_LEAVE(core_at(iface));
+	return value >= 0 && value <= 1 ? IMFMediaEngineEx_SetVolume(engine, value) : E_INVALIDARG;
+}
+
+static HRESULT WINAPI player_markers(void *iface, void **out) { return missing("MediaPlayer.PlaybackMediaMarkers"); }
+
+static HRESULT WINAPI player_play(void *iface)
+{
+	ENGINE_OR_LEAVE(core_at(iface));
+	return IMFMediaEngineEx_Play(engine);
+}
+
+static HRESULT WINAPI player_pause(void *iface)
+{
+	ENGINE_OR_LEAVE(core_at(iface));
+	return IMFMediaEngineEx_Pause(engine);
+}
+
+static HRESULT WINAPI player_set_uri(void *iface, void *uri) { return set_made(core_at(iface), media_source_from_uri, uri); }
