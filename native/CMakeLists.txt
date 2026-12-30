@@ -14234,6 +14234,27 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 set_tests_properties(native_x86_stock_icon_cli PROPERTIES TIMEOUT 15 PASS_REGULAR_EXPRESSION "Native entry returned 0 "
                     ENVIRONMENT RAVEN_PREFIX=${CMAKE_CURRENT_BINARY_DIR}/x86-prefix)
             endif()
+            # A program whose SizeOfImage ends inside a page.
+            set(PARTIAL_PAGE_FIXTURES ${CMAKE_CURRENT_BINARY_DIR}/partial-page-fixtures)
+            foreach(width 64 32)
+                if(NOT RAVEN_MINGW${width})
+                    continue()
+                endif()
+                set(partial_page_entry raven_entry)
+                if(width EQUAL 32)
+                    set(partial_page_entry _raven_entry)
+                endif()
+                set(partial_page_client ${PARTIAL_PAGE_FIXTURES}/client${width}.exe)
+                add_custom_command(OUTPUT ${partial_page_client}
+                    COMMAND ${CMAKE_COMMAND} -E make_directory ${PARTIAL_PAGE_FIXTURES}
+                    COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -Wl,--entry,${partial_page_entry}
+                        -o ${PARTIAL_PAGE_FIXTURES}/whole${width}.exe ${LOADER_SOURCES}/partial_page_image_client.c -lkernel32
+                    COMMAND ${Python3_EXECUTABLE} ${LOADER_SOURCES}/partial_page_image.py ${PARTIAL_PAGE_FIXTURES}/whole${width}.exe ${partial_page_client}
+                    DEPENDS ${LOADER_SOURCES}/partial_page_image_client.c ${LOADER_SOURCES}/partial_page_image.py VERBATIM)
+                add_custom_target(partial_page_image${width}_fixture ALL DEPENDS ${partial_page_client})
+                add_test(NAME native_partial_page_image_x${width} COMMAND raven --run-process --execution=native ${partial_page_client})
+                set_tests_properties(native_partial_page_image_x${width} PROPERTIES TIMEOUT 15 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+            endforeach()
             set(RESOURCE_FIXTURES ${CMAKE_CURRENT_BINARY_DIR}/resource-fixtures)
             add_custom_command(OUTPUT ${RESOURCE_FIXTURES}/resources.o
                 COMMAND ${CMAKE_COMMAND} -E make_directory ${RESOURCE_FIXTURES}

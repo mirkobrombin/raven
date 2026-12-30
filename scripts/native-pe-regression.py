@@ -9,6 +9,11 @@ import shlex
 import subprocess
 
 
+def pages(size):
+    """The image's size in memory, where its last page is whole."""
+    return (size + 4095) & ~4095
+
+
 def compare(raven, llvm, path):
     native = subprocess.run([str(raven), "--inspect-imports", str(path)],
                             capture_output=True, text=True, check=True, timeout=30)
@@ -21,7 +26,10 @@ def compare(raven, llvm, path):
     fields = ["AddressSize", "ImageBase", "AddressOfEntryPoint", "SizeOfImage", "SectionCount"]
     for index, field in enumerate(fields):
         match = re.search(r"^\s*" + field + r": (0x[0-9A-Fa-f]+|\d+)", reference.stdout, re.M)
-        if not match or int(match[1], 0) != int(header[index + 1], 0):
+        expected = match and int(match[1], 0)
+        if field == "SizeOfImage" and match:
+            expected = pages(expected)
+        if not match or expected != int(header[index + 1], 0):
             raise RuntimeError(f"native/LLVM {field} mismatch: {path}")
     symbols = []
     for block in re.findall(r"^Import \{\n(.*?)^\}", reference.stdout, re.M | re.S):
@@ -49,7 +57,7 @@ def compare_images(raven, llvm, path):
         return int(match[1], 0)
 
     preferred = field(reference, "ImageBase")
-    size = field(reference, "SizeOfImage")
+    size = pages(field(reference, "SizeOfImage"))
     headers = field(reference, "SizeOfHeaders")
     file = path.read_bytes()
     original = bytearray(size)
