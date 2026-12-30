@@ -209,6 +209,8 @@ static HRESULT WINAPI whole_run(IMediaFilter *self, REFERENCE_TIME start)
 		mine->started = start;
 		if (SUCCEEDED(status = for_filters(mine, run_one, NULL)))
 			InterlockedExchange(&mine->state, State_Running);
+		else
+			stop_all(mine);
 	}
 	LeaveCriticalSection(&mine->lock);
 	return status;
