@@ -651,3 +651,61 @@ static IMFMediaEngineExVtbl engine_table = {engine_query, engine_reference, engi
 	engine_set_time_ex, engine_set_ticks};
 
 /* ---- A new one ---- */
+
+/* The film goes to a window, to the surfaces the program hands over, or, without either, only its sound is played. */
+HRESULT make_engine(DWORD flags, IMFAttributes *attributes, IMFMediaEngine **out)
+{
+	UINT64 window = 0;
+	UINT32 format = 0, alpha = 0;
+	engine *self;
+	HANDLE thread;
+	HRESULT status;
+	if (!attributes || !out)
+		return E_POINTER;
+	*out = NULL;
+	if (flags & ~(DWORD)MF_MEDIA_ENGINE_CREATEFLAGS_MASK)
+		return E_INVALIDARG;
+	if (!(self = grab(sizeof *self)))
+		return E_OUTOFMEMORY;
+	if (FAILED(status = IMFAttributes_GetUnknown(attributes, &MF_MEDIA_ENGINE_CALLBACK, &IID_IMFMediaEngineNotify, (void **)&self->callback))) {
+		drop(self);
+		return status;
+	}
+	IMFAttributes_GetUnknown(attributes, &MF_MEDIA_ENGINE_EXTENSION, &IID_IMFMediaEngineExtension, (void **)&self->extension);
+	IMFAttributes_GetUINT64(attributes, &MF_MEDIA_ENGINE_PLAYBACK_HWND, &window);
+	IMFAttributes_GetUINT32(attributes, &MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, &format);
+	IMFAttributes_GetUINT32(attributes, &MF_MEDIA_ENGINE_STREAM_CONTAINS_ALPHA_CHANNEL, &alpha);
+	IMFAttributes_GetUINT32(attributes, &MF_MEDIA_ENGINE_AUDIO_CATEGORY, &self->category);
+	IMFAttributes_GetUINT32(attributes, &MF_MEDIA_ENGINE_AUDIO_ENDPOINT_ROLE, &self->role);
+	self->face.lpVtbl = &engine_table;
+	self->listener.lpVtbl = &listener_table;
+	self->taker.lpVtbl = &taker_table;
+	self->references = self->uses = 1;
+	self->flags = flags;
+	self->shows = !(flags & MF_MEDIA_ENGINE_AUDIOONLY) && (window || format);
+	self->paused = self->ticks = TRUE;
+	self->rate = self->usual_rate = self->volume = 1;
+	self->marker = -1;
+	self->preload = MF_MEDIA_ENGINE_PRELOAD_MISSING;
+	InitializeCriticalSection(&self->guard);
+	make_canvas(&self->picture, (HWND)(ULONG_PTR)window, alpha != 0);
+	self->bell = CreateEventW(NULL, FALSE, FALSE, NULL);
+	self->closing = CreateEventW(NULL, TRUE, FALSE, NULL);
+	status = !self->bell || !self->closing ? E_OUTOFMEMORY : MFPCreateMediaPlayer(NULL, FALSE, MFP_OPTION_FREE_THREADED_CALLBACK, &self->listener, NULL, &self->player);
+	if (SUCCEEDED(status)) {
+		hold_engine(self);
+		if ((thread = CreateThread(NULL, 0, work, self, 0, NULL)))
+			CloseHandle(thread);
+		else {
+			leave_engine(self);
+			IMFPMediaPlayer_Shutdown(self->player);
+			status = E_OUTOFMEMORY;
+		}
+	}
+	if (FAILED(status)) {
+		leave_engine(self);
+		return status;
+	}
+	*out = (IMFMediaEngine *)&self->face;
+	return S_OK;
+}
