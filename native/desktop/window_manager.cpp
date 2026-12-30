@@ -1146,7 +1146,8 @@ void NativeWindows::register_manager_api(ApiRegistry &registry)
 		if (const auto *parent = window->parent ? objects.window(window->parent) : nullptr)
 			normal = {normal.left - parent->x, normal.top - parent->y, normal.right - parent->x, normal.bottom - parent->y};
 		std::vector<uint8_t> bytes(44);
-		const uint32_t fields[11] = {44, 0, uint32_t(minimized ? 2 : maximized ? 3 : window->visible ? 1 : 0), UINT32_MAX, UINT32_MAX, UINT32_MAX,
+		// WPF_RESTORETOMAXIMIZED tells what a minimized window returns to. A hidden window answers as one shown normally.
+		const uint32_t fields[11] = {44, minimized && window->restore_maximized ? 2U : 0U, minimized ? 2U : maximized ? 3U : 1U, UINT32_MAX, UINT32_MAX, UINT32_MAX,
 			UINT32_MAX, uint32_t(normal.left), uint32_t(normal.top), uint32_t(normal.right), uint32_t(normal.bottom)};
 		std::memcpy(bytes.data(), fields, 44);
 		call.write(call[1], bytes);
@@ -1194,8 +1195,18 @@ void NativeWindows::register_manager_api(ApiRegistry &registry)
 			// The window becomes visible before it is sized, so its size notifications reach a window that is already shown.
 			if (fields[2] != 0)
 				show_window(call[0], fields[2]);
-			place_window(call[0], normal, 0, 0x4 | swp_noactivate);
-			if (fields[2] == 0)
+			// A maximized window keeps its size: the rectangle is for when it is restored.
+			auto *placed = objects.window(call[0]);
+			if (placed && (placed->style & ws_maximize))
+				placed->restore = normal;
+			else if (placed)
+				place_window(call[0], normal, 0, 0x4 | swp_noactivate);
+			placed = objects.window(call[0]);
+			if (placed && (placed->style & ws_minimize)) {
+				placed->restore = normal;
+				placed->restore_maximized = fields[1] & 2;
+			}
+			if (placed && fields[2] == 0)
 				show_window(call[0], 0);
 			call.ret(1);
 		} catch (const uint32_t &error) {
