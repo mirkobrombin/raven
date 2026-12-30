@@ -107,7 +107,7 @@ typedef struct {
 	HFONT font, own_font, underline_font;
 	HIMAGELIST normal_list, small_list, state_list, own_state_list;
 	int normal_cx, normal_cy, small_cx, small_cy, state_cx, state_cy;
-	int font_height, item_height, custom_height;
+	int font_height, letter_width, widest_letter, item_height, small_row, custom_height;
 	int spacing_cx, spacing_cy;
 	BOOL custom_spacing;
 	int list_width;
@@ -636,6 +636,8 @@ static void refresh_metrics(list_state *list)
 	SelectObject(dc, old);
 	ReleaseDC(list->window, dc);
 	list->font_height = metrics.tmHeight;
+	list->letter_width = metrics.tmAveCharWidth;
+	list->widest_letter = metrics.tmMaxCharWidth;
 
 	height = metrics.tmHeight;
 	if (list->small_cy > height)
@@ -645,6 +647,9 @@ static void refresh_metrics(list_state *list)
 	height += ROW_PADDING;
 	if (list->view == LV_VIEW_DETAILS && (list->extended & LVS_EX_GRIDLINES))
 		height++;
+	list->small_row = max(max(list->small_cy, list->state_cy) + 1, metrics.tmHeight + 4);
+	if (list->sixth && list->view == LV_VIEW_SMALLICON)
+		height = list->small_row;
 	if (list->custom_height > 0)
 		height = list->custom_height;
 	list->item_height = height;
@@ -666,7 +671,7 @@ static void default_spacing(list_state *list)
 
 static int small_box_width(const list_state *list)
 {
-	return list->state_cx + list->small_cx + DEFAULT_LIST_WIDTH;
+	return list->state_cx + list->small_cx + (list->sixth ? 16 * list->letter_width : DEFAULT_LIST_WIDTH);
 }
 
 /* The room one item takes among icons. */
@@ -707,6 +712,28 @@ static void slot_position(list_state *list, int slot, const RECT *client, POINT 
 	}
 }
 
+/* How many cells lie beside each other. */
+static int cells_across(const list_state *list, int width)
+{
+	return max((width - ICON_MARGIN) / (int)cell_of(list).cx, 1);
+}
+
+/* The slot an item gets, and on to the next free one: in the sixth version a long name among small icons covers the cells it runs over,
+ * and goes to the next row when this one has not that many left. */
+static int take_slot(list_state *list, int index, int columns, int *next)
+{
+	const WCHAR *text = list->items[index]->text;
+	int slot = *next, cells = 1;
+	if (list->sixth && list->view == LV_VIEW_SMALLICON && !(style_of(list) & LVS_ALIGNLEFT) && text && !IS_CALLBACK(text)) {
+		const int cell = cell_of(list).cx, wide = list->state_cx + list->small_cx + measure(list, text) + 2 * LABEL_PADDING;
+		cells = min((wide + cell - 1) / cell, columns);
+		if (slot % columns + cells > columns)
+			slot += columns - slot % columns;
+	}
+	*next = slot + cells;
+	return slot;
+}
+
 typedef struct {
 	int group, joined, index;
 } member;
@@ -738,18 +765,19 @@ static int place_members(list_state *list, const member *members, int count, int
 {
 	const BOOL report = list->view == LV_VIEW_DETAILS;
 	const int cx = cell_of(list).cx, cy = report ? list->item_height : cell_of(list).cy;
-	const int columns = report ? 1 : max((width - ICON_MARGIN) / cx, 1);
-	int at;
+	const int columns = report ? 1 : cells_across(list, width);
+	int at, next = 0;
 	for (at = 0; at < count; at++) {
 		item_record *item = list->items[members[at].index];
-		item->under.x = report ? 0 : ICON_MARGIN + at % columns * cx;
-		item->under.y = top + at / columns * cy;
+		const int slot = take_slot(list, members[at].index, columns, &next);
+		item->under.x = report ? 0 : ICON_MARGIN + slot % columns * cx;
+		item->under.y = top + slot / columns * cy;
 		item->rank = list->order_count;
 		list->order[list->order_count++] = members[at].index;
 	}
 	if (count && !report)
-		list->grouped_extent.cx = max(list->grouped_extent.cx, ICON_MARGIN + min(count, columns) * cx);
-	return top + (count + columns - 1) / columns * cy;
+		list->grouped_extent.cx = max(list->grouped_extent.cx, ICON_MARGIN + min(next, columns) * cx);
+	return top + (next + columns - 1) / columns * cy;
 }
 
 /* Lays the groups out one under the other: a header and under it the items, in the order they joined. A group with nothing in it
@@ -808,7 +836,7 @@ static void place_items(list_state *list, const RECT *client)
 	for (index = 0; index < list->count; index++) {
 		item_record *item = list->items[index];
 		if (all || !item->placed) {
-			slot_position(list, list->next_slot++, client, &item->at);
+			slot_position(list, take_slot(list, index, cells_across(list, client->right), &list->next_slot), client, &item->at);
 			item->placed = TRUE;
 		}
 	}
@@ -1063,7 +1091,7 @@ static void compute_rects(list_state *list, int index, int indent, item_rects *r
 		else {
 			x = corner_of(list, index).x;
 			y = corner_of(list, index).y;
-			limit = x + small_box_width(list);
+			limit = list->sixth ? 0x7fffffff : x + small_box_width(list);
 		}
 		SetRect(&rects->state_icon, x, y, x + list->state_cx, y + list->item_height);
 		x += list->state_cx;
@@ -4823,7 +4851,7 @@ static LRESULT list_message(list_state *list, HWND window, UINT message, WPARAM 
 	case LVM_GETITEMSPACING:
 		ensure_layout(list);
 		if (wparam)
-			return MAKELONG(small_box_width(list), list->item_height);
+			return MAKELONG(small_box_width(list), list->sixth ? list->small_row : list->item_height);
 		return MAKELONG(list->spacing_cx, list->spacing_cy);
 	case LVM_GETISEARCHSTRINGW:
 		if (lparam)
