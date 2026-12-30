@@ -91,6 +91,7 @@ jobs:
       - name: Probe
         shell: bash
         run: |
+          set +e +o pipefail
           export RAVEN_TEST_RUNTIME="${XDG_RUNTIME_DIR}" P=/opt/ci/prefix E=/opt/ci/evidence R="${BUILD}/native/raven"
           mkdir -p "$E" /opt/ci/setup; df -h /opt/ci | tail -1
           curl -fsSL -o /opt/ci/setup/NDP481-x86-x64-AllOS-ENU.exe "https://go.microsoft.com/fwlink/?linkid=2203305" &
@@ -99,10 +100,10 @@ jobs:
           RAVEN_PREFIX=$P timeout 1200 "$R" --run-process --execution=native --timeout-ms=1200000 /opt/ci/setup/NDP481-x86-x64-AllOS-ENU.exe -- /q /norestart > "$E/net.txt" 2>&1; echo "net $?"
           G=/opt/ci/components/graphics; ls $G $G/*
           export RAVEN_D3D_DIRECTORY=$G/dxvk/pe32
-          timeout 1700 python3 scripts/probe-app.py "$R" $P "$E/install" 1200 "/opt/ci/setup/Affinity x64.exe" 40:640:439 || true
+          timeout 700 python3 scripts/probe-app.py "$R" $P "$E/install" 240 "/opt/ci/setup/Affinity x64.exe" 40:640:439 200:764:479 || true
           tail -c 60000000 "$E/install/out.txt" | gzip > "$E/install/out.gz"; rm "$E/install/out.txt"
           find $P -ipath '*affinity*' -maxdepth 12 -iname '*.exe' | head; find $P -name '*.log' -newer "$E/net.txt" -size -20M -exec cp {} "$E/install/" \; || true
-          find $P/drive_c -ipath "*program files*affinity*" | head -30; du -sh $P
+          du -sh $P
           A=$(find $P -ipath '*Program Files*affinity*' -iname 'Affinity.exe' | head -1); echo "program $A"
           export RAVEN_D3D_DIRECTORY=$G/dxvk/pe64:$G/vkd3d-proton/pe64
           [ -z "$A" ] || timeout 900 python3 scripts/probe-app.py "$R" $P "$E/app" 420 "$A" || true
