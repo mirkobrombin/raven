@@ -119,3 +119,92 @@ struct WaylandTablets::ToolEvents {
 		return listener;
 	}
 };
+
+struct WaylandTablets::TabletEvents {
+	static size_t number(void *data, zwp_tablet_v2 *proxy)
+	{
+		const auto &tablets = static_cast<WaylandTablets *>(data)->tablets;
+		return size_t(std::find(tablets.begin(), tablets.end(), proxy) - tablets.begin());
+	}
+
+	static const zwp_tablet_v2_listener &of_tablet()
+	{
+		static const auto listener = [] {
+			zwp_tablet_v2_listener value{};
+			value.name = [](void *data, zwp_tablet_v2 *proxy, const char *name) {
+				if (name && *name)
+					static_cast<WaylandTablets *>(data)->tablet_names.at(number(data, proxy)) = name;
+			};
+			value.id = [](void *, zwp_tablet_v2 *, uint32_t, uint32_t) {};
+			value.path = [](void *, zwp_tablet_v2 *, const char *) {};
+			value.done = [](void *, zwp_tablet_v2 *) {};
+			value.removed = [](void *data, zwp_tablet_v2 *proxy) {
+				auto &owner = *static_cast<WaylandTablets *>(data);
+				const auto gone = number(data, proxy);
+				owner.tablet_names.at(gone).clear();
+				owner.tablets.at(gone) = nullptr;
+				zwp_tablet_v2_destroy(proxy);
+			};
+			return value;
+		}();
+		return listener;
+	}
+};
+
+WaylandTablets::WaylandTablets(Host told) : host(std::move(told)) {}
+
+WaylandTablets::~WaylandTablets()
+{
+	tools.clear();
+	for (auto *tablet : tablets)
+		if (tablet)
+			zwp_tablet_v2_destroy(tablet);
+	for (auto *pad : pads)
+		zwp_tablet_pad_v2_destroy(pad);
+	if (tablet_seat)
+		zwp_tablet_seat_v2_destroy(tablet_seat);
+	if (manager)
+		zwp_tablet_manager_v2_destroy(manager);
+}
+
+void WaylandTablets::bind(wl_registry *registry, uint32_t name)
+{
+	manager = static_cast<zwp_tablet_manager_v2 *>(wl_registry_bind(registry, name, &zwp_tablet_manager_v2_interface, 1));
+	watch();
+}
+
+void WaylandTablets::use_seat(wl_seat *used)
+{
+	seat = used;
+	watch();
+}
+
+void WaylandTablets::watch()
+{
+	if (!manager || !seat || tablet_seat)
+		return;
+	tablet_seat = zwp_tablet_manager_v2_get_tablet_seat(manager, seat);
+	static const zwp_tablet_seat_v2_listener listener{
+		[](void *data, zwp_tablet_seat_v2 *, zwp_tablet_v2 *tablet) { static_cast<WaylandTablets *>(data)->add_tablet(tablet); },
+		[](void *data, zwp_tablet_seat_v2 *, zwp_tablet_tool_v2 *tool) { static_cast<WaylandTablets *>(data)->add_tool(tool); },
+		// The buttons and rings of the tablet itself have no counterpart in Windows' pointers.
+		[](void *data, zwp_tablet_seat_v2 *, zwp_tablet_pad_v2 *pad) { static_cast<WaylandTablets *>(data)->pads.push_back(pad); }};
+	zwp_tablet_seat_v2_add_listener(tablet_seat, &listener, this);
+}
+
+void WaylandTablets::add_tablet(zwp_tablet_v2 *proxy)
+{
+	tablets.push_back(proxy);
+	tablet_names.emplace_back("Graphics tablet");
+	zwp_tablet_v2_add_listener(proxy, &TabletEvents::of_tablet(), this);
+}
+
+void WaylandTablets::add_tool(zwp_tablet_tool_v2 *proxy)
+{
+	auto tool = std::make_unique<Tool>();
+	tool->owner = this;
+	tool->proxy = proxy;
+	tool->state.tool = ++tools_seen;
+	zwp_tablet_tool_v2_add_listener(proxy, &ToolEvents::of_tool(), tool.get());
+	tools.push_back(std::move(tool));
+}
