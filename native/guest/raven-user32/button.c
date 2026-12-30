@@ -269,7 +269,20 @@ static int link_height(HWND window, DWORD style, const button_state *state, int 
 	return height;
 }
 
-static void draw_label(HWND window, HDC dc, DWORD style, UINT kind, const RECT *area, button_state *state)
+/* Where DrawText puts the text it measured in a box, by the format's alignment. */
+static RECT placed_text(const RECT *box, const RECT *measured, UINT format)
+{
+	const int width = min(measured->right - measured->left, box->right - box->left), height = measured->bottom - measured->top;
+	RECT placed = {box->left, box->top, box->left + width, box->top + height};
+	if (format & (DT_CENTER | DT_RIGHT))
+		OffsetRect(&placed, (box->right - box->left - width) / (format & DT_CENTER ? 2 : 1), 0);
+	if (format & (DT_VCENTER | DT_BOTTOM))
+		OffsetRect(&placed, 0, (box->bottom - box->top - height) / (format & DT_VCENTER ? 2 : 1));
+	return placed;
+}
+
+/* Draws the image and the text; `placed`, when given, gets the place of the text. */
+static void draw_label(HWND window, HDC dc, DWORD style, UINT kind, const RECT *area, button_state *state, RECT *placed)
 {
 	RECT text_area = *area;
 	int length = GetWindowTextLengthW(window);
@@ -302,6 +315,11 @@ static void draw_label(HWND window, HDC dc, DWORD style, UINT kind, const RECT *
 			box.top += (box.bottom - box.top - height) / 2;
 		else if ((style & BS_VCENTER) == BS_BOTTOM)
 			box.top = box.bottom - height;
+	}
+	if (placed) {
+		RECT measured = box;
+		DrawTextW(dc, text, -1, &measured, format | DT_CALCRECT);
+		*placed = placed_text(&box, &measured, format);
 	}
 	int mode = SetBkMode(dc, TRANSPARENT);
 	if (!IsWindowEnabled(window))
@@ -361,7 +379,7 @@ static void paint_push_styled(HWND window, HDC dc, DWORD style, UINT kind, const
 		draw_split_arrow(dc, client);
 		label.right -= SPLIT_WIDTH;
 	}
-	draw_label(window, dc, style, kind, &label, state);
+	draw_label(window, dc, style, kind, &label, state, NULL);
 	if (state->focused && !state->hide_focus) {
 		RECT focus = *client;
 		InflateRect(&focus, -3, -3);
@@ -384,7 +402,7 @@ static void paint_push(HWND window, HDC dc, DWORD style, UINT kind, const RECT *
 	if (state->highlighted)
 		OffsetRect(&label, 1, 1);
 	SetTextColor(dc, GetSysColor(COLOR_BTNTEXT));
-	draw_label(window, dc, style, kind, &label, state);
+	draw_label(window, dc, style, kind, &label, state, NULL);
 	if (state->focused && !state->hide_focus) {
 		RECT focus = area;
 		InflateRect(&focus, -3, -3);
@@ -499,16 +517,9 @@ static void paint_check(HWND window, HDC dc, DWORD style, UINT kind, const RECT 
 		DrawThemeBackground(theme, dc, part, look, &box, NULL);
 	else
 		DrawFrameControl(dc, &box, DFC_BUTTON, frame);
-	draw_label(window, dc, style, kind, &label, state);
-	if (state->focused && !state->hide_focus && GetWindowTextLengthW(window)) {
-		WCHAR text[256];
-		GetWindowTextW(window, text, 256);
-		RECT measure = label;
-		UINT format = label_format(style, kind, state);
-		DrawTextW(dc, text, -1, &measure, format | DT_CALCRECT);
-		int height = measure.bottom - measure.top;
-		measure.top = client->top + (client->bottom - height) / 2;
-		measure.bottom = measure.top + height;
+	RECT measure = {0};
+	draw_label(window, dc, style, kind, &label, state, &measure);
+	if (state->focused && !state->hide_focus && !IsRectEmpty(&measure)) {
 		InflateRect(&measure, 1, 1);
 		if (measure.left < label.left)
 			measure.left = label.left;
