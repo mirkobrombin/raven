@@ -12,7 +12,7 @@ static UINT act_none_extra(msi_package *package)
 	return ERROR_SUCCESS;
 }
 
-static WCHAR *row_format(msi_package *package, msi_record *row, UINT field)
+WCHAR *row_format(msi_package *package, msi_record *row, UINT field)
 {
 	WCHAR scratch[16];
 	const WCHAR *text = record_text(row, field, scratch);

@@ -14,6 +14,7 @@
 
 static const WCHAR product[] = L"{3F6A2B1C-8D4E-4A7B-9C1D-2E3F4A5B6C7D}";
 static const WCHAR component[] = L"{6B5A4C3D-2E1F-4A0B-9C8D-7E6F5A4B3C2D}";
+static const WCHAR narrow_component[] = L"{1D2C3B4A-5F6E-4B7A-8D9C-0A1B2C3D4E5F}";
 
 static BOOL same(const WCHAR *a, const WCHAR *b)
 {
@@ -118,6 +119,12 @@ int raven_entry(void)
 	size = MAX_PATH;
 	if (MsiGetComponentPathW(product, component, path, &size) != INSTALLSTATE_LOCAL)
 		return 3;
+	/* A component known by a registry value: its path is the number of the root, the key and the name. */
+	WCHAR registry_path[MAX_PATH];
+	size = MAX_PATH;
+	if (MsiGetComponentPathW(product, narrow_component, registry_path, &size) != INSTALLSTATE_LOCAL ||
+		!same(registry_path, L"02:\\Software\\RavenUndoNarrow\\Value"))
+		return 14;
 	if (MsiConfigureProductW(product, INSTALLLEVEL_DEFAULT, INSTALLSTATE_ABSENT) != ERROR_SUCCESS || MsiQueryProductStateW(product) != INSTALLSTATE_UNKNOWN)
 		return 4;
 	remove_marker();

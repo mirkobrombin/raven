@@ -405,6 +405,7 @@ UINT reg_write_number(msi_package *package, HKEY root, const WCHAR *key, const W
 UINT create_directories(msi_package *package, const WCHAR *path);
 
 // actions2.c
+WCHAR *row_format(msi_package *package, msi_record *row, UINT field);
 typedef struct {
 	const WCHAR *name;
 	UINT (*call)(msi_package *package);

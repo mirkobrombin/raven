@@ -258,14 +258,53 @@ UINT product_publish_features(msi_package *package)
 	return ERROR_SUCCESS;
 }
 
+typedef struct registry_key_path {
+	msi_package *package;
+	const msi_component *component;
+	WCHAR *path;
+} registry_key_path;
+
+// "02:\\key\\name": the root's number, 20 more in the 64-bit view, then the key and the name of the value, none for the default one.
+static UINT registry_key_path_row(msi_record *row, void *context)
+{
+	registry_key_path *search = context;
+	WCHAR scratch[16];
+	const WCHAR *id = record_text(row, 1, scratch);
+	if (search->path || !id || lstrcmpW(id, search->component->key_path))
+		return ERROR_SUCCESS;
+	INT root = record_get_int(row, 2);
+	if (root < 0 || root > 3)
+		root = package_is_machine(search->package) ? 2 : 1;
+	if (search->component->attributes & msidbComponentAttributes64bit)
+		root += 20;
+	WCHAR *key = row_format(search->package, row, 3), *name = row_format(search->package, row, 4);
+	if (name && (!lstrcmpW(name, L"+") || !lstrcmpW(name, L"*") || !lstrcmpW(name, L"-")))
+		name[0] = 0;
+	if (key) {
+		search->path = msi_alloc((lstrlenW(key) + (name ? lstrlenW(name) : 0) + 8) * sizeof(WCHAR));
+		if (search->path) {
+			const WCHAR start[] = { L'0' + root / 10, L'0' + root % 10, L':', L'\\', 0 };
+			lstrcpyW(search->path, start);
+			lstrcatW(search->path, key);
+			lstrcatW(search->path, L"\\");
+			if (name)
+				lstrcatW(search->path, name);
+		}
+	}
+	msi_free(key);
+	msi_free(name);
+	return ERROR_SUCCESS;
+}
+
 static WCHAR *component_key_path(msi_package *package, const msi_component *component)
 {
 	const WCHAR *folder = directory_target(package, component->directory);
 	if (!component->key_path)
 		return folder ? msi_copy(folder) : NULL;
 	if (component->attributes & msidbComponentAttributesRegistryKeyPath) {
-		WCHAR *result = msi_copy(L"");
-		return result;
+		registry_key_path search = { package, component, NULL };
+		db_query_each(package->db, L"SELECT `Registry`, `Root`, `Key`, `Name` FROM `Registry`", NULL, registry_key_path_row, &search);
+		return search.path ? search.path : msi_copy(L"");
 	}
 	msi_file *file = file_find(package, component->key_path);
 	return file ? file_target(package, file) : (folder ? msi_copy(folder) : NULL);
@@ -522,6 +561,32 @@ INSTALLSTATE WINAPI MsiQueryFeatureStateW(LPCWSTR product, LPCWSTR feature)
 	return product_feature_installed(product, feature);
 }
 
+// Whether what a component is known by is there: a file, or the registry value a path like "02:\\key\\name" names.
+static BOOL key_path_there(const WCHAR *path)
+{
+	static const HKEY roots[] = { HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, HKEY_USERS };
+	if (!path[0])
+		return TRUE;
+	if ((path[0] != '0' && path[0] != '2') || path[1] < '0' || path[1] > '3' || path[2] != ':')
+		return GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES;
+	WCHAR *key = msi_copy(path + 4), *name = NULL;
+	if (!key)
+		return FALSE;
+	for (WCHAR *at = key; *at; at++)
+		if (*at == '\\')
+			name = at;
+	if (name)
+		*name++ = 0;
+	HKEY handle;
+	BOOL there = FALSE;
+	if (!RegOpenKeyExW(roots[path[1] - '0'], key, 0, KEY_READ | (path[0] == '2' ? KEY_WOW64_64KEY : KEY_WOW64_32KEY), &handle)) {
+		there = !name || !*name || !RegQueryValueExW(handle, name, NULL, NULL, NULL, NULL);
+		RegCloseKey(handle);
+	}
+	msi_free(key);
+	return there;
+}
+
 INSTALLSTATE WINAPI MsiGetComponentPathExW(LPCWSTR product, LPCWSTR component, LPCWSTR user, MSIINSTALLCONTEXT context, LPWSTR out, LPDWORD size)
 {
 	(void)user;
@@ -530,7 +595,7 @@ INSTALLSTATE WINAPI MsiGetComponentPathExW(LPCWSTR product, LPCWSTR component, L
 		return INSTALLSTATE_INVALIDARG;
 	WCHAR path[MAX_PATH * 2];
 	if (component_recorded(product, component, path, ARRAYSIZE(path))) {
-		INSTALLSTATE state = !path[0] || GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES ? INSTALLSTATE_LOCAL : INSTALLSTATE_ABSENT;
+		INSTALLSTATE state = key_path_there(path) ? INSTALLSTATE_LOCAL : INSTALLSTATE_ABSENT;
 		return out_text_w(path, lstrlenW(path), out, size) == ERROR_MORE_DATA ? INSTALLSTATE_MOREDATA : state;
 	}
 	if (raven_clicktorun_component(component, product, 0, NULL, path)) {
