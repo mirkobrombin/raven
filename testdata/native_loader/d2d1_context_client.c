@@ -325,6 +325,23 @@ int raven_entry(void)
 		return 62;
 	if ((drawn[8 * 16 + 8] & 0xffffff) != 0xffffff || (drawn[9 * 16 + 9] & 0xffffff) != 0x0000ff || (drawn[15 * 16 + 15] & 0xffffff) != 0x0000ff)
 		return 63;
+	/* An image can be blended with what the target holds: blue taken from grey leaves its red and green, and multiplied with it its blue. */
+	typedef void (STDMETHODCALLTYPE *blend_image)(void *, ID2D1Image *, D2D1_BLEND_MODE, const D2D1_POINT_2F *, const D2D1_RECT_F *,
+		D2D1_INTERPOLATION_MODE);
+	ID2D1DeviceContext6 *blending = NULL;
+	const D2D1_COLOR_F grey = {0.4f, 0.4f, 0.4f, 1};
+	const D2D1_POINT_2F aside = {8, 0};
+	if (FAILED(ID2D1RenderTarget_QueryInterface(target, &IID_ID2D1DeviceContext6, (void **)&blending)))
+		return 64;
+	ID2D1RenderTarget_BeginDraw(target);
+	ID2D1RenderTarget_Clear(target, &grey);
+	((blend_image)(*(void ***)blending)[119])(blending, (ID2D1Image *)free_list, D2D1_BLEND_MODE_SUBTRACT, NULL, NULL, D2D1_INTERPOLATION_MODE_LINEAR);
+	((blend_image)(*(void ***)blending)[119])(blending, (ID2D1Image *)free_list, D2D1_BLEND_MODE_MULTIPLY, &aside, NULL, D2D1_INTERPOLATION_MODE_LINEAR);
+	if (FAILED(ID2D1RenderTarget_EndDraw(target, NULL, NULL)) || FAILED(IWICBitmap_CopyPixels(pixels, &whole, 64, sizeof drawn, (BYTE *)drawn)))
+		return 65;
+	if ((drawn[2 * 16 + 2] & 0xffffff) != 0x666666 || (drawn[6 * 16 + 6] & 0xffffff) != 0x666600 || (drawn[6 * 16 + 14] & 0xffffff) != 0x000066)
+		return 66;
+	IUnknown_Release((IUnknown *)blending);
 	IUnknown_Release((IUnknown *)free_list);
 	IUnknown_Release((IUnknown *)previous);
 	IUnknown_Release((IUnknown *)brush);
