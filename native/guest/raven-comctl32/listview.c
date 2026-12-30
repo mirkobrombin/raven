@@ -1067,6 +1067,37 @@ static void set_rect_empty_at(RECT *area, int x, int y)
 	SetRect(area, x, y, x, y);
 }
 
+/* The column a line of a tile shows, the name being line 0; -1 past the last one. */
+static int tile_column(const list_state *list, int index, int line)
+{
+	const item_record *item = list->items[index];
+	if (!line)
+		return 0;
+	return line <= list->tiles.cLines && line <= (int)item->tile_count ? (int)item->tile_columns[line - 1] : -1;
+}
+
+/* A tile: the picture on the left and beside it the name over the lines, all in the middle of its height. */
+static void tile_rects(list_state *list, int index, item_rects *rects)
+{
+	const POINT corner = corner_of(list, index);
+	const SIZE size = tile_size(list);
+	const int right = corner.x + size.cx, middle = corner.y + size.cy / 2;
+	int x = corner.x, line, column, widest = 0;
+	SetRect(&rects->bounds, x, corner.y, right, corner.y + size.cy);
+	SetRect(&rects->state_icon, x, middle - list->state_cy / 2, x + list->state_cx, middle - list->state_cy / 2 + list->state_cy);
+	x += list->state_cx + LABEL_PADDING;
+	SetRect(&rects->icon, x, middle - list->normal_cy / 2, x + list->normal_cx, middle - list->normal_cy / 2 + list->normal_cy);
+	x += list->normal_cx + LABEL_PADDING;
+	for (line = 0; (column = tile_column(list, index, line)) >= 0; line++) {
+		item_view view;
+		view_item(list, index, column, LVIF_TEXT, 0, &view);
+		widest = max(widest, measure(list, view.text));
+	}
+	SetRect(&rects->label, x, middle - line * list->font_height / 2, max(min(x + widest + 2 * LABEL_PADDING, right), x), 0);
+	rects->label.bottom = rects->label.top + line * list->font_height;
+	UnionRect(&rects->select, &rects->icon, &rects->label);
+}
+
 static void compute_rects(list_state *list, int index, int indent, item_rects *rects)
 {
 	ensure_layout(list);
@@ -1121,6 +1152,9 @@ static void compute_rects(list_state *list, int index, int indent, item_rects *r
 		SetRect(&rects->label, x, y, x + width > limit && limit > x ? limit : x + width, y + list->item_height);
 		SetRect(&rects->bounds, rects->state_icon.left, y, list->view == LV_VIEW_LIST ? limit : rects->label.right, y + list->item_height);
 		SetRect(&rects->select, rects->icon.left, y, rects->label.right, y + list->item_height);
+	}
+	else if (list->view == LV_VIEW_TILE) {
+		tile_rects(list, index, rects);
 	}
 	else {
 		int x = corner_of(list, index).x, y = corner_of(list, index).y;
@@ -4111,15 +4145,20 @@ static LRESULT change_group(list_state *list, int index, const LVGROUP *source)
 	return group->id;
 }
 
-static void enable_groups(list_state *list, BOOL on)
+/* Has the items laid out again from the top. */
+static void forget_places(list_state *list)
 {
 	int index;
-	list->group_view = on;
-	list->scroll_row = list->origin.x = list->origin.y = 0;
 	list->next_slot = 0;
-	/* Without groups the items are laid out again from the top. */
 	for (index = 0; index < list->count && !list->owner_data; index++)
 		list->items[index]->placed = FALSE;
+}
+
+static void enable_groups(list_state *list, BOOL on)
+{
+	list->group_view = on;
+	list->scroll_row = list->origin.x = list->origin.y = 0;
+	forget_places(list);
 }
 
 /* The messages about groups that change them; FALSE for any other message. */
@@ -4270,7 +4309,6 @@ static BOOL tile_message(list_state *list, UINT message, LPARAM lparam, LRESULT 
 		*answer = set_tile_columns(list->items[one->iItem], one->cColumns, one->puColumns);
 	}
 	else {
-		int index;
 		if (all->dwMask & LVTVIM_TILESIZE) {
 			list->tiles.dwFlags = all->dwFlags;
 			list->tiles.sizeTile = all->sizeTile;
@@ -4279,9 +4317,8 @@ static BOOL tile_message(list_state *list, UINT message, LPARAM lparam, LRESULT 
 			list->tiles.cLines = max(min(all->cLines, TILE_COLUMNS), 0);
 		if (all->dwMask & LVTVIM_LABELMARGIN)
 			list->tiles.rcLabelMargin = all->rcLabelMargin;
-		list->next_slot = 0;
-		for (index = 0; list->view == LV_VIEW_TILE && index < list->count; index++)
-			list->items[index]->placed = FALSE;
+		if (list->view == LV_VIEW_TILE)
+			forget_places(list);
 	}
 	mark_dirty(list);
 	repaint(list);
@@ -5082,6 +5119,9 @@ static LRESULT list_message(list_state *list, HWND window, UINT message, WPARAM 
 			list->view = (int)wparam;
 			list->scroll_row = list->scroll_x = list->scroll_column = 0;
 			list->origin.x = list->origin.y = 0;
+			/* Every icon view has cells of its own size. */
+			if (list->sixth)
+				forget_places(list);
 			if (list->view == LV_VIEW_DETAILS)
 				ensure_header(list);
 			mark_dirty(list);
