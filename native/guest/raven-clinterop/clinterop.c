@@ -8,6 +8,8 @@
  * and RavenShareForget itself as contexts and objects come and go. */
 #define INITGUID
 #include "clinterop.h"
+#include <GL/gl.h>
+#include <GL/glext.h>
 
 enum { WRITE, READ };
 /* The errors of the two versions follow each other in the same order. */
@@ -348,6 +350,30 @@ static int open_resource(const context *owner, memory *self, IUnknown *given, D3
 	return 0;
 }
 
+/* OpenCL's own object of the same size and format, which the host then knows as a shared one. */
+static int make_own(memory *self, ULONGLONG flags, UINT type, const image_format *format, void *resource)
+{
+	const compute *const cl = open_cl();
+	int status = 0;
+	if (self->picture) {
+		const image_description about = {type, self->region[0], self->region[1], type == IMAGE_3D ? self->region[2] : 0,
+			type == IMAGE_2D_ARRAY ? self->region[2] : 0};
+		self->number = cl->make_image(self->context, flags, format, &about, NULL, &status);
+		if (status == FORMAT_NOT_SUPPORTED)
+			status = INVALID_FORMAT_DESCRIPTOR;
+	} else
+		self->number = cl->make_buffer(self->context, flags, self->region[0], NULL, &status);
+	if (status)
+		return status;
+	self->unwritten = flags == MEM_READ_ONLY;
+	RavenComputeShare(self->number, resource, self->part, self->version);
+	self->next = memories;
+	memories = self;
+	return 0;
+}
+
+static BOOL known_flags(ULONGLONG flags) { return flags == MEM_READ_ONLY || flags == MEM_WRITE_ONLY || flags == MEM_READ_WRITE; }
+
 static cl_object make(UINT version, cl_object number, ULONGLONG flags, IUnknown *given, UINT part, D3D11_RESOURCE_DIMENSION kind, int *error)
 {
 	memory *const self = ALLOC(sizeof *self);
@@ -358,31 +384,51 @@ static cl_object make(UINT version, cl_object number, ULONGLONG flags, IUnknown 
 	owner = find_context(number);
 	if (!status && (!owner || owner->version != version))
 		status = INVALID_CONTEXT;
-	else if (!status && flags != MEM_READ_ONLY && flags != MEM_WRITE_ONLY && flags != MEM_READ_WRITE)
+	else if (!status && !known_flags(flags))
 		status = INVALID_VALUE;
 	if (!status) {
 		self->part = part;
 		self->version = version;
 		self->context = number;
-		self->unwritten = flags == MEM_READ_ONLY;
 		ID3D11DeviceContext_AddRef(self->immediate = owner->immediate);
 		if (owner->guard)
 			ID3D11Multithread_AddRef(self->guard = owner->guard);
 		if (!(status = open_resource(owner, self, given, kind)))
 			status = measure(owner, self, kind, &format);
 	}
-	if (!status && self->picture) {
-		const BOOL deep = kind == D3D11_RESOURCE_DIMENSION_TEXTURE3D;
-		const image_description about = {deep ? IMAGE_3D : IMAGE_2D, self->region[0], self->region[1], deep ? self->region[2] : 0};
-		self->number = open_cl()->make_image(number, flags, format, &about, NULL, &status);
-		if (status == FORMAT_NOT_SUPPORTED)
-			status = INVALID_FORMAT_DESCRIPTOR;
-	} else if (!status)
-		self->number = open_cl()->make_buffer(number, flags, self->region[0], NULL, &status);
-	if (!status) {
-		RavenComputeShare(self->number, given, part, version);
-		self->next = memories;
-		memories = self;
+	if (!status)
+		status = make_own(self, flags, kind == D3D11_RESOURCE_DIMENSION_TEXTURE3D ? IMAGE_3D : IMAGE_2D, format, given);
+	LeaveCriticalSection(&lock);
+	if (error)
+		*error = status;
+	if (status && self)
+		drop_memory(self);
+	return status ? NULL : self->number;
+}
+
+static cl_object make_drawn(cl_object number, ULONGLONG flags, UINT target, int level, UINT name, int *error)
+{
+	memory *const self = ALLOC(sizeof *self);
+	image_format format = {0};
+	context *owner;
+	int status = self ? 0 : OUT_OF_HOST_MEMORY;
+	EnterCriticalSection(&lock);
+	owner = find_context(number);
+	if (!status && (!owner || owner->version != VERSION_GL))
+		status = INVALID_CONTEXT;
+	else if (!status && !known_flags(flags))
+		status = INVALID_VALUE;
+	else if (!status && !enter_drawing(&owner->home))
+		status = OUT_OF_RESOURCES;
+	else if (!status) {
+		self->context = number;
+		self->picture = target != 0;
+		self->part = (UINT)level;
+		status = open_drawing(target, level, name, &self->drawn, &format, self->region);
+		leave_drawing(&owner->home);
+		if (!status)
+			status = make_own(self, flags, target == GL_TEXTURE_3D ? IMAGE_3D : target == GL_TEXTURE_2D_ARRAY ? IMAGE_2D_ARRAY : IMAGE_2D, &format,
+				(void *)(ULONG_PTR)name);
 	}
 	LeaveCriticalSection(&lock);
 	if (error)
