@@ -557,11 +557,11 @@ void NativeWindows::place_window(uint64_t handle, DesktopRect outer, uint64_t in
 		follow_resolution(handle, false);
 }
 
-uint64_t NativeWindows::foreign_top_level(const std::u16string &class_name, bool titled, const std::u16string &title) const
+uint64_t NativeWindows::foreign_child(uint64_t parent, const std::u16string &class_name, bool titled, const std::u16string &title) const
 {
 	for (const auto handle : foreign_windows()) {
 		const auto traits = foreign_window_traits(handle);
-		if (!traits || traits->parent)
+		if (!traits || traits->parent != parent)
 			continue;
 		if (!class_name.empty() && !equal_fold(from_utf8(traits->class_name), class_name))
 			continue;
@@ -590,7 +590,7 @@ void NativeWindows::register_manager_api(ApiRegistry &registry)
 			call.ret(*root);
 			return;
 		}
-		if (const auto found = foreign_top_level(name, call[1] != 0, title)) {
+		if (const auto found = foreign_child(0, name, call[1] != 0, title)) {
 			call.ret(found);
 			return;
 		}
@@ -613,7 +613,7 @@ void NativeWindows::register_manager_api(ApiRegistry &registry)
 			call.ret(*root);
 			return;
 		}
-		if (const auto found = foreign_top_level(name, call[1] != 0, title)) {
+		if (const auto found = foreign_child(0, name, call[1] != 0, title)) {
 			call.ret(found);
 			return;
 		}
@@ -642,8 +642,8 @@ void NativeWindows::register_manager_api(ApiRegistry &registry)
 		}
 		// The top-level windows of the prefix's other processes come after this process's own, as FindWindowW finds them.
 		// shortcut: a search that starts after another process's window finds nothing more; walk foreign_windows() if a caller needs it.
-		if (!parent && started)
-			if (const auto found = foreign_top_level(name, call[3] != 0, title)) {
+		if (started)
+			if (const auto found = foreign_child(parent, name, call[3] != 0, title)) {
 				call.ret(found);
 				return;
 			}
