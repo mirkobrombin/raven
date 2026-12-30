@@ -516,3 +516,68 @@ static void WINAPI listener_told(IMFPMediaPlayerCallback *face, MFP_EVENT_HEADER
 	ask(CONTAINING_RECORD(face, engine, listener), DO_HEAR, event->eEventType, 0, (DWORD)event->hrEvent);
 }
 IMFPMediaPlayerCallbackVtbl listener_table = {listener_query, listener_reference, listener_release, listener_told};
+
+/* ---- What the sink hands over ---- */
+
+#define FROM_TAKER(face) CONTAINING_RECORD(face, engine, taker)
+
+static HRESULT WINAPI taker_query(IMFSampleGrabberSinkCallback *face, REFIID iid, void **out)
+{
+	*out = IsEqualIID(iid, &IID_IUnknown) || IsEqualIID(iid, &IID_IMFClockStateSink) || IsEqualIID(iid, &IID_IMFSampleGrabberSinkCallback) ? face : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	IMFSampleGrabberSinkCallback_AddRef(face);
+	return S_OK;
+}
+static ULONG WINAPI taker_reference(IMFSampleGrabberSinkCallback *face)
+{
+	hold_engine(FROM_TAKER(face));
+	return 2;
+}
+static ULONG WINAPI taker_release(IMFSampleGrabberSinkCallback *face)
+{
+	leave_engine(FROM_TAKER(face));
+	return 1;
+}
+static HRESULT WINAPI taker_start(IMFSampleGrabberSinkCallback *face, MFTIME moment, LONGLONG offset)
+{
+	engine *const self = FROM_TAKER(face);
+	EnterCriticalSection(&self->guard);
+	if (offset == self->target)
+		self->landed = TRUE;
+	LeaveCriticalSection(&self->guard);
+	return S_OK;
+}
+static HRESULT WINAPI taker_moment(IMFSampleGrabberSinkCallback *face, MFTIME moment) { return S_OK; }
+static HRESULT WINAPI taker_rate(IMFSampleGrabberSinkCallback *face, MFTIME moment, float rate) { return S_OK; }
+static HRESULT WINAPI taker_clock(IMFSampleGrabberSinkCallback *face, IMFPresentationClock *clock) { return S_OK; }
+static HRESULT WINAPI taker_picture(IMFSampleGrabberSinkCallback *face, REFGUID major, DWORD flags, LONGLONG time, LONGLONG length, const BYTE *bytes,
+	DWORD size)
+{
+	engine *const self = FROM_TAKER(face);
+	EnterCriticalSection(&self->guard);
+	const BOOL wanted = !self->shut && (!self->waiting || self->landed), first = wanted && self->waiting;
+	LeaveCriticalSection(&self->guard);
+	if (!wanted)
+		return S_OK;
+	put_picture(&self->picture, bytes, size, time);
+	paint_canvas(&self->picture);
+	if (first)
+		ask(self, DO_PICTURE, 0, 0, 0);
+	return S_OK;
+}
+static HRESULT WINAPI taker_end(IMFSampleGrabberSinkCallback *face) { return S_OK; }
+IMFSampleGrabberSinkCallbackVtbl taker_table = {taker_query, taker_reference, taker_release, taker_start, taker_moment, taker_moment, taker_moment,
+	taker_rate, taker_clock, taker_picture, taker_end};
+
+/* ---- The thread ---- */
+
+static BOOL loads_again(engine *self)
+{
+	BOOL again = FALSE;
+	EnterCriticalSection(&self->guard);
+	for (const job *each = self->jobs; each; each = each->next)
+		again |= each->what == DO_LOAD;
+	LeaveCriticalSection(&self->guard);
+	return again;
+}
