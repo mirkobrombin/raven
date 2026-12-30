@@ -96,7 +96,8 @@ bool DesktopObjects::set_screen_size(int32_t width,int32_t height)
 bool DesktopObjects::set_resolution(uint32_t dpi)
 {
 	const TableHold hold(*this, true);
-	return std::exchange(window_metrics.dpi,std::clamp(dpi,96U,480U))!=window_metrics.dpi;
+	const auto before=std::exchange(window_metrics.dpi,std::clamp(dpi,96U,480U));
+	return window_metrics.dpi!=before;
 }
 
 bool DesktopObjects::set_other_monitors(const std::vector<DesktopRect> &areas)
