@@ -10,7 +10,7 @@
 #include <stddef.h>
 #include <vfw.h>
 
-enum { HEADER_BYTES = 2048, PART_BYTES = 65536, MOST_INPUTS = 32, KEY_FRAME = 0x10, HAS_INDEX = 0x10, INTERLEAVED = 0x100 };
+enum { HEADER_STEP = 2048, PART_BYTES = 65536, MOST_INPUTS = 32, KEY_FRAME = 0x10, HAS_INDEX = 0x10, INTERLEAVED = 0x100 };
 #define LARGEST_FILE 0xfff00000ull
 
 typedef struct {
@@ -39,6 +39,9 @@ typedef struct {
 	ULONGLONG position;
 	index_entry *index;
 	DWORD used, room;
+	/* How long the header is, and where the file ends and the list of chunks in it. */
+	DWORD header;
+	ULONGLONG first_end, first_list_end;
 	BOOL begun, done;
 } mixer;
 
@@ -138,14 +141,14 @@ static HRESULT put(mixer *self, IStream *file, ULONGLONG position, const void *f
 /* ---- the header ---- */
 
 typedef struct {
-	BYTE bytes[HEADER_BYTES];
-	DWORD used;
+	BYTE *bytes;
+	DWORD room, used;
 } header;
 
 /* What does not fit is counted and left out. */
 static void add(header *to, const void *from, DWORD size)
 {
-	if (to->used + size <= sizeof to->bytes)
+	if (from && to->used + size <= to->room)
 		memcpy(to->bytes + to->used, from, size);
 	to->used += size;
 }
@@ -160,7 +163,7 @@ static DWORD open_list(header *to, DWORD kind)
 static void close_chunk(header *to, DWORD at)
 {
 	const DWORD size = to->used - at;
-	if (at <= sizeof to->bytes)
+	if (at <= to->room)
 		memcpy(to->bytes + at - 4, &size, 4);
 	if (size & 1)
 		add(to, "", 1);
@@ -199,14 +202,11 @@ static void add_stream(header *to, const input *from)
 	close_chunk(to, list);
 }
 
-/* From the start of the file to its first chunk; `index` is what the index takes, once the size of all is known. */
-static HRESULT write_header(mixer *self, IStream *file, DWORD index)
+/* From the start of the file to the list of chunks. */
+static void add_header(header *to, mixer *self)
 {
 	MainAVIHeader about = {.dwPaddingGranularity = 0, .dwFlags = HAS_INDEX | INTERLEAVED};
-	header *const made = LocalAlloc(LPTR, sizeof *made);
 	ULONGLONG rate = 0;
-	if (!made)
-		return E_OUTOFMEMORY;
 	for (ULONG at = 0; at < inputs(self); ++at) {
 		const input *const from = input_at(self, at);
 		const VIDEOINFOHEADER *const video = from->number >= 0 ? video_of(from) : NULL;
@@ -227,28 +227,40 @@ static HRESULT write_header(mixer *self, IStream *file, DWORD index)
 		}
 	}
 	about.dwMaxBytesPerSec = (DWORD)min(rate, 0xffffffff);
-	add_word(made, FOURCC_RIFF);
-	add_word(made, (DWORD)(self->position + index - 8));
-	add_word(made, formtypeAVI);
-	const DWORD list = open_list(made, listtypeAVIHEADER), chunk = open_chunk(made, ckidAVIMAINHDR);
-	add(made, &about, sizeof about);
-	close_chunk(made, chunk);
+	add_word(to, FOURCC_RIFF);
+	add_word(to, (DWORD)(self->first_end - 8));
+	add_word(to, formtypeAVI);
+	const DWORD list = open_list(to, listtypeAVIHEADER), chunk = open_chunk(to, ckidAVIMAINHDR);
+	add(to, &about, sizeof about);
+	close_chunk(to, chunk);
 	for (ULONG at = 0; at < inputs(self); ++at)
 		if (input_at(self, at)->number >= 0)
-			add_stream(made, input_at(self, at));
-	close_chunk(made, list);
-	/* Empty space up to the list of chunks, which starts at a fixed place. */
-	HRESULT status = VFW_E_BUFFER_OVERFLOW;
-	if (made->used + 8 + 12 <= HEADER_BYTES) {
-		const DWORD padding = open_chunk(made, ckidAVIPADDING);
-		made->used = HEADER_BYTES - 12;
-		close_chunk(made, padding);
-		add_word(made, FOURCC_LIST);
-		add_word(made, (DWORD)(self->position - HEADER_BYTES + 4));
-		add_word(made, listtypeAVIMOVIE);
-		status = put(self, file, 0, made->bytes, HEADER_BYTES);
-	}
-	LocalFree(made);
+			add_stream(to, input_at(self, at));
+	close_chunk(to, list);
+}
+
+/* The size the header will have, with empty space up to the list of chunks. */
+static void measure_header(mixer *self)
+{
+	header counted = {0};
+	add_header(&counted, self);
+	self->header = (counted.used + 8 + 12 + HEADER_STEP - 1) / HEADER_STEP * HEADER_STEP;
+}
+
+static HRESULT write_header(mixer *self, IStream *file)
+{
+	header made = {LocalAlloc(LPTR, self->header), self->header, 0};
+	if (!made.bytes)
+		return E_OUTOFMEMORY;
+	add_header(&made, self);
+	const DWORD padding = open_chunk(&made, ckidAVIPADDING);
+	made.used = self->header - 12;
+	close_chunk(&made, padding);
+	add_word(&made, FOURCC_LIST);
+	add_word(&made, (DWORD)(self->first_list_end - self->header + 4));
+	add_word(&made, listtypeAVIMOVIE);
+	const HRESULT status = put(self, file, 0, made.bytes, self->header);
+	LocalFree(made.bytes);
 	return status;
 }
 
@@ -277,7 +289,7 @@ static HRESULT write_chunk(mixer *self, input *from, const BYTE *bytes, DWORD si
 	if (self->position + size + 9 + (self->used + 1ull) * sizeof(index_entry) > LARGEST_FILE)
 		return HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE);
 	/* The index counts from the word that names the list. */
-	if (!keep_index(self, (index_entry){head[0], key ? KEY_FRAME : 0, (DWORD)(self->position - HEADER_BYTES + 4), size}))
+	if (!keep_index(self, (index_entry){head[0], key ? KEY_FRAME : 0, (DWORD)(self->position - self->header + 4), size}))
 		return E_OUTOFMEMORY;
 	if ((status = emit(self, self->position, head, sizeof head)) != S_OK || (status = emit(self, self->position + sizeof head, bytes, size)) != S_OK ||
 		((size & 1) && (status = emit(self, self->position + sizeof head + size, "", 1)) != S_OK)) {
@@ -291,12 +303,19 @@ static HRESULT write_chunk(mixer *self, input *from, const BYTE *bytes, DWORD si
 	return S_OK;
 }
 
+/* Nothing is in the file yet but the header, whose size is known from here on. */
+static void start_file(mixer *self)
+{
+	measure_header(self);
+	self->position = self->first_end = self->first_list_end = self->header;
+}
+
 static HRESULT begin(mixer *self)
 {
 	if (self->begun)
 		return S_OK;
-	self->position = HEADER_BYTES;
-	const HRESULT status = write_header(self, NULL, 0);
+	start_file(self);
+	const HRESULT status = write_header(self, NULL);
 	self->begun = status == S_OK;
 	return status;
 }
@@ -304,16 +323,17 @@ static HRESULT begin(mixer *self)
 static HRESULT finish(mixer *self, IStream *file)
 {
 	const DWORD head[2] = {ckidAVINEWINDEX, self->used * (DWORD)sizeof(index_entry)};
-	HRESULT status = S_OK;
 	if (self->done)
 		return S_OK;
 	self->done = TRUE;
 	if (!self->begun)
-		self->position = HEADER_BYTES;
-	status = put(self, file, self->position, head, sizeof head);
+		start_file(self);
+	HRESULT status = put(self, file, self->position, head, sizeof head);
 	if (status == S_OK)
 		status = put(self, file, self->position + sizeof head, self->index, head[1]);
-	return status == S_OK ? write_header(self, file, sizeof head + head[1]) : status;
+	self->first_list_end = self->position;
+	self->first_end = self->position + sizeof head + head[1];
+	return status == S_OK ? write_header(self, file) : status;
 }
 
 /* ---- the inputs ---- */
@@ -433,7 +453,7 @@ static HRESULT mixer_pause(filter *self)
 	mixer *const mine = (mixer *)self;
 	int number = 0;
 	mine->begun = mine->done = FALSE;
-	mine->position = HEADER_BYTES;
+	mine->position = 0;
 	mine->used = 0;
 	for (ULONG index = 0; index < inputs(mine); ++index) {
 		input *const from = input_at(mine, index);
