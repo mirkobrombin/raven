@@ -6,7 +6,7 @@
 
 #define WT_PACKET 0x7ff0
 #define WT_PROXIMITY 0x7ff5
-enum { CONTEXT = 1, STATUS = 2, CHANGED = 8, SERIAL = 0x10, CURSOR = 0x20, BUTTONS = 0x40, X = 0x80, Y = 0x100, PRESSURE = 0x400, ORIENTATION = 0x1000 };
+enum { PACKET_CONTEXT = 1, STATUS = 2, CHANGED = 8, SERIAL = 0x10, CURSOR = 0x20, BUTTONS = 0x40, X = 0x80, Y = 0x100, PRESSURE = 0x400, ORIENTATION = 0x1000 };
 
 struct context {
 	char name[40];
@@ -90,7 +90,7 @@ static void check_tablet(void)
 static void open_contexts(void)
 {
 	about.options |= 4;
-	about.items = CONTEXT | STATUS | CHANGED | SERIAL | CURSOR | BUTTONS | X | Y | PRESSURE | ORIENTATION;
+	about.items = PACKET_CONTEXT | STATUS | CHANGED | SERIAL | CURSOR | BUTTONS | X | Y | PRESSURE | ORIENTATION;
 	about.mode = 0;
 	about.out_extent[1] = -about.out_extent[1];
 	second = about;
