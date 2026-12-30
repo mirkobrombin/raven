@@ -3,6 +3,8 @@
 #include <windows.h>
 #include <commctrl.h>
 
+#include "sixth_controls.h"
+
 static HWND list;
 static int row, header;
 
@@ -63,26 +65,6 @@ static HWND make_list(HWND panel)
 	list = CreateWindowExW(0, WC_LISTVIEWW, NULL, WS_CHILD | WS_VISIBLE | LVS_REPORT | LVS_NOCOLUMNHEADER, 0, 0, 200, 300, panel, NULL, NULL, NULL);
 	tell(LVM_INSERTCOLUMNW, 0, (LPARAM)&column);
 	return list;
-}
-
-/* The sixth version of the controls, which a program asks for in its manifest. */
-static HANDLE sixth_version(void)
-{
-	static const char text[] = "<assembly xmlns=\"urn:schemas-microsoft-com:asm.v1\" manifestVersion=\"1.0\"><dependency><dependentAssembly>"
-		"<assemblyIdentity type=\"win32\" name=\"Microsoft.Windows.Common-Controls\" version=\"6.0.0.0\" processorArchitecture=\"*\" "
-		"publicKeyToken=\"6595b64144ccf1df\" language=\"*\"/></dependentAssembly></dependency></assembly>";
-	WCHAR directory[MAX_PATH], path[MAX_PATH];
-	DWORD written;
-	if (!GetTempPathW(MAX_PATH, directory) || !GetTempFileNameW(directory, L"grp", 0, path))
-		return INVALID_HANDLE_VALUE;
-	HANDLE file = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
-	WriteFile(file, text, sizeof(text) - 1, &written, NULL);
-	CloseHandle(file);
-	ACTCTXW context = {sizeof(context)};
-	context.lpSource = path;
-	HANDLE made = CreateActCtxW(&context);
-	DeleteFileW(path);
-	return made;
 }
 
 /* The group of A, B and C over that of D; the names are the order in which the items came. */

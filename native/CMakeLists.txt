@@ -7547,7 +7547,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_custom_command(OUTPUT ${wheel_controls_client}
                         COMMAND ${webservices_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${webservices_entry},--no-insert-timestamp
                             -o ${wheel_controls_client} ${LOADER_SOURCES}/wheel_controls_client.c -lcomctl32 -luser32 -lkernel32
-                        DEPENDS ${LOADER_SOURCES}/wheel_controls_client.c VERBATIM)
+                        DEPENDS ${LOADER_SOURCES}/wheel_controls_client.c ${LOADER_SOURCES}/sixth_controls.h VERBATIM)
                     add_custom_target(wheel_controls_fixture${width} ALL DEPENDS ${wheel_controls_client})
                     add_test(NAME native_wheel_controls_x${width} COMMAND raven --run-process --execution=native --timeout-ms=20000 ${wheel_controls_client})
                     set_tests_properties(native_wheel_controls_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
@@ -7555,7 +7555,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_custom_command(OUTPUT ${list_groups_client}
                         COMMAND ${webservices_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${webservices_entry},--no-insert-timestamp
                             -o ${list_groups_client} ${LOADER_SOURCES}/list_groups_client.c -lcomctl32 -luser32 -lgdi32 -lkernel32
-                        DEPENDS ${LOADER_SOURCES}/list_groups_client.c VERBATIM)
+                        DEPENDS ${LOADER_SOURCES}/list_groups_client.c ${LOADER_SOURCES}/sixth_controls.h VERBATIM)
                     add_custom_target(list_groups_fixture${width} ALL DEPENDS ${list_groups_client})
                     add_test(NAME native_list_groups_x${width} COMMAND raven --run-process --execution=native --timeout-ms=20000 ${list_groups_client})
                     set_tests_properties(native_list_groups_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
