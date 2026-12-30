@@ -89,12 +89,12 @@ int raven_entry(void)
 		FAILED(ID2D1Factory_CreateWicBitmapRenderTarget(factory, pixels, &properties, &target)))
 		return 1;
 	if (FAILED(ID2D1RenderTarget_CreateSolidColorBrush(target, &red, NULL, &paint)) || FAILED(ID2D1RenderTarget_CreateSolidColorBrush(target, &half, NULL, &veil)) ||
-		FAILED(ID2D1RenderTarget_CreateGradientStopCollection(target, stops, 2, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP, &collection)) ||
+		FAILED(target->lpVtbl->CreateGradientStopCollection(target, stops, 2, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP, &collection)) ||
 		FAILED(ID2D1RenderTarget_CreateLinearGradientBrush(target, &across, NULL, collection, &gradient)) ||
 		FAILED(ID2D1RenderTarget_CreateBitmap(target, four, mask, 16, &format, &cover)) ||
 		FAILED(ID2D1RenderTarget_CreateBitmap(target, four, colors, 16, &format, &picture)) ||
-		FAILED(ID2D1RenderTarget_CreateBitmapBrush(target, cover, NULL, NULL, &by_cover)) ||
-		FAILED(ID2D1RenderTarget_CreateBitmapBrush(target, picture, NULL, NULL, &by_picture)) ||
+		FAILED(target->lpVtbl->CreateBitmapBrush(target, cover, NULL, NULL, &by_cover)) ||
+		FAILED(target->lpVtbl->CreateBitmapBrush(target, picture, NULL, NULL, &by_picture)) ||
 		FAILED(ID2D1Factory_CreateRectangleGeometry(factory, &inside, &shape)))
 		return 2;
 	if (!follows_path(factory))
