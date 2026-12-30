@@ -314,8 +314,13 @@ static HWND create_dialog(HINSTANCE instance, const void *resource, HWND owner, 
 			top = work.top + (work.bottom - work.top - height) / 2;
 		}
 	} else {
-		POINT origin = {MulDiv(x, state->base_x, 4) + frame.left, MulDiv(y, state->base_y, 8) + frame.top};
-		/* The template's position is in the owner's client area, except with DS_ABSALIGN, unless it is a child, whose coordinates are its parent's already. */
+		/* The template says where the corner of the dialog's window is, from the corner of its owner's client area, except with DS_ABSALIGN. A
+		 * child's coordinates are its parent's already. */
+		POINT origin = {MulDiv(x, state->base_x, 4), MulDiv(y, state->base_y, 8)};
+		if (style & WS_CHILD) {
+			origin.x += frame.left;
+			origin.y += frame.top;
+		}
 		if (owner && !(style & (WS_CHILD | DS_ABSALIGN)))
 			ClientToScreen(owner, &origin);
 		left = origin.x;
