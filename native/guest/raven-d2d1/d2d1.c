@@ -7617,6 +7617,7 @@ static void system_pixels(struct effect *effect, float *pixels, size_t count)
 /* What a system effect covers: a crop its rectangle of its input, a flood everything, one that puts images together all of them, any other its input. */
 static BOOL system_bounds(struct effect *effect, const struct link *inputs, UINT32 count, D2D1_RECT_L *bounds, int depth)
 {
+	struct neighbourhood around;
 	struct placement placed;
 	UINT32 input;
 	*bounds = nothing;
@@ -7636,6 +7637,10 @@ static BOOL system_bounds(struct effect *effect, const struct link *inputs, UINT
 		return FALSE;
 	if (placement_of(effect, &placed))
 		return placement_bounds(&placed, bounds);
+	if (neighbourhood_of(effect, &around)) {
+		neighbourhood_bounds(&around, bounds);
+		return TRUE;
+	}
 	if (same_guid(&effect->clsid, &CLSID_D2D1GaussianBlur) || same_guid(&effect->clsid, &CLSID_D2D1Shadow)) {
 		struct blur_plan plan;
 		blur_plan_of(effect, &plan);
@@ -7658,6 +7663,7 @@ static BOOL system_bounds(struct effect *effect, const struct link *inputs, UINT
 static void system_render(struct effect *effect, const struct link *inputs, UINT32 count, const D2D1_RECT_L *area, float *out, int depth)
 {
 	const size_t pixels = (size_t)rect_width(area) * rect_height(area);
+	struct neighbourhood around;
 	struct placement placed;
 	D2D1_RECT_L covered;
 	if (same_guid(&effect->clsid, &CLSID_D2D1Flood)) {
@@ -7689,6 +7695,10 @@ static void system_render(struct effect *effect, const struct link *inputs, UINT
 		return;
 	if (placement_of(effect, &placed)) {
 		placement_render(&placed, &inputs[0], area, out, depth);
+		return;
+	}
+	if (neighbourhood_of(effect, &around)) {
+		neighbourhood_render(&around, &inputs[0], area, out, depth);
 		return;
 	}
 	if (same_guid(&effect->clsid, &CLSID_D2D1GaussianBlur) || same_guid(&effect->clsid, &CLSID_D2D1Shadow)) {

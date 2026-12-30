@@ -812,3 +812,28 @@ static void neighbourhood_pixel(const struct neighbourhood *around, const float 
 			out[channel] = clamp01(out[channel]);
 	}
 }
+
+static void neighbourhood_render(const struct neighbourhood *around, const struct link *input, const D2D1_RECT_L *area, float *out, int depth)
+{
+	D2D1_RECT_L held, made;
+	float *pixels;
+	LONG x, y;
+	if (!link_bounds(input, &held, depth))
+		return;
+	made = held;
+	neighbourhood_bounds(around, &made);
+	made = rect_intersect(&made, area);
+	if (rect_empty(&made))
+		return;
+	{
+		const D2D1_RECT_L needed = {made.left - around->left - 1, made.top - around->top - 1, made.right + around->right + 1, made.bottom + around->bottom + 1};
+		held = rect_intersect(&held, &needed);
+	}
+	if (rect_empty(&held) || (UINT64)rect_width(&held) * rect_height(&held) > RENDER_PIXELS || !(pixels = plane_alloc(&held)))
+		return;
+	link_render(input, &held, pixels, depth);
+	for (y = made.top; y < made.bottom; ++y)
+		for (x = made.left; x < made.right; ++x)
+			neighbourhood_pixel(around, pixels, &held, x, y, out + ((size_t)(y - area->top) * rect_width(area) + (x - area->left)) * 4);
+	FREE(pixels);
+}
