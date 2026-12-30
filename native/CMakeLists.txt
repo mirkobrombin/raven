@@ -7445,6 +7445,22 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 add_custom_target(dxinterop_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/raven-dxinterop.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-dxinterop.dll)
                 set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/raven-dxinterop.dll
                     ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-dxinterop.dll)
+                # raven-clinterop.dll, the functions OpenCL shares buffers and textures of Direct3D 10 and 11 with, for each width.
+                set(compute_source ${PROJECT_SOURCE_DIR}/native/guest/raven-clinterop)
+                set(compute_files ${compute_source}/clinterop.def ${compute_source}/clinterop.c ${compute_source}/adapters.c
+                    ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c)
+                add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/raven-clinterop.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-clinterop.dll
+                    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/x86
+                    COMMAND ${RAVEN_DLLTOOL} -d ${compute_source}/ravenhost64.def -l ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-clinterop64.a
+                    COMMAND ${RAVEN_DLLTOOL32} -k -d ${compute_source}/ravenhost32.def -l ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-clinterop32.a
+                    COMMAND ${RAVEN_MINGW64} ${dxcore_flags} -Wl,--entry,DllMain,--no-insert-timestamp -o ${CMAKE_CURRENT_BINARY_DIR}/raven-clinterop.dll
+                        ${compute_files} ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-clinterop64.a -luuid -lkernel32 -lgcc
+                    COMMAND ${RAVEN_MINGW32} ${dxcore_flags} -Wl,--entry,_DllMain@12,--kill-at,--enable-stdcall-fixup,--no-insert-timestamp
+                        -o ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-clinterop.dll ${compute_files} ${CMAKE_CURRENT_BINARY_DIR}/libravenhost-clinterop32.a -luuid -lkernel32 -lgcc
+                    DEPENDS ${compute_files} ${compute_source}/clinterop.h ${compute_source}/ravenhost64.def ${compute_source}/ravenhost32.def VERBATIM)
+                add_custom_target(clinterop_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/raven-clinterop.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-clinterop.dll)
+                set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/raven-clinterop.dll
+                    ${CMAKE_CURRENT_BINARY_DIR}/x86/raven-clinterop.dll)
                 # webservices.dll, the XML reading of the Web Services API, for each width: Raven code on the public headers.
                 set(webservices_source ${PROJECT_SOURCE_DIR}/native/guest/raven-webservices)
                 set(webservices_flags -O2 -Wall -Wno-unused-parameter -ffreestanding -fno-builtin -shared -nostdlib -ffile-prefix-map=${PROJECT_SOURCE_DIR}=raven)
