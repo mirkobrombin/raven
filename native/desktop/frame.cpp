@@ -21,17 +21,17 @@ NativeWindows::FrameLayout NativeWindows::frame_layout(const DesktopWindow &wind
 	// AdjustWindowRect already encodes the border and caption rules; its deltas are the frame thickness.
 	const auto adjusted = adjust_window_rect(metrics, {0, 0, 0, 0}, style, false, window.ex_style);
 	layout.border = -adjusted.left;
-	layout.caption_height = (style & 0xc00000U) == 0xc00000U ? metrics.caption : 0;
-	layout.menu_height = window.menu ? metrics.menu : 0;
+	layout.caption_height = (style & 0xc00000U) == 0xc00000U ? metrics.scaled(metrics.caption) : 0;
+	layout.menu_height = window.menu ? metrics.scaled(metrics.menu) : 0;
 	layout.edge = (style & 0x40000U) || (style & 0xc00000U) == 0x400000U || (style & 0xc00000U) == 0xc00000U;
 	const int32_t border = layout.border;
 	layout.caption = {border, border, width - border, border + std::max(layout.caption_height - 1, 0)};
 	layout.menu_bar = {border, border + layout.caption_height, width - border, border + layout.caption_height + layout.menu_height};
 	// Windows 11 caption buttons are 46 pixels wide and fill the caption; the classic ones are bevelled boxes inside it.
 	const bool modern = themed();
-	const int32_t inset = modern ? 0 : 2;
+	const int32_t inset = modern ? 0 : metrics.scaled(2);
 	const int32_t button_height = std::max(layout.caption.bottom - layout.caption.top - 2 * inset + (modern ? 1 : 0), 0);
-	const int32_t button_width = std::min(modern ? 46 : metrics.button_x, std::max(layout.caption.right - layout.caption.left, 0));
+	const int32_t button_width = std::min(metrics.scaled(modern ? 46 : metrics.button_x), std::max(layout.caption.right - layout.caption.left, 0));
 	int32_t cursor = layout.caption.right - inset;
 	layout.close = layout.maximize = layout.minimize = {0, 0, 0, 0};
 	if (layout.caption_height && (style & 0x80000U)) {
@@ -45,8 +45,9 @@ NativeWindows::FrameLayout NativeWindows::frame_layout(const DesktopWindow &wind
 				layout.minimize = layout.maximize = {0, 0, 0, 0};
 		}
 	}
-	layout.icon = {layout.caption.left + 2, layout.caption.top + (layout.caption.bottom - layout.caption.top - 16) / 2, layout.caption.left + 18,
-		layout.caption.top + (layout.caption.bottom - layout.caption.top - 16) / 2 + 16};
+	const int32_t icon = metrics.scaled(16), icon_left = layout.caption.left + metrics.scaled(2);
+	const int32_t icon_top = layout.caption.top + (layout.caption.bottom - layout.caption.top - icon) / 2;
+	layout.icon = {icon_left, icon_top, icon_left + icon, icon_top + icon};
 	return layout;
 }
 
@@ -68,7 +69,7 @@ uint64_t NativeWindows::nonclient_hit(const DesktopWindow &window,int32_t x,int3
 	if (layout.menu_height && inside(layout.menu_bar)) return menu;
 	// A maximized window cannot be sized from its edges: they answer as plain border.
 	if ((window.style & 0x40000U) && !(window.style & 0x01000000U)) {
-		const int32_t width=outer.right-outer.left,height=outer.bottom-outer.top,corner=layout.border*2+8;
+		const int32_t width=outer.right-outer.left,height=outer.bottom-outer.top,corner=layout.border*2+objects.nonclient_metrics().scaled(8);
 		const bool west=px<layout.border,east=px>=width-layout.border,north=py<layout.border,south=py>=height-layout.border;
 		if (north && px<corner) return top_left;
 		if (north && px>=width-corner) return top_right;
@@ -281,12 +282,13 @@ void NativeWindows::paint_nonclient(uint64_t handle)
 			canvas.edge(rect, color(color_button_highlight), color(color_dark_shadow), color(color_light), color(color_button_shadow));
 			const int32_t cx = (rect.left + rect.right) / 2, cy = (rect.top + rect.bottom) / 2;
 			const auto ink = color(color_menu_text);
+			const int32_t cross = screen.scaled(3), box = screen.scaled(4);
 			if (glyph == 0) {
-				for (int32_t d = -3; d <= 3; ++d) { canvas.set(cx + d, cy + d, ink); canvas.set(cx + d, cy - d, ink); }
+				for (int32_t d = -cross; d <= cross; ++d) { canvas.set(cx + d, cy + d, ink); canvas.set(cx + d, cy - d, ink); }
 			} else if (glyph == 1) {
-				for (int32_t d = -4; d <= 4; ++d) { canvas.set(cx + d, cy - 4, ink); canvas.set(cx + d, cy + 4, ink); canvas.set(cx - 4, cy + d, ink); canvas.set(cx + 4, cy + d, ink); }
+				for (int32_t d = -box; d <= box; ++d) { canvas.set(cx + d, cy - box, ink); canvas.set(cx + d, cy + box, ink); canvas.set(cx - box, cy + d, ink); canvas.set(cx + box, cy + d, ink); }
 			} else {
-				for (int32_t d = -3; d <= 3; ++d) canvas.set(cx + d, cy + 4, ink);
+				for (int32_t d = -cross; d <= cross; ++d) canvas.set(cx + d, cy + box, ink);
 			}
 		};
 		button(layout.close, 0);
@@ -368,17 +370,19 @@ void NativeWindows::paint_caption_buttons(uint64_t handle, const DesktopWindow &
 			canvas.fill(rect, dark ? (pressed ? shade(0x3a, 0x3a, 0x3a) : shade(0x2d, 0x2d, 0x2d)) : pressed ? shade(0xdc, 0xe0, 0xe5) : shade(0xe3, 0xe7, 0xec));
 		}
 		const double cx = (rect.left + rect.right) / 2.0, cy = (rect.top + rect.bottom) / 2.0;
+		// The glyphs are ten pixels wide with lines of one.
+		const double unit = objects.nonclient_metrics().dpi / 96.0, far = 5 * unit, near = 3 * unit;
 		if (hit == 20) {
-			shapes.segment(cx - 5, cy - 5, cx + 5, cy + 5, 1, glyph);
-			shapes.segment(cx + 5, cy - 5, cx - 5, cy + 5, 1, glyph);
+			shapes.segment(cx - far, cy - far, cx + far, cy + far, unit, glyph);
+			shapes.segment(cx + far, cy - far, cx - far, cy + far, unit, glyph);
 		} else if (hit == 9 && maximized) {
-			shapes.rounded(cx - 5, cy - 3, cx + 3, cy + 5, 1, std::nullopt, glyph);
-			shapes.segment(cx - 3, cy - 5, cx + 5, cy - 5, 1, glyph);
-			shapes.segment(cx + 5, cy - 5, cx + 5, cy + 3, 1, glyph);
+			shapes.rounded(cx - far, cy - near, cx + near, cy + far, unit, std::nullopt, glyph);
+			shapes.segment(cx - near, cy - far, cx + far, cy - far, unit, glyph);
+			shapes.segment(cx + far, cy - far, cx + far, cy + near, unit, glyph);
 		} else if (hit == 9) {
-			shapes.rounded(cx - 5, cy - 5, cx + 5, cy + 5, 1, std::nullopt, glyph);
+			shapes.rounded(cx - far, cy - far, cx + far, cy + far, unit, std::nullopt, glyph);
 		} else {
-			shapes.segment(cx - 5, cy, cx + 5, cy, 1, glyph);
+			shapes.segment(cx - far, cy, cx + far, cy, unit, glyph);
 		}
 	};
 	button(layout.close, 20);
@@ -432,7 +436,7 @@ void NativeWindows::paint_modern_frame(uint64_t handle, const DesktopWindow &win
 				break;
 			const auto [label, mnemonic] = menu_label(menu->items[index].text);
 			if (open_menu_item && open_menu_window == handle && *open_menu_item == index)
-				shapes.rounded(rect.left + 1, rect.top + 2, rect.right - 1, rect.bottom - 2, 4, dark ? shade(0x3a, 0x3a, 0x3a) : shade(0xe0, 0xe4, 0xea),
+				shapes.rounded(rect.left + 1, rect.top + 2, rect.right - 1, rect.bottom - 2, screen.scaled(4), dark ? shade(0x3a, 0x3a, 0x3a) : shade(0xe0, 0xe4, 0xea),
 					std::nullopt);
 			draw_text(renderer, font, canvas, label, rect.left + screen.scaled(8), rect.top + (rect.bottom - rect.top - metrics.height) / 2,
 				(menu->items[index].state & 3) ? (dark ? shade(0x6e, 0x6e, 0x6e) : shade(0xa0, 0xa0, 0xa0)) : dark ? shade(0xff, 0xff, 0xff)

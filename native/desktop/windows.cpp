@@ -2759,8 +2759,9 @@ uint64_t NativeWindows::default_message(std::span<const uint64_t> args)
 		for (size_t index=0;index<4;++index)
 			put(rect,index*4,uint32_t(int32_t(read(rect,index*4,4))-edges[index]),4);
 		// Scroll bars sit between the edge and the client area on the right and bottom.
-		if (window->style & 0x200000U) put(rect,8,uint32_t(int32_t(read(rect,8,4))-objects.nonclient_metrics().scroll_width),4);
-		if (window->style & 0x100000U) put(rect,12,uint32_t(int32_t(read(rect,12,4))-objects.nonclient_metrics().scroll_width),4);
+		const auto bar=objects.nonclient_metrics().scaled(objects.nonclient_metrics().scroll_width);
+		if (window->style & 0x200000U) put(rect,8,uint32_t(int32_t(read(rect,8,4))-bar),4);
+		if (window->style & 0x100000U) put(rect,12,uint32_t(int32_t(read(rect,12,4))-bar),4);
 		process.write_memory(args[3],rect);
 		return 0;
 	}

@@ -36,7 +36,8 @@ NativeWindows::ScrollGeometry NativeWindows::scroll_geometry(const DesktopWindow
 		return geometry;
 	geometry.present = true;
 	geometry.vertical = bar == 1;
-	const int32_t thickness = objects.nonclient_metrics().scroll_width, arrow_size = objects.nonclient_metrics().scroll_height;
+	const auto &metrics = objects.nonclient_metrics();
+	const int32_t thickness = metrics.scaled(metrics.scroll_width), arrow_size = metrics.scaled(metrics.scroll_height);
 	const int32_t left = window.x, top = window.y, right = window.x + window.width, bottom = window.y + window.height;
 	if (geometry.vertical)
 		geometry.bar = {right, top, right + thickness, bottom};
@@ -339,7 +340,7 @@ void NativeWindows::register_scroll_api(ApiRegistry &registry)
 		std::memcpy(bytes.data(), &size, 4);
 		const int32_t box[4] = {geometry.bar.left, geometry.bar.top, geometry.bar.right, geometry.bar.bottom};
 		std::memcpy(bytes.data() + 4, box, 16);
-		const int32_t line_button = objects.nonclient_metrics().scroll_height;
+		const int32_t line_button = objects.nonclient_metrics().scaled(objects.nonclient_metrics().scroll_height);
 		std::memcpy(bytes.data() + 20, &line_button, 4);
 		const int32_t thumb_start = geometry.has_thumb ? (geometry.vertical ? geometry.thumb.top - geometry.bar.top : geometry.thumb.left - geometry.bar.left) : 0;
 		const int32_t thumb_end = geometry.has_thumb ? (geometry.vertical ? geometry.thumb.bottom - geometry.bar.top : geometry.thumb.right - geometry.bar.left) : 0;
@@ -450,7 +451,7 @@ void NativeWindows::paint_scrollbars(uint64_t root)
 			}
 		}
 		// Where both bars meet, the corner box takes the face color.
-		const int32_t thickness = objects.nonclient_metrics().scroll_width;
+		const int32_t thickness = objects.nonclient_metrics().scaled(objects.nonclient_metrics().scroll_width);
 		if ((window->style & ws_hscroll) && (window->style & ws_vscroll))
 			canvas.fill(shifted({window->x + window->width, window->y + window->height, window->x + window->width + thickness, window->y + window->height + thickness}),
 				themed() ? 0xf9f9f9 : color(color_button_face));
