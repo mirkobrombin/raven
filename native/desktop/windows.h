@@ -453,6 +453,9 @@ private:
 	// A message to a window of another process: the owner's answer, or nothing when it gave none in time.
 	std::optional<uint64_t> send_foreign(uint64_t window,uint32_t message,uint64_t wparam,uint64_t lparam,std::chrono::milliseconds timeout);
 	void import_foreign_frames();
+	void lay_foreign_frame(uint64_t handle,std::chrono::steady_clock::time_point now);
+	// Lays the last frames other processes drew in the windows under `root` over it again.
+	void lay_foreign_again(uint64_t root);
 	// What flush_dirty shows, without the focus change it settles first.
 	void present_dirty(bool force = false);
 	// When to look again for frames of other processes: at `limit`, or 8 ms after the last look while one draws into a window.

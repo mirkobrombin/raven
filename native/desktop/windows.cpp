@@ -369,6 +369,8 @@ void NativeWindows::present(uint64_t handle, bool force)
 	const auto part=std::exchange(presenting,std::nullopt);
 	handle=objects.window_root(handle);
 	if (!handle) throw uint32_t(1400);
+	// A window shown as soon as it is painted, by UpdateWindow or EndPaint, keeps what other processes drew in it as well.
+	if (dirty_roots.contains(handle)) lay_foreign_again(handle);
 	dirty_roots.erase(handle);
 	dirty_areas.erase(handle);
 	dirty_whole.erase(handle);
@@ -969,40 +971,55 @@ void NativeWindows::import_foreign_frames()
 		const bool redraw=drawn && dirty_roots.contains(objects.window_root(handle));
 		if (!poll && !redraw) continue;
 		if (poll && !redraw && !every && !drawn) continue;
-		auto &seen=foreign_frames[handle];
-		if (redraw) seen=0;
-		take_foreign_frame(handle,seen,[&](const uint8_t *pixels,uint32_t width,uint32_t height) {
-			const auto root=objects.window_root(handle);
-			if (!root) return;
-			// A browser's compositor hands a window frames of plain black before it has anything to show: first, and again while a page
-			// it navigates to loads. Only a frame with something on it counts as drawn. Black frames are left out, so the old page stays
-			// until the new one paints, as the browser keeps it, however long the network takes; a window never drawn waits four seconds.
-			bool black=true;
-			for (size_t at=0;at<size_t(width)*height*4 && black;at+=4)
-				black=!(pixels[at] | pixels[at+1] | pixels[at+2]);
-			if (!black) { foreign_content.insert(handle); foreign_black.erase(handle); }
-			else if (foreign_content.contains(handle) || now-foreign_black.try_emplace(handle,now).first->second<std::chrono::seconds(4)) return;
-			surface_dc(root);
-			const auto *top=std::as_const(objects).window(root);
-			const auto *window=std::as_const(objects).window(handle);
-			const auto *bitmap=top ? objects.bitmap(top->bitmap) : nullptr;
-			if (!window || !bitmap || !bitmap->shared) return;
-			// The client origin inside the root's surface: window positions are on the screen, children's included.
-			const int64_t x=int64_t(window->x)-top->outer.left,y=int64_t(window->y)-top->outer.top;
-			const auto stride=size_t(bitmap->width)*4;
-			auto target=bitmap->shared->data();
-			const auto columns=std::min<int64_t>({int64_t(width),int64_t(window->width),int64_t(bitmap->width)-x});
-			for (int64_t row=0; row<int64_t(height) && row<window->height && y+row<int64_t(bitmap->height); ++row) {
-				if (y+row<0 || x<0 || columns<=0) continue;
-				auto *line=target+size_t(y+row)*stride+size_t(x)*4;
-				std::memcpy(line,pixels+size_t(row)*width*4,size_t(columns)*4);
-				for (int64_t column=0; column<columns; ++column) line[column*4+3]=0xff;
-			}
-			dirty_roots.insert(root);
-			dirty_whole.insert(root);
-		});
+		if (redraw) foreign_frames[handle]=0;
+		lay_foreign_frame(handle,now);
 	}
 	import_guest_frames(poll);
+}
+
+void NativeWindows::lay_foreign_again(uint64_t root)
+{
+	const auto now=std::chrono::steady_clock::now();
+	for (auto &[handle,seen] : foreign_frames)
+		if (seen && objects.window_root(handle)==root) {
+			seen=0;
+			lay_foreign_frame(handle,now);
+		}
+	import_guest_frames(false);
+}
+
+void NativeWindows::lay_foreign_frame(uint64_t handle,std::chrono::steady_clock::time_point now)
+{
+	take_foreign_frame(handle,foreign_frames[handle],[&](const uint8_t *pixels,uint32_t width,uint32_t height) {
+		const auto root=objects.window_root(handle);
+		if (!root) return;
+		// A browser's compositor hands a window frames of plain black before it has anything to show: first, and again while a page
+		// it navigates to loads. Only a frame with something on it counts as drawn. Black frames are left out, so the old page stays
+		// until the new one paints, as the browser keeps it, however long the network takes; a window never drawn waits four seconds.
+		bool black=true;
+		for (size_t at=0;at<size_t(width)*height*4 && black;at+=4)
+			black=!(pixels[at] | pixels[at+1] | pixels[at+2]);
+		if (!black) { foreign_content.insert(handle); foreign_black.erase(handle); }
+		else if (foreign_content.contains(handle) || now-foreign_black.try_emplace(handle,now).first->second<std::chrono::seconds(4)) return;
+		surface_dc(root);
+		const auto *top=std::as_const(objects).window(root);
+		const auto *window=std::as_const(objects).window(handle);
+		const auto *bitmap=top ? objects.bitmap(top->bitmap) : nullptr;
+		if (!window || !bitmap || !bitmap->shared) return;
+		// The client origin inside the root's surface: window positions are on the screen, children's included.
+		const int64_t x=int64_t(window->x)-top->outer.left,y=int64_t(window->y)-top->outer.top;
+		const auto stride=size_t(bitmap->width)*4;
+		auto target=bitmap->shared->data();
+		const auto columns=std::min<int64_t>({int64_t(width),int64_t(window->width),int64_t(bitmap->width)-x});
+		for (int64_t row=0; row<int64_t(height) && row<window->height && y+row<int64_t(bitmap->height); ++row) {
+			if (y+row<0 || x<0 || columns<=0) continue;
+			auto *line=target+size_t(y+row)*stride+size_t(x)*4;
+			std::memcpy(line,pixels+size_t(row)*width*4,size_t(columns)*4);
+			for (int64_t column=0; column<columns; ++column) line[column*4+3]=0xff;
+		}
+		dirty_roots.insert(root);
+		dirty_whole.insert(root);
+	});
 }
 
 void NativeWindows::update_warp_lock(bool warped)
