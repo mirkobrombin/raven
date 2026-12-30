@@ -142,10 +142,14 @@ static void hear(const MSG *message)
 
 int raven_entry(void)
 {
+	WNDCLASSW definition = {0};
 	MSG message;
 	if (!find_calls())
 		return 1;
-	window = CreateWindowExW(0, L"Static", L"wintab", WS_POPUP | WS_VISIBLE, 0, 0, 64, 96, NULL, NULL, GetModuleHandleW(NULL), NULL);
+	definition.lpfnWndProc = DefWindowProcW;
+	definition.lpszClassName = L"raven.wintab";
+	RegisterClassW(&definition);
+	window = CreateWindowExW(0, definition.lpszClassName, L"wintab", WS_POPUP | WS_VISIBLE, 0, 0, 64, 96, NULL, NULL, GetModuleHandleW(NULL), NULL);
 	if (!window)
 		return 2;
 	check_tablet();
