@@ -152,3 +152,57 @@ static enum image32_status read_sites(struct image *image)
 	qsort(image->sites, image->site_count, sizeof(image->sites[0]), by_value);
 	return image32_done;
 }
+
+/* Whether any of the length bytes at an RVA belongs to a relocated address. */
+static int relocated(const struct image *image, uint32_t rva, uint32_t length)
+{
+	uint32_t first = rva < 3 ? 0 : rva - 3;
+	size_t low = 0, high = image->site_count;
+	while (low < high) {
+		size_t middle = low + (high - low) / 2;
+		if (image->sites[middle] < first)
+			low = middle + 1;
+		else
+			high = middle;
+	}
+	return low < image->site_count && image->sites[low] < (uint64_t)rva + length;
+}
+
+/* The sum of the file's 16-bit words with the carries added back, plus the file's size. */
+static uint32_t checksum(const unsigned char *data, size_t size)
+{
+	uint32_t sum = 0;
+	for (size_t at = 0; at + 1 < size; at += 2) {
+		sum += get_16(data + at);
+		sum = (sum & 0xffff) + (sum >> 16);
+	}
+	if (size & 1)
+		sum += data[size - 1];
+	sum = (sum & 0xffff) + (sum >> 16);
+	return sum + (uint32_t)size;
+}
+
+enum image32_status image32_normalize(unsigned char *data, size_t size, uint32_t base, uint32_t stamp, int with_checksum)
+{
+	struct image image;
+	if (!parse(&image, data, size))
+		return image32_foreign;
+	if (base != image.base) {
+		enum image32_status status = read_sites(&image);
+		if (status != image32_done)
+			return status;
+		for (size_t index = 0; index < image.site_count; index++) {
+			size_t at = locate(&image, image.sites[index], 4);
+			/* A site listed twice still moves once. */
+			if (at != nowhere && (!index || image.sites[index] != image.sites[index - 1]))
+				put_32(data + at, get_32(data + at) + base - image.base);
+		}
+		free(image.sites);
+	}
+	put_32(data + image.optional + 28, base);
+	put_32(data + image.stamp, stamp);
+	put_32(data + image.optional + 64, 0);
+	if (with_checksum)
+		put_32(data + image.optional + 64, checksum(data, size));
+	return image32_done;
+}
