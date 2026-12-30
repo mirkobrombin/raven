@@ -1,4 +1,5 @@
 #include "wayland.h"
+#include "output_layout.h"
 #include "wayland_cursor.h"
 #include "wayland_frames.h"
 #include "wayland_text_input.h"
@@ -789,20 +790,28 @@ struct WaylandPresentation::State {
 		return selected;
 	}
 
-	// A size in the compositor's units in the pixels of the program. That of the main output is known exactly.
-	std::pair<int32_t,int32_t> in_pixels(int32_t width,int32_t height) const {
-		if (density==1) return {width,height};
-		const auto *main=main_output();
-		if (!main || main->density()!=density) return {zoomed(width,density),zoomed(height,density)};
-		const auto [across,down]=main->pixels();
-		return {width==main->current.width ? across : zoomed(width,density),height==main->current.height ? down : zoomed(height,density)};
+	// The density the program draws for on an output.
+	double density_on(const Output &) const { return density; }
+
+	// A size in the compositor's units in pixels of that density. That of an output is known exactly.
+	std::pair<int32_t,int32_t> in_pixels(int32_t width,int32_t height,double dense) const {
+		if (dense==1) return {width,height};
+		std::pair pixels{zoomed(width,dense),zoomed(height,dense)};
+		for (const auto &[name,output] : outputs) {
+			(void)name;
+			if (output->current.width<=0 || output->density()!=dense) continue;
+			const auto [across,down]=output->pixels();
+			if (width==output->current.width) pixels.first=across;
+			if (height==output->current.height) pixels.second=down;
+		}
+		return pixels;
 	}
 
-	// Draws for the pixels of the main output or for the compositor's units; gives the dots per inch.
-	uint32_t draw_for(bool real) {
+	// Draws for the compositor's units or for the pixels of the main output; gives the dots per inch.
+	uint32_t draw_for(uint32_t awareness) {
 		density=1;
 #ifdef RAVEN_WAYLAND_VIEWPORTER
-		if (real) {
+		if (awareness) {
 			connect();
 			if (const auto *main=viewporter ? main_output() : nullptr) density=main->density();
 		}
@@ -813,35 +822,47 @@ struct WaylandPresentation::State {
 	std::optional<std::pair<int32_t,int32_t>> screen_size() const {
 		const auto *selected=main_output();
 		if (!selected) return std::nullopt;
-		return in_pixels(selected->current.width,selected->current.height);
+		return in_pixels(selected->current.width,selected->current.height,density_on(*selected));
 	}
 
-	// The outputs beside the main one, relative to its corner. Those that show the same part of the desktop are one monitor.
-	std::vector<std::array<int32_t,4>> other_screens() const {
-		std::vector<std::array<int32_t,4>> screens;
+	// The monitors of the program, the main one first, where they lie in its pixels. Outputs that show the same part of the desktop are one.
+	struct Monitor { const Output *output; DesktopRect area; };
+	std::vector<Monitor> monitors() const {
+		std::vector<Monitor> found;
 		const auto *main=main_output();
-		if (!main) return screens;
+		if (!main) return found;
+		std::vector<ScaledOutput> places;
+		const auto add=[&](const Output &output) {
+			const auto &place=output.current;
+			const DesktopRect units{place.x,place.y,place.x+place.width,place.y+place.height};
+			if (place.width<=0 || place.height<=0 || std::any_of(places.begin(),places.end(),[&](const auto &known) { return known.units==units; })) return;
+			const auto [width,height]=in_pixels(place.width,place.height,density_on(output));
+			places.push_back({units,width,height,density_on(output)});
+			found.push_back({&output,{}});
+		};
+		add(*main);
 		for (const auto &[name,output] : outputs) {
 			(void)name;
-			const auto &place=output->current;
-			const int32_t x=place.x-main->current.x,y=place.y-main->current.y;
-			const auto [width,height]=in_pixels(place.width,place.height);
-			const auto left=zoomed(x,density),top=zoomed(y,density);
-			const std::array<int32_t,4> screen{left,top,left+width,top+height};
-			if (place.width<=0 || place.height<=0 || (!x && !y) || std::find(screens.begin(),screens.end(),screen)!=screens.end()) continue;
-			screens.push_back(screen);
+			if (output->current.x!=main->current.x || output->current.y!=main->current.y) add(*output);
 		}
+		const auto areas=lay_out(places);
+		for (size_t index=0;index<found.size();++index) found[index].area=areas[index];
+		return found;
+	}
+
+	std::vector<std::array<int32_t,4>> other_screens() const {
+		std::vector<std::array<int32_t,4>> screens;
+		if (outputs.size()<2) return screens;
+		const auto known=monitors();
+		for (size_t index=1;index<known.size();++index)
+			screens.push_back({known[index].area.left,known[index].area.top,known[index].area.right,known[index].area.bottom});
 		return screens;
 	}
 
-	// The output whose corner a program knows, relative to the main one's.
+	// The output whose corner a program knows.
 	wl_output *output_at(int32_t x,int32_t y) const {
-		const auto *main=main_output();
-		for (const auto &[name,output] : outputs) {
-			(void)name;
-			if (main && output->current.width>0 && zoomed(output->current.x-main->current.x,density)==x &&
-				zoomed(output->current.y-main->current.y,density)==y) return output->proxy;
-		}
+		for (const auto &monitor : monitors())
+			if (monitor.area.left==x && monitor.area.top==y) return monitor.output->proxy;
 		return nullptr;
 	}
 
@@ -1528,7 +1549,7 @@ struct WaylandPresentation::State {
 					auto &window=*static_cast<Surface *>(data);
 					// Told apart in the compositor's units, of which one can stand for more than one size in pixels.
 					if (width>0 && height>0 && (width!=zoomed(int32_t(window.width),window.zoom) || height!=zoomed(int32_t(window.height),window.zoom))) {
-						const auto [across,down]=window.host->in_pixels(width,height);
+						const auto [across,down]=window.host->in_pixels(width,height,window.host->density);
 						window.pending_width=uint32_t(across); window.pending_height=uint32_t(down); window.resized=true;
 					} else if (window.zoom!=1) {
 						window.pending_width=window.width; window.pending_height=window.height;
@@ -1640,10 +1661,10 @@ DesktopPresentation WaylandPresentation::callbacks()
 		events.swap(state->pending);
 		for (auto &[handle,surface] : state->surfaces) {
 			if (const auto *output=state->new_output(*surface)) {
-				const auto &main=state->main_output()->current;
 				surface->told=output->proxy;
-				events.push_back({handle,0,0,0,DesktopEventKind::moved,State::zoomed(output->current.x-main.x,state->density),
-					State::zoomed(output->current.y-main.y,state->density)});
+				for (const auto &monitor : state->monitors())
+					if (monitor.output->current.x==output->current.x && monitor.output->current.y==output->current.y)
+						events.push_back({handle,0,0,0,DesktopEventKind::moved,monitor.area.left,monitor.area.top});
 			}
 			// The compositor maximized or restored the window itself, with a shortcut or a move holding its modifier: the program gets
 			// the system command Windows sends when the shell changes a window's state, once, so its style, caption and frame follow.
@@ -1710,7 +1731,7 @@ DesktopPresentation WaylandPresentation::callbacks()
 	result.embed=[this](uint64_t handle,uint64_t host) { state->embed(handle,host); };
 	result.limits=[this](uint64_t handle,std::array<int32_t,4> sizes) { state->limit(handle,sizes); };
 	result.full_screen=[this](uint64_t handle,bool wanted) { state->full_screen(handle,wanted); };
-	result.resolution=[this](bool real) { return state->draw_for(real); };
+	result.resolution=[this](uint32_t awareness) { return state->draw_for(awareness); };
 	result.other_screens=[this] { return state->other_screens(); };
 	result.full_screen_on=[this](uint64_t handle,int32_t x,int32_t y) { state->full_screen_places[handle]={x,y}; };
 	result.screen_mode=[this](std::optional<std::pair<int32_t,int32_t>> mode) { state->mode=mode; };
