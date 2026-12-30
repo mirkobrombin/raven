@@ -174,13 +174,6 @@ static HRESULT STDMETHODCALLTYPE ta_numbers(IDWriteTextAnalyzer *self, IDWriteTe
 	return source && sink ? S_OK : E_INVALIDARG;
 }
 
-static BOOL is_ideograph(WCHAR c)
-{
-	return (c >= 0x2e80 && c <= 0x9fff) || (c >= 0xac00 && c <= 0xd7af) || (c >= 0xf900 && c <= 0xfaff) || (c >= 0xff00 && c <= 0xffef);
-}
-
-static BOOL is_space(WCHAR c) { return c == ' ' || c == '\t' || c == 0x3000 || c == 0x2002 || c == 0x2003 || c == 0x2009; }
-
 static HRESULT STDMETHODCALLTYPE ta_breaks(IDWriteTextAnalyzer *self, IDWriteTextAnalysisSource *source, UINT32 position, UINT32 length,
 	IDWriteTextAnalysisSink *sink)
 {
@@ -206,16 +199,7 @@ static HRESULT STDMETHODCALLTYPE ta_breaks(IDWriteTextAnalyzer *self, IDWriteTex
 	}
 	/* The condition between two characters is written on both sides of it. */
 	for (at = 0; at + 1 < length; ++at) {
-		const WCHAR c = text[at], next = text[at + 1];
-		DWRITE_BREAK_CONDITION condition = DWRITE_BREAK_CONDITION_MAY_NOT_BREAK;
-		if ((c == '\r' && next != '\n') || c == '\n' || c == 0x2028 || c == 0x2029 || c == 0x0b || c == 0x0c || c == 0x85)
-			condition = DWRITE_BREAK_CONDITION_MUST_BREAK;
-		else if (c == '\r')
-			condition = DWRITE_BREAK_CONDITION_MAY_NOT_BREAK;
-		else if (is_space(next) || c == 0xa0 || next == 0xa0 || c == 0x2060 || next == 0x2060)
-			condition = DWRITE_BREAK_CONDITION_MAY_NOT_BREAK;
-		else if (is_space(c) || c == '-' || c == 0xad || c == 0x200b || is_ideograph(c) || is_ideograph(next))
-			condition = DWRITE_BREAK_CONDITION_CAN_BREAK;
+		const DWRITE_BREAK_CONDITION condition = break_between(text[at], text[at + 1]);
 		points[at].breakConditionAfter = (UINT8)condition;
 		points[at + 1].breakConditionBefore = (UINT8)condition;
 	}

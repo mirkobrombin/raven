@@ -101,6 +101,29 @@ static void free_lines(TextLayout *layout)
 	layout->line_count = 0;
 }
 
+static BOOL is_ideograph(WCHAR c)
+{
+	return (c >= 0x2e80 && c <= 0x9fff) || (c >= 0xac00 && c <= 0xd7af) || (c >= 0xf900 && c <= 0xfaff) || (c >= 0xff00 && c <= 0xffef);
+}
+
+static BOOL is_space(WCHAR c) { return c == ' ' || c == '\t' || c == 0x3000 || c == 0x2002 || c == 0x2003 || c == 0x2009; }
+
+static BOOL is_newline(WCHAR c) { return c == '\n' || c == '\r' || c == 0x0b || c == 0x0c || c == 0x85 || c == 0x2028 || c == 0x2029; }
+
+/* Whether a line may, must or may not end between two neighbouring characters. A program's object stands in the text as U+FFFC. */
+static DWRITE_BREAK_CONDITION break_between(WCHAR c, WCHAR next)
+{
+	if (c == '\r' && next == '\n')
+		return DWRITE_BREAK_CONDITION_MAY_NOT_BREAK;
+	if (is_newline(c))
+		return DWRITE_BREAK_CONDITION_MUST_BREAK;
+	if (is_space(next) || is_newline(next) || c == 0xa0 || next == 0xa0 || c == 0x2060 || next == 0x2060)
+		return DWRITE_BREAK_CONDITION_MAY_NOT_BREAK;
+	if (is_space(c) || c == '-' || c == 0xad || c == 0x200b || is_ideograph(c) || is_ideograph(next) || c == 0xfffc || next == 0xfffc)
+		return DWRITE_BREAK_CONDITION_CAN_BREAK;
+	return DWRITE_BREAK_CONDITION_MAY_NOT_BREAK;
+}
+
 static HRESULT STDMETHODCALLTYPE tl_query(IDWriteTextLayout *self, REFIID iid, void **out)
 {
 	TextLayout *layout = LAYOUT_OF(self);
@@ -540,11 +563,10 @@ static BOOL build_run(TextLayout *layout, UINT32 start, UINT32 end, TextRun *run
 	return TRUE;
 }
 
-/* Does the character before `position` allow a line to end there? */
+/* May a line end after the character at `position`? */
 static BOOL can_break_after(const TextLayout *layout, UINT32 position)
 {
-	WCHAR c = layout->text[position];
-	return c == ' ' || c == '\t' || c == '-' || c == 0x200b;
+	return position + 1 >= layout->length || break_between(layout->text[position], layout->text[position + 1]) != DWRITE_BREAK_CONDITION_MAY_NOT_BREAK;
 }
 
 static void relayout(TextLayout *layout)
