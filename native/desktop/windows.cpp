@@ -2989,9 +2989,7 @@ uint64_t NativeWindows::create(std::span<const uint64_t> args)
 			// that the WM_ACTIVATE handler put on a control stays there; a handler that set none leaves it to the window, as in Wine,
 			// unless it disabled the window or the window is minimized. A disabled window cannot be activated. WM_CREATE may have moved
 			// it under a parent.
-			// shortcut: only while no window of the program is active; a later one would leave the keyboard nowhere when it closes, as the
-			// activation goes back only to an owner. Upgrade with a successor that falls back to the topmost window, as Windows does.
-			if (!window->parent && !window->message_only && !(window->style & 0x08000000U) && !(window->ex_style & 0x08000000U) && !active) {
+			if (!window->parent && !window->message_only && !(window->style & 0x08000000U) && !(window->ex_style & 0x08000000U)) {
 				activate(handle);
 				const auto *activated=std::as_const(objects).window(handle);
 				if (activated && !(activated->style & 0x28000000U) && active==handle && (!focus || objects.window_root(focus)!=handle))
