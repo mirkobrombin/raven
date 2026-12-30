@@ -273,3 +273,102 @@ void NativeWindows::lay_guest(uint64_t holder, const DesktopRect &place, const u
 	dirty_roots.insert(root);
 	dirty_whole.insert(root);
 }
+
+void NativeWindows::import_guest_frames(bool poll)
+{
+	for (auto &[key, drawing] : guest_drawings) {
+		const auto holder = key.first;
+		const auto process_id = key.second;
+		// What the holder's program drew over its guests since is covered again.
+		const bool again = dirty_roots.contains(objects.window_root(holder));
+		if (!poll && !again)
+			continue;
+		if (again)
+			drawing.seen = 0;
+		take_foreign_frame(holder, drawing.seen, [&](const uint8_t *pixels, uint32_t width, uint32_t height) {
+			for (const auto &[window, guest] : guests)
+				if (guest.holder == holder && guest.process == process_id && !guest.popup)
+					lay_guest(holder, guest.place, pixels, width, height);
+		}, process_id);
+	}
+	if (!poll || !presentation.owned_popup)
+		return;
+	for (auto &[window, guest] : guests) {
+		if (!guest.popup)
+			continue;
+		const auto root = objects.window_root(guest.holder);
+		const auto *top = std::as_const(objects).window(root);
+		if (!top || !objects.window_visible(root))
+			continue;
+		take_foreign_frame(window, guest.seen, [&, handle = window, place = guest.place](const uint8_t *pixels, uint32_t width, uint32_t height) {
+			try {
+				presentation.owned_popup(handle, root, place.left - top->outer.left, place.top - top->outer.top, width, height,
+					{pixels, size_t(width) * height * 4});
+			} catch (const std::exception &) {}
+		}, guest.process);
+	}
+}
+
+void NativeWindows::take_places(uint64_t holder, uint32_t process_id, const std::vector<uint8_t> &data)
+{
+	std::map<uint64_t, DesktopRect> places;
+	Unpacker reader{data};
+	for (GuestPlace place; reader.take(place);)
+		places[place.window] = place.place;
+	const auto *window = std::as_const(objects).window(holder);
+	const auto uncovered = [&](const DesktopRect &place) { expose(holder, moved(place, window->x, window->y), 0); };
+	for (auto entry = guests.begin(); entry != guests.end();) {
+		auto &[handle, guest] = *entry;
+		const auto place = places.find(handle);
+		if (guest.holder != holder || guest.process != process_id || guest.popup || (place != places.end() && place->second == guest.place)) {
+			++entry;
+			continue;
+		}
+		uncovered(guest.place);
+		if (place == places.end()) {
+			forget_guest(handle);
+			entry = guests.erase(entry);
+		} else
+			(entry++)->second.place = place->second;
+	}
+	for (const auto &[handle, place] : places)
+		guests.try_emplace(handle, Guest{holder, process_id, place});
+	guest_drawings[{holder, process_id}].seen = 0;
+}
+
+void NativeWindows::take_popup(uint64_t holder, uint32_t process_id, const std::vector<uint8_t> &data)
+{
+	Unpacker reader{data};
+	uint64_t handle = 0;
+	DesktopRect place;
+	uint32_t clear = 0;
+	if (!reader.take(handle) || !reader.take(place) || !reader.take(clear) || own_window(handle))
+		return;
+	if (empty(place)) {
+		forget_guest(handle);
+		guests.erase(handle);
+		if (presentation.remove)
+			presentation.remove(handle);
+		return;
+	}
+	if (presentation.translucent)
+		presentation.translucent(handle, clear != 0);
+	guests[handle] = {holder, process_id, place, true, 0};
+	// Its process learns from here on where the holder is, as it does for a guest inside it.
+	guest_drawings.try_emplace({holder, process_id});
+}
+
+// A guest that is gone holds neither the pointer nor the keyboard.
+void NativeWindows::forget_guest(uint64_t handle)
+{
+	if (guest_pointer == handle) {
+		guest_pointer = 0;
+		show_cursor();
+	}
+	if (guest_pressed == handle)
+		guest_pressed = 0;
+	if (guest_capture == handle)
+		guest_capture = 0;
+	if (guest_focus == handle)
+		guest_focus = 0;
+}
