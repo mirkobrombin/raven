@@ -69,3 +69,60 @@ static int check_child(void)
 	ReleaseDC(child, dc);
 	return DestroyWindow(child) ? 0 : 4;
 }
+
+static int run_guest(HWND parent)
+{
+	int alignment = 0;
+	HDC dc;
+	guest = CreateWindowExW(0, guest_class, L"", WS_CHILD | WS_VISIBLE, 20, 10, 60, 40, parent, NULL, GetModuleHandleW(NULL), NULL);
+	if (!guest)
+		return 101;
+	dc = GetDC(guest);
+	if (!start_drawing(dc))
+		return 102;
+	glPixelStorei(GL_PACK_ALIGNMENT, 8);
+	while (IsWindow(guest)) {
+		RECT client;
+		if (!GetClientRect(guest, &client))
+			break;
+		draw(client.right, client.bottom);
+		if (!SwapBuffers(dc) && IsWindow(guest))
+			return 103;
+		glGetIntegerv(GL_PACK_ALIGNMENT, &alignment);
+		if (alignment != 8 || glGetError())
+			return 104;
+		pump();
+	}
+	return 0;
+}
+
+static int wait_color(int x, int y, COLORREF wanted)
+{
+	COLORREF pixel = CLR_INVALID;
+	int rounds;
+	for (rounds = 0; rounds < 6000 && pixel != wanted; ++rounds) {
+		const HDC dc = GetDC(outer);
+		pump();
+		pixel = GetPixel(dc, x, y);
+		ReleaseDC(outer, dc);
+	}
+	return pixel == wanted;
+}
+
+static int run_outer(HANDLE process)
+{
+	HWND inside;
+	int rounds;
+	if (!wait_color(50, 15, RGB(0, 255, 0)) || !wait_color(50, 45, RGB(255, 0, 0)))
+		return 10;
+	if (!wait_color(19, 30, RGB(255, 255, 255)) || !wait_color(81, 30, RGB(255, 255, 255)))
+		return 11;
+	if (!(inside = FindWindowExW(outer, NULL, guest_class, NULL)) || !SendMessageW(inside, WM_APP + 1, 0, 0) || !wait_color(50, 15, RGB(0, 0, 255)))
+		return 12;
+	if (!MoveWindow(inside, 20, 10, 100, 40, TRUE) || !wait_color(110, 15, RGB(0, 0, 255)) || !wait_color(110, 45, RGB(255, 0, 0)))
+		return 13;
+	DestroyWindow(outer);
+	for (rounds = 0; rounds < 3000 && WaitForSingleObject(process, 0) != WAIT_OBJECT_0; ++rounds)
+		pump();
+	return WaitForSingleObject(process, 0) == WAIT_OBJECT_0 ? 0 : 14;
+}
