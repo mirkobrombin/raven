@@ -86,3 +86,102 @@ static int run_guest(HWND parent)
 static COLORREF shown(int x, int y)
 {
 	HDC dc = GetDC(outer);
+	const COLORREF pixel = GetPixel(dc, x, y);
+	ReleaseDC(outer, dc);
+	return pixel;
+}
+
+static int wait_color(int x, int y, COLORREF wanted)
+{
+	int rounds;
+	for (rounds = 0; rounds < 3000 && shown(x, y) != wanted; ++rounds)
+		pump();
+	return shown(x, y) == wanted;
+}
+
+/* Asks the guest until it answers with what is wanted. */
+static int wait_answer(HWND window, UINT question, LRESULT wanted)
+{
+	int rounds;
+	for (rounds = 0; rounds < 1000; ++rounds) {
+		if (SendMessageW(window, question, 0, 0) == wanted)
+			return 1;
+		pump();
+	}
+	return 0;
+}
+
+static void click(int x, int y)
+{
+	INPUT input[2] = {0};
+	POINT at = {x, y};
+	ClientToScreen(outer, &at);
+	SetCursorPos(at.x, at.y);
+	input[0].type = input[1].type = INPUT_MOUSE;
+	input[0].mi.dwFlags = MOUSEEVENTF_LEFTDOWN;
+	input[1].mi.dwFlags = MOUSEEVENTF_LEFTUP;
+	SendInput(2, input, sizeof *input);
+}
+
+static int run_outer(HANDLE process)
+{
+	INPUT key[2] = {0};
+	RECT place;
+	POINT corner = {0, 0};
+	HWND inside;
+	if (!wait_color(50, 30, RGB(0, 200, 0)))
+		return 10;
+	/* Only its own place is the guest's. */
+	if (shown(19, 30) != RGB(200, 0, 0) || shown(80, 30) != RGB(200, 0, 0) || shown(50, 9) != RGB(200, 0, 0) || shown(50, 50) != RGB(200, 0, 0))
+		return 11;
+	if (!(inside = FindWindowExW(outer, NULL, guest_class, NULL)))
+		return 12;
+	if (!SendMessageW(inside, WM_APP + 4, 0, 0) || !wait_color(50, 30, RGB(0, 0, 200)))
+		return 13;
+	/* What the holder paints anew does not cover it. */
+	InvalidateRect(outer, NULL, TRUE);
+	UpdateWindow(outer);
+	if (!wait_color(50, 30, RGB(0, 0, 200)) || shown(10, 80) != RGB(200, 0, 0))
+		return 14;
+	SetFocus(outer);
+	click(25, 18);
+	if (!wait_answer(inside, WM_APP + 1, 1) || pressed)
+		return 20;
+	if (SendMessageW(inside, WM_APP + 2, 0, 0) != (5 << 16 | 8))
+		return 21;
+	/* The guest took the keyboard with the press: the keys are its own now, until the holder focuses a window again. */
+	for (int rounds = 0; rounds < 1000 && !lost; ++rounds)
+		pump();
+	if (!lost)
+		return 22;
+	key[0].type = key[1].type = INPUT_KEYBOARD;
+	key[0].ki.wVk = key[1].ki.wVk = 'R';
+	key[1].ki.dwFlags = KEYEVENTF_KEYUP;
+	SendInput(2, key, sizeof *key);
+	if (!wait_answer(inside, WM_APP + 3, 'R') || typed)
+		return 23;
+	click(150, 80);
+	for (int rounds = 0; rounds < 1000 && !pressed; ++rounds)
+		pump();
+	if (pressed != 1 || GetFocus() != outer || SendMessageW(inside, WM_APP + 1, 0, 0) != 1)
+		return 24;
+	/* The holder moves the guest, and its own window with it. */
+	if (!MoveWindow(inside, 100, 40, 50, 30, TRUE) || !wait_color(120, 60, RGB(0, 0, 200)) || !wait_color(50, 30, RGB(200, 0, 0)))
+		return 30;
+	SetWindowPos(outer, NULL, 90, 80, 0, 0, SWP_NOSIZE | SWP_NOZORDER);
+	ClientToScreen(outer, &corner);
+	GetWindowRect(inside, &place);
+	if (place.left != corner.x + 100 || place.top != corner.y + 40 || place.right != place.left + 50)
+		return 31;
+	ShowWindow(inside, SW_HIDE);
+	if (!wait_color(120, 60, RGB(200, 0, 0)))
+		return 32;
+	/* The guest goes with the window it lies in. */
+	DestroyWindow(outer);
+	for (int rounds = 0; rounds < 1500 && WaitForSingleObject(process, 0) != WAIT_OBJECT_0; ++rounds)
+		pump();
+	return WaitForSingleObject(process, 0) == WAIT_OBJECT_0 ? 0 : 33;
+}
+
+int raven_entry(void)
+{
