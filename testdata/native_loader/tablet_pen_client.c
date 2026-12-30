@@ -87,3 +87,86 @@ static int from_pen(void)
 {
 	return (GetMessageExtraInfo() & 0xffffff80) == 0xff515700;
 }
+
+/* A program that knows of the mouse alone: a loop of its own follows the drag. */
+static LRESULT CALLBACK simple(HWND handle, UINT message, WPARAM wparam, LPARAM lparam)
+{
+	static int moves;
+	MSG next;
+
+	switch (message) {
+	case WM_MOUSEMOVE:
+		if (heard == 6) {
+			check(from_pen() && LOWORD(lparam) == 10 && HIWORD(lparam) == 12 && !(wparam & MK_LBUTTON), 40);
+			heard = 7;
+		}
+		return 0;
+	case WM_LBUTTONDOWN:
+		check(heard == 7 && from_pen() && LOWORD(lparam) == 10 && (wparam & MK_LBUTTON), 41);
+		SetCapture(handle);
+		while (GetMessageW(&next, NULL, WM_MOUSEFIRST, WM_MOUSELAST) > 0) {
+			if (next.message == WM_MOUSEMOVE && (next.wParam & MK_LBUTTON))
+				++moves;
+			if (next.message == WM_LBUTTONUP)
+				break;
+		}
+		ReleaseCapture();
+		check(moves >= 1 && LOWORD(next.lParam) == 30, 42);
+		heard = 8;
+		return 0;
+	case WM_RBUTTONDOWN:
+		check(heard == 8 && from_pen() && !(GetKeyState(VK_LBUTTON) & 0x8000), 43);
+		heard = 9;
+		return 0;
+	case WM_RBUTTONUP:
+		check(heard == 9, 44);
+		heard = 10;
+		return 0;
+	}
+	return DefWindowProcW(handle, message, wparam, lparam);
+}
+
+static void check_device(void)
+{
+	UINT32 count = 0;
+	RECT whole, shown;
+
+	check(GetSystemMetrics(SM_DIGITIZER) == (NID_EXTERNAL_PEN | NID_READY), 60);
+	check(GetPointerDevices(&count, NULL) && count == 1, 61);
+	check(GetPointerDevices(&count, &device) && count == 1 && device.pointerDeviceType == POINTER_DEVICE_TYPE_EXTERNAL_PEN, 62);
+	check(device.productString[0] == 'S' && device.productString[5] == ' ' && device.maxActiveContacts == 1, 63);
+	check(device.device == pen.pointerInfo.sourceDevice, 64);
+	check(GetPointerDeviceRects(device.device, &whole, &shown) && shown.right > shown.left && whole.right > shown.right, 65);
+	count = 8;
+	check(GetPointerDeviceProperties(device.device, &count, properties) && count == 6 && properties[2].usageId == 0x30 &&
+		properties[2].usagePageId == 0x0d && properties[2].logicalMax == 1024, 66);
+	check(!GetPointerDevice((HANDLE)(ULONG_PTR)0x123, &device) && GetLastError() == ERROR_INVALID_PARAMETER, 67);
+}
+
+int raven_entry(void)
+{
+	static const WNDCLASSW blank;
+	WNDCLASSW definition = blank;
+	HWND first, second;
+	MSG message;
+
+	definition.lpfnWndProc = reader;
+	definition.hInstance = GetModuleHandleW(NULL);
+	definition.lpszClassName = L"raven.pen.reader";
+	if (!RegisterClassW(&definition))
+		return 1;
+	definition.lpfnWndProc = simple;
+	definition.lpszClassName = L"raven.pen.simple";
+	if (!RegisterClassW(&definition))
+		return 2;
+	first = CreateWindowExW(0, L"raven.pen.reader", L"pen", WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN, 0, 0, 64, 96, NULL, NULL, definition.hInstance, NULL);
+	second = CreateWindowExW(0, L"raven.pen.simple", L"mouse", WS_CHILD | WS_VISIBLE, 0, 48, 64, 48, first, NULL, definition.hInstance, NULL);
+	if (!first || !second)
+		return 3;
+	while (GetMessageW(&message, NULL, 0, 0) > 0)
+		DispatchMessageW(&message);
+	check(heard == 10, 100 + heard);
+	check_device();
+	DestroyWindow(first);
+	return failed;
+}
