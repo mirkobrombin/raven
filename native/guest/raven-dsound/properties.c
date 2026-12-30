@@ -173,3 +173,55 @@ static ULONG WINAPI properties_Release(IKsPropertySet *iface)
 		FREE(iface);
 	return left;
 }
+
+static HRESULT WINAPI properties_Get(IKsPropertySet *iface, REFGUID set, ULONG property, void *instance, ULONG instance_size, void *data,
+	ULONG size, ULONG *returned)
+{
+	const ULONG needed = same_guid(set, &DSPROPSETID_DirectSoundDevice) ? size_of(property) : 0;
+	HRESULT result;
+	if (returned)
+		*returned = 0;
+	if (!needed)
+		return E_PROP_ID_UNSUPPORTED;
+	if (!data || size < needed)
+		return DSERR_INVALIDPARAM;
+	if (property == DSPROPERTY_DIRECTSOUNDDEVICE_WAVEDEVICEMAPPING_A || property == DSPROPERTY_DIRECTSOUNDDEVICE_WAVEDEVICEMAPPING_W)
+		result = map_name(property, data);
+	else if (needed == sizeof(DSPROPERTY_DIRECTSOUNDDEVICE_ENUMERATE_W_DATA))
+		result = enumerate(property, data);
+	else
+		result = describe(property, data);
+	if (SUCCEEDED(result) && returned)
+		*returned = needed;
+	return result;
+}
+
+static HRESULT WINAPI properties_Set(IKsPropertySet *iface, REFGUID set, ULONG property, void *instance, ULONG instance_size, void *data,
+	ULONG size)
+{
+	return E_PROP_ID_UNSUPPORTED;
+}
+
+static HRESULT WINAPI properties_QuerySupport(IKsPropertySet *iface, REFGUID set, ULONG property, ULONG *support)
+{
+	if (!support)
+		return E_POINTER;
+	*support = same_guid(set, &DSPROPSETID_DirectSoundDevice) && size_of(property) ? KSPROPERTY_SUPPORT_GET : 0;
+	return *support ? S_OK : E_PROP_ID_UNSUPPORTED;
+}
+
+static const IKsPropertySetVtbl properties_vtbl = {
+	properties_QueryInterface, properties_AddRef, properties_Release, properties_Get, properties_Set, properties_QuerySupport,
+};
+
+HRESULT properties_create(REFIID riid, void **out)
+{
+	properties *self = ALLOC(sizeof *self);
+	if (!self)
+		return E_OUTOFMEMORY;
+	self->IKsPropertySet_iface.lpVtbl = &properties_vtbl;
+	self->ref = 1;
+	const HRESULT result = IKsPropertySet_QueryInterface(&self->IKsPropertySet_iface, riid, out);
+	IKsPropertySet_Release(&self->IKsPropertySet_iface);
+	return result;
+}

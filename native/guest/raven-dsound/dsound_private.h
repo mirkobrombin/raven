@@ -152,6 +152,8 @@ typedef struct capture {
 HRESULT device_create(REFIID riid, void **out, BOOL is8);
 HRESULT device_initialize(device *device, const GUID *guid);
 HRESULT capture_create(REFIID riid, void **out);
+/* The IKsPropertySet of CLSID_DirectSoundPrivate, from properties.c. */
+HRESULT properties_create(REFIID riid, void **out);
 HRESULT capture_initialize(capture *capture, const GUID *guid);
 float gain_of(LONG hundredths);
 float root_of(float value);

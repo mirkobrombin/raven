@@ -4,6 +4,7 @@
  * class objects.
  */
 #include "dsound_private.h"
+#include <dsconf.h>
 
 CRITICAL_SECTION ds_lock;
 
@@ -675,6 +676,8 @@ static HRESULT WINAPI factory_CreateInstance(IClassFactory *iface, IUnknown *out
 		return device_create(riid, out, TRUE);
 	if (same_guid(clsid, &CLSID_DirectSoundFullDuplex))
 		return duplex_create(riid, out);
+	if (same_guid(clsid, &CLSID_DirectSoundPrivate))
+		return properties_create(riid, out);
 	return capture_create(riid, out);
 }
 
@@ -687,6 +690,7 @@ static const IClassFactoryVtbl factory_vtbl = {
 static factory factories[] = {
 	{{&factory_vtbl}, &CLSID_DirectSound}, {{&factory_vtbl}, &CLSID_DirectSound8}, {{&factory_vtbl}, &CLSID_DirectSoundCapture},
 	{{&factory_vtbl}, &CLSID_DirectSoundCapture8}, {{&factory_vtbl}, &CLSID_DirectSoundFullDuplex},
+	{{&factory_vtbl}, &CLSID_DirectSoundPrivate},
 };
 
 HRESULT WINAPI DllGetClassObject(REFCLSID clsid, REFIID riid, void **out)

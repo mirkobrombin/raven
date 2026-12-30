@@ -264,7 +264,7 @@ void NativeRegistry::register_runtime_classes()
 		{u"{F447B69E-1884-4A7E-8055-346F74D6EDB3}", u"resampledmo.dll"},
 		{u"{47D4D946-62E8-11CF-93BC-444553540000}", u"dsound.dll"},
 		{u"{3901CC3F-84B5-4FA4-BA35-AA8172B8A09B}", u"dsound.dll"}, {u"{B0210780-89CD-11D0-AF08-00A0C925CD16}", u"dsound.dll"},
-		{u"{E4BCAC13-7F99-4908-9A8E-74E3BF24B6E1}", u"dsound.dll"}, {u"{FEA4300C-7959-4147-B26A-2377B9E7A91D}", u"dsound.dll"},
+		{u"{11AB3EC0-25EC-11D1-A4D8-00C04FC28ACA}", u"dsound.dll"}, {u"{E4BCAC13-7F99-4908-9A8E-74E3BF24B6E1}", u"dsound.dll"}, {u"{FEA4300C-7959-4147-B26A-2377B9E7A91D}", u"dsound.dll"},
 		{u"{E436EBB3-524F-11CE-9F53-0020AF0BA770}", u"quartz.dll"}, {u"{E436EBB8-524F-11CE-9F53-0020AF0BA770}", u"quartz.dll"},
 		{u"{E436EBB5-524F-11CE-9F53-0020AF0BA770}", u"quartz.dll"}, {u"{1B544C20-FD0B-11CE-8C63-00AA0044B51E}", u"quartz.dll"},
 		{u"{336475D0-942A-11CE-A870-00AA002FEAB5}", u"quartz.dll"}, {u"{79376820-07D0-11CF-A24D-0020AFD79767}", u"quartz.dll"},
