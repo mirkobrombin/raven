@@ -63,8 +63,7 @@ def main():
                 time.sleep(0.05)
             shares = [red(env, name) for name in ("HEADLESS-1", "HEADLESS-2")] if program.poll() is None else None
             program.wait(timeout=30)
-        if "Native entry returned 0 " not in output():
-            code = next((int(line.split()[3]) for line in output().splitlines() if line.startswith("Native entry returned ")), None)
+        if code := program.returncode:
             raise SystemExit(FAILURES.get(code, f"the program ended with {code}: {output()[-500:]!r}"))
         if not shares or shares[0] > 0.01 or shares[1] < 0.99:
             raise SystemExit(f"the popup covers {shares} of the two monitors instead of the second one alone")
