@@ -667,3 +667,83 @@ static BOOL color_pixels(struct effect *effect, float *pixels, size_t count)
 		return same_guid(clsid, &CLSID_D2D1OpacityMetadata) || same_guid(clsid, &CLSID_D2D1DpiCompensation);
 	return TRUE;
 }
+
+/* ---- effects that read the pixels around each one ---- */
+enum neighbourhood_kind { NEIGHBOURS_NONE, NEIGHBOURS_MORPHOLOGY, NEIGHBOURS_CONVOLUTION, NEIGHBOURS_LINE };
+struct neighbourhood {
+	enum neighbourhood_kind kind;
+	/* How many pixels are read to each side of one. */
+	LONG left, top, right, bottom;
+	BOOL hard;
+	/* The largest or the smallest of each channel, for morphology. */
+	BOOL dilate;
+	/* The kernel's own size, its numbers from the top left one on, and what is done with their sum. */
+	UINT32 columns, rows;
+	const float *kernel;
+	float divisor, bias;
+	BOOL keep_alpha, clamp;
+	/* A blur along a line. */
+	float deviation, across, down;
+};
+
+static BOOL neighbourhood_of(struct effect *effect, struct neighbourhood *around)
+{
+	static const float middle[9] = {0, 0, 0, 0, 1, 0, 0, 0, 0};
+	const CLSID *clsid = &effect->clsid;
+	UINT32 width = 1, height = 1, border = D2D1_BORDER_MODE_SOFT, mode = 0;
+	memset(around, 0, sizeof(*around));
+	if (same_guid(clsid, &CLSID_D2D1Morphology)) {
+		around->kind = NEIGHBOURS_MORPHOLOGY;
+		effect_property(effect, D2D1_MORPHOLOGY_PROP_MODE, &mode, sizeof(mode));
+		effect_property(effect, D2D1_MORPHOLOGY_PROP_WIDTH, &width, sizeof(width));
+		effect_property(effect, D2D1_MORPHOLOGY_PROP_HEIGHT, &height, sizeof(height));
+		width = min(max(width, 1), 100);
+		height = min(max(height, 1), 100);
+		around->dilate = mode == D2D1_MORPHOLOGY_MODE_DILATE;
+	} else if (same_guid(clsid, &CLSID_D2D1ConvolveMatrix)) {
+		const struct effect_value *kernel = effect_value_at(effect, D2D1_CONVOLVEMATRIX_PROP_KERNEL_MATRIX);
+		around->kind = NEIGHBOURS_CONVOLUTION;
+		width = height = 3;
+		effect_property(effect, D2D1_CONVOLVEMATRIX_PROP_KERNEL_SIZE_X, &width, sizeof(width));
+		effect_property(effect, D2D1_CONVOLVEMATRIX_PROP_KERNEL_SIZE_Y, &height, sizeof(height));
+		effect_property(effect, D2D1_CONVOLVEMATRIX_PROP_PRESERVE_ALPHA, &around->keep_alpha, sizeof(BOOL));
+		effect_property(effect, D2D1_CONVOLVEMATRIX_PROP_CLAMP_OUTPUT, &around->clamp, sizeof(BOOL));
+		effect_property(effect, D2D1_CONVOLVEMATRIX_PROP_BORDER_MODE, &border, sizeof(border));
+		effect_property(effect, D2D1_CONVOLVEMATRIX_PROP_BIAS, &around->bias, sizeof(float));
+		around->divisor = 1;
+		effect_property(effect, D2D1_CONVOLVEMATRIX_PROP_DIVISOR, &around->divisor, sizeof(float));
+		around->kernel = kernel ? (const float *)kernel->data : middle;
+		if (!width || !height || width > 100 || height > 100 || (kernel ? kernel->size / sizeof(float) : 9) < (size_t)width * height || around->divisor == 0) {
+			width = height = 3;
+			around->kernel = middle;
+			around->divisor = 1;
+		}
+	} else if (same_guid(clsid, &CLSID_D2D1DirectionalBlur)) {
+		float angle = 0;
+		LONG reach;
+		around->kind = NEIGHBOURS_LINE;
+		around->deviation = 3;
+		effect_property(effect, D2D1_DIRECTIONALBLUR_PROP_STANDARD_DEVIATION, &around->deviation, sizeof(float));
+		effect_property(effect, D2D1_DIRECTIONALBLUR_PROP_ANGLE, &angle, sizeof(angle));
+		effect_property(effect, D2D1_DIRECTIONALBLUR_PROP_BORDER_MODE, &border, sizeof(border));
+		around->deviation = min(max(around->deviation, 0), 250);
+		/* The angle turns against the clock from the x axis, and rows go down. */
+		D2D1SinCos(angle * 3.14159265f / 180, &around->down, &around->across);
+		around->down = -around->down;
+		reach = float_edge(3 * around->deviation * (around->across < 0 ? -around->across : around->across), TRUE);
+		around->left = around->right = reach;
+		reach = float_edge(3 * around->deviation * (around->down < 0 ? -around->down : around->down) - 0.001f, TRUE);
+		around->top = around->bottom = reach;
+	} else
+		return FALSE;
+	around->hard = border == D2D1_BORDER_MODE_HARD;
+	if (around->kind != NEIGHBOURS_LINE) {
+		around->columns = width;
+		around->rows = height;
+		around->left = (LONG)(width - 1) / 2;
+		around->right = (LONG)width / 2;
+		around->top = (LONG)(height - 1) / 2;
+		around->bottom = (LONG)height / 2;
+	}
+	return TRUE;
+}
