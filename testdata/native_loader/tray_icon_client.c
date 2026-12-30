@@ -61,14 +61,22 @@ static HICON picture(void)
 
 int raven_entry(void)
 {
-	static const UINT click[] = {WM_LBUTTONDOWN, WM_LBUTTONUP, NIN_SELECT};
+	static const UINT click[] = {WM_LBUTTONDOWN, WM_LBUTTONUP, NIN_SELECT}, menu_click[] = {WM_RBUTTONDOWN, WM_RBUTTONUP, WM_CONTEXTMENU},
+		twice[] = {WM_LBUTTONDOWN, WM_LBUTTONUP, NIN_SELECT, WM_LBUTTONDBLCLK, WM_LBUTTONUP, NIN_SELECT};
 	WNDCLASSW type = {0};
+	HMENU menu = CreatePopupMenu(), more = CreatePopupMenu();
 	HWND window;
 	type.lpfnWndProc = procedure;
 	type.hInstance = GetModuleHandleW(NULL);
 	type.lpszClassName = L"Tray";
 	RegisterClassW(&type);
 	window = CreateWindowExW(0, L"Tray", NULL, WS_OVERLAPPED, 0, 0, 100, 100, NULL, NULL, type.hInstance, NULL);
+	AppendMenuW(menu, MF_STRING, 5, L"&Open_it\tCtrl+O");
+	AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
+	AppendMenuW(menu, MF_STRING | MF_CHECKED, 6, L"Quiet && calm");
+	AppendMenuW(menu, MF_STRING | MF_GRAYED, 7, L"Not now");
+	AppendMenuW(menu, MF_POPUP, (UINT_PTR)more, L"More");
+	AppendMenuW(more, MF_STRING, 8, L"Deep");
 	icon.hWnd = window;
 	icon.uID = 9;
 	if (tell(L"too early") || Shell_NotifyIconW(NIM_DELETE, &icon))
@@ -86,6 +94,20 @@ int raven_entry(void)
 		return 4;
 	if (!tell(L"clicked"))
 		return 5;
+	if (!hears(menu_click, 3))
+		return 6;
+	if (TrackPopupMenu(menu, TPM_RETURNCMD, 0, 0, 0, window, NULL) != 8 || filled != 2)
+		return 7;
+	if (!tell(L"chosen"))
+		return 8;
+	if (!hears(menu_click, 3))
+		return 9;
+	if (TrackPopupMenu(menu, TPM_RETURNCMD, 0, 0, 0, window, NULL))
+		return 10;
+	if (!tell(L"closed"))
+		return 11;
+	if (!hears(twice, 6))
+		return 12;
 	icon.uFlags = NIF_STATE;
 	icon.dwState = icon.dwStateMask = NIS_HIDDEN;
 	if (!Shell_NotifyIconW(NIM_MODIFY, &icon))
