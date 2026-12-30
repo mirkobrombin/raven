@@ -91,4 +91,75 @@ void TrayItem::change(Look fresh)
 	}
 }
 
+void TrayItem::value(BusWriter &writer, const std::string &asked_for) const
+{
+	const auto pictures = [&](BusWriter &array) {
+		if (look.width)
+			array.inside('r', nullptr, [&](BusWriter &picture) {
+				picture.number(int32_t(look.width));
+				picture.number(int32_t(look.height));
+				picture.inside('a', "y", [&](BusWriter &bytes) { bytes.bytes(look.picture.data(), look.picture.size()); });
+			});
+	};
+	if (asked_for == "WindowId")
+		writer.number(0);
+	else if (asked_for == "ItemIsMenu")
+		writer.boolean(false);
+	else if (asked_for == "Menu")
+		writer.object("/Menu");
+	else if (asked_for == "IconPixmap")
+		writer.inside('a', "(iiay)", pictures);
+	else if (asked_for == "ToolTip")
+		writer.inside('r', nullptr, [&](BusWriter &tip) {
+			tip.text("");
+			tip.inside('a', "(iiay)", [](BusWriter &) {});
+			tip.text(look.tip);
+			tip.text("");
+		});
+	else
+		writer.text(asked_for == "Category" ? "ApplicationStatus" : asked_for == "Status" ? "Active" : asked_for == "Id" ? look.program :
+			asked_for == "Title" ? (look.tip.empty() ? look.program : look.tip) : "");
+}
+
+// Get and GetAll of org.freedesktop.DBus.Properties, for the item or its menu.
+void TrayItem::property(DBusMessage *message, const std::string &member)
+{
+	std::string words[2];
+	BusPosition position{};
+	bool more = bus.read(message, &position);
+	for (size_t index = 0; index < 2 && more && bus.kind(&position) == 's'; ++index) {
+		const char *word = nullptr;
+		bus.get(&position, &word);
+		words[index] = kept(word);
+		more = bus.next(&position);
+	}
+	const bool of_menu = words[0] == menu_interface;
+	const auto write = [&](BusWriter &writer, const std::string &wanted) { of_menu ? menu.property(writer, wanted) : value(writer, wanted); };
+	const auto each = [&](auto use) {
+		if (of_menu)
+			for (const char *const known : menu_properties) use(known);
+		else if (words[0] == item_interface)
+			for (const char *const known : item_properties) use(known);
+	};
+	if (member == "Get") {
+		bool known = false;
+		each([&](const char *candidate) { known = known || words[1] == candidate; });
+		if (!known) {
+			reply(bus.new_error(message, "org.freedesktop.DBus.Error.UnknownProperty", words[1].c_str()));
+			return;
+		}
+		if (auto *const answer = bus.new_reply(message)) {
+			BusWriter(bus, answer).inside('v', signature_of(words[1]), [&](BusWriter &writer) { write(writer, words[1]); });
+			reply(answer);
+		}
+		return;
+	}
+	if (auto *const answer = bus.new_reply(message)) {
+		BusWriter(bus, answer).inside('a', "{sv}", [&](BusWriter &pairs) {
+			each([&](const char *wanted) { pairs.entry(wanted, signature_of(wanted), [&](BusWriter &writer) { write(writer, wanted); }); });
+		});
+		reply(answer);
+	}
+}
+
 }
