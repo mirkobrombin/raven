@@ -1747,10 +1747,17 @@ void NativeWindows::receive(const DesktopEvent &event)
 	if (event.kind==DesktopEventKind::pen) { receive_pen(event); return; }
 	if (menu_event(event) || guest_keyboard(event) || guest_event(event)) return;
 	if (event.kind==DesktopEventKind::message) { post(event.window,event.message,event.wparam,event.lparam); return; }
-	if (event.kind==DesktopEventKind::keymap) { keyboard_map.load(event.keymap); key_translation.reset(); return; }
+	if (event.kind==DesktopEventKind::keymap) {
+		const auto before=keyboard_map.layout().handle;
+		keyboard_map.load(event.keymap); key_translation.reset();
+		keyboard_layout_changed(before);
+		return;
+	}
 	if (event.kind==DesktopEventKind::composition) { receive_composition(event); return; }
 	if (event.kind==DesktopEventKind::modifiers) {
+		const auto before=keyboard_map.layout().handle;
 		keyboard_map.modifiers(event.message,uint32_t(event.wparam),uint32_t(event.lparam),uint32_t(event.lparam>>32));
+		keyboard_layout_changed(before);
 		if (std::getenv("RAVEN_TRACE_KEYS"))
 			fprintf(stderr,"modifiers taken: focus %llx shift %d control %d alt %d\n",(unsigned long long)focus,int(keyboard_map.modifier_active(0x10)),
 				int(keyboard_map.modifier_active(0x11)),int(keyboard_map.modifier_active(0x12)));
@@ -3704,6 +3711,7 @@ void NativeWindows::set_system_table(uint8_t *table)
 		const uint32_t value=objects.system_color(index);
 		std::memcpy(table+512+size_t(index)*4,&value,4);
 	}
+	publish_keyboard_layout();
 }
 
 void NativeWindows::set_dc_table(uint8_t *table)

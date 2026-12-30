@@ -2428,9 +2428,15 @@ raven_prelude_dpi_get_end:
 
 	.global raven_prelude_keyboard_layout, raven_prelude_keyboard_layout_end
 raven_prelude_keyboard_layout:
-	lea r11, [rip + 0]
-	mov eax, 0x4090409
+	mov r10, qword ptr [rip + 0]
+	test r10, r10
+	je .Lkeyboard_layout_slow
+	mov r11, qword ptr [r10 + 0x730]
+	test r11, r11
+	je .Lkeyboard_layout_slow
+	movsxd rax, dword ptr [r11 + 0x300]
 	ret
+.Lkeyboard_layout_slow:
 	.byte 0xe9
 	.long 0
 raven_prelude_keyboard_layout_end:

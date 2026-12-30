@@ -1225,11 +1225,6 @@ void register_host_api(ApiRegistry &registry, KernelContext &context)
 		call.store_pointer(call[1], made.value);
 		call.ret(0);
 	});
-	registry.add("GetKeyboardLayoutList", 2, [](ApiCall &call) {
-		if (call.i32(0) > 0 && call[1])
-			call.store_pointer(call[1], 0x04090409);
-		call.ret(1);
-	});
 	// The drives the prefix has (NativePaths::drives). GetLogicalDriveStrings lists their roots.
 	const auto drives = [&context] { return context.paths.drives(); };
 	registry.add("GetLogicalDrives", 0, [drives](ApiCall &call) { call.ret(drives()); });

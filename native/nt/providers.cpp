@@ -1359,13 +1359,15 @@ static const std::vector<uint8_t> &dpi_get_prelude()
 	return code;
 }
 
-// Every thread has the US English keyboard layout, and no program has a WinEvent hook: constants the served forms answer.
+// Every thread has the keyboard layout of the desktop, which the system table holds (see NativeWindows::publish_keyboard_layout).
 static const std::vector<uint8_t> &keyboard_layout_prelude()
 {
 	static const std::vector<uint8_t> code = prelude_code(raven_prelude_keyboard_layout, raven_prelude_keyboard_layout_end);
+	static_assert(system_pointer == 0x730 && NativeWindows::keyboard_layout_at == 0x300, "the prelude's offsets are written into its code");
 	return code;
 }
 
+// No program has a WinEvent hook: a constant the served form answers.
 static const std::vector<uint8_t> &win_event_hook_prelude()
 {
 	static const std::vector<uint8_t> code = prelude_code(raven_prelude_win_event_hook, raven_prelude_win_event_hook_end);

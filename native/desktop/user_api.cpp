@@ -81,6 +81,7 @@ void NativeWindows::register_api(ApiRegistry &registry)
 	register_ext_api(registry);
 	register_clipboard_api(registry);
 	register_system_parameters(registry);
+	register_keyboard_layouts(registry);
 	register_dpi_awareness(registry);
 	register_scroll_api(registry);
 	register_long_api(registry);
@@ -245,33 +246,12 @@ void NativeWindows::register_api(ApiRegistry &registry)
 	registry.add("LockWindowUpdate", 1, [](ApiCall &call) { call.ret(1); });
 	registry.add("NotifyWinEvent", 4, [](ApiCall &) {});
 	registry.add("FlashWindowEx", 1, [](ApiCall &call) { call.ret(0); });
-	registry.add("GetKeyboardLayout", 1, [](ApiCall &call) { call.ret(0x04090409); });
 	// The extra information of a thread's last message: what the thread itself set, since no input source attaches any.
 	registry.add("GetMessageExtraInfo", 0, [](ApiCall &call) { call.ret(message_extra_info()); });
 	registry.add("SetMessageExtraInfo", 1, [](ApiCall &call) {
 		const uint64_t previous = message_extra_info();
 		message_extra_info() = call[0];
 		call.ret(previous);
-	});
-	// The one keyboard layout, US English, by its KLID.
-	registry.add("GetKeyboardLayoutNameW", 1, [](ApiCall &call) {
-		call.put_wide(call[0], u"00000409", 9);
-		call.ret(1);
-	});
-	registry.add("GetKeyboardLayoutNameA", 1, [](ApiCall &call) {
-		call.put_narrow(call[0], "00000409", 9);
-		call.ret(1);
-	});
-	// Activating a layout gives back the one it replaces. With one layout loaded, it and the previous (0) or next (1) one are that layout;
-	// the handle of a layout that is not loaded activates nothing.
-	registry.add("ActivateKeyboardLayout", 2, [](ApiCall &call) {
-		constexpr uint64_t loaded = 0x04090409;
-		const uint64_t layout = call[0] & 0xffffffffu;
-		if (layout != loaded && layout > 1) {
-			call.fail(87);
-			return;
-		}
-		call.ret(loaded);
 	});
 	// Only the window that switches between applications describes its items, and no window of the desktop is one.
 	registry.add("GetAltTabInfoW", 5, [](ApiCall &call) { call.fail(1400); });

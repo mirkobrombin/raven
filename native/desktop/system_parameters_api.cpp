@@ -539,7 +539,7 @@ void NativeWindows::register_system_parameters(ApiRegistry &registry)
 				call.fail(error_no_access);
 				return;
 			}
-			call.store_pointer(pointer, 0x04090409);
+			call.store_pointer(pointer, keyboard_layout());
 			call.ret(1);
 			return;
 		// The pointers and the icons of the system are read again: they did not change.

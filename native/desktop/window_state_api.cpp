@@ -242,11 +242,6 @@ void NativeWindows::register_state_api(ApiRegistry &registry)
 	});
 	// The kind of keyboard: an enhanced one of 101 or 102 keys, its subtype, and its function keys.
 	registry.add("GetKeyboardType", 1, [](ApiCall &call) { call.ret(call.u32(0) == 0 ? 4 : call.u32(0) == 2 ? 12 : 0); });
-	// The one layout there is, US English, is what any name loads, and it cannot be unloaded.
-	for (const char *name : {"LoadKeyboardLayoutW", "LoadKeyboardLayoutA"})
-		registry.add(name, 2, [](ApiCall &call) { call.ret(0x04090409); });
-	registry.add("LoadKeyboardLayoutEx", 3, [](ApiCall &call) { call.ret(0x04090409); });
-	registry.add("UnloadKeyboardLayout", 1, [](ApiCall &call) { call.fail(error_invalid_parameter); });
 	// DefRawInputProc(reports, count, header size): nothing is done by default.
 	registry.add("DefRawInputProc", 3, [](ApiCall &call) { call.ret(call.u32(2) == (call.pointer_width() == 4 ? 16 : 24) ? 0 : UINT32_MAX); });
 }
