@@ -5,6 +5,7 @@
 #include <mmsystem.h>
 #include <mmreg.h>
 #include <dsound.h>
+#include <dsconf.h>
 #include <ks.h>
 #include <ksmedia.h>
 #include <stddef.h>
@@ -593,6 +594,49 @@ static int objects(void)
 	return 0;
 }
 
+/* The private property set, through which a program finds the wave device of a DirectSound one. */
+static LONG described;
+
+static BOOL CALLBACK count_descriptions(DSPROPERTY_DIRECTSOUNDDEVICE_DESCRIPTION_W_DATA *about, void *context)
+{
+	described += about->DataFlow == (DIRECTSOUNDDEVICE_DATAFLOW)described && about->Description[0] && !about->WaveDeviceId;
+	return TRUE;
+}
+
+static int properties(void)
+{
+	IKsPropertySet *set = NULL;
+	ULONG support = 0, size = 0;
+	GUID capture;
+	if (FAILED(CoInitialize(NULL)) ||
+		CoCreateInstance(&CLSID_DirectSoundPrivate, NULL, CLSCTX_INPROC_SERVER, &IID_IKsPropertySet, (void **)&set) != S_OK)
+		return 700;
+	if (IKsPropertySet_QuerySupport(set, &DSPROPSETID_DirectSoundDevice, DSPROPERTY_DIRECTSOUNDDEVICE_DESCRIPTION_W, &support) != S_OK ||
+		support != 1)
+		return 701;
+	DSPROPERTY_DIRECTSOUNDDEVICE_DESCRIPTION_W_DATA about = {0};
+	about.DataFlow = DIRECTSOUNDDEVICE_DATAFLOW_CAPTURE;
+	if (IKsPropertySet_Get(set, &DSPROPSETID_DirectSoundDevice, DSPROPERTY_DIRECTSOUNDDEVICE_DESCRIPTION_W, NULL, 0, &about, sizeof about, &size)
+		!= DS_OK || size != sizeof about)
+		return 702;
+	if (GetDeviceID(&DSDEVID_DefaultCapture, &capture) != DS_OK || !same(&about.DeviceId, &capture) || about.WaveDeviceId)
+		return 703;
+	/* A wave device's name leads back to the same device. */
+	DSPROPERTY_DIRECTSOUNDDEVICE_WAVEDEVICEMAPPING_W_DATA mapping = {about.Description, DIRECTSOUNDDEVICE_DATAFLOW_CAPTURE};
+	if (IKsPropertySet_Get(set, &DSPROPSETID_DirectSoundDevice, DSPROPERTY_DIRECTSOUNDDEVICE_WAVEDEVICEMAPPING_W, NULL, 0, &mapping,
+			sizeof mapping, &size) != DS_OK || !same(&mapping.DeviceId, &capture))
+		return 704;
+	DSPROPERTY_DIRECTSOUNDDEVICE_ENUMERATE_W_DATA each = {count_descriptions, NULL};
+	if (IKsPropertySet_Get(set, &DSPROPSETID_DirectSoundDevice, DSPROPERTY_DIRECTSOUNDDEVICE_ENUMERATE_W, NULL, 0, &each, sizeof each, &size)
+		!= DS_OK || described != 2)
+		return 705;
+	if (IKsPropertySet_Get(set, &DSPROPSETID_DirectSoundDevice, 99, NULL, 0, &each, sizeof each, &size) != (HRESULT)0x80070490)
+		return 706;
+	IKsPropertySet_Release(set);
+	CoUninitialize();
+	return 0;
+}
+
 int raven_entry(void)
 {
 	int failed = exports();
@@ -606,5 +650,7 @@ int raven_entry(void)
 		failed = recording();
 	if (!failed)
 		failed = objects();
+	if (!failed)
+		failed = properties();
 	return failed;
 }
