@@ -8,13 +8,14 @@
 
    python3 testdata/native_loader/mspatcha_fixtures.py DIRECTORY
    cc -fsanitize=address,undefined -fno-sanitize-recover=all -Inative/guest/raven-mspatcha native/fuzz/patch_apply.c
-      native/guest/raven-mspatcha/pa19.c native/guest/raven-mspatcha/lzxd.c
+      native/guest/raven-mspatcha/pa19.c native/guest/raven-mspatcha/image32.c native/guest/raven-mspatcha/lzxd.c
    ./a.out DIRECTORY [rounds] [seed] */
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "image32.h"
 #include "patch.h"
 
 /* A header may claim a new file of any size; failing to allocate it is an answer, not a fault. */
@@ -71,6 +72,8 @@ static const struct
 	{ "two.pa19", "second.bin", "target-second.bin" },
 	{ "two-header.pa19", "first.bin", NULL },
 	{ "same.pa19", "old.txt", "old.txt" },
+	{ "image-0.pa19", "image-0.exe", "image-0-new.exe" },
+	{ "image-2.pa19", "image-2.exe", "image-2-new.exe" },
 };
 
 enum { seed_count = sizeof(seeds) / sizeof(seeds[0]) };
@@ -201,6 +204,12 @@ int main(int argc, char **argv)
 			size = change(patch, size, capacity);
 			if (next() % 16)
 				mend(patch, size);
+		}
+		/* A changed old file no longer matches its patch, so what the patch would do to it is done here. */
+		if (old && old == &changed_old) {
+			const struct image32_rift rifts[] = { { 0x1000, 0x1010 }, { 0x1000 + (uint32_t)(next() % 0x5000), (uint32_t)next() }, { 0x6000, 0x5000 } };
+			image32_normalize(changed_old.data, changed_old.size, (uint32_t)next(), 0, 1);
+			image32_rewrite(changed_old.data, changed_old.size, rifts, 3);
 		}
 		const unsigned options = (unsigned)(next() % 8 == 0 ? patch_fail_if_exact : next() % 8 == 0 ? patch_test_only : 0);
 		stop_after = next() % 8 == 0 ? 1 + (int)(next() % 3) : 0;

@@ -93,7 +93,7 @@ static BOOL CALLBACK stop_at_once(PVOID context, ULONG done, ULONG total)
 
 /* mspatcha.dll through its exports: patches made from the old files and patches made from nothing, both kinds of block, chunks crossed,
  * x86 calls translated, two old files with ignored and retained ranges, a patch between identical files, one that is only a header,
- * and patches that are damaged or meant for another file. */
+ * patches that are damaged or meant for another file, and 32-bit executables whose addresses moved. */
 int raven_entry(void)
 {
 	GetModuleFileNameW(NULL, directory, MAX_PATH);
@@ -190,5 +190,13 @@ int raven_entry(void)
 
 	/* Making patches is not part of this library. */
 	if (!fails_with(signature_w(at(0, L"old.txt"), 0, NULL, 0, NULL, 0, NULL, 0, NULL), ERROR_CALL_NOT_IMPLEMENTED)) return 36;
+
+	/* 32-bit executables are compared at the new file's base and with their addresses moved to where it has them. */
+	WCHAR old_name[] = L"image-0.exe", wanted_name[] = L"image-0-new.exe", patch_name[] = L"image-0.pa19";
+	for (int index = 0; index < 4; index++) {
+		old_name[6] = wanted_name[6] = patch_name[6] = (WCHAR)('0' + index);
+		if (!apply_w(at(0, patch_name), at(1, old_name), at(2, L"made-image.exe"), 0)) return 37 + 2 * index;
+		if (!same_files(L"made-image.exe", wanted_name)) return 38 + 2 * index;
+	}
 	return 0;
 }

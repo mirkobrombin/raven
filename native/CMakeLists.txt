@@ -2541,6 +2541,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         -Wl,--entry,${installer_entry},--no-insert-timestamp -o ${mspatcha_fixture}/mspatcha-client.exe
                         ${PROJECT_SOURCE_DIR}/testdata/native_loader/mspatcha_client.c -lkernel32
                     DEPENDS ${PROJECT_SOURCE_DIR}/testdata/native_loader/mspatcha_fixtures.py ${PROJECT_SOURCE_DIR}/testdata/native_loader/mspatcha_client.c
+                        ${PROJECT_SOURCE_DIR}/testdata/native_loader/pe32_rifts.py ${PROJECT_SOURCE_DIR}/testdata/native_loader/pe32_samples.py
                     VERBATIM)
                 add_custom_target(mspatcha_fixture_${installer_arch} ALL DEPENDS ${mspatcha_fixture}/mspatcha-client.exe ${mspatcha_fixture}/delta.pa19)
                 add_test(NAME native_mspatcha_${installer_arch} COMMAND raven --run-process --execution=native ${mspatcha_fixture}/mspatcha-client.exe)
