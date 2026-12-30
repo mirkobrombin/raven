@@ -310,3 +310,80 @@ static int open_resource(const context *owner, memory *self, IUnknown *given, D3
 			return unfit;
 	return 0;
 }
+
+static cl_object make(UINT version, cl_object number, ULONGLONG flags, IUnknown *given, UINT part, D3D11_RESOURCE_DIMENSION kind, int *error)
+{
+	memory *const self = ALLOC(sizeof *self);
+	const image_format *format = NULL;
+	const context *owner;
+	int status = self ? 0 : OUT_OF_HOST_MEMORY;
+	EnterCriticalSection(&lock);
+	owner = find_context(number);
+	if (!status && (!owner || owner->version != version))
+		status = INVALID_CONTEXT;
+	else if (!status && flags != MEM_READ_ONLY && flags != MEM_WRITE_ONLY && flags != MEM_READ_WRITE)
+		status = INVALID_VALUE;
+	if (!status) {
+		self->part = part;
+		self->version = version;
+		self->context = number;
+		self->unwritten = flags == MEM_READ_ONLY;
+		ID3D11DeviceContext_AddRef(self->immediate = owner->immediate);
+		if (owner->guard)
+			ID3D11Multithread_AddRef(self->guard = owner->guard);
+		if (!(status = open_resource(owner, self, given, kind)))
+			status = measure(owner, self, kind, &format);
+	}
+	if (!status && self->picture) {
+		const BOOL deep = kind == D3D11_RESOURCE_DIMENSION_TEXTURE3D;
+		const image_description about = {deep ? IMAGE_3D : IMAGE_2D, self->region[0], self->region[1], deep ? self->region[2] : 0};
+		self->number = open_cl()->make_image(number, flags, format, &about, NULL, &status);
+		if (status == FORMAT_NOT_SUPPORTED)
+			status = INVALID_FORMAT_DESCRIPTOR;
+	} else if (!status)
+		self->number = open_cl()->make_buffer(number, flags, self->region[0], NULL, &status);
+	if (!status) {
+		RavenComputeShare(self->number, given, part, version);
+		self->next = memories;
+		memories = self;
+	}
+	LeaveCriticalSection(&lock);
+	if (error)
+		*error = status;
+	if (status && self)
+		drop_memory(self);
+	return status ? NULL : self->number;
+}
+
+/* ---- acquiring and releasing ---- */
+
+static memory *find_memory(cl_object number, UINT version)
+{
+	memory *item;
+	for (item = memories; item && (item->number != number || item->version != version); item = item->next)
+		;
+	return item;
+}
+
+/* The bytes go one way between the copy and OpenCL's own object; written ones are taken from the copy before the call returns. */
+static int move(cl_object queue, const memory *self, int way, D3D11_MAPPED_SUBRESOURCE *mapped)
+{
+	static const SIZE_T origin[3];
+	const BOOL solid = self->region[2] > 1;
+	return self->picture ? open_cl()->move_image[way](queue, self->number, way == READ, origin, self->region, mapped->RowPitch,
+		solid ? mapped->DepthPitch : 0, mapped->pData, 0, NULL, NULL) :
+		open_cl()->move_buffer[way](queue, self->number, way == READ, 0, self->region[0], mapped->pData, 0, NULL, NULL);
+}
+
+static int take_from_direct(cl_object queue, memory *self)
+{
+	ID3D11DeviceContext *const immediate = self->immediate;
+	D3D11_MAPPED_SUBRESOURCE mapped;
+	int status = OUT_OF_RESOURCES;
+	ID3D11DeviceContext_CopySubresourceRegion(immediate, self->copy, 0, 0, 0, 0, self->resource, self->part, NULL);
+	if (SUCCEEDED(ID3D11DeviceContext_Map(immediate, self->copy, 0, D3D11_MAP_READ, 0, &mapped))) {
+		status = move(queue, self, WRITE, &mapped);
+		ID3D11DeviceContext_Unmap(immediate, self->copy, 0);
+	}
+	return status;
+}
