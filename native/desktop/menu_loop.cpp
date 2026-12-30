@@ -488,6 +488,54 @@ void NativeWindows::menu_left()
 	}
 }
 
+// A key pressed while a menu is open.
+void NativeWindows::menu_typed(const KeyboardKey &key)
+{
+	if (popups.empty())
+		return;
+	auto &top = popups.back();
+	const auto *menu = objects.menu(top.menu);
+	if (!menu)
+		return;
+	const size_t level = popups.size() - 1;
+	const auto step = [&](int direction) {
+		const size_t count = menu->items.size();
+		if (!count)
+			return;
+		size_t at = top.highlight ? *top.highlight : (direction > 0 ? count - 1 : 0);
+		for (size_t tried = 0; tried < count; ++tried) {
+			at = direction > 0 ? (at + 1) % count : (at + count - 1) % count;
+			if (!(menu->items[at].type & type_separator)) {
+				menu_highlight(level, at);
+				return;
+			}
+		}
+	};
+	if (key.code == 0x1b) {
+		if (popups.size() > 1) {
+			const auto handle = popups.back().handle;
+			popups.pop_back();
+			if (presentation.remove)
+				presentation.remove(handle);
+		} else {
+			menu_close();
+		}
+	} else if (key.code == 0x28) {
+		step(1);
+	} else if (key.code == 0x26) {
+		step(-1);
+	} else if (key.code == 0x0d) {
+		if (top.highlight)
+			menu_select(level, *top.highlight);
+	} else if (key.code == 0x27) {
+		menu_right();
+	} else if (key.code == 0x25) {
+		menu_left();
+	} else if (key.character) {
+		menu_letter(level, key.character);
+	}
+}
+
 bool NativeWindows::menu_event(const DesktopEvent &event)
 {
 	const bool in_popup = event.window >= 0x7b000000ULL && event.window < next_popup;
@@ -569,50 +617,8 @@ bool NativeWindows::menu_event(const DesktopEvent &event)
 	if (event.kind == DesktopEventKind::key) {
 		if (event.message < key_down.size())
 			key_down[event.message] = event.wparam != 0;
-		if (event.wparam != 1 || popups.empty())
-			return true;
-		const auto key = keyboard_map.decode(event.message);
-		auto &top = popups.back();
-		const auto *menu = objects.menu(top.menu);
-		if (!menu)
-			return true;
-		const size_t level = popups.size() - 1;
-		const auto step = [&](int direction) {
-			const size_t count = menu->items.size();
-			if (!count)
-				return;
-			size_t at = top.highlight ? *top.highlight : (direction > 0 ? count - 1 : 0);
-			for (size_t tried = 0; tried < count; ++tried) {
-				at = direction > 0 ? (at + 1) % count : (at + count - 1) % count;
-				if (!(menu->items[at].type & type_separator)) {
-					menu_highlight(level, at);
-					return;
-				}
-			}
-		};
-		if (key.code == 0x1b) {
-			if (popups.size() > 1) {
-				const auto handle = popups.back().handle;
-				popups.pop_back();
-				if (presentation.remove)
-					presentation.remove(handle);
-			} else {
-				menu_close();
-			}
-		} else if (key.code == 0x28) {
-			step(1);
-		} else if (key.code == 0x26) {
-			step(-1);
-		} else if (key.code == 0x0d) {
-			if (top.highlight)
-				menu_select(level, *top.highlight);
-		} else if (key.code == 0x27) {
-			menu_right();
-		} else if (key.code == 0x25) {
-			menu_left();
-		} else if (key.character) {
-			menu_letter(level, key.character);
-		}
+		if (event.wparam == 1)
+			menu_typed(keyboard_map.decode(event.message));
 		return true;
 	}
 	return true;
@@ -629,6 +635,7 @@ void NativeWindows::menu_select(size_t, size_t) {}
 void NativeWindows::menu_letter(size_t, uint32_t) {}
 void NativeWindows::menu_right() {}
 void NativeWindows::menu_left() {}
+void NativeWindows::menu_typed(const KeyboardKey &) {}
 bool NativeWindows::menu_event(const DesktopEvent &) { return false; }
 uint64_t NativeWindows::track_popup_menu(uint64_t, uint32_t, int32_t, int32_t, uint64_t) { throw uint32_t(120); }
 void NativeWindows::system_menu_open(uint64_t, int32_t, int32_t) {}
