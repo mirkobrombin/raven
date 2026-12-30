@@ -187,6 +187,8 @@ void NativeWindows::register_long_api(ApiRegistry &registry)
 						if (visible != window->visible)
 							window->visible = visible;
 					} else {
+						// Only SetWindowPos puts a window above all others, or takes it from there.
+						next = (next & ~8U) | (window->ex_style & 8U);
 						window->ex_style = next;
 					}
 					std::memcpy(bytes.data() + 4, &next, 4);

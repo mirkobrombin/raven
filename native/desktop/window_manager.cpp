@@ -398,7 +398,10 @@ void NativeWindows::place_window(uint64_t handle, DesktopRect outer, uint64_t in
 		const int32_t ox = parent ? parent->x : 0, oy = parent ? parent->y : 0;
 		outer = {requested.left + ox, requested.top + oy, requested.right + ox, requested.bottom + oy};
 	}
-	if (!(effective & swp_nozorder) && after != UINT64_MAX - 1 + 0) {
+	if (!(effective & swp_nozorder) && !window->parent) {
+		stack_window(handle, after);
+		window = objects.window(handle);
+	} else if (!(effective & swp_nozorder) && after != UINT64_MAX - 1 + 0) {
 		const bool top = after == 0 || after == UINT64_MAX || after == UINT64_MAX - 1 + 0;
 		if (after == 1)
 			objects.restack(handle, false);
@@ -752,8 +755,11 @@ void NativeWindows::register_manager_api(ApiRegistry &registry)
 			call.fail(1400);
 			return;
 		}
-		objects.restack(call[0], true);
 		const auto *window = std::as_const(objects).window(call[0]);
+		if (window->parent)
+			objects.restack(call[0], true);
+		else
+			stack_window(call[0], 0);
 		if (window->parent && objects.window_visible(call[0]))
 			invalidate_tree(call[0], true);
 		call.ret(1);

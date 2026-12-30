@@ -2407,27 +2407,6 @@ void NativeWindows::notify(uint64_t handle, uint32_t message, uint64_t wparam, u
 	if (release) process.unmap_memory(release);
 }
 
-// The window that becomes active comes to the top of the stacking, as on Windows, and the windows it owns stay above it in their order;
-// topmost windows stay above everything. The compositor stacks the host windows itself, but WindowFromPoint answers from this order.
-void NativeWindows::raise_active(uint64_t handle)
-{
-	const auto *record=std::as_const(objects).window(handle);
-	if (!record || record->parent) return;
-	const auto owned_by=[this](uint64_t window,uint64_t owner) {
-		const auto *at=std::as_const(objects).window(window);
-		for (unsigned depth=0;at && at->owner && depth<64;++depth) {
-			const auto root=objects.window_root(at->owner);
-			if (root==owner) return true;
-			at=std::as_const(objects).window(root);
-		}
-		return false;
-	};
-	const auto roots=top_level_windows();
-	objects.restack(handle,true);
-	for (const auto root:roots) if (root!=handle && owned_by(root,handle)) objects.restack(root,true);
-	for (const auto root:roots) if (const auto *other=std::as_const(objects).window(root); other && (other->ex_style & 8U)) objects.restack(root,true);
-}
-
 void NativeWindows::activate(uint64_t handle)
 {
 	if (handle) handle=objects.window_root(handle);
@@ -2488,7 +2467,7 @@ void NativeWindows::activate(uint64_t handle)
 								notify(top,0x1c,gaining,gaining ? previous_thread : next_thread);
 					}
 				if (handle) {
-					raise_active(handle); notify(handle,0x86,1,previous);
+					stack_window(handle,0); notify(handle,0x86,1,previous);
 					// The high word of WM_ACTIVATE tells a minimized window, which DefWindowProc gives no focus.
 					const auto *record=std::as_const(objects).window(handle);
 					notify(handle,6,1 | (record && (record->style & 0x20000000U) ? 0x10000U : 0U),previous);
@@ -2946,6 +2925,7 @@ uint64_t NativeWindows::create(std::span<const uint64_t> args)
 		objects.window(handle)->linked=true;
 		// A new child sits below its siblings, so controls created first stay on top of those created later.
 		if (child) objects.restack(handle,false);
+		else stack_window(handle,0);
 		// WM_NCCREATE may already have moved or sized the window, so the frame calculation starts from its current rectangle.
 		{
 			const auto &outer=objects.window(handle)->outer;

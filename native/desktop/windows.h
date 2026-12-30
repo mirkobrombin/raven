@@ -516,7 +516,6 @@ private:
 	bool taking_arrivals=false;
 	std::optional<Message> key_translation;
 	void activate(uint64_t window);
-	void raise_active(uint64_t window);
 	void stack_window(uint64_t window,uint64_t after);
 	bool owned_by(uint64_t window,uint64_t owner) const;
 	uint64_t set_focus(uint64_t window);
