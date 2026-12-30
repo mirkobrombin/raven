@@ -76,3 +76,88 @@ def normalized(data, base, stamp, with_checksum=True):
     put(out, image.stamp, stamp)
     put(out, image.optional + 64, checksum(out, image.optional + 64) if with_checksum else 0)
     return bytes(out)
+
+
+def mover(rifts):
+    starts = [old for old, _ in rifts]
+
+    def move(rva):
+        index = bisect.bisect_right(starts, rva) - 1
+        return rva + rifts[index][1] - rifts[index][0] if index >= 0 else rva
+    return move
+
+
+def move_imports(image, out, move):
+    at = image.offset(image.directory(1)[0])
+    while image.directory(1)[1] and image.u32(at + 12):
+        for table in {image.u32(at), image.u32(at + 16)} - {0}:
+            entry = image.offset(table)
+            while image.u32(entry):
+                if not image.u32(entry) >> 31:
+                    put(out, entry, move(image.u32(entry)))
+                entry += 4
+        for field in (0, 12, 16):
+            if image.u32(at + field):
+                put(out, at + field, move(image.u32(at + field)))
+        at += 20
+
+
+def move_exports(image, out, move):
+    rva, size = image.directory(0)
+    if not size:
+        return
+    at = image.offset(rva)
+    functions, names = image.u32(at + 20), image.u32(at + 24)
+    tables = [(image.offset(image.u32(at + 28)), functions), (image.offset(image.u32(at + 32)), names)]
+    for entry in [at + field for field in (12, 28, 32, 36)] + [start + 4 * index for start, count in tables for index in range(count)]:
+        if image.u32(entry):
+            put(out, entry, move(image.u32(entry)))
+
+
+def move_resources(image, out, move):
+    """Offsets in the tree count from the start of the resources, which moves too."""
+    root, size = image.directory(2)
+    if not size:
+        return
+    start = image.offset(root)
+
+    def shifted(value):
+        offset = value & 0x7FFFFFFF
+        return value & 0x80000000 | (move(root + offset) - move(root)) & 0x7FFFFFFF
+
+    def walk(directory):
+        named, numbered = struct.unpack_from("<HH", image.data, directory + 12)
+        for entry in range(directory + 16, directory + 16 + 8 * (named + numbered), 8):
+            name, target = image.u32(entry), image.u32(entry + 4)
+            if name >> 31:
+                put(out, entry, shifted(name))
+            put(out, entry + 4, shifted(target))
+            if target >> 31:
+                walk(start + (target & 0x7FFFFFFF))
+            else:
+                put(out, start + target, move(image.u32(start + target)))
+    walk(start)
+
+
+def move_branches(image, out, move):
+    """Calls and long jumps between executable sections, found byte by byte. Those over or into a relocated address are not code."""
+    code = [section for section in image.sections if section[4] & EXECUTABLE]
+    relocated = {rva + index for rva in image.relocations() for index in range(4)}
+    for size, start, raw_size, raw, _ in code:
+        at, end = raw, raw + min(size, raw_size) - 4
+        while at < end:
+            first, second = image.data[at], image.data[at + 1]
+            opcode = 1 if first in (0xE8, 0xE9) else 2 if first == 0x0F and second & 0xF0 == 0x80 and at + 1 < end else 0
+            if opcode:
+                old = struct.unpack_from("<i", image.data, at + opcode)[0]
+                operand = start + at - raw + opcode
+                target = operand + 4 + old
+                if any(rva <= target < rva + length for length, rva, _, _, _ in code) and target not in relocated and \
+                        relocated.isdisjoint(range(operand, operand + 4)):
+                    new = move(target) - move(operand + 4)
+                    # A jump that fits one byte before or after was not made of these four.
+                    if first == 0xE8 or not (-128 <= old < 128 or -128 <= new < 128):
+                        put(out, at + opcode, new)
+                    at += opcode + 4
+                    continue
+            at += 1
