@@ -9479,6 +9479,15 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_custom_target(d2d1_private_fixture${width} ALL DEPENDS ${d2d1_private_client})
                     add_test(NAME native_d2d1_private_x${width} COMMAND raven --run-process --execution=native ${d2d1_private_client})
                     set_tests_properties(native_d2d1_private_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                    # Layers and shapes whose opacity a brush gives.
+                    set(d2d1_layers_client ${CMAKE_CURRENT_BINARY_DIR}/d2d1-layers${width}.exe)
+                    add_custom_command(OUTPUT ${d2d1_layers_client}
+                        COMMAND ${twinapi_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${twinapi_entry},--no-insert-timestamp
+                            -o ${d2d1_layers_client} ${LOADER_SOURCES}/d2d1_layers_client.c -lole32 -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/d2d1_layers_client.c VERBATIM)
+                    add_custom_target(d2d1_layers_fixture${width} ALL DEPENDS ${d2d1_layers_client})
+                    add_test(NAME native_d2d1_layers_x${width} COMMAND raven --run-process --execution=native ${d2d1_layers_client})
+                    set_tests_properties(native_d2d1_layers_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                     # DIB sections made one after the other: each starts clear, and none shares its pixels with one that is still there.
                     set(section_reuse_client ${CMAKE_CURRENT_BINARY_DIR}/section-reuse${width}.exe)
                     add_custom_command(OUTPUT ${section_reuse_client}
