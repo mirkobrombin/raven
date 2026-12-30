@@ -310,3 +310,54 @@ static HRESULT stream_layer(struct stream *self, const struct record *record)
 		object_Release(brush);
 	return result;
 }
+
+static HRESULT stream_record(struct stream *self, const struct record *record, BYTE *pushes, UINT32 *depth)
+{
+	const struct command *command = &record->command;
+	const D2D1_RECT_F rect = {command->rect[0], command->rect[1], command->rect[2], command->rect[3]};
+	const D2D1_COLOR_F color = {command->color[0], command->color[1], command->color[2], command->color[3]};
+	const D2D1_ANTIALIAS_MODE mode = command->antialias ? D2D1_ANTIALIAS_MODE_PER_PRIMITIVE : D2D1_ANTIALIAS_MODE_ALIASED;
+	HRESULT result;
+	if (command->op == OP_POP) {
+		if (!*depth)
+			return S_OK;
+		return pushes[--*depth] == OP_PUSH_LAYER ? self->to->PopLayer(self->sink) : self->to->PopAxisAlignedClip(self->sink);
+	}
+	if (command->op == OP_CLEAR)
+		return self->to->Clear(self->sink, &color);
+	if (FAILED(result = stream_place(self, matrix_of(command->transform))))
+		return result;
+	if (command->op == OP_PUSH_CLIP || command->op == OP_PUSH_LAYER) {
+		pushes[(*depth)++] = (BYTE)command->op;
+		return command->op == OP_PUSH_LAYER ? stream_layer(self, record) : self->to->PushAxisAlignedClip(self->sink, &rect, mode);
+	}
+	if (command->blend >= BLEND_MODES || (command->blend >= COMPOSITE_MODES && command->op != OP_DRAW_BITMAP))
+		return unimplemented("ID2D1CommandList", "Stream of an image blended with what lies under it");
+	if (FAILED(result = stream_antialias(self, mode)) || FAILED(result = stream_blend(self, command->blend < COMPOSITE_MODES ? command->blend : 0)))
+		return result;
+	return command->op == OP_DRAW_BITMAP ? stream_bitmap(self, record) : command->op == OP_FILL_MASK ? stream_mask(self, record) : stream_path(self, record);
+}
+
+/* The first failure of the sink ends the streaming and is its result. */
+static HRESULT STDMETHODCALLTYPE command_list_Stream(void *iface, ID2D1CommandSink *to)
+{
+	struct command_list *list = iface;
+	struct stream stream = {to, NULL, list, FALSE, identity, UNSAID, UNSAID, UNSAID};
+	UINT32 index, depth = 0;
+	BYTE *pushes;
+	HRESULT result;
+	if (!to)
+		return E_INVALIDARG;
+	if (!list->closed)
+		return D2DERR_WRONG_STATE;
+	if (!(pushes = ALLOC(list->record_count + 1)))
+		return E_OUTOFMEMORY;
+	stream.to = *(const struct sink_methods **)to;
+	result = stream.to->BeginDraw(to);
+	for (index = 0; index < list->record_count && SUCCEEDED(result); ++index)
+		result = stream_record(&stream, &list->records[index], pushes, &depth);
+	while (SUCCEEDED(result) && depth)
+		result = pushes[--depth] == OP_PUSH_LAYER ? stream.to->PopLayer(to) : stream.to->PopAxisAlignedClip(to);
+	FREE(pushes);
+	return SUCCEEDED(result) ? stream.to->EndDraw(to) : result;
+}

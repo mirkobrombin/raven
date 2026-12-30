@@ -118,6 +118,7 @@
         "native/guest/raven-crt/ucrtbase_rtti.c",
         "native/guest/raven-crt/ucrtbase_text.c",
         "native/guest/raven-crt/ucrtbase_vc2022.c",
+        "native/guest/raven-d2d1/command_stream.inc",
         "native/guest/raven-d2d1/d2d1.c",
         "native/guest/raven-d2d1/d2d1_tables.h",
         "native/guest/raven-d2d1/shader_run.c",

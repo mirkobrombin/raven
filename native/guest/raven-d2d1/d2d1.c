@@ -8030,6 +8030,7 @@ static void system_pixels(struct effect *effect, float *pixels, size_t count)
 }
 
 #include "system_effects.inc"
+#include "command_stream.inc"
 
 /* What a system effect covers: a crop its rectangle of its input, a flood everything, one that puts images together all of them, any other its input. */
 static BOOL system_bounds(struct effect *effect, const struct link *inputs, UINT32 count, D2D1_RECT_L *bounds, int depth)
@@ -9312,6 +9313,7 @@ static void build_tables(void)
 {
 	build_geometry_tables();
 	build_resource_tables();
+	command_list_table[ID2D1CommandList_Stream_slot] = (void *)command_list_Stream;
 	make_byte_half();
 	hwnd_table = make_target_table(ID2D1HwndRenderTarget_table, ID2D1HwndRenderTarget_methods);
 	set_target(hwnd_table);
