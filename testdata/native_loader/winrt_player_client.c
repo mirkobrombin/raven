@@ -72,7 +72,7 @@ static BOOL wait_for(struct handler *event)
 	return WaitForSingleObject(event->heard, WAIT) == WAIT_OBJECT_0;
 }
 
-static HRESULT listen(object *self, unsigned slot, struct handler *event)
+static HRESULT hear_event(object *self, unsigned slot, struct handler *event)
 {
 	INT64 token = 0;
 	event->table = handler_table;
@@ -203,7 +203,7 @@ static int check_playing(void)
 	object *player5;
 	INT32 state = 0;
 	int line;
-	CHECK(query(player, &player5_iid, &player5) == S_OK && listen(player5, 6, &frame) == S_OK);
+	CHECK(query(player, &player5_iid, &player5) == S_OK && hear_event(player5, 6, &frame) == S_OK);
 	CHECK(METHOD(player5, 9, set_flag_method)(player5, 1) == S_OK && METHOD(player, 45, plain_method)(player) == S_OK);
 	CHECK(wait_for(&frame) && frame.sender == player);
 	if ((line = check_picture(player5)))
@@ -268,8 +268,8 @@ int raven_entry(void)
 	CHECK((sources = class_of(L"Windows.Media.Core.MediaSource", &source_statics)));
 	CHECK(RoActivateInstance(text_of(L"Windows.Media.Playback.MediaPlayer"), (IInspectable **)&made) == S_OK && query(made, &player_iid, &player) == S_OK);
 	CHECK(query(player, &player3_iid, &player3) == S_OK && query(player, &player_source2, &source2) == S_OK);
-	CHECK(METHOD(player3, 24, object_method)(player3, &session) == S_OK && listen(player3, 8, &changed) == S_OK);
-	CHECK(listen(player, 25, &opened) == S_OK && listen(player, 27, &ended) == S_OK && listen(player, 29, &failed) == S_OK);
+	CHECK(METHOD(player3, 24, object_method)(player3, &session) == S_OK && hear_event(player3, 8, &changed) == S_OK);
+	CHECK(hear_event(player, 25, &opened) == S_OK && hear_event(player, 27, &ended) == S_OK && hear_event(player, 29, &failed) == S_OK);
 	if ((wrong = check_item(path, &item)) || (wrong = check_opened(item)) || (wrong = check_playing()) || (wrong = check_stream(path))
 		|| (wrong = check_failure()))
 		return wrong;
