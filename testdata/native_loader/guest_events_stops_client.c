@@ -67,6 +67,8 @@ int raven_entry(void)
 	flicker = CreateEventW(0, TRUE, FALSE, 0);
 	HANDLE thread = CreateThread(0, 0, flickerer, 0, 0, 0);
 	if (!timer || !flicker || !thread) return 1;
+	HANDLE quiet = CreateEventW(0, TRUE, FALSE, 0);
+	if (!quiet || !SetEvent(quiet) || !ResetEvent(quiet)) return 62;
 	say("stops: start\n");
 	for (unsigned round = 0; round < 300; ++round) {
 		if (round % 50 == 0) say("stops: round\n");
@@ -92,6 +94,23 @@ int raven_entry(void)
 		HANDLE both[2] = {flicker, timer};
 		const DWORD looked = WaitForMultipleObjects(2, both, FALSE, 1);
 		if (looked != WAIT_OBJECT_0 && looked != WAIT_TIMEOUT) return 8;
+		HANDLE still[2] = {quiet, timer};
+		if (WaitForMultipleObjects(2, still, FALSE, 1) != WAIT_TIMEOUT) return 60;
+		const unsigned mode = ending % 4;
+		if (mode & 1) Sleep(5);
+		if (mode & 2) say("stops: line\n");
+		const BOOL set_quiet = SetEvent(quiet), set_flicker = SetEvent(flicker);
+		const DWORD flicker_first = WaitForSingleObject(flicker, 0), quiet_first = WaitForSingleObject(quiet, 0);
+		if (flicker_first || quiet_first || set_quiet != 1 || set_flicker != 1) {
+			const DWORD flicker_later = WaitForSingleObject(flicker, 50), quiet_later = WaitForSingleObject(quiet, 0);
+			const BOOL again = SetEvent(flicker);
+			const DWORD flicker_again = WaitForSingleObject(flicker, 0);
+			char line[200];
+			wsprintfA(line, "diag: ending %u mode %u looked %lx set %d/%d first %lx/%lx later %lx/%lx again %d %lx\n", ending, mode, looked,
+				set_flicker, set_quiet, flicker_first, quiet_first, flicker_later, quiet_later, again, flicker_again);
+			say(line);
+		}
+		if (!ResetEvent(flicker) || !ResetEvent(quiet)) return 61;
 	}
 	say("stops: terminated\n");
 	const BOOL set = SetEvent(flicker);
