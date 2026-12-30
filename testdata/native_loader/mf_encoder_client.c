@@ -92,3 +92,82 @@ static int encode(void)
 	CHECK(came == COUNT);
 	return 0;
 }
+
+static int find_encoder(void)
+{
+	const MFT_REGISTER_TYPE_INFO input = {MFMediaType_Video, MFVideoFormat_NV12}, output = {MFMediaType_Video, MFVideoFormat_H264};
+	IMFActivate **list = NULL;
+	UINT32 count = 0;
+	CHECK(MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER, &input, &output, &list, &count) == S_OK && count);
+	CHECK(IMFActivate_ActivateObject(list[0], &IID_IMFTransform, (void **)&transform) == S_OK);
+	while (count)
+		IMFActivate_Release(list[--count]);
+	CoTaskMemFree(list);
+	return 0;
+}
+
+static int set_types(void)
+{
+	IMFMediaType *output, *input, *second;
+	UINT64 both;
+	GUID subtype;
+	CHECK(IMFTransform_GetOutputAvailableType(transform, 0, 0, &output) == S_OK);
+	CHECK(IMFTransform_GetOutputAvailableType(transform, 0, 1, &second) == MF_E_NO_MORE_TYPES);
+	CHECK(IMFMediaType_GetGUID(output, &MF_MT_SUBTYPE, &subtype) == S_OK && IsEqualGUID(&subtype, &MFVideoFormat_H264));
+	CHECK(IMFTransform_GetInputAvailableType(transform, 0, 0, &input) == MF_E_TRANSFORM_TYPE_NOT_SET);
+	/* Without a size, a rate and a bitrate it is no type yet. */
+	CHECK(IMFTransform_SetOutputType(transform, 0, output, 0) == MF_E_INVALIDMEDIATYPE);
+	CHECK(IMFMediaType_SetUINT64(output, &MF_MT_FRAME_SIZE, (UINT64)WIDTH << 32 | HEIGHT) == S_OK);
+	CHECK(IMFMediaType_SetUINT64(output, &MF_MT_FRAME_RATE, (UINT64)25 << 32 | 1) == S_OK);
+	CHECK(IMFMediaType_SetUINT32(output, &MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive) == S_OK);
+	CHECK(IMFTransform_SetOutputType(transform, 0, output, 0) == MF_E_INVALIDMEDIATYPE);
+	CHECK(IMFMediaType_SetUINT32(output, &MF_MT_AVG_BITRATE, 500000) == S_OK);
+	CHECK(IMFTransform_SetOutputType(transform, 0, output, MFT_SET_TYPE_TEST_ONLY) == S_OK);
+	CHECK(IMFTransform_GetOutputCurrentType(transform, 0, &second) == MF_E_TRANSFORM_TYPE_NOT_SET);
+	CHECK(IMFTransform_SetOutputType(transform, 0, output, 0) == S_OK);
+	IMFMediaType_Release(output);
+
+	CHECK(IMFTransform_GetInputAvailableType(transform, 0, 2, &input) == S_OK);
+	CHECK(IMFMediaType_GetGUID(input, &MF_MT_SUBTYPE, &subtype) == S_OK && IsEqualGUID(&subtype, &MFVideoFormat_NV12));
+	CHECK(IMFMediaType_GetUINT64(input, &MF_MT_FRAME_SIZE, &both) == S_OK && both == ((UINT64)WIDTH << 32 | HEIGHT));
+	CHECK(IMFMediaType_SetUINT64(input, &MF_MT_FRAME_SIZE, (UINT64)WIDTH << 32 | 32) == S_OK);
+	CHECK(IMFTransform_SetInputType(transform, 0, input, 0) == MF_E_INVALIDMEDIATYPE);
+	CHECK(IMFMediaType_SetUINT64(input, &MF_MT_FRAME_SIZE, both) == S_OK && IMFTransform_SetInputType(transform, 0, input, 0) == S_OK);
+	IMFMediaType_Release(input);
+	return 0;
+}
+
+static int check_header(void)
+{
+	IMFMediaType *type;
+	UINT32 size = 0;
+	BYTE *bytes;
+	CHECK(IMFTransform_GetOutputCurrentType(transform, 0, &type) == S_OK);
+	CHECK(IMFMediaType_GetAllocatedBlob(type, &MF_MT_MPEG_SEQUENCE_HEADER, &bytes, &size) == S_OK && size > 8);
+	CHECK(starts_with(bytes, size, 7) && !bytes[2] && bytes[5] == 77);
+	CoTaskMemFree(bytes);
+	IMFMediaType_Release(type);
+	return 0;
+}
+
+static int check_settings(void)
+{
+	ICodecAPI *codec;
+	VARIANT value = {0}, least, most, step;
+	CHECK(IMFTransform_QueryInterface(transform, &IID_ICodecAPI, (void **)&codec) == S_OK);
+	CHECK(ICodecAPI_IsSupported(codec, &gop_size) == S_OK && ICodecAPI_IsSupported(codec, &GUID_NULL) != S_OK);
+	CHECK(ICodecAPI_GetParameterRange(codec, &quality, &least, &most, &step) == S_OK && V_UI4(&least) == 0 && V_UI4(&most) == 100);
+	V_VT(&value) = VT_UI4;
+	V_UI4(&value) = 101;
+	CHECK(ICodecAPI_SetValue(codec, &quality, &value) == E_INVALIDARG);
+	V_UI4(&value) = 90;
+	CHECK(ICodecAPI_SetValue(codec, &quality, &value) == S_OK);
+	V_UI4(&value) = 3;
+	CHECK(ICodecAPI_SetValue(codec, &rate_control, &value) == S_OK);
+	V_UI4(&value) = 4;
+	CHECK(ICodecAPI_SetValue(codec, &gop_size, &value) == S_OK);
+	V_UI4(&value) = 0;
+	CHECK(ICodecAPI_GetValue(codec, &gop_size, &value) == S_OK && V_VT(&value) == VT_UI4 && V_UI4(&value) == 4);
+	ICodecAPI_Release(codec);
+	return 0;
+}
