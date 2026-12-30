@@ -121,3 +121,74 @@ void NativeWindows::measure_menu_bar(uint64_t handle)
 	if (window && window->menu == handle_of_menu && sizes.size() == rects.size())
 		window->menu_sizes = std::move(sizes);
 }
+
+// The bar was drawn as part of the frame: the program may draw it over. What it leaves to the default procedure stays, and an item it
+// leaves after drawing the bar itself is drawn on top of that.
+void NativeWindows::draw_menu_bar(uint64_t handle)
+{
+	const auto *window = std::as_const(objects).window(handle);
+	const auto thread = environment.thread_id();
+	if (!window || !window->menu || !window->bitmap || window->parent || !themed() || (window->thread && thread && window->thread != thread))
+		return;
+	const auto handle_of_menu = window->menu;
+	const auto rects = menu_bar_items(*window);
+	const auto bar = frame_layout(*window).menu_bar;
+	const Layout layout{process.mode() == NativeMode::x86 ? size_t(4) : size_t(8)};
+	const auto saved = drawn_bar;
+	with_menu_bar(handle, [&](uint64_t block, uint64_t dc) {
+		const auto describe = [&](std::vector<uint8_t> &bytes, size_t at) {
+			put(bytes, at, handle_of_menu, layout.pointer);
+			put(bytes, at + layout.pointer, dc, layout.pointer);
+			put(bytes, at + 2 * layout.pointer, bar_flags, 4);
+		};
+		std::vector<uint8_t> whole(layout.bar_size(), 0);
+		describe(whole, 0);
+		process.write_memory(block, whole);
+		drawn_bar = {handle, 0, false};
+		send(handle, draw_bar, 0, block);
+		const bool own = !drawn_bar.by_default;
+		for (size_t index = 0; index < rects.size() && rects[index].right <= bar.right; ++index) {
+			const auto *menu = objects.menu(handle_of_menu);
+			if (!menu || index >= menu->items.size() || !std::as_const(objects).window(handle))
+				break;
+			const auto &entry = menu->items[index];
+			const bool open = open_menu_item && open_menu_window == handle && *open_menu_item == index;
+			const uint32_t state = (open ? item_open : 0) | (entry.state & 3 ? item_gray | item_off : 0) | (active == handle ? 0 : window_inactive) |
+				(open_menu_window == handle ? 0 : no_underlines);
+			const size_t after = layout.draw_size(), item = after + layout.bar_size();
+			std::vector<uint8_t> bytes(item + Layout::item_size, 0);
+			put(bytes, 0, menu_control, 4);
+			put(bytes, 8, entry.id, 4);
+			put(bytes, 12, 1, 4);
+			put(bytes, 16, state, 4);
+			put(bytes, layout.draw_menu(), handle_of_menu, layout.pointer);
+			put(bytes, layout.draw_menu() + layout.pointer, dc, layout.pointer);
+			const auto &rect = rects[index];
+			const int32_t place[4] = {rect.left, rect.top, rect.right, rect.bottom};
+			std::memcpy(bytes.data() + layout.draw_rectangle(), place, sizeof place);
+			describe(bytes, after);
+			put(bytes, item, index, 4);
+			process.write_memory(block, bytes);
+			drawn_bar = {own ? handle : 0, index, false};
+			send(handle, draw_item, 0, block);
+		}
+	});
+	drawn_bar = saved;
+}
+
+// The default procedure's part of the messages above.
+void NativeWindows::default_menu_bar(uint64_t handle, uint32_t message)
+{
+	if (message == draw_bar)
+		drawn_bar.by_default = true;
+	const auto *window = std::as_const(objects).window(handle);
+	auto *bitmap = message == draw_item && window && drawn_bar.window == handle ? objects.bitmap(window->bitmap) : nullptr;
+	if (!bitmap || !bitmap->shared || bitmap->depth != 32)
+		return;
+	Canvas canvas{bitmap->pixels().data(), int32_t(bitmap->width), int32_t(bitmap->height)};
+	const auto rects = menu_bar_items(*window);
+	if (drawn_bar.item < rects.size())
+		paint_menu_item(handle, *window, canvas, drawn_bar.item, rects[drawn_bar.item]);
+}
+
+}
