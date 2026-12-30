@@ -171,3 +171,32 @@ static int check_settings(void)
 	ICodecAPI_Release(codec);
 	return 0;
 }
+
+int raven_entry(void)
+{
+	MFT_OUTPUT_STREAM_INFO info;
+	DWORD flags = 0;
+	int failed;
+	CHECK(SUCCEEDED(CoInitializeEx(NULL, COINIT_MULTITHREADED)) && MFStartup(MF_VERSION, MFSTARTUP_FULL) == S_OK);
+	if ((failed = find_encoder()) || (failed = set_types()) || (failed = check_header()))
+		return failed;
+	CHECK(IMFTransform_GetOutputStreamInfo(transform, 0, &info) == S_OK && info.cbSize >= SIZE && !(info.dwFlags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES));
+	CHECK(MFCreateSample(&out) == S_OK && MFCreateMemoryBuffer(info.cbSize, &room) == S_OK && IMFSample_AddBuffer(out, room) == S_OK);
+	CHECK(IMFTransform_GetInputStatus(transform, 0, &flags) == S_OK && flags == MFT_INPUT_STATUS_ACCEPT_DATA);
+	CHECK(IMFTransform_GetOutputStatus(transform, &flags) == S_OK && !flags);
+	CHECK(IMFTransform_ProcessMessage(transform, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0) == S_OK);
+	if ((failed = encode()))
+		return failed;
+	CHECK(keys >= 1 && with_sets == keys);
+	/* After all of it came out another stream may begin, here with a whole picture at least every four. */
+	if ((failed = check_settings()) || (failed = encode()))
+		return failed;
+	CHECK(keys >= 3 && with_sets == keys);
+	/* Pictures that are thrown away leave nothing behind. */
+	CHECK(!put(0) && IMFTransform_ProcessMessage(transform, MFT_MESSAGE_COMMAND_FLUSH, 0) == S_OK);
+	CHECK(IMFTransform_GetOutputStatus(transform, &flags) == S_OK && !flags);
+	IMFSample_Release(out);
+	IMFMediaBuffer_Release(room);
+	CHECK(!IMFTransform_Release(transform) && MFShutdown() == S_OK);
+	return 0;
+}
