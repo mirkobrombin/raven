@@ -83,3 +83,58 @@ std::shared_ptr<NativeWindows::PenTrail> NativeWindows::pen_trail(uint32_t id) c
 		return read->second;
 	return pen_last && pen_last->back().id == id ? pen_last : nullptr;
 }
+
+// POINTER_INFO, followed by what POINTER_PEN_INFO adds to it when `whole`.
+void NativeWindows::write_pen_info(ApiCall &call, uint64_t address, const PenSample &sample, size_t history, bool whole)
+{
+	const size_t width = call.pointer_width(), points = 16 + 2 * width, size = width == 8 ? 96 : 88;
+	std::vector<uint8_t> bytes(size + (whole ? 24 : 0), 0);
+	const auto put = [&bytes](size_t at, const auto &value) { std::memcpy(bytes.data() + at, &value, sizeof value); };
+	put(0, type_pen_pointer);
+	put(4, sample.id);
+	put(8, sample.frame);
+	put(12, sample.flags);
+	const uint64_t handles[] = {first_tablet + sample.state.tablet, sample.target};
+	for (size_t index = 0; index < 2; ++index)
+		std::memcpy(bytes.data() + 16 + index * width, &handles[index], width);
+	const uint32_t dpi = objects.nonclient_metrics().dpi;
+	const int32_t place[] = {int32_t(std::floor(sample.x)), int32_t(std::floor(sample.y)), himetric(sample.x, dpi), himetric(sample.y, dpi)};
+	put(points, place);
+	put(points + 16, place);
+	put(points + 32, sample.time);
+	put(points + 36, uint32_t(history));
+	put(points + 44, sample.keys);
+	put(points + 48, sample.counter);
+	put(points + 56, sample.change);
+	if (whole) {
+		const auto &state = sample.state;
+		const uint32_t measures = (state.measures & PenState::has_pressure ? 1 : 0) | (state.measures & PenState::has_rotation ? 2 : 0) |
+			(state.measures & PenState::has_tilt ? 12 : 0);
+		// PEN_FLAG_BARREL; the other end is PEN_FLAG_INVERTED while it is near, and PEN_FLAG_ERASER once it touches.
+		const uint32_t flags = (state.buttons & 1) | (state.eraser ? state.contact ? 4 : 2 : 0);
+		const uint32_t held[] = {flags, measures, pressure_of(state), state.rotation, uint32_t(state.tilt_x), uint32_t(state.tilt_y)};
+		put(size, held);
+	}
+	call.write(address, bytes);
+}
+
+// The newest first.
+void NativeWindows::write_pen_history(ApiCall &call, uint64_t address, const PenTrail &trail, size_t count, bool whole)
+{
+	if (!address)
+		return;
+	const size_t size = (call.pointer_width() == 8 ? 96 : 88) + (whole ? 24 : 0);
+	for (size_t index = 0; index < std::min(count, trail.size()); ++index)
+		write_pen_info(call, address + index * size, trail[trail.size() - 1 - index], trail.size(), whole);
+}
+
+// The number of the tablet whose handle the first argument is, or 0 after failing the call.
+size_t NativeWindows::tablet_of(ApiCall &call) const
+{
+	const auto names = presentation.tablets ? presentation.tablets() : std::vector<std::string>();
+	const auto number = call[0] - first_tablet;
+	if (call[0] > first_tablet && number <= names.size() && !names[number - 1].empty())
+		return size_t(number);
+	call.fail(error_invalid_parameter);
+	return 0;
+}
