@@ -481,9 +481,14 @@ static void film_ended(engine *self)
 	tell(self, MF_MEDIA_ENGINE_EVENT_ENDED, 0, 0);
 }
 
-static void hear(engine *self, MFP_EVENT_TYPE type, HRESULT status)
+/* `film` tells the item the player speaks of, which an error alone has none of. */
+static void hear(engine *self, MFP_EVENT_TYPE type, DWORD_PTR film, HRESULT status)
 {
-	if (!self->item)
+	/* What is still said of a film before this one. */
+	if (!self->item || (type != MFP_EVENT_TYPE_ERROR && film != (DWORD_PTR)self->item))
+		return;
+	/* The film came to its end before the pause did, which leaves it standing as well. */
+	if (type == MFP_EVENT_TYPE_PAUSE && status == MF_E_SESSION_PAUSEWHILESTOPPED)
 		return;
 	if (FAILED(status) && type != MFP_EVENT_TYPE_RATE_SET) {
 		const BOOL opened = self->ready >= MF_MEDIA_ENGINE_READY_HAVE_METADATA;
@@ -517,7 +522,14 @@ static ULONG WINAPI listener_release(IMFPMediaPlayerCallback *face)
 }
 static void WINAPI listener_told(IMFPMediaPlayerCallback *face, MFP_EVENT_HEADER *event)
 {
-	ask(CONTAINING_RECORD(face, engine, listener), DO_HEAR, event->eEventType, 0, (DWORD)event->hrEvent);
+	const MFP_EVENT_TYPE type = event->eEventType;
+	const IMFPMediaItem *film = NULL;
+	if (type == MFP_EVENT_TYPE_MF)
+		film = ((const MFP_MF_EVENT *)event)->pMediaItem;
+	else if (type != MFP_EVENT_TYPE_ERROR && type != MFP_EVENT_TYPE_ACQUIRE_USER_CREDENTIAL)
+		/* All the others name their item right after the header. */
+		film = ((const MFP_PLAY_EVENT *)event)->pMediaItem;
+	ask(CONTAINING_RECORD(face, engine, listener), DO_HEAR, type, (DWORD_PTR)film, (DWORD)event->hrEvent);
 }
 IMFPMediaPlayerCallbackVtbl listener_table = {listener_query, listener_reference, listener_release, listener_told};
 
@@ -621,7 +633,7 @@ static void carry_out(engine *self, const job *wanted)
 		tell(self, wanted->number, wanted->first, wanted->second);
 		return;
 	case DO_HEAR:
-		hear(self, wanted->number, (HRESULT)wanted->second);
+		hear(self, wanted->number, wanted->first, (HRESULT)wanted->second);
 		return;
 	}
 }
