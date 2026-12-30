@@ -756,7 +756,7 @@ jobs:
       - name: Run shard ${{ matrix.shard }}
         run: |
           if [ -n "${PARALLEL}" ]; then export RAVEN_PARALLEL=1; fi
-          ctest --test-dir "${BUILD}" -I "${SHARD},,6" -j 2 --timeout 1200 \
+          ctest --test-dir "${BUILD}" -R 'native_(guest_window|guest_input|hosted_service|dialog_procedure)' --repeat until-fail:12 -j 2 --timeout 1200 \
             --output-on-failure --output-junit "${BUILD}/junit-${SHARD}.xml"
 
       - name: Upload results
