@@ -12,12 +12,18 @@ static void check(bool value,const char *message)
 int main()
 {
 	try {
+		const std::pair<const char *,uint32_t> names_and_layouts[]{{"English (US)",0x04090409},{"English (US, intl., with dead keys)",0xf0010409},
+			{"Italian (no dead keys)",0x04100410},{"German (Switzerland)",0x08070807},{"German",0x04070407},{"Spanish",0x040a0c0a},
+			{"Portuguese (Brazil)",0x04160416},{"Klingon",0x04090409},{"",0x04090409}};
+		for (const auto &[name,handle] : names_and_layouts)
+			check(raven::windows_keyboard_layout(name).handle==handle,"Windows layout of a keymap differs");
 		auto *context=xkb_context_new(XKB_CONTEXT_NO_FLAGS); check(context,"cannot create reference XKB context");
 		for (const auto *layout : {"us","de"}) {
 			xkb_rule_names names{}; names.layout=layout;
 			auto *map=xkb_keymap_new_from_names(context,&names,XKB_KEYMAP_COMPILE_NO_FLAGS); check(map,"cannot build reference layout");
 			auto *text=xkb_keymap_get_as_string(map,XKB_KEYMAP_FORMAT_TEXT_V1); check(text,"cannot serialize reference layout");
 			raven::KeyboardMap keyboard; keyboard.load(text); std::free(text);
+			check(keyboard.layouts().size()==1 && keyboard.layout().handle==(layout[0]=='u' ? 0x04090409U : 0x04070407U),"layout of the keymap differs");
 			const uint32_t events[]{125,126,127,69,70},virtual_keys[]{0x5b,0x5c,0x5d,0x90,0x91},scans[]{91,92,93,69,70};
 			for (size_t i=0;i<5;++i) {
 				const auto key=keyboard.decode(events[i]);
