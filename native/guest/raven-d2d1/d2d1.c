@@ -2839,6 +2839,15 @@ static void command_start(const struct target *self, struct command *command, UI
 		command->blend = self->composite ? self->composite : (UINT32)self->blend;
 }
 
+/* ---- the commands of a command list ---- */
+static D2D1_MATRIX_3X2_F matrix_of(const float *from)
+{
+	D2D1_MATRIX_3X2_F m;
+	memcpy(&m, from, sizeof(m));
+	return m;
+}
+
+
 static void mark_changed(struct target *self, const struct command *command);
 static void send(struct target *self, const struct command *command, const struct bytes *data)
 {
@@ -4736,50 +4745,63 @@ static IDWriteFactory *writer(void)
 	return text_factory;
 }
 
-static void draw_glyph_run(struct target *self, D2D1_POINT_2F baseline, const DWRITE_GLYPH_RUN *run, ID2D1Brush *brush, DWRITE_MEASURING_MODE measuring)
+/* The coverage of a glyph run through a transform, as a mask in pixels painted with the brush the command has, whose own transform is still
+ * the one before `m`. */
+static BOOL glyph_mask(const DWRITE_GLYPH_RUN *run, D2D1_POINT_2F baseline, const D2D1_MATRIX_3X2_F *m, BOOL aliased, DWRITE_MEASURING_MODE measuring,
+	struct command *command, struct bytes *data)
 {
 	IDWriteGlyphRunAnalysis *analysis = NULL;
-	D2D1_MATRIX_3X2_F m = world(self);
-	DWRITE_MATRIX transform = {m._11, m._12, m._21, m._22, m._31, m._32};
-	const BOOL aliased = self->text_antialias == D2D1_TEXT_ANTIALIAS_MODE_ALIASED;
+	DWRITE_MATRIX transform = {m->_11, m->_12, m->_21, m->_22, m->_31, m->_32};
 	const DWRITE_TEXTURE_TYPE texture = aliased ? DWRITE_TEXTURE_ALIASED_1x1 : DWRITE_TEXTURE_CLEARTYPE_3x1;
+	BOOL made = FALSE;
 	RECT bounds;
-	if (!writer() || !run || !run->glyphCount)
-		return;
-	if (FAILED(IDWriteFactory_CreateGlyphRunAnalysis(writer(), run, 1.0f, &transform,
+	if (!writer() || FAILED(IDWriteFactory_CreateGlyphRunAnalysis(writer(), run, 1.0f, &transform,
 			aliased ? DWRITE_RENDERING_MODE_ALIASED : DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC, measuring, baseline.x, baseline.y, &analysis)))
-		return;
+		return FALSE;
 	if (SUCCEEDED(IDWriteGlyphRunAnalysis_GetAlphaTextureBounds(analysis, texture, &bounds)) && bounds.right > bounds.left && bounds.bottom > bounds.top) {
 		const UINT32 width = (UINT32)(bounds.right - bounds.left), height = (UINT32)(bounds.bottom - bounds.top);
 		const UINT32 per_pixel = aliased ? 1 : 3, size = width * height * per_pixel;
 		BYTE *coverage = ALLOC(size);
 		if (coverage && SUCCEEDED(IDWriteGlyphRunAnalysis_CreateAlphaTexture(analysis, texture, &bounds, coverage, size))) {
-			struct command command;
-			struct bytes data = {0};
 			UINT32 index;
 			/* Three subpixel coverages become one grey level; the mask is in device pixels, so the record carries no transform. */
 			if (!aliased)
 				for (index = 0; index < width * height; ++index)
 					coverage[index] = (BYTE)((coverage[index * 3] + coverage[index * 3 + 1] + coverage[index * 3 + 2]) / 3);
-			command_start(self, &command, OP_FILL_MASK);
-			put_matrix(command.transform, &identity);
-			if (put_brush(&command, &data, (struct brush *)brush)) {
+			put_matrix(command->transform, &identity);
+			if (command->brush != BRUSH_SOLID) {
 				/* The brush keeps its place in the program's coordinates. */
-				D2D1_MATRIX_3X2_F brush_space = ((struct brush *)brush)->kind == KIND_SOLID ? identity : multiply(&((struct brush *)brush)->transform, &m);
-				if (((struct brush *)brush)->kind != KIND_SOLID)
-					put_matrix(command.brush_transform, &brush_space);
-				command.rect[0] = (float)bounds.left;
-				command.rect[1] = (float)bounds.top;
-				command.mask_width = width;
-				command.mask_height = height;
-				bytes_add(&data, coverage, width * height);
-				send(self, &command, &data);
+				D2D1_MATRIX_3X2_F brush_space = matrix_of(command->brush_transform);
+				brush_space = multiply(&brush_space, m);
+				put_matrix(command->brush_transform, &brush_space);
 			}
-			FREE(data.data);
+			command->rect[0] = (float)bounds.left;
+			command->rect[1] = (float)bounds.top;
+			command->mask_width = width;
+			command->mask_height = height;
+			made = bytes_add(data, coverage, width * height);
 		}
 		FREE(coverage);
 	}
 	IDWriteGlyphRunAnalysis_Release(analysis);
+	return made;
+}
+
+static void draw_glyph_run(struct target *self, D2D1_POINT_2F baseline, const DWRITE_GLYPH_RUN *run, ID2D1Brush *brush, DWRITE_MEASURING_MODE measuring)
+{
+	const D2D1_MATRIX_3X2_F m = world(self);
+	const BOOL aliased = self->text_antialias == D2D1_TEXT_ANTIALIAS_MODE_ALIASED;
+	struct command command;
+	struct bytes data = {0};
+	if (!run || !run->glyphCount || !run->glyphIndices)
+		return;
+	command_start(self, &command, OP_FILL_MASK);
+	if (put_brush(&command, &data, (struct brush *)brush)) {
+		if (glyph_mask(run, baseline, &m, aliased, measuring, &command, &data)) {
+			send(self, &command, &data);
+		}
+	}
+	FREE(data.data);
 }
 
 static void STDMETHODCALLTYPE target_DrawGlyphRun(void *iface, D2D1_POINT_2F baseline, const DWRITE_GLYPH_RUN *run, ID2D1Brush *brush,
