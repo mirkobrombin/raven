@@ -74,58 +74,6 @@ static int check_trackbars(HWND panel, int step)
 	return 0;
 }
 
-static int position(HWND window)
-{
-	return (int)SendMessageW(window, TBM_GETPOS, 0, 0);
-}
-
-static int check_trackbars(HWND panel, int step)
-{
-	HWND bar = trackbar(panel, 0), other = trackbar(panel, TBS_VERT);
-	if (!bar || !other)
-		return 1;
-	if (turn(bar, -120, 0) != 1 || position(bar) != 50 + step || tracks != 1 || tracked != 50 + step || wheels)
-		return 2;
-	if (turn(bar, 360, 0) != 1 || position(bar) != 50 - 2 * step || tracks != 1)
-		return 3;
-	/* Half a notch on one trackbar and half on another make one. */
-	if (turn(bar, -60, 0) != 1 || tracks || turn(other, -60, 0) != 1 || position(other) != 50 + step)
-		return 4;
-	if (turn(bar, -120, MK_CONTROL) || wheels != 1 || tracks || turn(bar, -120, MK_SHIFT) || wheels != 1)
-		return 5;
-	SendMessageW(bar, TBM_SETPOS, TRUE, 100);
-	if (turn(bar, -120, 0) != 1 || tracks || wheels)
-		return 6;
-	wheels = 0;
-	const LRESULT sideways = SendMessageW(other, WM_MOUSEHWHEEL, MAKEWPARAM(0, 120), 0);
-	if (step == 1 ? sideways || wheels != 1 || position(other) != 51 : sideways != 1 || wheels || position(other) != 50 + 2 * step)
-		return 7;
-	HWND turned = trackbar(panel, TBS_DOWNISLEFT);
-	if (turn(turned, -120, 0) != 1 || position(turned) != (step == 1 ? 51 : 50 - step))
-		return 8;
-	return 0;
-}
-
-/* The sixth version of the controls, which a program asks for in its manifest. */
-static HANDLE sixth_version(void)
-{
-	static const char text[] = "<assembly xmlns=\"urn:schemas-microsoft-com:asm.v1\" manifestVersion=\"1.0\"><dependency><dependentAssembly>"
-		"<assemblyIdentity type=\"win32\" name=\"Microsoft.Windows.Common-Controls\" version=\"6.0.0.0\" processorArchitecture=\"*\" "
-		"publicKeyToken=\"6595b64144ccf1df\" language=\"*\"/></dependentAssembly></dependency></assembly>";
-	WCHAR directory[MAX_PATH], path[MAX_PATH];
-	DWORD written;
-	if (!GetTempPathW(MAX_PATH, directory) || !GetTempFileNameW(directory, L"whl", 0, path))
-		return INVALID_HANDLE_VALUE;
-	HANDLE file = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
-	WriteFile(file, text, sizeof(text) - 1, &written, NULL);
-	CloseHandle(file);
-	ACTCTXW context = {sizeof(context)};
-	context.lpSource = path;
-	HANDLE made = CreateActCtxW(&context);
-	DeleteFileW(path);
-	return made;
-}
-
 int raven_entry(void)
 {
 	INITCOMMONCONTROLSEX classes = {sizeof classes, ICC_LISTVIEW_CLASSES | ICC_BAR_CLASSES};
