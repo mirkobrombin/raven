@@ -820,14 +820,19 @@ private:
 	int32_t cursor_count=0;
 	// Raw mouse input (RegisterRawInputDevices): the window that receives WM_INPUT, whether legacy mouse messages are left out, and the
 	// reports waiting to be read by GetRawInputData under their handle values. Movement is the change of the host pointer position.
-	struct RawMouse { bool registered=false,no_legacy=false,relative=false; uint64_t target=0; bool have_position=false; int64_t x=0,y=0; };
+	struct RawRegistration {
+		bool registered = false;
+		uint32_t flags = 0;
+		uint64_t target = 0;
+		bool no_legacy() const { return (flags & 0x30) == 0x30; }
+	};
+	struct RawMouse { RawRegistration device; bool relative=false,have_position=false; int64_t x=0,y=0; };
 	RawMouse raw_mouse;
 	// SetDoubleClickTime, in milliseconds.
 	uint32_t double_click_time=500;
 	// Raw keyboard input: the window that receives WM_INPUT and whether the ordinary key messages are left out (RIDEV_NOLEGACY). The keys
 	// still reach GetAsyncKeyState and GetKeyState.
-	struct RawKeyboard { bool registered=false,no_legacy=false; uint64_t target=0; };
-	RawKeyboard raw_keyboard;
+	RawRegistration raw_keyboard;
 	// ClipCursor: the rectangle on the screen and the window whose host surface keeps the pointer in it.
 	std::optional<std::array<int32_t,4>> clip_rect;
 	uint64_t clip_window=0;

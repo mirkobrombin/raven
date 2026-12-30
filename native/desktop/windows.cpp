@@ -1186,7 +1186,7 @@ void NativeWindows::raw_report(uint64_t target,RawReport report)
 
 void NativeWindows::raw_mouse_input(int64_t dx,int64_t dy,uint32_t button_flags,int16_t wheel)
 {
-	raw_report(raw_mouse.target && std::as_const(objects).window(raw_mouse.target) ? raw_mouse.target : focus,
+	raw_report(raw_mouse.device.target && std::as_const(objects).window(raw_mouse.device.target) ? raw_mouse.device.target : focus,
 		{0,{int32_t(std::clamp<int64_t>(dx,INT32_MIN,INT32_MAX)),int32_t(std::clamp<int64_t>(dy,INT32_MIN,INT32_MAX)),int32_t(button_flags),
 		int32_t(wheel),0,0}});
 }
@@ -1547,7 +1547,7 @@ void NativeWindows::deliver_key(const KeyboardKey &key,bool pressed,bool previou
 		(uint64_t(previous)<<30) | (uint64_t(!pressed)<<31);
 	const uint32_t message=system ? (pressed ? 0x104U : 0x105U) : (pressed ? 0x100U : 0x101U);
 	if (raw_keyboard.registered) raw_keyboard_input(key.scan,key.extended,pressed,key.code,message);
-	if (!raw_keyboard.registered || !raw_keyboard.no_legacy)
+	if (!raw_keyboard.no_legacy())
 		queue({focus,key.code,flags,message,message_time(),cursor_x,cursor_y,pressed ? key.character : 0},1);
 	record_key(vk_delivered,key.code&255,flags,pressed);
 }
@@ -1635,7 +1635,7 @@ void NativeWindows::receive(const DesktopEvent &event)
 				direct_input_change(RAVEN_INPUT_KEY,scans[index],active ? 0x80 : 0);
 				const uint32_t message=active ? (system ? 0x104U : 0x100U) : (system ? 0x105U : 0x101U);
 				if (raw_keyboard.registered) raw_keyboard_input(scans[index],false,active,code,message);
-				if (!raw_keyboard.registered || !raw_keyboard.no_legacy)
+				if (!raw_keyboard.no_legacy())
 					queue({focus,code,lparam,message,message_time(),cursor_x,cursor_y,0},1);
 			}
 		}
@@ -1747,7 +1747,7 @@ void NativeWindows::receive(const DesktopEvent &event)
 	if (event.kind==DesktopEventKind::pointer_relative) {
 		// The mouse's own movement: once the host reports it, raw input uses it rather than the change of the pointer position.
 		raw_mouse.relative=true;
-		if (raw_mouse.registered) raw_mouse_input(event.x,event.y,0,0);
+		if (raw_mouse.device.registered) raw_mouse_input(event.x,event.y,0,0);
 		direct_input_change(RAVEN_INPUT_AXIS,0,event.x);
 		direct_input_change(RAVEN_INPUT_AXIS,1,event.y);
 		return;
@@ -1765,7 +1765,7 @@ void NativeWindows::receive(const DesktopEvent &event)
 		if (!target || !objects.window_visible(target)) target=focus;
 		if (!target || !std::as_const(objects).window(target)) return;
 		const auto delta=uint64_t(uint16_t(int16_t(int32_t(event.message))));
-		if (raw_mouse.registered) raw_mouse_input(0,0,event.wparam ? 0x800 : 0x400,int16_t(int32_t(event.message)));
+		if (raw_mouse.device.registered) raw_mouse_input(0,0,event.wparam ? 0x800 : 0x400,int16_t(int32_t(event.message)));
 		if (!event.wparam) direct_input_change(RAVEN_INPUT_AXIS,2,int16_t(int32_t(event.message)));
 		queue({target,(delta<<16)|mouse_buttons|keyboard_map.mouse_modifiers(),uint16_t(x)|(uint64_t(uint16_t(y))<<16),event.wparam ? 0x20eU : 0x20aU,message_time(),int32_t(x),int32_t(y)},4);
 		return;
@@ -1805,7 +1805,7 @@ void NativeWindows::receive(const DesktopEvent &event)
 	const auto x=int64_t(window->outer.left)+event.x,y=int64_t(window->outer.top)+event.y;
 	if (x<INT32_MIN || x>INT32_MAX || y<INT32_MIN || y>INT32_MAX)
 		throw std::runtime_error("guest cursor coordinates overflow");
-	if (raw_mouse.registered) {
+	if (raw_mouse.device.registered) {
 		// The raw report carries the movement of the host pointer and the buttons that changed: down and up flags for left, right, middle.
 		const int64_t dx=raw_mouse.have_position && !raw_mouse.relative ? x-raw_mouse.x : 0,dy=raw_mouse.have_position && !raw_mouse.relative ? y-raw_mouse.y : 0;
 		raw_mouse.x=x; raw_mouse.y=y; raw_mouse.have_position=true;
@@ -1823,7 +1823,7 @@ void NativeWindows::receive(const DesktopEvent &event)
 	direct_input.pointer_x=x; direct_input.pointer_y=y; direct_input.have_position=true;
 	direct_buttons();
 	mouse_buttons=buttons; cursor_x=int32_t(x); cursor_y=int32_t(y);
-	if (raw_mouse.registered && raw_mouse.no_legacy) return;
+	if (raw_mouse.device.no_legacy()) return;
 	if (frame_drag.window) {
 		// The drag of a tool window's caption follows the pointer until the button goes up, wherever the pointer is over the program.
 		if (!std::as_const(objects).window(frame_drag.window) || !(buttons & 1)) {
