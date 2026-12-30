@@ -9,6 +9,9 @@
 
 #include "listview_groups.h"
 
+/* The version of this library, by which the control tells which of the two sets of rules it follows. */
+HRESULT WINAPI DllGetVersion(DLLVERSIONINFO *info);
+
 /* The list view. Items are kept as records in display order and every view maps a record index to rectangles through one
  * geometry function, so hit testing, painting and scrolling cannot disagree. Owner data lists keep no records: selection
  * lives in a sorted range list and everything else is asked of the parent. Text is wide inside; ANSI exists only at the
