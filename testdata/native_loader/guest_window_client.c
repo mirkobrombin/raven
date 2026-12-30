@@ -1,19 +1,21 @@
 // A window of one process inside a window of another, as a page engine's view lies in the window of the program that started it. The
 // program starts itself again with its window's handle; the second process makes a child there and paints it, and the first sees the
-// child's pixels in its own frame, sends it the pointer and the keyboard, moves it, and takes it along when its window goes. Returns the
-// number of the first check that failed, those of the second process above 100.
+// child's pixels in its own frame, sends it the pointer and the keyboard, uses its menu, moves it, and takes it along when its window goes.
+// Returns the number of the first check that failed, those of the second process above 100.
 
 #include <windows.h>
 
 static const wchar_t outer_class[] = L"RavenOuterWindow", guest_class[] = L"RavenGuestWindow";
 static HWND outer, guest;
-static int pressed, typed, pressed_x, pressed_y, lost;
+static int pressed, typed, pressed_x, pressed_y, lost, opened, chosen;
 static COLORREF color = RGB(0, 200, 0);
 
 static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
 	PAINTSTRUCT paint;
 	HBRUSH brush;
+	HMENU menu;
+	POINT at = {30, 20};
 	switch (message) {
 	case WM_PAINT:
 		BeginPaint(window, &paint);
@@ -41,6 +43,24 @@ static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPAR
 		color = RGB(0, 0, 200);
 		InvalidateRect(window, NULL, FALSE);
 		return 1;
+	case WM_APP + 5:
+		opened = 0;
+		chosen = -1;
+		PostMessageW(window, WM_APP + 6, 0, 0);
+		return 1;
+	case WM_APP + 6:
+		menu = CreatePopupMenu();
+		AppendMenuW(menu, MF_STRING, 11, L"First");
+		AppendMenuW(menu, MF_STRING, 12, L"Second");
+		ClientToScreen(window, &at);
+		chosen = TrackPopupMenu(menu, TPM_RETURNCMD, at.x, at.y, 0, window, NULL);
+		DestroyMenu(menu);
+		return 0;
+	case WM_INITMENUPOPUP:
+		opened = 1;
+		return 0;
+	case WM_APP + 7: return opened;
+	case WM_APP + 8: return chosen;
 	}
 	return DefWindowProcW(window, message, wparam, lparam);
 }
@@ -123,9 +143,17 @@ static void click(int x, int y)
 	SendInput(2, input, sizeof *input);
 }
 
+static void type(WORD key)
+{
+	INPUT input[2] = {0};
+	input[0].type = input[1].type = INPUT_KEYBOARD;
+	input[0].ki.wVk = input[1].ki.wVk = key;
+	input[1].ki.dwFlags = KEYEVENTF_KEYUP;
+	SendInput(2, input, sizeof *input);
+}
+
 static int run_outer(HANDLE process)
 {
-	INPUT key[2] = {0};
 	RECT place;
 	POINT corner = {0, 0};
 	HWND inside;
@@ -156,12 +184,22 @@ static int run_outer(HANDLE process)
 		pump();
 	if (!lost)
 		return 22;
-	key[0].type = key[1].type = INPUT_KEYBOARD;
-	key[0].ki.wVk = key[1].ki.wVk = 'R';
-	key[1].ki.dwFlags = KEYEVENTF_KEYUP;
-	SendInput(2, key, sizeof *key);
+	type('R');
 	if (!wait_answer(inside, WM_APP + 3, 'R') || typed)
 		return 23;
+	/* A menu the guest opens takes the keys, and a press outside it closes it and is spent with that. */
+	if (!SendMessageW(inside, WM_APP + 5, 0, 0) || !wait_answer(inside, WM_APP + 7, 1))
+		return 25;
+	type(VK_DOWN);
+	type(VK_DOWN);
+	type(VK_RETURN);
+	if (!wait_answer(inside, WM_APP + 8, 12))
+		return 26;
+	if (!SendMessageW(inside, WM_APP + 5, 0, 0) || !wait_answer(inside, WM_APP + 7, 1))
+		return 27;
+	click(150, 80);
+	if (!wait_answer(inside, WM_APP + 8, 0) || pressed)
+		return 28;
 	click(150, 80);
 	for (int rounds = 0; rounds < 1000 && !pressed; ++rounds)
 		pump();
