@@ -6,8 +6,8 @@
 #include <cstring>
 #include <limits>
 
-// Pointer, touch and gesture input. The mouse is the one pointer there is: a touch screen or a pen reaches windows as mouse input, so there
-// are no touch or gesture messages, and no handles of theirs to look up.
+// Pointer, touch and gesture input. The pointers are the mouse and a pen (pen_input.cpp, pen_api.cpp): a touch screen reaches windows as
+// mouse input, so there are no touch or gesture messages, and no handles of theirs to look up.
 
 namespace raven {
 
@@ -16,7 +16,7 @@ namespace {
 using Names = std::initializer_list<std::pair<const char *, uint32_t>>;
 
 constexpr uint32_t error_invalid_handle = 6, error_invalid_parameter = 87, error_not_implemented = 120, error_datatype_mismatch = 1629;
-constexpr uint32_t mouse_pointer = 1, type_mouse_pointer = 4;
+constexpr uint32_t mouse_pointer = 1, type_pen_pointer = 3, type_mouse_pointer = 4;
 
 struct Point {
 	double x = 0, y = 0;
@@ -103,52 +103,70 @@ void NativeWindows::write_pointer_info(ApiCall &call, uint64_t address)
 
 void NativeWindows::register_pointer_api(ApiRegistry &registry)
 {
-	const auto known = [](ApiCall &call) {
-		if (call.u32(0) == mouse_pointer && call[1])
+	// What is known of a pointer: the mouse as it is now, or a pen as its messages told it.
+	const auto known = [this](ApiCall &call, std::shared_ptr<PenTrail> &trail) {
+		trail = pen_trail(call.u32(0));
+		if ((trail || call.u32(0) == mouse_pointer) && call[1])
 			return true;
 		call.fail(error_invalid_parameter);
 		return false;
 	};
 	registry.add("GetPointerType", 2, [known](ApiCall &call) {
-		if (!known(call))
+		std::shared_ptr<PenTrail> trail;
+		if (!known(call, trail))
 			return;
-		call.store<uint32_t>(call[1], type_mouse_pointer);
+		call.store<uint32_t>(call[1], trail ? type_pen_pointer : type_mouse_pointer);
 		call.ret(1);
 	});
+	// A pen has a cursor for its tip and one for its other end.
 	registry.add("GetPointerCursorId", 2, [known](ApiCall &call) {
-		if (!known(call))
+		std::shared_ptr<PenTrail> trail;
+		if (!known(call, trail))
 			return;
-		call.store<uint32_t>(call[1], 0);
+		call.store<uint32_t>(call[1], !trail ? 0 : trail->back().state.eraser ? 2 : 1);
 		call.ret(1);
 	});
 	registry.add("GetPointerInfo", 2, [this, known](ApiCall &call) {
-		if (!known(call))
+		std::shared_ptr<PenTrail> trail;
+		if (!known(call, trail))
 			return;
-		write_pointer_info(call, call[1]);
+		if (trail)
+			write_pen_info(call, call[1], trail->back(), trail->size(), false);
+		else
+			write_pointer_info(call, call[1]);
 		call.ret(1);
 	});
-	// The mouse makes frames of one pointer and keeps no earlier ones: its history is what it is now.
-	for (const char *name : {"GetPointerInfoHistory", "GetPointerFrameInfo"})
-		registry.add(name, 3, [this, known](ApiCall &call) {
-			if (!known(call))
+	// The mouse makes frames of one pointer and keeps no earlier ones: its history is what it is now. A frame has one pen.
+	for (const bool history : {true, false})
+		registry.add(history ? "GetPointerInfoHistory" : "GetPointerFrameInfo", 3, [this, known, history](ApiCall &call) {
+			std::shared_ptr<PenTrail> trail;
+			if (!known(call, trail))
 				return;
-			if (call[2] && call.load<uint32_t>(call[1]))
+			const auto room = call.load<uint32_t>(call[1]);
+			const size_t count = trail && history ? trail->size() : 1;
+			if (trail)
+				write_pen_history(call, call[2], *trail, std::min<size_t>(room, count), false);
+			else if (call[2] && room)
 				write_pointer_info(call, call[2]);
-			call.store<uint32_t>(call[1], 1);
+			call.store<uint32_t>(call[1], uint32_t(count));
 			call.ret(1);
 		});
 	registry.add("GetPointerFrameInfoHistory", 4, [this, known](ApiCall &call) {
-		if (!known(call))
+		std::shared_ptr<PenTrail> trail;
+		if (!known(call, trail))
 			return;
-		if (call[3] && call.load<uint32_t>(call[1]) && call.load<uint32_t>(call[2]))
+		const auto room = call.load<uint32_t>(call[2]) ? call.load<uint32_t>(call[1]) : 0;
+		if (trail)
+			write_pen_history(call, call[3], *trail, room, false);
+		else if (call[3] && room)
 			write_pointer_info(call, call[3]);
-		call.store<uint32_t>(call[1], 1);
+		call.store<uint32_t>(call[1], trail ? uint32_t(trail->size()) : 1);
 		call.store<uint32_t>(call[2], 1);
 		call.ret(1);
 	});
 	// INPUT_TRANSFORM, a matrix of four by four floats: the mouse's points are not transformed.
-	registry.add("GetPointerInputTransform", 3, [](ApiCall &call) {
-		if (call.u32(0) != mouse_pointer || !call[2]) {
+	registry.add("GetPointerInputTransform", 3, [this](ApiCall &call) {
+		if ((call.u32(0) != mouse_pointer && !pen_trail(call.u32(0))) || !call[2]) {
 			call.fail(error_invalid_parameter);
 			return;
 		}
@@ -157,23 +175,20 @@ void NativeWindows::register_pointer_api(ApiRegistry &registry)
 				call.store<float>(call[2] + (matrix * 16 + place) * sizeof(float), place % 5 ? 0.0F : 1.0F);
 		call.ret(1);
 	});
-	registry.add("SkipPointerFrameMessages", 1, [](ApiCall &call) {
-		if (call.u32(0) == mouse_pointer)
+	registry.add("SkipPointerFrameMessages", 1, [this](ApiCall &call) {
+		if (call.u32(0) == mouse_pointer || pen_trail(call.u32(0)))
 			call.ret(1);
 		else
 			call.fail(error_invalid_parameter);
 	});
-	// The mouse has no touch or pen data.
+	// Neither the mouse nor a pen has touch data.
 	for (const auto &[name, words] : Names{{"GetPointerTouchInfo", 2}, {"GetPointerTouchInfoHistory", 3}, {"GetPointerFrameTouchInfo", 3},
-			{"GetPointerFrameTouchInfoHistory", 4}, {"GetPointerPenInfo", 2}, {"GetPointerPenInfoHistory", 3}, {"GetPointerFramePenInfo", 3},
-			{"GetPointerFramePenInfoHistory", 4}})
-		registry.add(name, words, [](ApiCall &call) {
-			call.fail(call.u32(0) == mouse_pointer ? error_datatype_mismatch : error_invalid_parameter);
+			{"GetPointerFrameTouchInfoHistory", 4}})
+		registry.add(name, words, [this](ApiCall &call) {
+			call.fail(call.u32(0) == mouse_pointer || pen_trail(call.u32(0)) ? error_datatype_mismatch : error_invalid_parameter);
 		});
-	// GetPointerDevices lists no digitizers, so no handle names one.
-	for (const auto &[name, words] : Names{{"GetPointerDevice", 2}, {"GetPointerDeviceRects", 3}, {"GetPointerDeviceProperties", 3},
-			{"GetPointerDeviceCursors", 3}, {"GetRawPointerDeviceData", 5}})
-		registry.add(name, words, [](ApiCall &call) { call.fail(error_invalid_parameter); });
+	register_pen_api(registry);
+	register_tablet_api(registry);
 	for (const auto &[name, words] : Names{{"GetTouchInputInfo", 4}, {"CloseTouchInputHandle", 1}, {"GetGestureInfo", 2},
 			{"GetGestureExtraArgs", 3}, {"CloseGestureInfoHandle", 1}})
 		registry.add(name, words, [](ApiCall &call) { call.fail(error_invalid_handle); });

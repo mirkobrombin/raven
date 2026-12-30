@@ -2350,16 +2350,8 @@ void register_host_api(ApiRegistry &registry, KernelContext &context)
 		call.ret(mapped == count ? 0 : mapped ? 0x107 : 0xc0000073U);
 	});
 	// Session change messages are never sent: the registration succeeds and nothing arrives.
-	// No pointer devices other than the mouse are present.
+	// Nor are those of graphics tablets that come and go.
 	registry.add("RegisterPointerDeviceNotifications", 2, [](ApiCall &call) { call.ret(1); });
-	registry.add("GetPointerDevices", 2, [](ApiCall &call) {
-		if (!call[0]) {
-			call.fail(error_invalid_parameter, 0);
-			return;
-		}
-		call.store<uint32_t>(call[0], 0);
-		call.ret(1);
-	});
 	// A URL is accepted as typed when it already names a scheme; otherwise the usual prefix is added.
 	registry.add("UrlFixupW", 3, [](ApiCall &call) {
 		auto url = call[0] ? call.wide(call[0], 2084) : std::u16string();
