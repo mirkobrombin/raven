@@ -490,6 +490,7 @@ void NativeWindows::present(uint64_t handle, bool force)
 			std::min(work.bottom,outer.bottom)-outer.top});
 	}
 	// Host titles use replacement characters; the guest retains every UTF-16 code unit.
+	if (presentation.drawn_at && dpi_context::awareness(process_context)==2) presentation.drawn_at(handle,window_dpi(*window));
 	presentation.present(handle,encode_utf8(window->title,true),bitmap->width,bitmap->height,pixels);
 	place_host_surface(handle);
 	place_overlays(handle,*bitmap,pixels);
@@ -2774,12 +2775,13 @@ uint64_t NativeWindows::default_message(std::span<const uint64_t> args)
 		// The extended form (NCCALCSIZE_PARAMS) starts with the proposed window rectangle, which becomes the client rectangle.
 		auto rect=process.read_memory(args[3],16);
 		// The client area is the window rectangle minus what AdjustWindowRectEx adds for this style.
-		const auto frame=adjust_window_rect(objects.nonclient_metrics(),{0,0,0,0},window->style & ~0x10000000U,window->menu!=0,window->ex_style);
+		const auto metrics=metrics_of(*window);
+		const auto frame=adjust_window_rect(metrics,{0,0,0,0},window->style & ~0x10000000U,window->menu!=0,window->ex_style);
 		const int32_t edges[4]={frame.left,frame.top,frame.right,frame.bottom};
 		for (size_t index=0;index<4;++index)
 			put(rect,index*4,uint32_t(int32_t(read(rect,index*4,4))-edges[index]),4);
 		// Scroll bars sit between the edge and the client area on the right and bottom.
-		const auto bar=objects.nonclient_metrics().scaled(objects.nonclient_metrics().scroll_width);
+		const auto bar=metrics.scaled(metrics.scroll_width);
 		if (window->style & 0x200000U) put(rect,8,uint32_t(int32_t(read(rect,8,4))-bar),4);
 		if (window->style & 0x100000U) put(rect,12,uint32_t(int32_t(read(rect,12,4))-bar),4);
 		process.write_memory(args[3],rect);

@@ -284,7 +284,7 @@ NativeWindows::SizeLimits NativeWindows::size_limits(uint64_t handle, bool by_ho
 	const auto *window = std::as_const(objects).window(handle);
 	if (!window)
 		throw uint32_t(1400);
-	const auto &screen = objects.nonclient_metrics();
+	const auto screen = metrics_of(*window);
 	const auto *parent = window->parent ? std::as_const(objects).window(window->parent) : nullptr;
 	const auto edge = adjust_window_rect(screen, {0, 0, 0, 0}, window->style & ~ws_visible, false, window->ex_style);
 	const int32_t side = -edge.left, below = edge.bottom;

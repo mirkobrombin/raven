@@ -594,6 +594,7 @@ private:
 		std::vector<DesktopRect> items;
 		std::optional<size_t> highlight;
 		std::vector<uint8_t> pixels;
+		uint32_t dpi=96;
 	};
 	// Open drop-downs, outermost first; handles live in their own range so they never collide with window handles.
 	std::vector<MenuPopup> popups;

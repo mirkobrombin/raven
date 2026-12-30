@@ -63,7 +63,8 @@ void NativeWindows::menu_render(MenuPopup &popup)
 	canvas.fill({0, 0, popup.width, popup.height}, menu_background(*menu, color(4)));
 	canvas.edge({0, 0, popup.width, popup.height}, color(22), color(21), color(20), color(16));
 	auto &renderer = objects.text();
-	const auto &screen = objects.nonclient_metrics();
+	auto screen = objects.nonclient_metrics();
+	screen.dpi = popup.dpi;
 	const auto font = interface_font(screen);
 	const MenuSpaces spaces(screen);
 	const auto metrics = renderer.metrics(font);
@@ -140,7 +141,8 @@ void NativeWindows::menu_render_modern(MenuPopup &popup, const DesktopMenu &menu
 	canvas.fill({0, 0, popup.width, popup.height}, menu_background(menu, 0xf9f9f9));
 	shapes.rounded(0, 0, popup.width, popup.height, 0, std::nullopt, 0xd6d6d6);
 	auto &renderer = objects.text();
-	const auto &screen = objects.nonclient_metrics();
+	auto screen = objects.nonclient_metrics();
+	screen.dpi = popup.dpi;
 	const auto font = interface_font(screen);
 	const MenuSpaces spaces(screen);
 	const auto metrics = renderer.metrics(font);
@@ -187,7 +189,11 @@ void NativeWindows::menu_open_popup(uint64_t menu_handle, uint64_t parent, int32
 	if (popups.size() >= 8)
 		throw uint32_t(120);
 	auto &renderer = objects.text();
-	const auto &screen = objects.nonclient_metrics();
+	const auto *owner = std::as_const(objects).window(parent);
+	auto screen = owner ? metrics_of(*owner) : objects.nonclient_metrics();
+	// A submenu is drawn as the menu it opens from.
+	if (!owner && !popups.empty())
+		screen.dpi = popups.back().dpi;
 	const auto font = interface_font(screen);
 	const MenuSpaces spaces(screen);
 	const auto metrics = renderer.metrics(font);
@@ -214,7 +220,7 @@ void NativeWindows::menu_open_popup(uint64_t menu_handle, uint64_t parent, int32
 	const int32_t height = total + spaces.popup_border;
 	for (auto &rect : rects)
 		rect.right = width - spaces.popup_border;
-	MenuPopup popup{next_popup++, menu_handle, parent, x, y, width, height, std::move(rects), std::nullopt, {}};
+	MenuPopup popup{next_popup++, menu_handle, parent, x, y, width, height, std::move(rects), std::nullopt, {}, screen.dpi};
 	menu_render(popup);
 	presentation.popup(popup.handle, parent, x, y, uint32_t(width), uint32_t(height), popup.pixels);
 	popups.push_back(std::move(popup));

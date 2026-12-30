@@ -14,7 +14,7 @@ using namespace paint;
 
 NativeWindows::FrameLayout NativeWindows::frame_layout(const DesktopWindow &window) const
 {
-	const auto &metrics = objects.nonclient_metrics();
+	const auto metrics = metrics_of(window);
 	const uint32_t style = window.style & ~0x10000000U;
 	FrameLayout layout{};
 	const int32_t width = window.outer.right - window.outer.left, height = window.outer.bottom - window.outer.top;
@@ -69,7 +69,7 @@ uint64_t NativeWindows::nonclient_hit(const DesktopWindow &window,int32_t x,int3
 	if (layout.menu_height && inside(layout.menu_bar)) return menu;
 	// A maximized window cannot be sized from its edges: they answer as plain border.
 	if ((window.style & 0x40000U) && !(window.style & 0x01000000U)) {
-		const int32_t width=outer.right-outer.left,height=outer.bottom-outer.top,corner=layout.border*2+objects.nonclient_metrics().scaled(8);
+		const int32_t width=outer.right-outer.left,height=outer.bottom-outer.top,corner=layout.border*2+metrics_of(window).scaled(8);
 		const bool west=px<layout.border,east=px>=width-layout.border,north=py<layout.border,south=py>=height-layout.border;
 		if (north && px<corner) return top_left;
 		if (north && px>=width-corner) return top_right;
@@ -162,10 +162,11 @@ std::vector<DesktopRect> NativeWindows::menu_bar_items(const DesktopWindow &wind
 		return rects;
 	const auto layout = frame_layout(window);
 	auto &renderer = objects.text();
-	const auto font = interface_font(objects.nonclient_metrics());
+	const auto screen = metrics_of(window);
+	const auto font = interface_font(screen);
 	std::vector<int32_t> widths;
 	for (const auto &item : menu->items)
-		widths.push_back(text_width(renderer, font, menu_label(item.text).first) + 2 * objects.nonclient_metrics().scaled(8));
+		widths.push_back(text_width(renderer, font, menu_label(item.text).first) + 2 * screen.scaled(8));
 	// The first right-justified item and every item after it sit against the right edge of the bar.
 	size_t split = menu->items.size();
 	int32_t trailing = 0;
@@ -224,7 +225,7 @@ void NativeWindows::paint_nonclient(uint64_t handle)
 	const auto color = [&](int index) { return rgb(objects.system_color(index)); };
 	// A program that draws its own frame answers WM_NCCALCSIZE with a client area over part of the frame: what it drew there stays, and
 	// the frame shows only around it.
-	const auto &screen = objects.nonclient_metrics();
+	const auto screen = metrics_of(*window);
 	const int32_t client_left = std::max(window->x - window->outer.left, 0), client_top = std::max(window->y - window->outer.top, 0);
 	const int32_t client_right = std::min(client_left + window->width, int32_t(bitmap->width));
 	const int32_t client_bottom = std::min(client_top + window->height, int32_t(bitmap->height));
@@ -371,7 +372,7 @@ void NativeWindows::paint_caption_buttons(uint64_t handle, const DesktopWindow &
 		}
 		const double cx = (rect.left + rect.right) / 2.0, cy = (rect.top + rect.bottom) / 2.0;
 		// The glyphs are ten pixels wide with lines of one.
-		const double unit = objects.nonclient_metrics().dpi / 96.0, far = 5 * unit, near = 3 * unit;
+		const double unit = metrics_of(window).dpi / 96.0, far = 5 * unit, near = 3 * unit;
 		if (hit == 20) {
 			shapes.segment(cx - far, cy - far, cx + far, cy + far, unit, glyph);
 			shapes.segment(cx + far, cy - far, cx - far, cy + far, unit, glyph);
@@ -401,7 +402,7 @@ void NativeWindows::paint_modern_frame(uint64_t handle, const DesktopWindow &win
 	const uint32_t title = caption_color(window, is_active);
 	const uint32_t ink = window.caption_text ? *window.caption_text : dark ? (is_active ? shade(0xff, 0xff, 0xff) : shade(0x9a, 0x9a, 0x9a))
 		: is_active ? shade(0x1a, 0x1a, 0x1a) : shade(0x8a, 0x8a, 0x8a);
-	const auto &screen = objects.nonclient_metrics();
+	const auto screen = metrics_of(window);
 	const int32_t client_top = layout.border + layout.caption_height + layout.menu_height;
 	// The ring, the caption and the menu bar share one surface color.
 	canvas.fill({0, 0, width, client_top}, title);
