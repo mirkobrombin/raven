@@ -222,20 +222,29 @@ void NativeWindows::menu_open_popup(uint64_t menu_handle, uint64_t parent, int32
 		rect.right = width - spaces.popup_border;
 	MenuPopup popup{next_popup++, menu_handle, parent, x, y, width, height, std::move(rects), std::nullopt, {}, screen.dpi};
 	menu_render(popup);
-	presentation.popup(popup.handle, parent, x, y, uint32_t(width), uint32_t(height), popup.pixels);
+	menu_show_popup(popup);
 	popups.push_back(std::move(popup));
+}
+
+void NativeWindows::menu_show_popup(const MenuPopup &popup)
+{
+	presentation.popup(popup.handle, popup.parent, popup.x, popup.y, uint32_t(popup.width), uint32_t(popup.height), popup.pixels);
+}
+
+void NativeWindows::menu_drop_popup()
+{
+	const auto handle = popups.back().handle;
+	popups.pop_back();
+	if (presentation.remove)
+		presentation.remove(handle);
 }
 
 void NativeWindows::menu_close()
 {
 	const bool was_active = menu_active();
 	const auto owner = open_menu_window;
-	while (!popups.empty()) {
-		const auto handle = popups.back().handle;
-		popups.pop_back();
-		if (presentation.remove)
-			presentation.remove(handle);
-	}
+	while (!popups.empty())
+		menu_drop_popup();
 	open_menu_item.reset();
 	if (was_active && owner && std::as_const(objects).window(owner)) {
 		send(owner, 0x11f, 0xffff0000ULL, 0);
@@ -270,12 +279,8 @@ void NativeWindows::menu_open_bar(uint64_t window, size_t index)
 	if (!owner || !owner->menu)
 		return;
 	const bool already = menu_active();
-	while (popups.size() > 0) {
-		const auto handle = popups.back().handle;
-		popups.pop_back();
-		if (presentation.remove)
-			presentation.remove(handle);
-	}
+	while (!popups.empty())
+		menu_drop_popup();
 	const auto rects = menu_bar_items(*owner);
 	const auto *bar = objects.menu(owner->menu);
 	if (!bar || index >= bar->items.size() || index >= rects.size())
@@ -318,12 +323,8 @@ void NativeWindows::menu_highlight(size_t level, std::optional<size_t> index)
 	if (popups[level].highlight == index && popups.size() > level + 1)
 		return;
 	// Deeper levels belong to the previously highlighted item.
-	while (popups.size() > level + 1) {
-		const auto handle = popups.back().handle;
-		popups.pop_back();
-		if (presentation.remove)
-			presentation.remove(handle);
-	}
+	while (popups.size() > level + 1)
+		menu_drop_popup();
 	auto &popup = popups[level];
 	if (popup.highlight == index)
 		return;
@@ -338,13 +339,13 @@ void NativeWindows::menu_highlight(size_t level, std::optional<size_t> index)
 			const auto rect = popup.items[*index];
 			send(open_menu_window, 0x117, item.submenu, *index);
 			menu_render(popup);
-			presentation.popup(popup.handle, popup.parent, popup.x, popup.y, uint32_t(popup.width), uint32_t(popup.height), popup.pixels);
+			menu_show_popup(popup);
 			menu_open_popup(item.submenu, popup.handle, popup.width - 4, rect.top - 2);
 			return;
 		}
 	}
 	menu_render(popup);
-	presentation.popup(popup.handle, popup.parent, popup.x, popup.y, uint32_t(popup.width), uint32_t(popup.height), popup.pixels);
+	menu_show_popup(popup);
 }
 
 void NativeWindows::menu_select(size_t level, size_t index)
@@ -576,10 +577,7 @@ void NativeWindows::menu_right()
 void NativeWindows::menu_left()
 {
 	if (popups.size() > 1) {
-		const auto handle = popups.back().handle;
-		popups.pop_back();
-		if (presentation.remove)
-			presentation.remove(handle);
+		menu_drop_popup();
 	} else if (open_menu_item) {
 		const auto *owner = std::as_const(objects).window(open_menu_window);
 		const auto *bar = owner ? objects.menu(owner->menu) : nullptr;
@@ -670,10 +668,7 @@ void NativeWindows::menu_typed(const KeyboardKey &key)
 	if (key.code == 0x1b) {
 		// A drop-down of the menu bar goes and leaves its item highlighted; the next ESC leaves the bar.
 		if (popups.size() > 1 || (open_menu_item && !menu_tracking)) {
-			const auto handle = popups.back().handle;
-			popups.pop_back();
-			if (presentation.remove)
-				presentation.remove(handle);
+			menu_drop_popup();
 			if (popups.empty())
 				menu_bar_highlight(*open_menu_item);
 		} else {

@@ -784,6 +784,8 @@ private:
 	void menu_bar_typed(const KeyboardKey &key);
 	void menu_open_popup(uint64_t menu,uint64_t parent,int32_t x,int32_t y);
 	void menu_render(MenuPopup &popup);
+	void menu_show_popup(const MenuPopup &popup);
+	void menu_drop_popup();
 	uint32_t menu_background(const DesktopMenu &menu,uint32_t usual) const;
 	void menu_render_modern(MenuPopup &popup,const DesktopMenu &menu,paint::Canvas &canvas);
 	void menu_highlight(size_t level,std::optional<size_t> index);
