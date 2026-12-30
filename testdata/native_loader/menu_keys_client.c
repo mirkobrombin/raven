@@ -88,3 +88,57 @@ static int check_entering(void)
 	ReleaseCapture();
 	return entered != 3 || !kept ? 9 : 0;
 }
+
+int raven_entry(void)
+{
+	WNDCLASSW definition = {0};
+	definition.lpfnWndProc = procedure;
+	definition.lpszClassName = L"raven.menu.keys";
+	if (!RegisterClassW(&definition))
+		return 1;
+	HMENU bar = CreateMenu(), file = CreatePopupMenu(), edit = CreatePopupMenu();
+	AppendMenuW(file, MF_STRING, 100, L"&New");
+	AppendMenuW(edit, MF_STRING, 200, L"&Undo");
+	AppendMenuW(edit, MF_STRING, 201, L"&Redo");
+	AppendMenuW(bar, MF_POPUP, (UINT_PTR)file, L"&File");
+	AppendMenuW(bar, MF_POPUP, (UINT_PTR)edit, L"&Edit");
+	window = CreateWindowExW(0, definition.lpszClassName, L"menu keys", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 200, 150, NULL, bar, NULL, NULL);
+	SetFocus(window);
+	pump();
+	if (GetFocus() != window)
+		return 2;
+	const int failed = check_entering();
+	if (failed)
+		return failed;
+
+	// Nothing drops down until the arrow asks for it; what drops down has its first item highlighted.
+	tap(VK_MENU);
+	tap(VK_RIGHT);
+	tap(VK_DOWN);
+	tap(VK_DOWN);
+	tap(VK_RETURN);
+	if (chosen != 201 || in_menu())
+		return 10;
+	tap(VK_MENU);
+	tap('E');
+	tap('U');
+	if (chosen != 200)
+		return 11;
+
+	turn(VK_SHIFT, 0);
+	tap(VK_F10);
+	turn(VK_SHIFT, KEYEVENTF_KEYUP);
+	if (asked != 1 || asked_at != -1 || in_menu())
+		return 12;
+	tap(VK_APPS);
+	if (asked != 2 || asked_at != -1)
+		return 13;
+	const int before = entered;
+	turn(VK_MENU, 0);
+	tap(VK_F4);
+	turn(VK_MENU, KEYEVENTF_KEYUP);
+	if (closed != 1 || entered != before)
+		return 14;
+	DestroyWindow(window);
+	return 0;
+}
