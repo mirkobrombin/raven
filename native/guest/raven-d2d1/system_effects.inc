@@ -425,3 +425,71 @@ static BOOL placement_of(struct effect *effect, struct placement *placed)
 		m[5] == (float)float_edge(m[5], FALSE);
 	return TRUE;
 }
+
+/* A coordinate as the nearest whole edge, a half going to the even one. */
+static LONG edge_nearest(float value)
+{
+	const LONG low = float_edge(value, FALSE);
+	const float past = value - (float)low;
+	if (low == INFINITE_LEFT || low == INFINITE_RIGHT)
+		return low;
+	return past > 0.5f || (past == 0.5f && (low & 1)) ? low + 1 : low;
+}
+
+/* What an image covers once placed: its corners, half a pixel further out for the neighbours a pixel is read with, brought where they go. */
+static BOOL placement_bounds(const struct placement *placed, D2D1_RECT_L *bounds)
+{
+	const float grown = placed->exact ? 0 : 0.5f, *m = placed->m;
+	float low[2] = {FLT_MAX, FLT_MAX}, high[2] = {-FLT_MAX, -FLT_MAX};
+	int corner;
+	if (rect_empty(bounds))
+		return TRUE;
+	if (bounds->left == INFINITE_LEFT || bounds->top == INFINITE_LEFT || bounds->right == INFINITE_RIGHT || bounds->bottom == INFINITE_RIGHT) {
+		*bounds = everything;
+		return TRUE;
+	}
+	for (corner = 0; corner < 4; ++corner) {
+		const float x = corner & 1 ? (float)bounds->right + grown : (float)bounds->left - grown;
+		const float y = corner & 2 ? (float)bounds->bottom + grown : (float)bounds->top - grown;
+		const float w = m[6] * x + m[7] * y + m[8], px = (m[0] * x + m[1] * y + m[2]) / w, py = (m[3] * x + m[4] * y + m[5]) / w;
+		/* A corner behind the eye has no place. */
+		if (!(w > 0)) {
+			*bounds = nothing;
+			return FALSE;
+		}
+		low[0] = min(low[0], px);
+		low[1] = min(low[1], py);
+		high[0] = max(high[0], px);
+		high[1] = max(high[1], py);
+	}
+	bounds->left = edge_nearest(low[0]);
+	bounds->top = edge_nearest(low[1]);
+	bounds->right = edge_nearest(high[0]);
+	bounds->bottom = edge_nearest(high[1]);
+	return TRUE;
+}
+
+/* Adds what the input holds at a place to `sum`. Beyond its edge a soft border has nothing and a hard one the edge. */
+static void sample_plane(const float *pixels, const D2D1_RECT_L *held, const struct placement *placed, float x, float y, float *sum)
+{
+	const BOOL linear = placed->interpolation != SAMPLE_NEAREST;
+	const LONG left = float_edge(linear ? x - 0.5f : x, FALSE), top = float_edge(linear ? y - 0.5f : y, FALSE);
+	const float across = linear ? x - 0.5f - (float)left : 0, down = linear ? y - 0.5f - (float)top : 0;
+	int corner, channel;
+	for (corner = 0; corner < 4; ++corner) {
+		const float weight = (corner & 1 ? across : 1 - across) * (corner & 2 ? down : 1 - down);
+		LONG at = left + (corner & 1), line = top + (corner >> 1);
+		const float *pixel;
+		if (!(weight > 0))
+			continue;
+		if (at < held->left || at >= held->right || line < held->top || line >= held->bottom) {
+			if (placed->border != D2D1_BORDER_MODE_HARD)
+				continue;
+			at = min(max(at, held->left), held->right - 1);
+			line = min(max(line, held->top), held->bottom - 1);
+		}
+		pixel = pixels + ((size_t)(line - held->top) * rect_width(held) + (at - held->left)) * 4;
+		for (channel = 0; channel < 4; ++channel)
+			sum[channel] += pixel[channel] * weight;
+	}
+}
