@@ -163,3 +163,84 @@ static void compressor_end(converter *self)
 	mine->before = NULL;
 	mine->packed = NULL;
 }
+
+static HRESULT compressor_begin(converter *self)
+{
+	compressor *const mine = (compressor *)self;
+	const AM_MEDIA_TYPE *const in = &input_of(self)->type, *const out = &output_of(self)->type;
+	const VIDEOINFOHEADER *const video = (const VIDEOINFOHEADER *)in->pbFormat;
+	const ULONG size = out->cbFormat - (ULONG)((BYTE *)header_of(out) - out->pbFormat);
+	if (!(mine->packed = LocalAlloc(LPTR, size)))
+		return E_OUTOFMEMORY;
+	memcpy(mine->packed, header_of(out), size);
+	mine->chosen_quality = mine->quality < 0 ? codec_value(mine, ICM_GETDEFAULTQUALITY, ICQUALITY_HIGH) : (DWORD)(mine->quality * ICQUALITY_HIGH);
+	mine->every = mine->key_rate < 0 ? (LONG)codec_value(mine, ICM_GETDEFAULTKEYFRAMERATE, 0) : mine->key_rate;
+	mine->frame = mine->last_key = 0;
+	ICCOMPRESSFRAMES frames = {.lpbiOutput = mine->packed, .lpbiInput = header_of(in), .lQuality = (LONG)mine->chosen_quality, .lKeyRate = mine->every,
+		.dwRate = 10000000, .dwScale = video->AvgTimePerFrame > 0 ? (DWORD)video->AvgTimePerFrame : 333333};
+	/* A codec need not know this message. */
+	ICSendMessage(mine->codec, ICM_COMPRESS_FRAMES_INFO, (DWORD_PTR)&frames, sizeof frames);
+	if (ICCompressBegin(mine->codec, header_of(in), mine->packed) != ICERR_OK) {
+		LocalFree(mine->packed);
+		mine->packed = NULL;
+		return E_FAIL;
+	}
+	/* A codec that stores only what changed, and does not keep the picture before itself, is given it as it looks unpacked. */
+	if ((mine->about.dwFlags & (VIDCF_TEMPORAL | VIDCF_FASTTEMPORALC)) == VIDCF_TEMPORAL && ICDecompressBegin(mine->codec, mine->packed, header_of(in)) == ICERR_OK &&
+		!(mine->before = LocalAlloc(LPTR, max(size_of_lines(header_of(in)->biWidth, header_of(in)->biHeight, header_of(in)->biBitCount), 1))))
+		ICDecompressEnd(mine->codec);
+	return S_OK;
+}
+
+/* Whether the next picture is a whole one, which can be unpacked without those before it. */
+static BOOL is_whole(compressor *self)
+{
+	const BOOL alone = !(self->about.dwFlags & VIDCF_TEMPORAL) || (!(self->about.dwFlags & VIDCF_FASTTEMPORALC) && !self->before);
+	return alone || !self->frame || InterlockedCompareExchange(&self->whole, -1, self->frame) == self->frame ||
+		(self->every > 0 && self->frame - self->last_key >= self->every);
+}
+
+static HRESULT pack(compressor *self, IMediaSample *sample, IMediaSample *next)
+{
+	BITMAPINFOHEADER *const from = header_of(&input_of(&self->base)->type);
+	const BOOL whole = is_whole(self);
+	DWORD chunk = 0, flags = 0;
+	BYTE *bytes, *out;
+	HRESULT status = IMediaSample_GetPointer(sample, &bytes);
+	if (FAILED(status) || FAILED(status = IMediaSample_GetPointer(next, &out)))
+		return status;
+	self->packed->biSizeImage = (DWORD)IMediaSample_GetSize(next);
+	if (ICCompress(self->codec, whole ? ICCOMPRESS_KEYFRAME : 0, self->packed, out, from, bytes, &chunk, &flags, self->frame, 0, self->chosen_quality,
+		whole || !self->before ? NULL : from, whole ? NULL : self->before) != ICERR_OK)
+		return E_FAIL;
+	if (self->before && ICDecompress(self->codec, 0, self->packed, out, from, self->before) != ICERR_OK)
+		return E_FAIL;
+	if (whole)
+		self->last_key = self->frame;
+	++self->frame;
+	IMediaSample_SetSyncPoint(next, whole || (flags & AVIIF_KEYFRAME));
+	return IMediaSample_SetActualDataLength(next, (LONG)self->packed->biSizeImage);
+}
+
+/* The picture goes out with the times it came with. */
+static HRESULT compressor_convert(converter *self, IMediaSample *sample)
+{
+	REFERENCE_TIME start, stop;
+	IMediaSample *next;
+	HRESULT status = take_output(self, &next);
+	if (FAILED(status))
+		return status;
+	if (SUCCEEDED(status = pack((compressor *)self, sample, next))) {
+		const HRESULT timed = IMediaSample_GetTime(sample, &start, &stop);
+		IMediaSample_SetTime(next, SUCCEEDED(timed) ? &start : NULL, timed == S_OK ? &stop : NULL);
+		IMediaSample_SetPreroll(next, IMediaSample_IsPreroll(sample) == S_OK);
+		IMediaSample_SetDiscontinuity(next, IMediaSample_IsDiscontinuity(sample) == S_OK);
+		status = deliver(output_of(self), next);
+	}
+	IMediaSample_Release(next);
+	return status;
+}
+
+/* ---- IAMVfwCompressDialogs: the codec's own settings ---- */
+
+static HRESULT codec_ready(const compressor *self) { return !self->codec ? E_UNEXPECTED : self->base.filter.state != State_Stopped ? VFW_E_NOT_STOPPED : S_OK; }
