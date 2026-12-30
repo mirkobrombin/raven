@@ -511,7 +511,8 @@ static HRESULT WINAPI engine_characteristics(IMFMediaEngineEx *face, DWORD *out)
 	if (!out)
 		return E_POINTER;
 	*out = 0;
-	FILM(IMFPMediaItem_GetCharacteristics(film, out));
+	MFP_MEDIAITEM_CHARACTERISTICS characteristics = 0;
+	FILM(IMFPMediaItem_GetCharacteristics(film, &characteristics); *out = characteristics);
 }
 static HRESULT WINAPI engine_attribute(IMFMediaEngineEx *face, REFGUID name, PROPVARIANT *out) { FILM(IMFPMediaItem_GetPresentationAttribute(film, name, out)); }
 static HRESULT WINAPI engine_streams(IMFMediaEngineEx *face, DWORD *count) { FILM(count ? IMFPMediaItem_GetNumberOfStreams(film, count) : E_POINTER); }
