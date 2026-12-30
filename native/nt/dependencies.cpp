@@ -1,7 +1,9 @@
 #include "apiset.h"
 #include "loader.h"
 #include "memory.h"
+#include "paths.h"
 #include "system_exports.h"
+#include "text.h"
 #include "actctx.h"
 
 #include <algorithm>
@@ -34,11 +36,43 @@ std::optional<std::filesystem::path> graphics_component(std::string_view name, b
 	return std::nullopt;
 }
 
+std::string system_library_name(std::string path)
+{
+	const auto slash = path.find_last_of("/\\");
+	if (slash == path.npos)
+		return {};
+	for (auto &character : path) {
+		if (character == '/')
+			character = '\\';
+		else if (character >= 'A' && character <= 'Z')
+			character = static_cast<char>(character + ('a' - 'A'));
+	}
+	const auto folder = std::string_view(path).substr(0, slash);
+	return folder == "c:\\windows\\system32" || folder == "c:\\windows\\syswow64" ? path.substr(slash + 1) : std::string();
+}
+
+std::optional<std::filesystem::path> wrapped_graphics_component(const ModuleSet &modules, const NativePaths &paths, const std::string &name, bool is_64)
+{
+	const auto loaded = modules.all().find(name);
+	if (loaded == modules.all().end() || !program_may_replace(name))
+		return std::nullopt;
+	const auto &file = loaded->second->file.empty() ? loaded->second->bytes.origin() : loaded->second->file;
+	const auto component = graphics_component(name, is_64);
+	if (file.empty() || !component || *component == file)
+		return std::nullopt;
+	// A library that the prefix has in the system directory comes before the runtime's, which is of no use without one to pass calls to.
+	if (const auto system = paths.resolve(u"C:\\Windows\\System32\\" + from_utf8(name)); system && system->exists)
+		return system->host == file ? std::nullopt : std::optional(system->host);
+	return configured_d3d_library(name, is_64) ? component : std::nullopt;
+}
+
 void add_component_fallbacks(ModuleSet &modules)
 {
 	// Raven's d3d11.dll and dxgi.dll serve their creation functions and pass every other name to the library each is given.
 	modules.add_export_fallback("d3d11.dll", "d3d11-backend.dll", "raven-d3d11.dll");
 	modules.add_export_fallback("dxgi.dll", "dxgi-backend.dll", "raven-dxgi.dll");
+	modules.add_export_fallback("system32-d3d11.dll", "d3d11-backend.dll", "raven-d3d11.dll");
+	modules.add_export_fallback("system32-dxgi.dll", "dxgi-backend.dll", "raven-dxgi.dll");
 }
 
 std::optional<std::filesystem::path> configured_d3d_library(std::string_view name, bool is_64)

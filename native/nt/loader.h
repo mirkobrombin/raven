@@ -24,6 +24,11 @@ void register_image(NativeMemory &memory, const PEModule &module);
 void alias_api_sets(ModuleSet &modules);
 void forward_opengl_formats(ModuleSet &modules, PEModule &provider);
 std::optional<std::filesystem::path> graphics_component(std::string_view name, bool is_64);
+// The file name of a path in the system directory, in lower case; empty for any other path.
+std::string system_library_name(std::string path);
+// The system's dxgi.dll or d3d11.dll, where the process has a program's own library of that name. Such a wrapper passes its calls on to the
+// library in the system directory, which loads beside it as system32- and the name.
+std::optional<std::filesystem::path> wrapped_graphics_component(const ModuleSet &modules, const NativePaths &paths, const std::string &name, bool is_64);
 std::optional<std::filesystem::path> configured_d3d_library(std::string_view name, bool is_64);
 void add_component_fallbacks(ModuleSet &modules);
 void load_initial_dependencies(ModuleSet &modules,

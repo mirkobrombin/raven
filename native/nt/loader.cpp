@@ -94,6 +94,9 @@ std::vector<const PEModule *> initialization_order(const ModuleSet &modules, con
 
 std::u16string module_location(const PEModule &module, const PEModule &entry, const std::u16string &image_path, const NativePaths &paths)
 {
+	// A component loaded beside the program's own library of that name is in the set as system32- and the name.
+	if (!module.runtime_api && module.name.starts_with("system32-"))
+		return u"C:\\Windows\\System32\\" + from_utf8(module.name.substr(9));
 	const auto name = from_utf8(module.name);
 	return &module == &entry ? image_path : module.runtime_api ? u"C:\\Windows\\System32\\" + name :
 		!module.file.empty() ? paths.dos(module.file) : paths.library_location(image_path, name, entry.image.is_64);
