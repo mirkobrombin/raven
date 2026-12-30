@@ -1,0 +1,4 @@
+LIBRARY ravenhost.dll
+EXPORTS
+	RavenComputeLabel@8
+	RavenComputeShare@16

@@ -1,0 +1,16 @@
+LIBRARY raven-clinterop.dll
+EXPORTS
+	RavenShareContext
+	RavenShareForget
+	clCreateFromD3D10BufferKHR
+	clCreateFromD3D10Texture2DKHR
+	clCreateFromD3D10Texture3DKHR
+	clCreateFromD3D11BufferKHR
+	clCreateFromD3D11Texture2DKHR
+	clCreateFromD3D11Texture3DKHR
+	clEnqueueAcquireD3D10ObjectsKHR
+	clEnqueueAcquireD3D11ObjectsKHR
+	clEnqueueReleaseD3D10ObjectsKHR
+	clEnqueueReleaseD3D11ObjectsKHR
+	clGetDeviceIDsFromD3D10KHR
+	clGetDeviceIDsFromD3D11KHR
