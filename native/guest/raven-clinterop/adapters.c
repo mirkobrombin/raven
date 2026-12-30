@@ -89,7 +89,7 @@ static BOOL same_card(const card *card, cl_object device)
 		return TRUE;
 	if (card->told && card->place.bus != (UINT)UNKNOWN && !cl->device_info(device, DEVICE_PCI, sizeof place, place, NULL))
 		return place[0] == card->place.domain && place[1] == card->place.bus && place[2] == card->place.device && place[3] == card->place.function;
-	return !cl->device_info(device, DEVICE_VENDOR, sizeof vendor, &vendor, NULL) && vendor == card->vendor;
+	return !cl->device_info(device, DEVICE_VENDOR, sizeof vendor, &vendor, NULL) && (vendor == card->vendor || !card->vendor);
 }
 
 IDXGIAdapter *adapter_of(IUnknown *device)
@@ -105,17 +105,39 @@ IDXGIAdapter *adapter_of(IUnknown *device)
 }
 
 /* Leaves the devices that match at the start of the list, and tells how many. */
+static UINT keep_matching(const card *card, cl_object *list, UINT count)
+{
+	UINT index, kept = 0;
+	for (index = 0; index < count; ++index)
+		if (same_card(card, list[index]))
+			list[kept++] = list[index];
+	return kept;
+}
+
+BOOL holds_text(const char *text, const char *part)
+{
+	const int length = lstrlenA(part);
+	for (; text && *text; ++text)
+		if (!memcmp(text, part, min(length, lstrlenA(text))) && lstrlenA(text) >= length)
+			return TRUE;
+	return FALSE;
+}
+
+/* The same for the card the current context of OpenGL draws with, which only its names tell. */
+UINT devices_drawing(cl_object *list, UINT count)
+{
+	card card = {0};
+	card.vendor = drawing_vendor(&card.software);
+	return keep_matching(&card, list, count);
+}
+
 UINT matching_devices(IDXGIAdapter *adapter, cl_object *list, UINT count)
 {
 	DXGI_ADAPTER_DESC about;
 	card card = {0};
-	UINT index, kept = 0;
 	if (FAILED(IDXGIAdapter_GetDesc(adapter, &about)))
 		return 0;
 	card.vendor = about.VendorId;
 	card.told = ask_vulkan(adapter, &card);
-	for (index = 0; index < count; ++index)
-		if (same_card(&card, list[index]))
-			list[kept++] = list[index];
-	return kept;
+	return keep_matching(&card, list, count);
 }
