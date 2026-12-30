@@ -56,6 +56,7 @@ static int check_hosted(SC_HANDLE manager)
 	CHECK(count == 3);
 	CHECK(DeleteService(service));
 	CloseServiceHandle(service);
+	CHECK(!OpenServiceW(manager, L"RavenHosted", SERVICE_QUERY_STATUS) && GetLastError() == ERROR_SERVICE_DOES_NOT_EXIST);
 	return 0;
 }
 

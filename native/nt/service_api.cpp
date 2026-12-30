@@ -207,7 +207,8 @@ void register_service_api(ApiRegistry &registry, KernelContext &context, NativeR
 			call.fail(6);
 			return;
 		}
-		if (hive.remove_key(0x80000002ULL, services_path + service->name)) {
+		// The service goes with all its key holds: the Parameters, the triggers and the rest.
+		if (hive.remove_tree(0x80000002ULL, services_path + service->name)) {
 			call.fail(error_service_does_not_exist);
 			return;
 		}
