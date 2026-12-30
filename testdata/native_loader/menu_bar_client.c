@@ -86,3 +86,67 @@ static HWND make(const WCHAR *name, WNDPROC handler, HMENU bar)
 	return RegisterClassW(&definition) ?
 		CreateWindowExW(0, name, name, WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 320, 200, NULL, bar, NULL, NULL) : NULL;
 }
+
+static int client_top(HWND window)
+{
+	POINT corner = {0, 0};
+	RECT outer;
+	ClientToScreen(window, &corner);
+	GetWindowRect(window, &outer);
+	return corner.y - outer.top;
+}
+
+static HMENU make_bar(void)
+{
+	const HMENU bar = CreateMenu();
+	AppendMenuW(bar, MF_POPUP, (UINT_PTR)CreatePopupMenu(), L"&File");
+	AppendMenuW(bar, MF_POPUP, (UINT_PTR)CreatePopupMenu(), L"&Edit");
+	return bar;
+}
+
+int raven_entry(void)
+{
+	HWND plain, window;
+	RECT first, second, outer;
+	MSG message;
+	HDC dc;
+	int written = 0;
+
+	plain = make(L"raven.menu.plain", DefWindowProcW, make_bar());
+	menu = make_bar();
+	window = make(L"raven.menu.bar", procedure, menu);
+	if (!plain || !window)
+		return 1;
+	UpdateWindow(window);
+	while (PeekMessageW(&message, NULL, 0, 0, PM_REMOVE))
+		DispatchMessageW(&message);
+	if (measured != 3 || !offered)
+		return 10;
+	if (client_top(window) != client_top(plain) + 6)
+		return 11;
+	if (!GetMenuItemRect(window, menu, 0, &first) || !GetMenuItemRect(window, menu, 1, &second))
+		return 12;
+	if (first.right - first.left != 70 || second.left != first.right || first.bottom - first.top != (int)offered + 6)
+		return 13;
+	GetWindowRect(window, &outer);
+	OffsetRect(&first, -outer.left, -outer.top);
+	OffsetRect(&second, -outer.left, -outer.top);
+	dc = GetWindowDC(window);
+	if (GetPixel(dc, first.left + 2, first.top + 2) != FILE_COLOR || GetPixel(dc, first.right - 2, first.bottom - 2) != FILE_COLOR)
+		return 14;
+	if (GetPixel(dc, second.right + 20, second.top + 5) != BAR_COLOR || GetPixel(dc, second.left + 1, second.top + 1) != BAR_COLOR)
+		return 15;
+	for (int y = second.top; y < second.bottom; ++y)
+		for (int x = second.left; x < second.right; ++x)
+			written += GetPixel(dc, x, y) != BAR_COLOR;
+	ReleaseDC(window, dc);
+	if (written < 10)
+		return 16;
+	/* A longer name makes the program size the bar again. */
+	measured = 0;
+	ModifyMenuW(menu, 1, MF_BYPOSITION | MF_STRING, 7, L"A longer name");
+	DrawMenuBar(window);
+	if (measured != 3 || !GetMenuItemRect(window, menu, 1, &first) || first.right - first.left <= second.right - second.left)
+		return 17;
+	return odd ? 18 : 0;
+}

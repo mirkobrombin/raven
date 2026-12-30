@@ -10218,6 +10218,14 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_custom_target(send_input_fixture${width} ALL DEPENDS ${send_input_client})
                     add_test(NAME native_send_input_x${width} COMMAND raven --run-process --execution=native ${send_input_client})
                     set_tests_properties(native_send_input_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                    set(menu_bar_client ${CMAKE_CURRENT_BINARY_DIR}/menu-bar${width}.exe)
+                    add_custom_command(OUTPUT ${menu_bar_client}
+                        COMMAND ${send_input_compiler} -O2 -nostdlib -fno-stack-protector -fno-builtin -Wl,--entry,${send_input_entry},--no-insert-timestamp
+                            -o ${menu_bar_client} ${LOADER_SOURCES}/menu_bar_client.c -lgdi32 -luser32 -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/menu_bar_client.c VERBATIM)
+                    add_custom_target(menu_bar_fixture${width} ALL DEPENDS ${menu_bar_client})
+                    add_test(NAME native_menu_bar_x${width} COMMAND raven --run-process --execution=native ${menu_bar_client})
+                    set_tests_properties(native_menu_bar_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                     set(wheel_merge_client ${CMAKE_CURRENT_BINARY_DIR}/wheel-merge${width}.exe)
                     add_custom_command(OUTPUT ${wheel_merge_client}
                         COMMAND ${send_input_compiler} -O2 -nostdlib -fno-stack-protector -fno-builtin -Wl,--entry,${send_input_entry},--no-insert-timestamp
