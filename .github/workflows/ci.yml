@@ -67,7 +67,7 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: component-*
-          run-id: 52765341957
+          run-id: 52771686463
           github-token: ${{ github.token }}
           path: /opt/ci/archives
           merge-multiple: true
@@ -76,7 +76,7 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: build
-          run-id: 52765341957
+          run-id: 52771686463
           github-token: ${{ github.token }}
           path: /opt/ci
 
@@ -91,14 +91,16 @@ jobs:
       - name: Probe
         shell: bash
         run: |
-          curl -fsSL -o /opt/ci/NDP481-x86-x64-AllOS-ENU.exe "https://go.microsoft.com/fwlink/?linkid=2203305"
-          export RAVEN_TEST_RUNTIME="${XDG_RUNTIME_DIR}"
-          timeout 2400 python3 scripts/probe-net-ui.py "${BUILD}/native/raven" /opt/ci/NDP481-x86-x64-AllOS-ENU.exe /opt/ci/evidence || true
-          mkdir -p /opt/ci/evidence/html
-          find /opt/ci/net-prefix -name '*Setup_*.html' -exec cp {} /opt/ci/evidence/html/ \; || true
-          find /opt/ci/net-prefix/drive_c -maxdepth 2 -newer /opt/ci/NDP481-x86-x64-AllOS-ENU.exe | head -50
-          gzip -6 /opt/ci/evidence/setup.txt
-          ls -la /opt/ci/evidence
+          export RAVEN_TEST_RUNTIME="${XDG_RUNTIME_DIR}" P=/opt/ci/prefix E=/opt/ci/evidence R="${BUILD}/native/raven"
+          mkdir -p "$E" /opt/ci/setup; df -h /opt/ci | tail -1
+          curl -fsSL -o /opt/ci/setup/NDP481-x86-x64-AllOS-ENU.exe "https://go.microsoft.com/fwlink/?linkid=2203305" &
+          curl -fsSL -o "/opt/ci/setup/Affinity x64.exe" "https://downloads.affinity.studio/Affinity%20x64.exe" &
+          wait
+          RAVEN_PREFIX=$P timeout 1200 "$R" --run-process --execution=native --timeout-ms=1200000 /opt/ci/setup/NDP481-x86-x64-AllOS-ENU.exe -- /q /norestart > "$E/net.txt" 2>&1; echo "net $?"
+          timeout 1500 python3 scripts/probe-app.py "$R" $P "$E/install" 900 "/opt/ci/setup/Affinity x64.exe" || true
+          tail -c 3000000 "$E/install/out.txt" | gzip > "$E/install/out.gz"; rm "$E/install/out.txt"
+          find $P/drive_c -iname '*affinity*' -maxdepth 6 | head -40; find $P -iname '*.log' -newer "$E/net.txt" -size -20M -exec cp {} "$E/install/" \; || true
+          df -h /opt/ci | tail -1
 
       - name: Upload evidence
         if: always()
