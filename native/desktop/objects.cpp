@@ -657,6 +657,8 @@ bool DesktopObjects::invalidate(uint64_t handle,DesktopRect rect,bool erase)
 {
 	const TableHold hold(*this, true);
 	auto *record=window(handle); if (!record) return false;
+	// Its own process paints it.
+	if (record->stand_in) return true;
 	DesktopRegion update(record->update); update.add(rect);
 	const auto previous=record->update.bytes(),current=update.bytes();
 	if (current>limit-used+previous) return false;

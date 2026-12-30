@@ -102,6 +102,8 @@ void NativeWindows::type_key(uint32_t vk, uint32_t scan, uint32_t flags)
 	// An open menu takes the keys, wherever they come from.
 	if (menu_active() && pressed)
 		menu_typed(key);
+	else if (!menu_active() && guest_focus)
+		type_guest_key(vk, scan, flags);
 	else if (!menu_active() && focus && std::as_const(objects).window(focus) && objects.window_visible(focus) && messages.size() < 10000)
 		deliver_key(key, pressed, previous);
 }

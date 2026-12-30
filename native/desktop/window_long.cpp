@@ -109,7 +109,7 @@ uint32_t system_metric(const DesktopMetrics &screen, int32_t index)
 void NativeWindows::register_long_api(ApiRegistry &registry)
 {
 	const auto window_long = [this](ApiCall &call, bool write, bool wide) {
-		auto *window = objects.window(call[0]);
+		auto *window = own_window(call[0]) ? objects.window(call[0]) : nullptr;
 		if (!window) {
 			// Another process may read the styles of a window, never change them from here.
 			const int32_t asked = call.i32(1);

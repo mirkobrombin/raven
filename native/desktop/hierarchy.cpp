@@ -129,7 +129,7 @@ bool NativeWindows::tree_dispatch(std::string_view name)
 	const auto args=process.api_arguments(name=="GetParent" || name=="GetDlgCtrlID" ? 1 : 2);
 	uint64_t result=0;
 	const auto *record=std::as_const(objects).window(args[0]);
-	if (name=="IsChild") result=objects.is_child(args[0],args[1]);
+	if (name=="IsChild") result=objects.is_child(args[0],args[1]) || ((!guests.empty() || !holders.empty()) && inside_window(args[0],args[1]));
 	else if (!record) environment.set_last_error(1400);
 	else if (name=="GetParent") result=record->parent ? record->parent : (record->style & 0x80000000U) && std::as_const(objects).window(record->owner) ? record->owner : 0;
 	else if (name=="GetDlgCtrlID") result=uint32_t(record->child_id);

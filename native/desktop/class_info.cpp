@@ -15,7 +15,7 @@ uint64_t NativeWindows::class_info(std::string_view name,std::span<const uint64_
 {
 	const bool real=name=="RealGetWindowClassW" || name=="RealGetWindowClassA";
 	if (name=="GetClassNameW" || name=="GetClassNameA" || real) {
-		const auto *window=std::as_const(objects).window(args[0]);
+		const auto *window=own_window(args[0]);
 		const auto foreign=window ? std::nullopt : foreign_window_traits(args[0]);
 		if (!window && !foreign) throw uint32_t(1400);
 		const auto count=uint32_t(args[2]); if (count<=1) throw uint32_t(122);

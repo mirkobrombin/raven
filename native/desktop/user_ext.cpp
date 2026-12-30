@@ -1039,7 +1039,7 @@ void NativeWindows::register_ext_api(ApiRegistry &registry)
 		if (to_every_window(call[0]))
 			answer = send_to_all(call.u32(1), call[2], call[3], std::chrono::milliseconds(call.u32(5)));
 		else {
-			if (std::as_const(objects).window(call[0]))
+			if (own_window(call[0]))
 				answer = send_ansi(call, call[0], call.u32(1), call[2], call[3]);
 			else if (foreign_window_size(call[0]))
 				answer = send_foreign(call[0], call.u32(1), call[2], call[3], std::chrono::milliseconds(call.u32(5)));
@@ -1091,7 +1091,7 @@ void NativeWindows::register_ext_api(ApiRegistry &registry)
 			call.ret(0);
 			return;
 		}
-		if (const auto foreign = std::as_const(objects).window(call[0]) ? std::nullopt : foreign_window_traits(call[0])) {
+		if (const auto foreign = own_window(call[0]) ? std::nullopt : foreign_window_traits(call[0])) {
 			const auto text = to_ansi(from_utf8(foreign->title), system_ansi_page());
 			call.put_narrow(call[1], text, size_t(call.i32(2)));
 			call.ret(std::min<size_t>(text.size(), size_t(call.i32(2)) - 1));
