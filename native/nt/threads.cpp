@@ -462,8 +462,8 @@ void NativeThreads::finish(GuestThread &thread, uint32_t code)
 			::close(std::exchange(thread.exit_write, -1));
 		}
 	}
-	if (diag && diag_task > 0 && thread.loaded && !agent::stop_read(diag_task))
-		agent::tell(diag_task, "FINISHED RUNNING");
+	if (diag && diag_task > 0)
+		agent::tell(diag_task, thread.loaded ? agent::stop_read(diag_task) ? "Finished stopped" : "Finished running" : "Finished unloaded");
 	if (diag) {
 		std::string told;
 		{

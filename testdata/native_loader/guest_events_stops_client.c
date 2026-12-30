@@ -94,7 +94,17 @@ int raven_entry(void)
 		if (looked != WAIT_OBJECT_0 && looked != WAIT_TIMEOUT) return 8;
 	}
 	say("stops: terminated\n");
-	if (!SetEvent(flicker) || WaitForSingleObject(flicker, 0) != WAIT_OBJECT_0) return 9;
+	const BOOL set = SetEvent(flicker);
+	const DWORD first = WaitForSingleObject(flicker, 0), second = WaitForSingleObject(flicker, 0);
+	if (!set || first) {
+		const DWORD third = WaitForSingleObject(flicker, 50);
+		const BOOL again = SetEvent(flicker);
+		const DWORD fourth = WaitForSingleObject(flicker, 0);
+		char line[160];
+		wsprintfA(line, "diag: set %d first %lx second %lx third %lx again %d fourth %lx\n", set, first, second, third, again, fourth);
+		say(line);
+		return 9;
+	}
 	const int step = stops_several();
 	if (step) return 10 + step;
 	say("stops: done\n");
