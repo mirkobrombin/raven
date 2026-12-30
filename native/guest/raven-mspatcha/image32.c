@@ -288,3 +288,69 @@ static void move_exports(struct image *image)
 	move_table(image, get_32(exports + 28), get_32(exports + 20));
 	move_table(image, get_32(exports + 32), get_32(exports + 24));
 }
+
+/* Offsets in the resource tree count from its start, which moves too; the high bit tells names and directories from the rest. */
+static uint32_t moved_offset(const struct image *image, uint32_t root, uint32_t value)
+{
+	return (value & 0x80000000u) | ((moved(image, root + (value & 0x7fffffff)) - moved(image, root)) & 0x7fffffff);
+}
+
+static void move_resources(struct image *image, uint32_t root, uint32_t offset, int depth)
+{
+	size_t at = locate(image, root + offset, 16);
+	if (at == nowhere || depth == resource_depth_limit)
+		return;
+	unsigned count = get_16(image->source + at + 12) + get_16(image->source + at + 14);
+	for (unsigned index = 0; index < count && image->budget; index++, image->budget--) {
+		size_t entry = locate(image, root + offset + 16 + 8 * index, 8);
+		if (entry == nowhere)
+			return;
+		uint32_t name = get_32(image->source + entry), child = get_32(image->source + entry + 4);
+		if (name >> 31)
+			put_32(image->target + entry, moved_offset(image, root, name));
+		put_32(image->target + entry + 4, moved_offset(image, root, child));
+		if (child >> 31) {
+			move_resources(image, root, child & 0x7fffffff, depth + 1);
+		} else {
+			size_t data = locate(image, root + child, 4);
+			if (data != nowhere)
+				move_at(image, data);
+		}
+	}
+}
+
+static int executable(const struct image *image, uint32_t rva)
+{
+	for (unsigned index = 0; index < image->section_count; index++)
+		if ((image->sections[index].flags & section_executable) && rva >= image->sections[index].rva &&
+		    rva - image->sections[index].rva < image->sections[index].virtual_size)
+			return 1;
+	return 0;
+}
+
+static int fits_byte(uint32_t distance)
+{
+	return distance + 128 < 256;
+}
+
+/* Calls and long jumps between executable sections, found byte by byte. What overlaps a relocated address or leads into one is not a
+   branch; a jump that fits one byte before or after the move is left as it is. */
+static void move_branches(struct image *image, const struct section *section)
+{
+	const unsigned char *code = image->source + section->raw;
+	uint32_t size = section->virtual_size < section->raw_size ? section->virtual_size : section->raw_size;
+	for (uint32_t at = 0; size > 4 && at < size - 4; at++) {
+		uint32_t opcode = code[at] == 0xe8 || code[at] == 0xe9 ? 1 : 0;
+		if (code[at] == 0x0f && (code[at + 1] & 0xf0) == 0x80 && at + 1 < size - 4)
+			opcode = 2;
+		if (!opcode)
+			continue;
+		uint32_t operand = section->rva + at + opcode, old = get_32(code + at + opcode), target = operand + 4 + old;
+		if (!executable(image, target) || relocated(image, operand, 4) || relocated(image, target, 1))
+			continue;
+		uint32_t distance = moved(image, target) - moved(image, operand + 4);
+		if (code[at] == 0xe8 || (!fits_byte(old) && !fits_byte(distance)))
+			put_32(image->target + section->raw + at + opcode, distance);
+		at += opcode + 3;
+	}
+}
