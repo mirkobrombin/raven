@@ -475,6 +475,7 @@
         "native/guest/raven-oleaut32/typelib_write.c",
         "native/guest/raven-oleaut32/usrmarshal.c",
         "native/guest/raven-oleaut32/variant.c",
+        "native/guest/raven-ntdll/app_state.c",
         "native/guest/raven-ntdll/acl.c",
         "native/guest/raven-ntdll/address.c",
         "native/guest/raven-ntdll/bits.c",

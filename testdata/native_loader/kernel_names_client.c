@@ -160,9 +160,24 @@ static int check_packages(void)
 	return 0;
 }
 
+static void CALLBACK state_changed(BOOLEAN quiesced, void *context) {}
+
+/* A desktop program may ask to hear of its suspension too, through the names the system gives these calls. */
+static int check_app_state(void)
+{
+	const HMODULE library = LoadLibraryW(L"api-ms-win-core-psm-appnotify-l1-1-0.dll");
+	ULONG (WINAPI *const add)(void *, void *, void **) = (void *)GetProcAddress(library, "RegisterAppStateChangeNotification");
+	void (WINAPI *const remove)(void *) = (void *)GetProcAddress(library, "UnregisterAppStateChangeNotification");
+	void *registration = NULL;
+	CHECK(add && remove && !add(state_changed, NULL, &registration) && registration);
+	remove(registration);
+	CHECK(add(NULL, NULL, &registration) == ERROR_INVALID_PARAMETER);
+	return 0;
+}
+
 int raven_entry(void)
 {
-	int (*const checks[])(void) = {check_resources, check_streams, check_serial, check_packages};
+	int (*const checks[])(void) = {check_resources, check_streams, check_serial, check_packages, check_app_state};
 	const WCHAR *line = GetCommandLineW();
 	const int length = lstrlenW(line);
 	if (length > 5 && same(line + length - 5, L" copy"))

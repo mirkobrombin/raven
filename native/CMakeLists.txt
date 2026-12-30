@@ -11661,7 +11661,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     ${ntdll_source}/loader.c ${ntdll_source}/locks.c ${ntdll_source}/memory.c ${ntdll_source}/narrow.c
                     ${ntdll_source}/numbers.c ${ntdll_source}/objects.c ${ntdll_source}/parameters.c ${ntdll_source}/paths.c ${ntdll_source}/pool.c
                     ${ntdll_source}/registry.c ${ntdll_source}/services.c ${ntdll_source}/status.c ${ntdll_source}/strings.c
-                    ${ntdll_source}/threads.c ${ntdll_source}/time.c ${ntdll_source}/trees.c ${ntdll_source}/language_groups.c ${ntdll_source}/package_names.c
+                    ${ntdll_source}/threads.c ${ntdll_source}/time.c ${ntdll_source}/trees.c ${ntdll_source}/language_groups.c ${ntdll_source}/package_names.c ${ntdll_source}/app_state.c
                     ${ntdll_source}/resource_update.c ${ntdll_source}/resource_write.c ${ntdll_source}/serial.c ${ntdll_source}/streams.c)
                 # The functions of these libraries that the component has itself are its own, not imports.
                 set(ntdll_flags ${accprop_flags} -D_NTSYSTEM_= -D_KERNEL32_= -D_ADVAPI32_=)
