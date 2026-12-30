@@ -138,3 +138,67 @@ size_t NativeWindows::tablet_of(ApiCall &call) const
 	call.fail(error_invalid_parameter);
 	return 0;
 }
+
+void NativeWindows::register_pen_api(ApiRegistry &registry)
+{
+	const auto known = [this](ApiCall &call, std::shared_ptr<PenTrail> &trail) {
+		trail = pen_trail(call.u32(0));
+		if (trail && call[1])
+			return true;
+		call.fail(call.u32(0) == mouse_pointer ? error_datatype_mismatch : error_invalid_parameter);
+		return false;
+	};
+	registry.add("GetPointerPenInfo", 2, [this, known](ApiCall &call) {
+		std::shared_ptr<PenTrail> trail;
+		if (!known(call, trail))
+			return;
+		write_pen_info(call, call[1], trail->back(), trail->size(), true);
+		call.ret(1);
+	});
+	for (const bool history : {true, false})
+		registry.add(history ? "GetPointerPenInfoHistory" : "GetPointerFramePenInfo", 3, [this, known, history](ApiCall &call) {
+			std::shared_ptr<PenTrail> trail;
+			if (!known(call, trail))
+				return;
+			const size_t count = history ? trail->size() : 1;
+			write_pen_history(call, call[2], *trail, std::min<size_t>(call.load<uint32_t>(call[1]), count), true);
+			call.store<uint32_t>(call[1], uint32_t(count));
+			call.ret(1);
+		});
+	registry.add("GetPointerFramePenInfoHistory", 4, [this, known](ApiCall &call) {
+		std::shared_ptr<PenTrail> trail;
+		if (!known(call, trail))
+			return;
+		write_pen_history(call, call[3], *trail, call.load<uint32_t>(call[2]) ? call.load<uint32_t>(call[1]) : 0, true);
+		call.store<uint32_t>(call[1], uint32_t(trail->size()));
+		call.store<uint32_t>(call[2], 1);
+		call.ret(1);
+	});
+	// The values of the properties asked for, for each step of the history from the newest.
+	registry.add("GetRawPointerDeviceData", 5, [this](ApiCall &call) {
+		const auto trail = pen_trail(call.u32(0));
+		const auto steps = call.u32(1), asked = call.u32(2);
+		if (!trail || steps > trail->size() || !asked || asked > std::size(properties) || !call[3] || !call[4]) {
+			call.fail(error_invalid_parameter);
+			return;
+		}
+		const uint32_t dpi = objects.nonclient_metrics().dpi;
+		for (uint32_t step = 0; step < steps; ++step)
+			for (uint32_t index = 0; index < asked; ++index) {
+				const auto &sample = (*trail)[trail->size() - 1 - step];
+				const auto usage = call.load<uint32_t>(call[3] + index * 28 + 24);
+				int32_t value = 0;
+				switch (usage) {
+				case 0x300001: value = himetric(sample.x, dpi); break;
+				case 0x310001: value = himetric(sample.y, dpi); break;
+				case 0x30000d: value = int32_t(pressure_of(sample.state)); break;
+				case 0x3d000d: value = sample.state.tilt_x; break;
+				case 0x3e000d: value = sample.state.tilt_y; break;
+				case 0x41000d: value = int32_t(sample.state.rotation); break;
+				default: break;
+				}
+				call.store<int32_t>(call[4] + (uint64_t(step) * asked + index) * 4, value);
+			}
+		call.ret(1);
+	});
+}
