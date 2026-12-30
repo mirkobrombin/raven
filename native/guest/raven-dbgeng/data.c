@@ -48,3 +48,57 @@ static METHOD one(face *this, ULONG *count) { return count ? *count = looked_at.
 static METHOD process_system_id(face *this, ULONG *id)
 {
 	return !looked_at.ready ? E_UNEXPECTED : id ? *id = looked_at.id, S_OK : E_INVALIDARG;
+}
+
+static METHOD process_handle(face *this, ULONG64 *handle)
+{
+	return !looked_at.ready ? E_UNEXPECTED : handle ? *handle = (ULONG_PTR)looked_at.process, S_OK : E_INVALIDARG;
+}
+
+static METHOD process_block(face *this, ULONG64 *address)
+{
+	PROCESS_BASIC_INFORMATION about;
+	if (!looked_at.ready)
+		return E_UNEXPECTED;
+	if (!address)
+		return E_INVALIDARG;
+	if (NtQueryInformationProcess(looked_at.process, ProcessBasicInformation, &about, sizeof about, NULL) < 0)
+		return E_FAIL;
+	*address = (ULONG_PTR)about.PebBaseAddress;
+	return S_OK;
+}
+
+/* The current thread of a process that looks at itself is the calling one. */
+static METHOD thread_system_id(face *this, ULONG *id)
+{
+	if (!looked_at.ready)
+		return E_UNEXPECTED;
+	if (looked_at.id != GetCurrentProcessId())
+		return E_NOTIMPL;
+	return id ? *id = GetCurrentThreadId(), S_OK : E_INVALIDARG;
+}
+
+static METHOD executable_name(face *this, char *buffer, ULONG size, ULONG *needed)
+{
+	char path[MAX_PATH];
+	DWORD length = MAX_PATH;
+	if (!looked_at.ready)
+		return E_UNEXPECTED;
+	if (!QueryFullProcessImageNameA(looked_at.process, 0, path, &length))
+		return last_failure();
+	const char *name = path + length;
+	while (name > path && name[-1] != '\\')
+		--name;
+	return give_text(name, buffer, size, needed);
+}
+
+const void *const system_methods[] = {
+	FACE_METHODS,
+	(const void *)first_id, (const void *)first_id, (const void *)first_id, NONE(SetCurrentThreadId, 2), (const void *)first_id,
+	NONE(SetCurrentProcessId, 2), (const void *)one, NONE(GetTotalNumberThreads, 3), NONE(GetThreadIdsByIndex, 5), NONE(GetThreadIdByProcessor, 3),
+	NONE(GetCurrentThreadDataOffset, 2), NONE(GetThreadIdByDataOffset, 4), NONE(GetCurrentThreadTeb, 2), NONE(GetThreadIdByTeb, 4),
+	(const void *)thread_system_id, NONE(GetThreadIdBySystemId, 3), NONE(GetCurrentThreadHandle, 2), NONE(GetThreadIdByHandle, 4), (const void *)one,
+	NONE(GetProcessIdsByIndex, 5), NONE(GetCurrentProcessDataOffset, 2), NONE(GetProcessIdByDataOffset, 4), (const void *)process_block,
+	NONE(GetProcessIdByPeb, 4), (const void *)process_system_id, NONE(GetProcessIdBySystemId, 3), (const void *)process_handle,
+	NONE(GetProcessIdByHandle, 4), (const void *)executable_name,
+};
