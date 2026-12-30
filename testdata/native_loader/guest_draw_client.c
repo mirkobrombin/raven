@@ -10,6 +10,8 @@
 
 static const wchar_t outer_class[] = L"RavenDrawOuter", guest_class[] = L"RavenDrawGuest";
 static HWND outer, guest;
+/* Set by the second process once its window is gone, and once it has let go of Direct3D. */
+static HANDLE left, released;
 static IDXGISwapChain *chain;
 static ID3D11Device *device;
 static ID3D11DeviceContext *context;
@@ -76,7 +78,15 @@ static int run_guest(HWND parent)
 		failed = present();
 		pump();
 	}
-	return IsWindow(guest) ? failed : 0;
+	if (IsWindow(guest))
+		return failed;
+	SetEvent(left);
+	ID3D11DeviceContext_ClearState(context);
+	IDXGISwapChain_Release(chain);
+	ID3D11DeviceContext_Release(context);
+	ID3D11Device_Release(device);
+	SetEvent(released);
+	return 0;
 }
 
 static int wait_color(int x, int y, COLORREF wanted)
@@ -107,7 +117,9 @@ static int run_outer(HANDLE process)
 	DestroyWindow(outer);
 	for (rounds = 0; rounds < 3000 && WaitForSingleObject(process, 0) != WAIT_OBJECT_0; ++rounds)
 		pump();
-	return WaitForSingleObject(process, 0) == WAIT_OBJECT_0 ? 0 : 14;
+	if (WaitForSingleObject(process, 0) == WAIT_OBJECT_0)
+		return 0;
+	return WaitForSingleObject(left, 0) ? 14 : WaitForSingleObject(released, 0) ? 15 : 16;
 }
 
 int raven_entry(void)
@@ -123,6 +135,8 @@ int raven_entry(void)
 	definition.hInstance = GetModuleHandleW(NULL);
 	definition.lpszClassName = guest_class;
 	RegisterClassW(&definition);
+	left = CreateEventW(NULL, TRUE, FALSE, L"RavenGuestDrawLeft");
+	released = CreateEventW(NULL, TRUE, FALSE, L"RavenGuestDrawReleased");
 	for (; *line; ++line)
 		if (line[0] == L'/' && line[1] == L'g' && line[2] == L':') {
 			ULONG_PTR parent = 0;
