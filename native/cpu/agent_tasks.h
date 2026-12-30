@@ -15,6 +15,9 @@
 
 namespace raven::agent {
 
+void note(int task, const char *what, long value = 0);
+void tell(int task, const char *why);
+
 // The signal the runtime interrupts a handed-over task with, as it stops a traced one with SIGSTOP; its stop reads as SIGSTOP.
 constexpr int interrupt_signal = 64;
 // The signal that ends one held thread of the guest's process alone: the threads share one process, where any fatal signal ends all.

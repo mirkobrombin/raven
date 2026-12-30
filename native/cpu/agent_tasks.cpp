@@ -2,6 +2,10 @@
 #include "agent.h"
 
 #include <algorithm>
+#include <array>
+#include <cstdio>
+#include <string>
+#include <x86intrin.h>
 #include <cerrno>
 #include <cstring>
 #include <ctime>
@@ -29,6 +33,10 @@ namespace {
 // something of it, and that one goes on with the task it found.
 std::mutex tasks_lock;
 std::unordered_map<pid_t, std::shared_ptr<Task>> tasks;
+
+struct Noted { const char *what; long value; int by; uint64_t at; };
+std::mutex notes_lock;
+std::unordered_map<pid_t, std::pair<size_t, std::array<Noted, 48>>> notes;
 
 std::shared_ptr<Task> find(pid_t task)
 {
@@ -150,6 +158,7 @@ long resume(Task &task, enum __ptrace_request operation, void *data)
 	flags = step ? flags | 0x100 : flags & ~0x100LL;
 	task.running = true;
 	task.call = -1;
+	note(task.task, "resume", long(context->uc_mcontext.gregs[REG_RIP]));
 	__atomic_store_n(state_word(task), answered, __ATOMIC_RELEASE);
 	syscall(SYS_futex, state_word(task), FUTEX_WAKE, 1, nullptr, nullptr, 0);
 	return 0;
@@ -357,6 +366,28 @@ void release(const std::shared_ptr<Task> &task)
 
 }
 
+void note(pid_t task, const char *what, long value)
+{
+	std::lock_guard lock(notes_lock);
+	auto &[count, all] = notes[task];
+	all[count++ % all.size()] = {what, value, int(::gettid()), __rdtsc()};
+}
+
+void tell(pid_t task, const char *why)
+{
+	std::lock_guard lock(notes_lock);
+	const auto &[count, all] = notes[task];
+	std::string text = std::string(*why == 'F' ? "note: " : "diag: ") + std::string(why) + " task " + std::to_string(task) + ":";
+	for (size_t index = count > all.size() ? count - all.size() : 0; index < count; ++index) {
+		const auto &item = all[index % all.size()];
+		char part[120];
+		snprintf(part, sizeof part, " [%d %s %lx +%llu]", item.by % 1000, item.what, item.value,
+			(unsigned long long)(index ? (item.at - all[(index - 1) % all.size()].at) / 1000 : 0));
+		text += part;
+	}
+	fprintf(stderr, "%s\n", text.c_str());
+}
+
 bool held(pid_t task)
 {
 	return find(task) != nullptr;
@@ -421,6 +452,7 @@ pid_t wait(pid_t task, int *status, int options, uint32_t *bell)
 		if (held.running && now == posted) {
 			if (status)
 				*status = stop_status(held);
+			note(task, "read", long(held.block[agent::signal]) | (frame(held) ? (frame(held)->uc_mcontext.gregs[REG_RIP] & 0xffffffff) << 8 : 0));
 			return task;
 		}
 		if (ended(held, status)) {
@@ -472,6 +504,7 @@ pid_t wait(pid_t task, int *status, int options, uint32_t *bell)
 
 int interrupt(pid_t task)
 {
+	note(task, "interrupt");
 	if (const auto found = find(task))
 		return int(syscall(SYS_tgkill, found->group, task, interrupt_signal));
 	return kill(task, SIGSTOP);
@@ -479,6 +512,7 @@ int interrupt(pid_t task)
 
 int end(pid_t task)
 {
+	note(task, "end");
 	if (const auto found = find(task); found && found->task != found->group)
 		return int(syscall(SYS_tgkill, found->group, task, exit_signal));
 	return kill(task, SIGKILL);

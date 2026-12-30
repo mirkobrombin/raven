@@ -412,6 +412,8 @@ void NativeThreads::finish(GuestThread &thread, uint32_t code)
 {
 	char before[600] = {}, users[400] = {};
 	const pid_t diag_task = thread.snapshot.task;
+	if (diag_task > 0)
+		agent::note(diag_task, "finish", thread.id);
 	const bool diag = &thread != running && GuestEvents::active();
 	if (diag)
 		snprintf(before, sizeof before, "id %u task %d state %d parked %d paused %d loaded %d hosted %d outside %d starting %d held %x host %d stop_read %d", thread.id, diag_task,
@@ -460,6 +462,8 @@ void NativeThreads::finish(GuestThread &thread, uint32_t code)
 			::close(std::exchange(thread.exit_write, -1));
 		}
 	}
+	if (diag && diag_task > 0 && thread.loaded && !agent::stop_read(diag_task))
+		agent::tell(diag_task, "FINISHED RUNNING");
 	if (diag) {
 		std::string told;
 		{
@@ -2001,6 +2005,9 @@ void NativeThreads::pause_task_of(GuestThread &thread)
 			// A guest that waits in a stub for its call's answer runs, though it goes nowhere: it is stopped where it is.
 			NativeProcess::hold_call(task);
 		thread.paused = true;
+		agent::note(task, "paused", thread.parked);
+		if (!agent::stop_read(task))
+			agent::tell(task, "NOT STOPPED");
 		{
 			std::lock_guard lock(told_lock);
 			paused_told[thread.id] = std::string(settled_told()) + (thread.parked ? " parked" : " not parked");
@@ -2013,6 +2020,7 @@ void NativeThreads::resume_task_of(GuestThread &thread)
 {
 	if (!thread.paused)
 		return;
+	agent::note(thread.snapshot.task, "let go");
 	std::lock_guard lock(gate);
 	thread.paused = false;
 	thread.turn.notify_one();

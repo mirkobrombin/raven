@@ -2706,6 +2706,7 @@ uint64_t NativeProcess::run_in_stub(uint64_t function, std::span<const uint64_t>
 {
 	// A routine of the runtime's own, which calls nothing: the guest runs it and waits again, and this thread waits for it meanwhile.
 	const uint64_t stub = waiting.trap - state->served_stub_size;
+	agent::note(waiting.task, "in stub", waiting.held);
 	leave_request(waiting.block, stub, function, arguments);
 	__atomic_store_n(&waiting.block[0], uint64_t(0), __ATOMIC_RELEASE);
 	if (waiting.held) {
@@ -3372,6 +3373,8 @@ static int wait_own_task(pid_t task)
 int NativeProcess::pause_own_task(pid_t task)
 {
 	// A task in the agent's hands is untraced: a SIGSTOP would stop its whole process, the service thread with it.
+	if (agent::stop_read(task))
+		agent::tell(task, "STOPPED ALREADY");
 	if (agent::interrupt(task) != 0)
 		throw std::runtime_error("cannot interrupt own native task " + std::to_string(task) + ": " + std::strerror(errno));
 	const int status = wait_own_task(task);
@@ -3400,6 +3403,7 @@ struct LeaveWaiting {
 
 void NativeProcess::hold_call(pid_t task)
 {
+	agent::note(task, "hold", (waiting.task ? 1 : 0) | (waiting.held ? 2 : 0) | (held_in_stub ? 4 : 0) | (agent::stop_read(task) ? 8 : 0) | (waiting.answered ? 16 : 0) | (waiting.ran ? 32 : 0));
 	if (waiting.task) {
 		if (!waiting.held) {
 			const LeaveWaiting leave;
@@ -3444,6 +3448,7 @@ void NativeProcess::settle_call()
 	if (!waiting.task)
 		return;
 	const WaitingCall call = waiting;
+	agent::note(call.task, "settle", call.held);
 	waiting.task = 0;
 	if (task_reaped(call.task)) {
 		forget_registers();
@@ -3914,6 +3919,7 @@ NativeResult NativeProcess::resume_task(std::chrono::milliseconds timeout)
 		if (state->resume_hook)
 			state->resume_hook();
 		const WaitingCall call = waiting;
+		agent::note(call.task, "answer", call.held);
 		waiting.task = 0;
 		call.block[11] = 0;
 		CallCycles::instance().answered(call.block, call.trap - state->served_stub_size, call.seen);
@@ -4014,6 +4020,7 @@ NativeResult NativeProcess::resume_task(std::chrono::milliseconds timeout)
 			uint64_t *const block = state->side().served_block;
 			status = state->execution_park(child.pid(), until, block);
 			forget_registers();
+			agent::note(child.pid(), "parked", (long(status) << 8) | (held_in_stub ? 1 : 0) | (block && block[0] ? 2 : 0));
 			if (status == -4) {
 				// The guest left a call in its block and waits for the answer without having stopped.
 				const uint64_t stub = __atomic_load_n(&block[0], __ATOMIC_ACQUIRE);
