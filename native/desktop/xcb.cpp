@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -24,6 +25,7 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <sys/eventfd.h>
 #include <sys/uio.h>
 #include <unistd.h>
@@ -208,6 +210,25 @@ struct XcbPresentation::State {
 	std::pair<int32_t,int32_t> primary_size() {
 		read_monitors();
 		return {monitors[0][2]-monitors[0][0],monitors[0][3]-monitors[0][1]};
+	}
+
+	// The dots per inch the desktop asks programs to draw at, which it keeps for all of them as Xft.dpi in the root's resources. X11 shows
+	// every window by its pixels, so there is one for every monitor, and none for a program that does not know of it.
+	uint32_t resolution(uint32_t awareness) {
+		if (!awareness) return 96;
+		connect();
+		constexpr std::string_view name="Xft.dpi:";
+		Reply value(xcb_get_property_reply(connection,xcb_get_property(connection,0,screen->root,XCB_ATOM_RESOURCE_MANAGER,XCB_ATOM_STRING,0,1U<<18),nullptr));
+		if (!value) return 96;
+		const std::string resources(static_cast<const char *>(xcb_get_property_value(value.value)),size_t(xcb_get_property_value_length(value.value)));
+		for (size_t at=0;at<resources.size();) {
+			const auto line=resources.substr(at,resources.find('\n',at)-at);
+			at+=line.size()+1;
+			if (!line.starts_with(name)) continue;
+			const double dots=std::strtod(line.c_str()+name.size(),nullptr);
+			return dots>96 ? uint32_t(std::lround(std::min(dots,480.0))) : 96;
+		}
+		return 96;
 	}
 
 	std::vector<std::array<int32_t,4>> other_screens() {
@@ -1380,6 +1401,7 @@ DesktopPresentation XcbPresentation::callbacks()
 	result.transient_for=[this](uint64_t handle,uint64_t owner) { state->transient_for(handle,owner); };
 	result.embed=[this](uint64_t handle,uint64_t host) { state->embed(handle,host); };
 	result.limits=[this](uint64_t handle,std::array<int32_t,4> sizes) { state->limit(handle,sizes); };
+	result.resolution=[this](uint32_t awareness) { return state->resolution(awareness); };
 	result.other_screens=[this] { state->connect(); return state->other_screens(); };
 	result.full_screen_on=[this](uint64_t handle,int32_t x,int32_t y) {
 		state->full_screen_places[handle]={x+state->monitors[0][0],y+state->monitors[0][1]};
