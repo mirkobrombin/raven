@@ -63,7 +63,7 @@ struct PackedMenu {
 	int32_t x = 0, y = 0, width = 0, height = 0;
 };
 
-uint64_t menu_key(uint32_t process_id, uint64_t menu) { return uint64_t(process_id) << 32 | uint32_t(menu); }
+uint64_t lent_menu_key(uint32_t process_id, uint64_t menu) { return uint64_t(process_id) << 32 | uint32_t(menu); }
 
 struct PackedEvent {
 	uint64_t wparam = 0, lparam = 0;
@@ -407,7 +407,7 @@ bool NativeWindows::lend_menu(const MenuPopup &popup)
 	const auto guest = guest_of(open_menu_window);
 	std::vector<uint8_t> data;
 	pack(data, PackedMenu{popup.handle, guest ? guest : open_menu_window,
-		lent_menus.contains(popup.parent) ? menu_key(uint32_t(::getpid()), popup.parent) : popup.parent, popup.x, popup.y, popup.width, popup.height});
+		lent_menus.contains(popup.parent) ? lent_menu_key(uint32_t(::getpid()), popup.parent) : popup.parent, popup.x, popup.y, popup.width, popup.height});
 	tell_guest(holder, news_menu, data);
 	return true;
 }
@@ -432,7 +432,7 @@ void NativeWindows::take_menu(uint64_t holder, uint32_t process_id, const std::v
 	const auto *window = std::as_const(objects).window(holder);
 	if (!reader.take(menu) || !window)
 		return;
-	const auto key = menu_key(process_id, menu.menu);
+	const auto key = lent_menu_key(process_id, menu.menu);
 	if (menu.width <= 0 || menu.height <= 0) {
 		forget_guest(key);
 		if (guests.erase(key) && presentation.remove)
