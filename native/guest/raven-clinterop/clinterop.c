@@ -588,3 +588,42 @@ static int pass(UINT version, cl_object queue, UINT count, const cl_object *list
 
 VERSION(10)
 VERSION(11)
+
+cl_object WINAPI clCreateFromGLBuffer(cl_object owner, ULONGLONG flags, UINT name, int *error)
+{
+	return make_drawn(owner, flags, GL_NONE, 0, name, error);
+}
+
+cl_object WINAPI clCreateFromGLRenderbuffer(cl_object owner, ULONGLONG flags, UINT name, int *error)
+{
+	return make_drawn(owner, flags, GL_RENDERBUFFER, 0, name, error);
+}
+
+cl_object WINAPI clCreateFromGLTexture(cl_object owner, ULONGLONG flags, UINT target, int level, UINT name, int *error)
+{
+	if (target != GL_NONE && target != GL_RENDERBUFFER)
+		return make_drawn(owner, flags, target, level, name, error);
+	if (error)
+		*error = INVALID_VALUE;
+	return NULL;
+}
+
+cl_object WINAPI clCreateFromGLTexture2D(cl_object owner, ULONGLONG flags, UINT target, int level, UINT name, int *error)
+{
+	return clCreateFromGLTexture(owner, flags, target, level, name, error);
+}
+
+cl_object WINAPI clCreateFromGLTexture3D(cl_object owner, ULONGLONG flags, UINT target, int level, UINT name, int *error)
+{
+	return clCreateFromGLTexture(owner, flags, target, level, name, error);
+}
+
+int WINAPI clEnqueueAcquireGLObjects(cl_object queue, UINT count, const cl_object *list, UINT waits, const cl_object *wait, cl_object *event)
+{
+	return pass(VERSION_GL, queue, count, list, waits, wait, event, TRUE);
+}
+
+int WINAPI clEnqueueReleaseGLObjects(cl_object queue, UINT count, const cl_object *list, UINT waits, const cl_object *wait, cl_object *event)
+{
+	return pass(VERSION_GL, queue, count, list, waits, wait, event, FALSE);
+}
