@@ -414,3 +414,94 @@ static HRESULT WINAPI engine_set_balance(IMFMediaEngineEx *face, double balance)
 }
 
 /* ---- Pictures ---- */
+
+static HRESULT picture_size(engine *self, BOOL square, DWORD *width, DWORD *height)
+{
+	HRESULT status;
+	if (!width && !height)
+		return E_INVALIDARG;
+	if (self->shut || !self->has_video)
+		return self->shut ? MF_E_SHUTDOWN : MF_E_INVALIDREQUEST;
+	EnterCriticalSection(&self->picture.guard);
+	status = self->picture.width ? S_OK : MF_E_INVALIDREQUEST;
+	if (width)
+		*width = square ? self->picture.shown : self->picture.width;
+	if (height)
+		*height = self->picture.height;
+	LeaveCriticalSection(&self->picture.guard);
+	return status;
+}
+
+static HRESULT WINAPI engine_size(IMFMediaEngineEx *face, DWORD *width, DWORD *height) { return picture_size(ENGINE(face), FALSE, width, height); }
+
+static HRESULT WINAPI engine_aspect(IMFMediaEngineEx *face, DWORD *width, DWORD *height)
+{
+	DWORD wide = 0, high = 0, part, rest;
+	const HRESULT status = !width || !height ? E_INVALIDARG : picture_size(ENGINE(face), TRUE, &wide, &high);
+	if (FAILED(status))
+		return status;
+	/* In lowest terms, as 16 to 9. */
+	for (part = wide, rest = high; rest;) {
+		const DWORD left = part % rest;
+		part = rest;
+		rest = left;
+	}
+	*width = part ? wide / part : 0;
+	*height = part ? high / part : 0;
+	return S_OK;
+}
+
+static HRESULT WINAPI engine_transfer(IMFMediaEngineEx *face, IUnknown *surface, const MFVideoNormalizedRect *part, const RECT *place, const MFARGB *border)
+{
+	if (ENGINE(face)->shut)
+		return MF_E_SHUTDOWN;
+	return surface ? copy_picture(&ENGINE(face)->picture, surface, part, place, border) : E_POINTER;
+}
+
+/* Whether there is a picture the program was not told of, and its time. */
+static HRESULT WINAPI engine_tick(IMFMediaEngineEx *face, LONGLONG *time)
+{
+	canvas *const picture = &ENGINE(face)->picture;
+	HRESULT status;
+	if (!time)
+		return E_POINTER;
+	if (ENGINE(face)->shut)
+		return MF_E_SHUTDOWN;
+	EnterCriticalSection(&picture->guard);
+	*time = picture->any ? picture->time : MINLONGLONG;
+	status = picture->fresh ? S_OK : S_FALSE;
+	picture->fresh = FALSE;
+	LeaveCriticalSection(&picture->guard);
+	return status;
+}
+
+static HRESULT WINAPI engine_update(IMFMediaEngineEx *face, const MFVideoNormalizedRect *part, const RECT *place, const MFARGB *border)
+{
+	return ENGINE(face)->shut ? MF_E_SHUTDOWN : place_canvas(&ENGINE(face)->picture, part, place, border);
+}
+
+static HRESULT WINAPI engine_statistics(IMFMediaEngineEx *face, MF_MEDIA_ENGINE_STATISTIC which, PROPVARIANT *out)
+{
+	if (!out)
+		return E_POINTER;
+	PropVariantInit(out);
+	if (ENGINE(face)->shut)
+		return MF_E_SHUTDOWN;
+	if ((unsigned)which > MF_MEDIA_ENGINE_STATISTIC_TOTAL_FRAME_DELAY)
+		return E_INVALIDARG;
+	out->vt = VT_UI4;
+	if (which == MF_MEDIA_ENGINE_STATISTIC_FRAMES_RENDERED)
+		out->ulVal = ENGINE(face)->picture.count;
+	return S_OK;
+}
+
+/* ---- The streams ---- */
+
+#define FILM(call) \
+	IMFPMediaItem *const film = film_of(ENGINE(face)); \
+	HRESULT status; \
+	if (!film) \
+		return ENGINE(face)->shut ? MF_E_SHUTDOWN : MF_E_INVALIDREQUEST; \
+	status = call; \
+	IMFPMediaItem_Release(film); \
+	return status
