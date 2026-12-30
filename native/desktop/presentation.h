@@ -22,17 +22,34 @@ namespace raven {
 // popup_done: the compositor dismissed a popup (for example by a click outside it).
 // pointer_relative: x and y carry the movement of the mouse itself, unaccelerated and not stopped by the screen edges.
 // resize: x and y carry the size the host gives the window, wparam 1 when the host shows it maximized.
+// A pointer event a pen stands behind carries in lparam what GetMessageExtraInfo answers for it.
 // moved: the host shows the window on another output, whose corner x and y are, relative to the primary one's.
 enum class DesktopEventKind { message, pointer_motion, pointer_button, keymap, modifiers, keyboard_focus, key, popup_done, resize, pointer_wheel,
 	pointer_relative, pointer_leave, composition, moved,
 	// Another client copied something; one asks for what this process offered, by the request in wparam, in the form that keymap names.
-	selection_changed, selection_request };
+	selection_changed, selection_request,
+	// A pen on a graphics tablet moved, came near or left, or its tip or a button changed: `pen` says how it is now, x and y the pixel.
+	pen };
 
 // What an input method of the host composed since it last spoke, in UTF-8: the text it settled, then the text still being composed, with
 // the part of it that the cursor covers, in bytes; both are -1 while the cursor is hidden.
 struct TextComposition {
 	std::string committed,preedit;
 	int32_t cursor_begin=-1,cursor_end=-1;
+};
+
+// How a pen is held to its tablet. The position is in pixels of the window's frame, with their fractions; pressure goes from 0 to 65535, the
+// tilt from -90 to 90 degrees to the right and towards the user, and the rotation clockwise from 0 to 359 degrees.
+struct PenState {
+	enum : uint32_t { has_pressure=1,has_rotation=2,has_tilt=4 };
+	// The tablet and the pen, numbered from 1 as they were first seen, and which of the measures above the pen has.
+	uint32_t tablet=0,tool=0,measures=0;
+	bool in_range=false,contact=false,eraser=false;
+	// The buttons on its side: bit 0 the lower one, bit 1 the upper.
+	uint32_t buttons=0;
+	double x=0,y=0;
+	uint32_t pressure=0,rotation=0;
+	int32_t tilt_x=0,tilt_y=0;
 };
 
 // Where the program takes text: a host window, and the rectangle of its frame (left, top, right, bottom) that an input method keeps its
@@ -52,6 +69,7 @@ struct DesktopEvent {
 	std::string keymap{};
 	std::vector<uint32_t> held_keys{};
 	std::shared_ptr<const TextComposition> composition{};
+	std::shared_ptr<const PenState> pen{};
 };
 
 // The window system the presentation talks to, which decides the surface type a graphics driver is given.
@@ -156,6 +174,8 @@ struct DesktopPresentation {
 	// Said before a frame of a maximized window is presented: the part of it in the work area (left, top, right, bottom), which the host
 	// shows as the window. A program can place the sizing border of its maximized window past the work area's edges, as Windows does.
 	std::function<void(uint64_t handle,std::array<int32_t,4> area)> shown_within;
+	// The names of the graphics tablets, in the order of their numbers; empty for one that is gone. Absent where none are known.
+	std::function<std::vector<std::string>()> tablets;
 	// Whether a poll that waits for nothing would find nothing to take in or do: no event kept for the program, none read or readable
 	// from the connection, nothing left to send. Peeks beside the turn ask it under the shared desktop lock, several at once; absent,
 	// every peek polls itself.
