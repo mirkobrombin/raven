@@ -67,6 +67,32 @@ static int check_output(void)
 	BYTE *data;
 	if (IAudioRenderClient_GetBuffer(render, FRAMES / 2, &data) != AUDCLNT_E_BUFFER_SIZE_ERROR)
 		return 17;
+	/* The first buffer is written before the start. */
+	if (IAudioRenderClient_GetBuffer(render, FRAMES, &data) != S_OK ||
+		IAudioRenderClient_ReleaseBuffer(render, FRAMES, AUDCLNT_BUFFERFLAGS_SILENT) != S_OK || IAudioClient_Start(client) != S_OK)
+		return 18;
+	const DWORD before = GetTickCount();
+	UINT64 last = 0, position = 0, frequency = 0;
+	for (int period = 0; period < PERIODS; ++period) {
+		if (WaitForSingleObject(event, 2000) != WAIT_OBJECT_0)
+			return 19;
+		if (IAudioRenderClient_GetBuffer(render, FRAMES, &data) != S_OK)
+			return 20;
+		if (IAudioRenderClient_ReleaseBuffer(render, FRAMES, AUDCLNT_BUFFERFLAGS_SILENT) != S_OK)
+			return 21;
+		if (IAudioClock_GetPosition(clock, &position, NULL) != S_OK || position < last)
+			return 22;
+		last = position;
+	}
+	/* The events pace the program: half a second for fifty, never less; a busy machine may take longer. */
+	if (GetTickCount() - before < (PERIODS - 3) * 10)
+		return 23;
+	/* The clock stands inside what was written, and no more than a few buffers behind it. */
+	if (IAudioClock_GetFrequency(clock, &frequency) != S_OK || frequency != 48000 * 4 || last > (UINT64)(PERIODS + 1) * FRAMES * 4 ||
+		last < (UINT64)(PERIODS - 3) * FRAMES * 4)
+		return 24;
+	if (IAudioClient_Stop(client) != S_OK || IAudioClient_Reset(client) != S_OK)
+		return 25;
 	/* An endpoint is free again once the last reference to its stream goes. */
 	IAudioClock_Release(clock);
 	IAudioRenderClient_Release(render);
