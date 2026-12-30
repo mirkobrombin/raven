@@ -148,7 +148,7 @@ uint64_t NativeWindows::last_active_popup(uint64_t handle) const
 	return popup && popup->visible && !popup->destroying ? window->last_popup : handle;
 }
 
-bool NativeWindows::show_window(uint64_t handle, uint32_t command)
+bool NativeWindows::show_window(uint64_t handle, uint32_t command, const DesktopRect *normal)
 {
 	auto *window = objects.window(handle);
 	if (!window)
@@ -174,7 +174,9 @@ bool NativeWindows::show_window(uint64_t handle, uint32_t command)
 		const auto &screen = objects.nonclient_metrics();
 		const bool is_max = window->style & ws_maximize, is_min = window->style & ws_minimize;
 		if (maximize && !is_max) {
-			if (!is_min)
+			if (normal)
+				window->restore = *normal;
+			else if (!is_min)
 				window->restore = window->outer;
 			window->style = (window->style & ~ws_minimize) | ws_maximize;
 			// The window hears of its new place as of any other: WM_WINDOWPOSCHANGED, which a program may lay its content out from.
@@ -277,6 +279,17 @@ bool NativeWindows::show_window(uint64_t handle, uint32_t command)
 	if (show && !previous)
 		tell_limits(handle);
 	return previous;
+}
+
+std::pair<int32_t, int32_t> NativeWindows::placement_origin(const DesktopWindow &window, const DesktopRect &rect) const
+{
+	if (const auto *parent = window.parent ? std::as_const(objects).window(window.parent) : nullptr)
+		return {parent->x, parent->y};
+	if (window.ex_style & 0x80)
+		return {0, 0};
+	const auto &metrics = objects.nonclient_metrics();
+	const auto monitor = metrics.monitor(metrics.nearest_monitor(rect));
+	return {monitor.work.left - monitor.area.left, monitor.work.top - monitor.area.top};
 }
 
 NativeWindows::SizeLimits NativeWindows::size_limits(uint64_t handle, bool by_host)
@@ -1136,9 +1149,8 @@ void NativeWindows::register_manager_api(ApiRegistry &registry)
 		}
 		const bool minimized = window->style & ws_minimize, maximized = window->style & ws_maximize;
 		DesktopRect normal = (minimized || maximized) && window->restore.right > window->restore.left ? window->restore : window->outer;
-		// A child window's place is in its parent's client coordinates, as MoveWindow takes it.
-		if (const auto *parent = window->parent ? objects.window(window->parent) : nullptr)
-			normal = {normal.left - parent->x, normal.top - parent->y, normal.right - parent->x, normal.bottom - parent->y};
+		const auto [left, top] = placement_origin(*window, normal);
+		normal = {normal.left - left, normal.top - top, normal.right - left, normal.bottom - top};
 		std::vector<uint8_t> bytes(44);
 		// WPF_RESTORETOMAXIMIZED tells what a minimized window returns to. A hidden window answers as one shown normally.
 		const uint32_t fields[11] = {44, minimized && window->restore_maximized ? 2U : 0U, minimized ? 2U : maximized ? 3U : 1U, UINT32_MAX, UINT32_MAX, UINT32_MAX,
@@ -1182,13 +1194,22 @@ void NativeWindows::register_manager_api(ApiRegistry &registry)
 			return;
 		}
 		try {
-			const auto *parent = window->parent ? objects.window(window->parent) : nullptr;
-			const int32_t ox = parent ? parent->x : 0, oy = parent ? parent->y : 0;
-			const DesktopRect normal{int32_t(fields[7]) + ox, int32_t(fields[8]) + oy, int32_t(fields[9]) + ox, int32_t(fields[10]) + oy};
+			DesktopRect normal{int32_t(fields[7]), int32_t(fields[8]), int32_t(fields[9]), int32_t(fields[10])};
+			const auto [left, top] = placement_origin(*window, normal);
+			normal = {normal.left + left, normal.top + top, normal.right + left, normal.bottom + top};
+			// A window that would lie off every monitor, as one saved on a monitor that is gone, is moved onto the nearest one.
+			if (const auto &metrics = objects.nonclient_metrics(); !window->parent && !metrics.on_a_monitor(normal)) {
+				const auto work = metrics.monitor(metrics.nearest_monitor(normal)).work;
+				const int32_t width = normal.right - normal.left, height = normal.bottom - normal.top;
+				normal.left = std::max(std::min(normal.left, work.right - width), work.left);
+				normal.top = std::max(std::min(normal.top, work.bottom - height), work.top);
+				normal.right = normal.left + width;
+				normal.bottom = normal.top + height;
+			}
 			objects.window(call[0])->restore = normal;
 			// The window becomes visible before it is sized, so its size notifications reach a window that is already shown.
 			if (fields[2] != 0)
-				show_window(call[0], fields[2]);
+				show_window(call[0], fields[2], &normal);
 			// A maximized window keeps its size: the rectangle is for when it is restored.
 			auto *placed = objects.window(call[0]);
 			if (placed && (placed->style & ws_maximize))

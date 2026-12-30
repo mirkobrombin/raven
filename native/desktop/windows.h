@@ -851,7 +851,10 @@ private:
 	bool mouse_in_pointer=false,mouse_in_pointer_chosen=false;
 	uint64_t scratch_allocate(size_t size);
 	// Shows, hides, minimizes, maximizes or restores a window; returns whether it was visible before.
-	bool show_window(uint64_t window,uint32_t command);
+	// Returns whether the window was visible. A window maximized now goes back to `normal` afterwards, or to where it was.
+	bool show_window(uint64_t window,uint32_t command,const DesktopRect *normal=nullptr);
+	// How far the coordinates of a window's placement, which count from the work area of its monitor or from its parent, are from the screen's.
+	std::pair<int32_t,int32_t> placement_origin(const DesktopWindow &window,const DesktopRect &rect) const;
 	// Hides or shows again the windows a window owns, as it is minimized and restored.
 	void show_owned(uint64_t owner,bool show);
 	// The window that takes the activation meant for a window: one it owns that was active last, or itself.
