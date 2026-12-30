@@ -261,3 +261,24 @@ void WINAPI RoFailFastWithErrorContext(HRESULT error)
 {
 	RoFailFastWithErrorContextInternal2(error, 0, NULL);
 }
+
+/* Functions of shcore.dll that belong with the streams of the Windows Runtime component. */
+static FARPROC of_component(const char *name)
+{
+	const HMODULE component = LoadLibraryW(L"raven-twinapi.dll");
+	return component ? GetProcAddress(component, name) : NULL;
+}
+
+HRESULT WINAPI CreateRandomAccessStreamOnFile(const WCHAR *path, DWORD access, REFIID iid, void **out)
+{
+	typedef HRESULT (WINAPI *on_file)(const WCHAR *, DWORD, REFIID, void **);
+	const on_file create = (on_file)of_component("CreateRandomAccessStreamOnFile");
+	return create ? create(path, access, iid, out) : E_NOTIMPL;
+}
+
+HRESULT WINAPI CreateStreamOverRandomAccessStream(IUnknown *stream, REFIID iid, void **out)
+{
+	typedef HRESULT (WINAPI *over_stream)(IUnknown *, REFIID, void **);
+	const over_stream create = (over_stream)of_component("CreateStreamOverRandomAccessStream");
+	return create ? create(stream, iid, out) : E_NOTIMPL;
+}

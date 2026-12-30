@@ -327,3 +327,28 @@ static const struct face_iid reference_class_iids[] = {{&iid_factory, 0}, {&iid_
 static const struct kind reference_class_kind = {"RandomAccessStreamReference", L"Windows.Storage.Streams.RandomAccessStreamReference",
 	reference_class_iids, NULL};
 struct object stream_reference_class = {{reference_factory_table.slots, reference_statics_table.slots}, &reference_class_kind, 1};
+
+/* ---- The functions of shcore.dll between streams of files, of COM and of the Windows Runtime; raven-shell.dll passes them on ---- */
+
+/* The access is a FileAccessMode: zero to read, one to write as well, which makes the file when there is none. */
+__declspec(dllexport) HRESULT WINAPI CreateRandomAccessStreamOnFile(const WCHAR *path, DWORD access, REFIID iid, void **out)
+{
+	void *stream = NULL;
+	if (!path || !out || access > 1)
+		return E_INVALIDARG;
+	*out = NULL;
+	const HANDLE file = CreateFileW(path, access ? GENERIC_READ | GENERIC_WRITE : GENERIC_READ, FILE_SHARE_READ | (access ? 0 : FILE_SHARE_DELETE),
+		NULL, access ? OPEN_ALWAYS : OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+	if (file == INVALID_HANDLE_VALUE)
+		return HRESULT_FROM_WIN32(GetLastError());
+	HRESULT result = winrt_file_stream(file, TRUE, access != 0, NULL, &stream);
+	if (SUCCEEDED(result))
+		result = ((IUnknown *)stream)->lpVtbl->QueryInterface((IUnknown *)stream, iid, out);
+	release(stream);
+	return result;
+}
+
+__declspec(dllexport) HRESULT WINAPI CreateStreamOverRandomAccessStream(IUnknown *stream, REFIID iid, void **out)
+{
+	return winrt_istream_over(stream, iid, out);
+}
