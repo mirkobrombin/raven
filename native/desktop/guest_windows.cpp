@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
+#include <csignal>
 #include <cstring>
 #include <unistd.h>
 
@@ -128,9 +130,9 @@ bool NativeWindows::inside_window(uint64_t parent, uint64_t handle) const
 	return false;
 }
 
-void NativeWindows::tell_guest(uint64_t window, uint64_t news, const std::vector<uint8_t> &data)
+bool NativeWindows::tell_guest(uint64_t window, uint64_t news, const std::vector<uint8_t> &data)
 {
-	post_foreign_message(window, guest_message, news, uint64_t(::getpid()), data);
+	return post_foreign_message(window, guest_message, news, uint64_t(::getpid()), data);
 }
 
 bool NativeWindows::stand_in_for(uint64_t handle)
@@ -652,7 +654,14 @@ void NativeWindows::tend_guests()
 		const auto *window = std::as_const(objects).window(holder);
 		const auto guest = std::find_if(guests.begin(), guests.end(),
 			[&](const auto &item) { return item.second.holder == holder && item.second.process == process_id && !item.second.menu; });
-		if (!window || (look && guest != guests.end() && !foreign_window_owner(guest->first))) {
+		bool ended = false;
+		if (look && guest != guests.end()) {
+			// A guest tells its place before its process has written the window's record, so only a record that was there is one that went.
+			const bool recorded = foreign_window_owner(guest->first).has_value();
+			ended = !recorded && (guest->second.recorded || (::kill(pid_t(process_id), 0) != 0 && errno == ESRCH));
+			guest->second.recorded |= recorded;
+		}
+		if (!window || ended) {
 			drop_guests(holder, process_id);
 			withdraw_drawing(holder, process_id);
 			entry = guest_drawings.erase(entry);
@@ -661,13 +670,15 @@ void NativeWindows::tend_guests()
 		const auto place = client_of(*window);
 		const bool shown = objects.window_visible(holder);
 		if (guest != guests.end() && (drawing.told != place || drawing.shown != shown)) {
-			drawing.told = place;
-			drawing.shown = shown;
 			std::vector<uint8_t> data;
 			pack(data, holder);
 			pack(data, place);
 			pack(data, uint32_t(shown));
-			tell_guest(guest->first, news_holder, data);
+			// One that cannot be told yet, as its record is not written, is told at a later look.
+			if (tell_guest(guest->first, news_holder, data)) {
+				drawing.told = place;
+				drawing.shown = shown;
+			}
 		}
 		++entry;
 	}
