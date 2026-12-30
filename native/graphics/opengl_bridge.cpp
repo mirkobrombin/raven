@@ -7,7 +7,9 @@
 #include "opengl_pixels.h"
 #include "wgl_attributes.h"
 #include "wgl_fonts.h"
+#include "desktop/foreign_surface.h"
 #include "desktop/objects.h"
+#include "desktop/shared_pixels.h"
 #include "desktop/windows.h"
 #include "nt/api.h"
 #include "nt/component_function.h"
@@ -522,6 +524,8 @@ struct OpenGLBridge::State {
 		// The X11 child window the surface draws to.
 		uint32_t xid = 0;
 		uint32_t width = 0, height = 0;
+		// The pixels the window's holder shows, when that is another process: the host's own surface then never reaches the screen.
+		std::shared_ptr<ForeignSurface> lent;
 	};
 	std::map<uint64_t, Context> contexts;
 	// With a host thread for each guest thread, the host thread whose binding of a context and a surface stands; 0 when none does.
@@ -551,8 +555,7 @@ struct OpenGLBridge::State {
 	uint64_t dc_window(uint64_t handle) const
 	{
 		const auto *dc = objects.dc(handle);
-		return dc && !dc->foreign && dc->window && objects.window_root(dc->window) == dc->window &&
-			windows.client_size(dc->window) ? dc->window : 0;
+		return dc && !dc->foreign && dc->window && windows.client_size(dc->window) ? dc->window : 0;
 	}
 
 	bool initialize()
@@ -695,6 +698,20 @@ struct OpenGLBridge::State {
 #endif
 		if (found->second.xid) windows.release_host_surface(handle);
 		surfaces.erase(found);
+	}
+
+	// Hands the frame to the process that shows the window. The program's next frame is drawn over it, in the same buffer.
+	bool lend_frame(ApiCall &call, uint64_t window)
+	{
+		auto &target = surfaces.at(window);
+		if (!target.lent || target.lent->width != target.width || target.lent->height != target.height)
+			target.lent = ForeignSurface::open_for_drawing(window, target.width, target.height);
+		if (!target.lent) return false;
+		// Pixels are read from the window drawn to, which the next call binds as the program asked if it reads from another.
+		if (eglGetCurrentSurface(EGL_READ) != target.host && !eglMakeCurrent(display, target.host, target.host, eglGetCurrentContext())) return false;
+		quietly(call, [&target] { read_window(target.lent->pixels->data(), target.width, target.height); });
+		target.lent->publish_frame();
+		return true;
 	}
 
 	EGLSurface surface(uint64_t handle)
@@ -1101,6 +1118,10 @@ void OpenGLBridge::register_calls(ApiRegistry &registry)
 		s.activate(call);
 		const auto window = s.dc_window(call[0]);
 		const auto draw = s.surfaces.at(window).host;
+		if (draw != EGL_NO_SURFACE && s.windows.shown_by_holder(window)) {
+			if (s.lend_frame(call, window)) call.ret(1); else call.fail(8);
+			return;
+		}
 		if (!s.windowed || draw == EGL_NO_SURFACE || !eglSwapBuffers(s.display, draw)) { call.fail(50); return; }
 		call.ret(1);
 	};

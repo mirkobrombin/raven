@@ -2710,6 +2710,8 @@ bool NativeWindows::destroy(uint64_t handle)
 		const auto *parent=std::as_const(objects).window(window->parent);
 		if (parent && !parent->destroying) expose(window->parent,window->outer,handle);
 	}
+	// OpenGL lets go of what it drew on; that of a window of its own went with the host window.
+	if (surface_cleanup) surface_cleanup(handle);
 	// A driver may still hold the surface of a window going away, which then only stops showing.
 	if (hosted_windows.contains(handle) && presentation.host_surface) {
 		place_hosted(handle);
