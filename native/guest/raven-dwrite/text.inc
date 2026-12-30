@@ -56,6 +56,7 @@ typedef struct {
 	float tab, max_width, max_height, ppd, line_spacing, line_baseline;
 	DWRITE_LINE_SPACING_METHOD spacing_method;
 	DWRITE_TRIMMING trimming;
+	IDWriteInlineObject *sign;
 	BOOL gdi_compatible, natural, is_layout, dirty;
 	TextLine *lines;
 	UINT32 line_count;
@@ -167,6 +168,8 @@ static ULONG STDMETHODCALLTYPE tl_release(IDWriteTextLayout *self)
 			IDWriteInlineObject_Release(layout->spans[index].object);
 		FREE(layout->spans);
 		FREE(layout->axes);
+		if (layout->sign)
+			IDWriteInlineObject_Release(layout->sign);
 		if (layout->fallback)
 			IDWriteFontFallback_Release(layout->fallback);
 		if (layout->families)
@@ -198,8 +201,16 @@ static HRESULT STDMETHODCALLTYPE tl_set_flow(IDWriteTextLayout *self, DWRITE_FLO
 static HRESULT STDMETHODCALLTYPE tl_set_tab(IDWriteTextLayout *self, FLOAT value) { LAYOUT_OF(self)->tab = value; LAYOUT_OF(self)->dirty = TRUE; return S_OK; }
 static HRESULT STDMETHODCALLTYPE tl_set_trimming(IDWriteTextLayout *self, const DWRITE_TRIMMING *value, IDWriteInlineObject *sign)
 {
-	if (value)
-		LAYOUT_OF(self)->trimming = *value;
+	TextLayout *layout = LAYOUT_OF(self);
+	if (!value)
+		return E_INVALIDARG;
+	if (sign)
+		IDWriteInlineObject_AddRef(sign);
+	if (layout->sign)
+		IDWriteInlineObject_Release(layout->sign);
+	layout->sign = sign;
+	layout->trimming = *value;
+	layout->dirty = TRUE;
 	return S_OK;
 }
 static HRESULT STDMETHODCALLTYPE tl_set_line_spacing(IDWriteTextLayout *self, DWRITE_LINE_SPACING_METHOD method, FLOAT spacing, FLOAT baseline)
@@ -219,8 +230,8 @@ static FLOAT STDMETHODCALLTYPE tl_get_tab(IDWriteTextLayout *self) { return LAYO
 static HRESULT STDMETHODCALLTYPE tl_get_trimming(IDWriteTextLayout *self, DWRITE_TRIMMING *value, IDWriteInlineObject **sign)
 {
 	*value = LAYOUT_OF(self)->trimming;
-	if (sign)
-		*sign = NULL;
+	if (sign && (*sign = LAYOUT_OF(self)->sign))
+		IDWriteInlineObject_AddRef(*sign);
 	return S_OK;
 }
 static HRESULT STDMETHODCALLTYPE tl_get_line_spacing(IDWriteTextLayout *self, DWRITE_LINE_SPACING_METHOD *method, FLOAT *spacing, FLOAT *baseline)
@@ -1567,6 +1578,8 @@ static HRESULT layout_from_format(const WCHAR *text, UINT32 length, IDWriteTextF
 	layout->flow = source->flow;
 	layout->tab = source->tab;
 	layout->trimming = source->trimming;
+	if ((layout->sign = source->sign))
+		IDWriteInlineObject_AddRef(layout->sign);
 	layout->vertical_orientation = source->vertical_orientation;
 	layout->optical = source->optical;
 	layout->last_line_unwrapped = source->last_line_unwrapped;
