@@ -10218,6 +10218,14 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_custom_target(send_input_fixture${width} ALL DEPENDS ${send_input_client})
                     add_test(NAME native_send_input_x${width} COMMAND raven --run-process --execution=native ${send_input_client})
                     set_tests_properties(native_send_input_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                    set(wheel_merge_client ${CMAKE_CURRENT_BINARY_DIR}/wheel-merge${width}.exe)
+                    add_custom_command(OUTPUT ${wheel_merge_client}
+                        COMMAND ${send_input_compiler} -O2 -nostdlib -fno-stack-protector -fno-builtin -Wl,--entry,${send_input_entry},--no-insert-timestamp
+                            -o ${wheel_merge_client} ${LOADER_SOURCES}/wheel_merge_client.c -luser32 -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/wheel_merge_client.c VERBATIM)
+                    add_custom_target(wheel_merge_fixture${width} ALL DEPENDS ${wheel_merge_client})
+                    add_test(NAME native_wheel_merge_x${width} COMMAND raven --run-process --execution=native ${wheel_merge_client})
+                    set_tests_properties(native_wheel_merge_x${width} PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                     set(bcp47mrm_client ${CMAKE_CURRENT_BINARY_DIR}/bcp47mrm${width}.exe)
                     add_custom_command(OUTPUT ${bcp47mrm_client}
                         COMMAND ${send_input_compiler} -O2 -nostdlib -fno-stack-protector -fno-builtin -Wl,--entry,${send_input_entry},--no-insert-timestamp
