@@ -17,6 +17,7 @@
 #include <set>
 #include "nt/api.h"
 #include "nt/environment.h"
+#include "nt/raven_tablet.h"
 #include "dpi_awareness.h"
 #include <functional>
 #include <deque>
@@ -635,6 +636,7 @@ private:
 	size_t tablet_of(ApiCall &call) const;
 	void register_pen_api(ApiRegistry &registry);
 	void register_tablet_api(ApiRegistry &registry);
+	void register_wintab_api(ApiRegistry &registry);
 	void type_key(uint32_t vk,uint32_t scan,uint32_t flags);
 	void type_mouse(int32_t dx,int32_t dy,uint32_t data,uint32_t flags);
 	void type_pointer(DesktopEventKind kind,uint32_t message,uint64_t wparam);
@@ -648,6 +650,19 @@ private:
 		bool eaten=false,left_to_mouse=false;
 	} pen;
 	uint32_t arrival_pen_button=0;
+	// The contexts of Wintab, the one on top first, and the samples of the pens each of them got (tablet_packets.cpp).
+	struct TabletContext {
+		uint32_t id=0,base=0,flags=0,cursor=0,tablet=0;
+		uint64_t window=0;
+		// The pen is near, as its window was told.
+		bool reached=false;
+	};
+	std::vector<TabletContext> tablet_contexts;
+	std::deque<std::pair<uint32_t,RavenTabletSample>> tablet_samples;
+	RavenTabletSample tablet_last{};
+	uint32_t tablet_serial=0;
+	uint32_t tablet_index(uint32_t number) const;
+	void pen_packet(const DesktopEvent &event,const PenState &before);
 	// The newest message of the pen, and the last one each thread retrieved.
 	std::shared_ptr<PenTrail> pen_last;
 	std::map<uint32_t,std::shared_ptr<PenTrail>> pen_read;
