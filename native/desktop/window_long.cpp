@@ -69,8 +69,11 @@ uint32_t system_metric(const DesktopMetrics &screen, int32_t index)
 	case 56: return uint32_t(screen.arrange);
 	case 57: return 160;
 	case 58: return 24;
-	case 59: case 61: return uint32_t(screen.screen_x + 8);
-	case 60: case 62: return uint32_t(screen.screen_y + 8);
+	// The largest size a window can be dragged to spans every monitor; a maximized one fills the primary one.
+	case 59: return uint32_t(screen.virtual_screen().right - screen.virtual_screen().left + 8);
+	case 60: return uint32_t(screen.virtual_screen().bottom - screen.virtual_screen().top + 8);
+	case 61: return uint32_t(screen.screen_x + 8);
+	case 62: return uint32_t(screen.screen_y + 8);
 	case 71: case 72: return 15;
 	case 75: case 91: return 1;
 	case 76: return uint32_t(screen.virtual_screen().left);
