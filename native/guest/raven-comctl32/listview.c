@@ -706,6 +706,12 @@ static SIZE cell_of(const list_state *list)
 	return cell;
 }
 
+/* Whether the items show their large pictures. */
+static BOOL large_pictures(const list_state *list)
+{
+	return list->view == LV_VIEW_ICON || list->view == LV_VIEW_TILE;
+}
+
 /* Whether the items lie where they were put, as they do among icons. */
 static BOOL placed_freely(const list_state *list)
 {
@@ -2945,9 +2951,24 @@ static UINT image_flags(const list_state *list, UINT state, BOOL highlighted)
 	return flags;
 }
 
+/* The name of a tile and under it, in a quieter colour, the texts of its columns. */
+static void draw_tile_text(list_state *list, HDC dc, int index, const RECT *label, COLORREF quiet, const item_view *name, COLORREF ink)
+{
+	RECT area = *label;
+	int line, column;
+	for (line = 0; (column = tile_column(list, index, line)) >= 0; line++) {
+		item_view view;
+		area.bottom = area.top + list->font_height;
+		if (line)
+			view_item(list, index, column, LVIF_TEXT, 0, &view);
+		draw_label(list, dc, line ? view.text : name->text, &area, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS, line ? quiet : ink);
+		area.top = area.bottom;
+	}
+}
+
 static void draw_main_cell(list_state *list, HDC dc, int index, const item_rects *rects, const item_view *view, NMLVCUSTOMDRAW *draw, BOOL highlighted, BOOL full_row)
 {
-	HIMAGELIST icons = list->view == LV_VIEW_ICON ? list->normal_list : list->small_list;
+	HIMAGELIST icons = large_pictures(list) ? list->normal_list : list->small_list;
 	RECT fill = rects->label;
 	UINT format;
 
@@ -2957,11 +2978,15 @@ static void draw_main_cell(list_state *list, HDC dc, int index, const item_rects
 			draw_image(list->state_list, list->own_state_list == list->state_list ? picture - 1 : picture - 1, dc, rects->state_icon.left, rects->state_icon.top + (rects->state_icon.bottom - rects->state_icon.top - list->state_cy) / 2, ILD_TRANSPARENT);
 	}
 	if (icons && view->image != I_IMAGENONE) {
-		int height = list->view == LV_VIEW_ICON ? list->normal_cy : list->small_cy;
+		int height = large_pictures(list) ? list->normal_cy : list->small_cy;
 		draw_image(icons, view->image, dc, rects->icon.left, rects->icon.top + (rects->icon.bottom - rects->icon.top - height) / 2, image_flags(list, view->state, highlighted));
 	}
 	if (!full_row && is_real_color(draw->clrTextBk) && (list->view == LV_VIEW_DETAILS || *view->text || highlighted))
 		fill_color(dc, &fill, draw->clrTextBk);
+	if (list->view == LV_VIEW_TILE) {
+		draw_tile_text(list, dc, index, &rects->label, highlighted ? draw->clrText : GetSysColor(COLOR_GRAYTEXT), view, draw->clrText);
+		return;
+	}
 	if (list->view == LV_VIEW_ICON) {
 		format = DT_CENTER | DT_WORDBREAK | DT_EDITCONTROL | DT_END_ELLIPSIS;
 	}
@@ -3171,7 +3196,7 @@ static void visible_span(list_state *list, const RECT *client, int *first, int *
 /* Whether a grouped item may be in sight, so that the parent is not asked for the texts of all the others. */
 static BOOL on_screen(list_state *list, int index, const RECT *client)
 {
-	const int tall = list->view == LV_VIEW_ICON ? list->spacing_cy + 8 * list->font_height : list->item_height;
+	const int tall = list->view == LV_VIEW_ICON ? list->spacing_cy + 8 * list->font_height : list->view == LV_VIEW_TILE ? tile_size(list).cy : list->item_height;
 	int top;
 	if (!grouped(list))
 		return TRUE;
@@ -3353,7 +3378,7 @@ static HIMAGELIST create_drag_image(list_state *list, int index, POINT *at)
 	SetRect(&area, 0, 0, width, height);
 	FillRect(memory, &area, GetSysColorBrush(COLOR_WINDOW));
 	SetBkMode(memory, TRANSPARENT);
-	draw_image(list->view == LV_VIEW_ICON ? list->normal_list : list->small_list, view.image, memory, rects.icon.left - rects.icon.left, 0, ILD_TRANSPARENT);
+	draw_image(large_pictures(list) ? list->normal_list : list->small_list, view.image, memory, rects.icon.left - rects.icon.left, 0, ILD_TRANSPARENT);
 	OffsetRect(&rects.label, -rects.icon.left, -rects.icon.top);
 	draw_label(list, memory, view.text, &rects.label, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS, list->text_color);
 	SelectObject(memory, old_font);
