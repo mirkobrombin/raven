@@ -20,6 +20,7 @@
 #include "heap.h"
 #include "kernel_context.h"
 #include "text.h"
+#include "tray.h"
 #include "event_pulse.h"
 #include "actctx.h"
 #include "child_process.h"
@@ -1881,6 +1882,8 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 		const DesktopScope desktop_scope;
 		return windows.icon_picture(icon, largest);
 	};
+	register_tray_api(shared_api, kernel);
+	windows.set_tray(kernel.tray->link());
 	register_shlwapi_api(shared_api, kernel);
 	register_platform_api(shared_api, kernel, registry);
 	register_actctx_api(shared_api, kernel);

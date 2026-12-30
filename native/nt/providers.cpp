@@ -20,6 +20,7 @@
 #include "api.h"
 #include "apiset.h"
 #include "text.h"
+#include "tray.h"
 #include "text_sorting.h"
 #include "locales.h"
 #include "kernel_context.h"
@@ -4771,6 +4772,8 @@ NativeResult run_native_process(ModuleSet &modules, PEModule &entry,
 		const DesktopScope desktop_scope;
 		return windows.icon_picture(icon, largest);
 	};
+	register_tray_api(api_registry, kernel);
+	windows.set_tray(kernel.tray->link());
 	NativeProfile profile(process, environment, prefix);
 	register_profile_api(api_registry, profile);
 	register_ansi_adapters(api_registry);
