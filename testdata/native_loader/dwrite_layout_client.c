@@ -166,6 +166,29 @@ static int check_drawing(void)
 	return 0;
 }
 
+/* The ClearType settings of a display are what text on it is smoothed with, the documented defaults when there are none. */
+static int check_smoothing(void)
+{
+	const DWORD gamma = 1400, contrast = 100, order = 2;
+	IDWriteRenderingParams *params;
+	HKEY key;
+	if (FAILED(IDWriteFactory2_CreateRenderingParams(factory, &params)) || !near_to(IDWriteRenderingParams_GetGamma(params), 1.8f) ||
+		!near_to(IDWriteRenderingParams_GetEnhancedContrast(params), 0.5f) || IDWriteRenderingParams_GetPixelGeometry(params) != DWRITE_PIXEL_GEOMETRY_RGB)
+		return 40;
+	IDWriteRenderingParams_Release(params);
+	if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Avalon.Graphics\\DISPLAY1", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &key, NULL))
+		return 41;
+	RegSetValueExW(key, L"GammaLevel", 0, REG_DWORD, (const BYTE *)&gamma, 4);
+	RegSetValueExW(key, L"EnhancedContrastLevel", 0, REG_DWORD, (const BYTE *)&contrast, 4);
+	RegSetValueExW(key, L"PixelStructure", 0, REG_DWORD, (const BYTE *)&order, 4);
+	RegCloseKey(key);
+	if (FAILED(IDWriteFactory2_CreateRenderingParams(factory, &params)))
+		return 42;
+	RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Avalon.Graphics");
+	return near_to(IDWriteRenderingParams_GetGamma(params), 1.4f) && near_to(IDWriteRenderingParams_GetEnhancedContrast(params), 1) &&
+		IDWriteRenderingParams_GetPixelGeometry(params) == DWRITE_PIXEL_GEOMETRY_BGR ? 0 : 43;
+}
+
 int raven_entry(void)
 {
 	create_function create = (create_function)GetProcAddress(LoadLibraryW(L"dwrite.dll"), "DWriteCreateFactory");
@@ -177,5 +200,7 @@ int raven_entry(void)
 	failed = check_lines();
 	if (!failed)
 		failed = check_drawing();
+	if (!failed)
+		failed = check_smoothing();
 	ExitProcess((UINT)failed);
 }

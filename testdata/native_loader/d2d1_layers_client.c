@@ -38,6 +38,30 @@ static void push(ID2D1Brush *brush, float opacity)
 	ID2D1RenderTarget_PushLayer(target, &layer, NULL);
 }
 
+/* Whether a transformed geometry and a group made while a path is being written take on what it holds once closed. */
+static BOOL follows_path(ID2D1Factory *factory)
+{
+	static const D2D1_MATRIX_3X2_F twice = {{{2, 0, 0, 2, 10, 0}}};
+	static const D2D1_POINT_2F corners[2] = {{8, 0}, {8, 4}}, start;
+	ID2D1PathGeometry *path;
+	ID2D1GeometrySink *sink;
+	ID2D1TransformedGeometry *moved;
+	ID2D1GeometryGroup *group;
+	ID2D1Geometry *member;
+	D2D1_RECT_F bounds;
+	if (FAILED(ID2D1Factory_CreatePathGeometry(factory, &path)) || FAILED(ID2D1PathGeometry_Open(path, &sink)) ||
+		FAILED(ID2D1Factory_CreateTransformedGeometry(factory, (ID2D1Geometry *)path, &twice, &moved)))
+		return FALSE;
+	member = (ID2D1Geometry *)moved;
+	if (FAILED(ID2D1Factory_CreateGeometryGroup(factory, D2D1_FILL_MODE_WINDING, &member, 1, &group)))
+		return FALSE;
+	ID2D1GeometrySink_BeginFigure(sink, start, D2D1_FIGURE_BEGIN_FILLED);
+	ID2D1GeometrySink_AddLines(sink, corners, 2);
+	ID2D1GeometrySink_EndFigure(sink, D2D1_FIGURE_END_CLOSED);
+	return SUCCEEDED(ID2D1GeometrySink_Close(sink)) && SUCCEEDED(ID2D1GeometryGroup_GetBounds(group, NULL, &bounds)) && bounds.left == 10 &&
+		bounds.right == 26 && bounds.bottom == 8;
+}
+
 int raven_entry(void)
 {
 	static const D2D1_COLOR_F red = {1, 0, 0, 1}, half = {0, 1, 0, 0.5f};
@@ -73,6 +97,8 @@ int raven_entry(void)
 		FAILED(ID2D1RenderTarget_CreateBitmapBrush(target, picture, NULL, NULL, &by_picture)) ||
 		FAILED(ID2D1Factory_CreateRectangleGeometry(factory, &inside, &shape)))
 		return 2;
+	if (!follows_path(factory))
+		return 7;
 	/* The alpha of the brush, not its color, times the opacity of the layer. What is drawn after the layer is as it always is. */
 	begin();
 	push((ID2D1Brush *)veil, 0.5f);

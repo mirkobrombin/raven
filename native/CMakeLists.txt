@@ -9492,7 +9492,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     set(dwrite_layout_client ${CMAKE_CURRENT_BINARY_DIR}/dwrite-layout${width}.exe)
                     add_custom_command(OUTPUT ${dwrite_layout_client}
                         COMMAND ${twinapi_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${twinapi_entry},--no-insert-timestamp
-                            -o ${dwrite_layout_client} ${LOADER_SOURCES}/dwrite_layout_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -lkernel32 -lgcc
+                            -o ${dwrite_layout_client} ${LOADER_SOURCES}/dwrite_layout_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -ladvapi32 -lkernel32 -lgcc
                         DEPENDS ${LOADER_SOURCES}/dwrite_layout_client.c VERBATIM)
                     add_custom_target(dwrite_layout_fixture${width} ALL DEPENDS ${dwrite_layout_client})
                     add_test(NAME native_dwrite_layout_x${width} COMMAND raven --run-process --execution=native ${dwrite_layout_client})
