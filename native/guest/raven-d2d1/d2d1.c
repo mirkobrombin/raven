@@ -2734,6 +2734,7 @@ struct target {
 	struct bitmap *bitmap; /* what is drawn into */
 	struct bitmap *own; /* the pixels of the window, device context or WIC bitmap the target was made for; weak */
 	struct command_list *list; /* the command list that is the target, whose pixels `bitmap` is */
+	D2D1_RECT_F path_box; /* while a path is sent to a list: what it covers, before its transform */
 	HWND hwnd;
 	HDC dc;
 	RECT dc_rect;
@@ -2895,6 +2896,64 @@ static D2D1_MATRIX_3X2_F matrix_of(const float *from)
 	return m;
 }
 
+/* The box around a rectangle after a transform. */
+static D2D1_RECT_F box_after(const D2D1_RECT_F *rect, const D2D1_MATRIX_3X2_F *m)
+{
+	D2D1_RECT_F box = {FLT_MAX, FLT_MAX, -FLT_MAX, -FLT_MAX};
+	int corner;
+	for (corner = 0; corner < 4; ++corner) {
+		const D2D1_POINT_2F at = {corner & 1 ? rect->right : rect->left, corner & 2 ? rect->bottom : rect->top}, to = apply(m, at);
+		box.left = min(box.left, to.x);
+		box.top = min(box.top, to.y);
+		box.right = max(box.right, to.x);
+		box.bottom = max(box.bottom, to.y);
+	}
+	return box;
+}
+
+static void box_meet(D2D1_RECT_F *box, const D2D1_RECT_F *other)
+{
+	box->left = max(box->left, other->left);
+	box->top = max(box->top, other->top);
+	box->right = min(box->right, other->right);
+	box->bottom = min(box->bottom, other->bottom);
+}
+
+/* Widens what a list can reach by what a command covers inside the clips and layers of the list. */
+static void list_cover(struct target *self, struct command_list *list, const struct command *command)
+{
+	const D2D1_MATRIX_3X2_F m = matrix_of(command->transform);
+	D2D1_RECT_F box = {command->rect[0], command->rect[1], command->rect[2], command->rect[3]};
+	UINT32 index;
+	if (command->op == OP_FILL_PATH || command->op == OP_STROKE_PATH)
+		box = self->path_box;
+	else if (command->op == OP_FILL_MASK) {
+		box.right = box.left + command->mask_width;
+		box.bottom = box.top + command->mask_height;
+	}
+	box = box_after(&box, &m);
+	for (index = 0; index < self->pushed && index < ARRAYSIZE(self->pushes); ++index)
+		if (self->pushes[index].on == list->bitmap) {
+			const struct command *pushed = &self->pushes[index].command;
+			const D2D1_RECT_F rect = {pushed->rect[0], pushed->rect[1], pushed->rect[2], pushed->rect[3]};
+			const D2D1_MATRIX_3X2_F moved = matrix_of(pushed->transform);
+			const D2D1_RECT_F clip = box_after(&rect, &moved);
+			box_meet(&box, &clip);
+		}
+	if (!(box.left < box.right) || !(box.top < box.bottom))
+		return;
+	if (list->reach.right <= list->reach.left)
+		list->reach = box;
+	else {
+		list->reach.left = min(list->reach.left, box.left);
+		list->reach.top = min(list->reach.top, box.top);
+		list->reach.right = max(list->reach.right, box.right);
+		list->reach.bottom = max(list->reach.bottom, box.bottom);
+	}
+	if (box.left < 0 || box.top < 0 || box.right > list->bitmap->pixels.width || box.bottom > list->bitmap->pixels.height)
+		list->outside = TRUE;
+}
+
 
 static void mark_changed(struct target *self, const struct command *command);
 static void send(struct target *self, const struct command *command, const struct bytes *data)
@@ -2948,6 +3007,14 @@ static void draw_path(struct target *self, const struct path *path, ID2D1Brush *
 	command.fill_mode = path->fill == D2D1_FILL_MODE_WINDING ? 1 : 0;
 	command.path_floats = path->count;
 	bytes_add(&data, path->data, path->count * sizeof(float));
+	if (self->list) {
+		const float around = stroke ? width / 2 * max(command.miter_limit, 1.5f) : 0;
+		self->path_box = path_bounds(path, &identity);
+		self->path_box.left -= around;
+		self->path_box.top -= around;
+		self->path_box.right += around;
+		self->path_box.bottom += around;
+	}
 	send(self, &command, &data);
 	FREE(data.data);
 }
