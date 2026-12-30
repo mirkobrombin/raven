@@ -74,3 +74,40 @@ static void lay_silence(struct stream *self)
 		self->silence += missing;
 	self->drift = 0.0;
 }
+
+/* One beat of the output: the buffer written is the device's now, and the program may write the next. */
+static void render_beat(struct stream *self)
+{
+	if (self->written - self->consumed >= self->period_frames)
+		self->consumed += self->period_frames;
+	self->beat = beat_now();
+	stream_taken(self);
+	/* What the wave output holds, silence and sound, and how it differs from what it should: smoothed, as the server counts in steps. */
+	const double held = (double)(self->silence + self->written) - (double)self->sounded;
+	const double wanted = (double)lead_frames(self);
+	if (held < wanted / 2.0)
+		return;
+	self->drift += (held - wanted - self->drift) / 64.0;
+	/* A fifth of a thousandth of the period at most, more than two sound cards ever differ by. */
+	const double length = beat_length(self), most = length / 5000.0;
+	double step = self->drift * 10000000.0 / (double)self->format->nSamplesPerSec / 1000.0;
+	step = step > most ? most : step < -most ? -most : step;
+	EnterCriticalSection(&beat_lock);
+	beat_shift += step;
+	LeaveCriticalSection(&beat_lock);
+}
+
+/* One beat of the microphone: a packet more is the program's. The first ones, and one the server holds back, are silence. */
+static void capture_beat(struct stream *self)
+{
+	UINT32 filled = 0;
+	while (filled < self->packet_count && ((volatile WAVEHDR *)self->packets + (self->head + filled) % self->packet_count)->dwFlags & WHDR_DONE)
+		++filled;
+	/* A server that records faster than the beat has its oldest packet dropped before the ring is full. */
+	if (filled + 2 > self->packet_count && !self->pending) {
+		waveInAddBuffer(self->wave_in, self->packets + self->head, sizeof(WAVEHDR));
+		self->head = (self->head + 1) % self->packet_count;
+	}
+	if (self->exposed < 2)
+		++self->exposed;
+}
