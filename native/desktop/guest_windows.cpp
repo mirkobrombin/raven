@@ -873,24 +873,28 @@ void NativeWindows::leave_guest_keyboard()
 // The keyboard's events, while a guest has it; true when the guest alone gets this one.
 bool NativeWindows::guest_key(const DesktopEvent &event)
 {
+	const auto menu = open_guest_menu(), taker = menu ? menu : guest_focus;
 	switch (event.kind) {
 	case DesktopEventKind::keymap:
 		host_keymap = event.keymap;
-		if (guest_focus)
-			send_guest_event(guest_focus, event);
+		if (taker)
+			send_guest_event(taker, event);
 		return false;
 	case DesktopEventKind::modifiers:
 		host_modifiers = event;
-		if (guest_focus)
-			send_guest_event(guest_focus, event);
+		if (taker)
+			send_guest_event(taker, event);
 		return false;
 	case DesktopEventKind::key:
-		if (guest_focus && event.message < key_down.size()) {
+		if (taker && event.message < key_down.size()) {
 			key_down[event.message] = event.wparam != 0;
-			send_guest_event(guest_focus, event);
+			send_guest_event(taker, event);
 		}
-		return guest_focus != 0;
+		return taker != 0;
 	case DesktopEventKind::keyboard_focus:
+		// A menu takes the keyboard from the host window under it for as long as it is open.
+		if (menu && (!event.window || guests.contains(event.window)))
+			return true;
 		if (!guest_focus)
 			return false;
 		if (event.window != guest_focus_root) {
@@ -916,17 +920,25 @@ bool NativeWindows::guest_event(const DesktopEvent &event)
 {
 	if (guest_key(event))
 		return true;
+	const auto menu = open_guest_menu();
+	const auto on = guests.find(event.window);
+	const bool in_menu = on != guests.end() && on->second.menu;
+	// The host closed the menu, or a press outside it does, which is spent with that.
+	if (menu && ((event.kind == DesktopEventKind::popup_done && in_menu) || (event.kind == DesktopEventKind::pointer_button && event.wparam && !in_menu))) {
+		send_guest_event(menu, {menu, 0, 0, 0, DesktopEventKind::popup_done});
+		return true;
+	}
 	const bool leaves = event.kind == DesktopEventKind::pointer_leave;
 	if (guests.empty() || (!leaves && event.kind != DesktopEventKind::pointer_motion && event.kind != DesktopEventKind::pointer_button &&
 		event.kind != DesktopEventKind::pointer_wheel))
 		return false;
-	const auto popup = guests.find(event.window);
+	const auto popup = on;
 	const auto *source = std::as_const(objects).window(event.window);
 	if (!leaves && popup == guests.end() && !source)
 		return false;
 	const int32_t x = event.x + (popup != guests.end() ? popup->second.place.left : source ? source->outer.left : 0);
 	const int32_t y = event.y + (popup != guests.end() ? popup->second.place.top : source ? source->outer.top : 0);
-	uint64_t target = leaves ? 0 : guest_pressed ? guest_pressed : guest_capture;
+	uint64_t target = leaves ? 0 : in_menu ? event.window : guest_pressed ? guest_pressed : guest_capture;
 	if (!target && !leaves && popup != guests.end())
 		target = event.window;
 	else if (!target && !leaves && !capture)
