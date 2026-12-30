@@ -1,4 +1,5 @@
 #include "windows.h"
+#include "nt/text.h"
 
 #include <algorithm>
 #include <cmath>
