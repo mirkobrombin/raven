@@ -332,3 +332,92 @@ static void await(engine *self, double place, BOOL silent)
 	LeaveCriticalSection(&self->guard);
 	silence(self, silent);
 }
+
+/* The place asked for is there to be seen or heard. */
+static void arrived(engine *self)
+{
+	const BOOL first = self->ready < MF_MEDIA_ENGINE_READY_HAVE_CURRENT_DATA, sought = self->seeking, stepped = self->stepping;
+	if (self->priming) {
+		IMFPMediaPlayer_Pause(self->player);
+		silence(self, FALSE);
+		self->primed = TRUE;
+	}
+	EnterCriticalSection(&self->guard);
+	self->waiting = self->priming = self->seeking = self->stepping = FALSE;
+	self->ready = MF_MEDIA_ENGINE_READY_HAVE_ENOUGH_DATA;
+	self->network = MF_MEDIA_ENGINE_NETWORK_IDLE;
+	LeaveCriticalSection(&self->guard);
+	if (first) {
+		if (self->has_video)
+			tell(self, MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY, 0, 0);
+		tell(self, MF_MEDIA_ENGINE_EVENT_LOADEDDATA, 0, 0);
+		tell(self, MF_MEDIA_ENGINE_EVENT_CANPLAY, 0, 0);
+		tell(self, MF_MEDIA_ENGINE_EVENT_CANPLAYTHROUGH, 0, 0);
+	}
+	if (stepped)
+		tell(self, MF_MEDIA_ENGINE_EVENT_FRAMESTEPCOMPLETED, 0, 0);
+	else if (sought)
+		tell(self, MF_MEDIA_ENGINE_EVENT_SEEKED, 0, 0);
+	if (sought || stepped)
+		tell(self, MF_MEDIA_ENGINE_EVENT_TIMEUPDATE, 0, 0);
+	if (!self->paused)
+		tell(self, MF_MEDIA_ENGINE_EVENT_PLAYING, 0, 0);
+}
+
+static void play(engine *self)
+{
+	if (!self->item || self->ready < MF_MEDIA_ENGINE_READY_HAVE_METADATA || self->paused)
+		return;
+	if (self->waiting) {
+		/* The player runs already. */
+		self->priming = FALSE;
+		silence(self, FALSE);
+		return;
+	}
+	const BOOL move = self->primed || self->ended;
+	await(self, self->ended ? 0 : self->still, FALSE);
+	if (move)
+		move_player(self, self->still);
+	else
+		self->landed = TRUE;
+	IMFPMediaPlayer_Play(self->player);
+}
+
+static void halt(engine *self)
+{
+	/* A seek that is under way ends without sound. */
+	if (self->item && self->waiting) {
+		self->priming = TRUE;
+		silence(self, TRUE);
+	} else if (self->item && self->ready > MF_MEDIA_ENGINE_READY_HAVE_METADATA && !self->ended)
+		IMFPMediaPlayer_Pause(self->player);
+	tell(self, MF_MEDIA_ENGINE_EVENT_TIMEUPDATE, 0, 0);
+	tell(self, MF_MEDIA_ENGINE_EVENT_PAUSE, 0, 0);
+}
+
+static void seek(engine *self)
+{
+	MFP_MEDIAPLAYER_STATE state = MFP_MEDIAPLAYER_STATE_EMPTY;
+	double place;
+	if (!self->item || self->ready < MF_MEDIA_ENGINE_READY_HAVE_METADATA)
+		return;
+	EnterCriticalSection(&self->guard);
+	place = self->still;
+	LeaveCriticalSection(&self->guard);
+	if (!self->stepping)
+		tell(self, MF_MEDIA_ENGINE_EVENT_SEEKING, 0, 0);
+	await(self, place, self->paused && self->has_video);
+	IMFPMediaPlayer_GetState(self->player, &state);
+	move_player(self, place);
+	if (self->priming || (!self->paused && state == MFP_MEDIAPLAYER_STATE_STOPPED))
+		IMFPMediaPlayer_Play(self->player);
+	else if (self->paused) {
+		/* A pause the player has not come to yet does not hold after a move. */
+		if (state == MFP_MEDIAPLAYER_STATE_PLAYING)
+			IMFPMediaPlayer_Pause(self->player);
+		self->primed = TRUE;
+		arrived(self);
+	}
+}
+
+/* ---- What the player says ---- */
