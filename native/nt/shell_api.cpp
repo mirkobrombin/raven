@@ -478,17 +478,7 @@ void register_shell_api(ApiRegistry &registry, KernelContext &context, NativeReg
 	// Shell_NotifyIcon: the icon itself has no place on the Linux desktop yet, so adding, changing and removing it only succeed; a balloon
 	// (NIF_INFO), which Windows 10 shows as a notification, is shown as one, its title and text under the program's name. NOTIFYICONDATA
 	// holds the balloon from its second version on, after a tip of 128 characters; the fields are fixed arrays that need not end.
-	// A notification is shown under the program's file name, without .exe.
-	const auto program_name = [&context] {
-		auto program = context.launch.image_path.substr(context.launch.image_path.find_last_of(u'\\') + 1);
-		auto suffix = to_utf8(program.substr(program.size() < 4 ? 0 : program.size() - 4));
-		for (auto &character : suffix)
-			character = char(std::tolower(static_cast<unsigned char>(character)));
-		if (program.size() > 4 && suffix == ".exe")
-			program.resize(program.size() - 4);
-		return to_utf8(program);
-	};
-	const auto notify_icon = [program_name](ApiCall &call, bool wide_text) {
+	const auto notify_icon = [&context](ApiCall &call, bool wide_text) {
 		const uint32_t message = call.u32(0);
 		if (!call[1] || message > 4) {
 			call.ret(0);
@@ -513,7 +503,7 @@ void register_shell_api(ApiRegistry &registry, KernelContext &context, NativeReg
 		if (message <= 1 && call.load<uint32_t>(call[1]) >= title + 64 * unit + 4 && (call.load<uint32_t>(call[1] + (wide ? 20 : 12)) & 0x10)) {
 			const auto body = text(call[1] + info, 256), heading = text(call[1] + title, 64);
 			if (!body.empty())
-				sandbox().notify(program_name(), to_utf8(heading), to_utf8(body));
+				sandbox().notify(program_name(context), to_utf8(heading), to_utf8(body));
 		}
 		call.ret(1);
 	};
@@ -524,14 +514,14 @@ void register_shell_api(ApiRegistry &registry, KernelContext &context, NativeReg
 	registry.add("Shell_NotifyIconGetRect", 2, [](ApiCall &call) { call.ret(call[0] && call[1] ? 0x80004005U : 0x80070057U); });
 	// RavenNotify(application, title, text): a notification the runtime's own components show, a Windows Runtime toast among them, under the
 	// name they give or the program's. Nonzero when something was started to show it.
-	registry.add("RavenNotify", 3, [program_name](ApiCall &call) {
+	registry.add("RavenNotify", 3, [&context](ApiCall &call) {
 		if (!call[2]) {
 			call.ret(0);
 			return;
 		}
 		const auto application = call[0] ? to_utf8(call.wide(call[0], 256)) : std::string();
 		const auto title = call[1] ? to_utf8(call.wide(call[1], 1024)) : std::string();
-		call.ret(sandbox().notify(application.empty() ? program_name() : application, title, to_utf8(call.wide(call[2], 8192))) ? 1 : 0);
+		call.ret(sandbox().notify(application.empty() ? program_name(context) : application, title, to_utf8(call.wide(call[2], 8192))) ? 1 : 0);
 	});
 	// One of the shell icons as an icon handle the caller owns, made by the registry's CreateIcon; zero when it is not there.
 	const auto make_icon = [&registry, &context](ApiCall &call, bool folder, int32_t size) -> uint64_t {

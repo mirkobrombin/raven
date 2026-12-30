@@ -148,6 +148,8 @@ void register_httpapi(ApiRegistry &registry, KernelContext &context, NativeRegis
 void register_service_api(ApiRegistry &registry, KernelContext &context, NativeRegistry &hive);
 void register_platform_api(ApiRegistry &registry, KernelContext &context, NativeRegistry &hive);
 void register_shell_api(ApiRegistry &registry, KernelContext &context, NativeRegistry &hive);
+// The name the desktop shows the program under.
+std::string program_name(const KernelContext &context);
 void register_version_api(ApiRegistry &registry, KernelContext &context);
 void register_shlwapi_api(ApiRegistry &registry, KernelContext &context);
 void register_file_api(ApiRegistry &registry, KernelContext &context);
