@@ -80,3 +80,97 @@ HRESULT listeners_remove(struct listeners *event, INT64 token)
 	ReleaseSRWLockExclusive(&event->lock);
 	return result;
 }
+
+/* A handler may add and remove handlers, so the lock is not held while it runs. */
+void listeners_raise(struct listeners *event, void *sender, void *arguments)
+{
+	struct handlers copy = {NULL, 0, 0};
+	AcquireSRWLockShared(&event->lock);
+	if (event->list.count && (copy.entries = ALLOC(event->list.count * sizeof *copy.entries))) {
+		copy.count = copy.capacity = event->list.count;
+		for (UINT32 index = 0; index < copy.count; ++index) {
+			copy.entries[index] = event->list.entries[index];
+			reference(copy.entries[index].handler);
+		}
+	}
+	ReleaseSRWLockShared(&event->lock);
+	if (!copy.count)
+		return;
+	handlers_raise(&copy, sender, arguments);
+	handlers_clear(&copy);
+}
+
+void listeners_free(struct listeners *event)
+{
+	if (event->list.entries)
+		handlers_clear(&event->list);
+}
+
+/* ---- Two numbers, which the arguments of the events hold ---- */
+
+struct numbers {
+	struct object base;
+	INT32 first, second;
+	void *error;
+};
+
+static void free_numbers(struct object *base) { release(((struct numbers *)base)->error); }
+
+static HRESULT WINAPI first_number(void *iface, INT32 *out)
+{
+	return out ? (*out = ((struct numbers *)owner(iface))->first, S_OK) : E_POINTER;
+}
+
+static HRESULT WINAPI second_number(void *iface, INT32 *out)
+{
+	return out ? (*out = ((struct numbers *)owner(iface))->second, S_OK) : E_POINTER;
+}
+
+static HRESULT WINAPI held_error(void *iface, void **out)
+{
+	if (!out)
+		return E_POINTER;
+	reference(*out = ((struct numbers *)owner(iface))->error);
+	return S_OK;
+}
+
+static HRESULT WINAPI no_object(void *iface, void **out) { return answer_null(out); }
+
+static void *make_numbers(const struct kind *kind, const void *const *const *tables, size_t count, INT32 first, INT32 second)
+{
+	struct numbers *self = make(sizeof *self, kind, tables, count);
+	if (!self)
+		return NULL;
+	self->first = first;
+	self->second = second;
+	return face_of(&self->base, 0);
+}
+
+TABLE(error_table, 0, INSPECTABLE, (const void *)first_number);
+static const struct face_iid error_iids[] = {{&iid_source_error, 0}, {NULL, 0}};
+static const struct kind error_kind = {"MediaSourceError", L"Windows.Media.Core.MediaSourceError", error_iids, free_numbers};
+TABLE(opened_table, 0, INSPECTABLE, (const void *)held_error);
+static const struct face_iid opened_iids[] = {{&iid_opened_args, 0}, {NULL, 0}};
+static const struct kind opened_kind = {"MediaSourceOpenOperationCompletedEventArgs",
+	L"Windows.Media.Core.MediaSourceOpenOperationCompletedEventArgs", opened_iids, free_numbers};
+TABLE(state_table, 0, INSPECTABLE, (const void *)first_number, (const void *)second_number);
+static const struct face_iid state_iids[] = {{&iid_state_args, 0}, {NULL, 0}};
+static const struct kind state_kind = {"MediaSourceStateChangedEventArgs", L"Windows.Media.Core.MediaSourceStateChangedEventArgs", state_iids,
+	free_numbers};
+
+/* ---- A source ---- */
+
+struct media_source {
+	struct object base;
+	SRWLOCK lock;
+	WCHAR *address;
+	random_type *stream;
+	IUnknown *uri;
+	struct property_set *properties;
+	INT32 state;
+	BOOL timed;
+	INT64 length;
+	struct listeners opened, changed;
+};
+
+static struct media_source *source_at(void *iface) { return (struct media_source *)owner(iface); }
