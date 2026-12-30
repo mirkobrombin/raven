@@ -9497,6 +9497,15 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                     add_custom_target(dwrite_layout_fixture${width} ALL DEPENDS ${dwrite_layout_client})
                     add_test(NAME native_dwrite_layout_x${width} COMMAND raven --run-process --execution=native ${dwrite_layout_client})
                     set_tests_properties(native_dwrite_layout_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
+                    # What the effects Direct2D itself provides cover and draw.
+                    set(d2d1_system_effects_client ${CMAKE_CURRENT_BINARY_DIR}/d2d1-system-effects${width}.exe)
+                    add_custom_command(OUTPUT ${d2d1_system_effects_client}
+                        COMMAND ${twinapi_compiler} -nostdlib -O1 -fno-builtin -fno-stack-protector -Wl,--entry,${twinapi_entry},--no-insert-timestamp
+                            -o ${d2d1_system_effects_client} ${LOADER_SOURCES}/d2d1_system_effects_client.c -lole32 -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/d2d1_system_effects_client.c VERBATIM)
+                    add_custom_target(d2d1_system_effects_fixture${width} ALL DEPENDS ${d2d1_system_effects_client})
+                    add_test(NAME native_d2d1_system_effects_x${width} COMMAND raven --run-process --execution=native ${d2d1_system_effects_client})
+                    set_tests_properties(native_d2d1_system_effects_x${width} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                     # DIB sections made one after the other: each starts clear, and none shares its pixels with one that is still there.
                     set(section_reuse_client ${CMAKE_CURRENT_BINARY_DIR}/section-reuse${width}.exe)
                     add_custom_command(OUTPUT ${section_reuse_client}
