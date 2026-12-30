@@ -184,3 +184,18 @@ void close_drawing(drawing *self)
 		FREE(self->of.copy);
 	FREE(self);
 }
+
+/* The object's bytes, tightly packed, after OpenGL gave them. */
+void *fetch_drawing(drawing *self) { return gl_give(&self->of) ? self->of.copy : NULL; }
+void *drawing_bits(const drawing *self) { return self->of.copy; }
+BOOL store_drawing(drawing *self) { return gl_take(&self->of); }
+
+void describe_drawing(const drawing *self, UINT *kind, UINT *name, UINT *target, UINT *level)
+{
+	*kind = self->kind;
+	*name = self->of.name;
+	*target = self->target;
+	*level = self->of.first;
+}
+
+UINT drawing_pixel(const drawing *self) { return self->of.format ? self->of.format->bytes : 1; }
