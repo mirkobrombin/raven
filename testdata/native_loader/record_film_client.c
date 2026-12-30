@@ -176,3 +176,96 @@ static BOOL value_is(IPropertyBag *bag, const WCHAR *name, const WCHAR *wanted)
 	VariantClear(&value);
 	return same;
 }
+
+static int find_codec(IBaseFilter **out)
+{
+	ICreateDevEnum *devices;
+	IEnumMoniker *list = NULL;
+	IMoniker *one;
+	int failed = 20;
+	if (FAILED(CoCreateInstance(&CLSID_SystemDeviceEnum, NULL, CLSCTX_INPROC_SERVER, &IID_ICreateDevEnum, (void **)&devices)) ||
+		ICreateDevEnum_CreateClassEnumerator(devices, &CLSID_VideoCompressorCategory, &list, 0) != S_OK)
+		return 21;
+	while (IEnumMoniker_Next(list, 1, &one, NULL) == S_OK) {
+		IPropertyBag *bag;
+		WCHAR *name = NULL;
+		IBindCtx *context;
+		IMoniker *again = NULL;
+		ULONG used;
+		if (FAILED(IMoniker_BindToStorage(one, NULL, NULL, &IID_IPropertyBag, (void **)&bag)))
+			return 22;
+		/* A codec that only unpacks is not in the list. */
+		if (value_is(bag, L"FccHandler", L"cvid"))
+			return 23;
+		if (value_is(bag, L"FccHandler", L"msvc")) {
+			failed = !value_is(bag, L"FriendlyName", NULL) || !value_is(bag, L"CLSID", L"{D76E2820-1563-11CF-AC98-00AA004C0FA9}") ? 24 : 0;
+			/* A program keeps the name of the codec it was told to use. */
+			IMoniker_GetDisplayName(one, NULL, NULL, &name);
+			CreateBindCtx(0, &context);
+			if (!failed && (FAILED(MkParseDisplayName(context, name, &used, &again)) || FAILED(IMoniker_BindToObject(again, context, NULL, &IID_IBaseFilter, (void **)out))))
+				failed = 25;
+			if (again)
+				IMoniker_Release(again);
+			IBindCtx_Release(context);
+			CoTaskMemFree(name);
+		}
+		IPropertyBag_Release(bag);
+		IMoniker_Release(one);
+	}
+	IEnumMoniker_Release(list);
+	ICreateDevEnum_Release(devices);
+	return failed;
+}
+
+/* A whole picture every five, as the program asks. */
+static int set_codec(IBaseFilter *codec)
+{
+	IAMVideoCompression *settings;
+	IPin *const out = pin_of(codec, PINDIR_OUTPUT);
+	LONG keys = 0, can = 0;
+	double quality = 0;
+	if (!out || FAILED(IPin_QueryInterface(out, &IID_IAMVideoCompression, (void **)&settings)))
+		return 30;
+	if (FAILED(IAMVideoCompression_GetInfo(settings, NULL, NULL, NULL, NULL, &keys, NULL, &quality, &can)) || keys != 15 || quality <= 0 || quality > 1 ||
+		!(can & CompressionCaps_CanKeyFrame))
+		return 31;
+	if (FAILED(IAMVideoCompression_put_KeyFrameRate(settings, 5)) || FAILED(IAMVideoCompression_get_KeyFrameRate(settings, &keys)) || keys != 5 ||
+		FAILED(IAMVideoCompression_put_Quality(settings, 1.0)))
+		return 32;
+	IAMVideoCompression_Release(settings);
+	IPin_Release(out);
+	return 0;
+}
+
+/* ---- what is in the file ---- */
+
+static BOOL near_to(BYTE value, BYTE wanted) { return value + 16 >= wanted && value <= wanted + 16; }
+
+static int check_film(const WCHAR *path)
+{
+	BITMAPINFOHEADER plain = {sizeof plain, WIDTH, HEIGHT, 1, 24, BI_RGB, WIDTH * HEIGHT * 3, 0, 0, 0, 0};
+	AVISTREAMINFOW about;
+	IAVIStream *film;
+	IGetFrame *frames;
+	int failed = 0;
+	if (FAILED(AVIStreamOpenFromFileW(&film, path, streamtypeVIDEO, 0, OF_READ, NULL)))
+		return 40;
+	AVIStreamInfoW(film, &about, sizeof about);
+	if (about.dwLength != FRAMES || about.fccHandler != mmioFOURCC('C', 'R', 'A', 'M'))
+		failed = 41;
+	else if (AVIStreamFindSample(film, 1, FIND_NEXT | FIND_KEY) != 5 || AVIStreamFindSample(film, 11, FIND_NEXT | FIND_KEY) != 15)
+		failed = 42;
+	else if (!(frames = AVIStreamGetFrameOpen(film, &plain)))
+		failed = 43;
+	else {
+		for (int frame = 0; frame < FRAMES && !failed; frame += 7) {
+			const BITMAPINFOHEADER *const picture = AVIStreamGetFrame(frames, frame);
+			const BYTE *const at = picture ? (const BYTE *)picture + picture->biSize + (24 * WIDTH + 30) * 3 : NULL;
+			if (!at || !near_to(at[0], shade(frame, 0)) || !near_to(at[1], shade(frame, 1)) || !near_to(at[2], shade(frame, 2)))
+				failed = 44;
+		}
+		AVIStreamGetFrameClose(frames);
+	}
+	AVIStreamRelease(film);
+	return failed;
+}
