@@ -37,7 +37,6 @@
 #include "graphics/opengl_bridge.h"
 #endif
 #include "x86_system_api.h"
-#include "x86_d3d9.h"
 #include "x86_dsound.h"
 #include "x86_thread_api.h"
 #include "pe/in_parallel.h"
@@ -875,14 +874,12 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 	const auto dsound_methods = NativeX86DirectSound::method_names();
 	add_library("dsound.dll", NativeX86DirectSound::entry_names(), {}, [](std::string_view name) { return NativeX86DirectSound::entry_words(name); });
 	add_library("raven-dsound.dll", dsound_methods, {}, [](std::string_view name) { return NativeX86DirectSound::method_words(name); });
-	// A Direct3D 9 library that ships beside the program is the program's choice, and the runtime's (DXVK) comes next; the built-in one
-	// answers without either.
+	// A Direct3D 9 library that ships beside the program is the program's choice, and the runtime's (DXVK) comes next; without either
+	// the library is there and has no adapter.
 	const bool d3d9_beside = program_libraries.contains("d3d9.dll") || configured_d3d_library("d3d9.dll", false);
-	const auto d3d9_methods = NativeX86D3D9::method_names();
-	if (!d3d9_beside) {
-		add_library("d3d9.dll", NativeX86D3D9::entry_names(), {}, [](std::string_view) { return uint32_t(1); });
-		add_library("raven-d3d9.dll", d3d9_methods, {}, [](std::string_view name) { return NativeX86D3D9::method_words(name); });
-	}
+	static constexpr std::array<std::string_view, 2> d3d9_exports{"Direct3DCreate9", "Direct3DCreate9Ex"};
+	if (!d3d9_beside)
+		add_library("d3d9.dll", d3d9_exports, {}, [](std::string_view name) { return uint32_t(name == "Direct3DCreate9Ex" ? 2 : 1); });
 #ifdef RAVEN_VULKAN_THUNK32
 	// The Vulkan loader for 32-bit programs: every command the bridge implements, taking 32-bit stdcall arguments.
 	static const auto vulkan_exports = VulkanThunk32::exports(VulkanBridge::exports());
@@ -989,15 +986,13 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 		process.add_api_traps(std::move(api_traps));
 	}
 	NativeEnvironment environment(process, entry.loaded.base(), uint32_t(::getpid()), 1);
-	NativeX86D3D9 direct3d9(process);
 	NativeX86DirectSound directsound(process);
 	NativeX86Com task_malloc(process, malloc_methods);
 	{
 		std::map<std::string, uint64_t> method_traps;
 		for (const auto &[address, api] : traps)
-			if (direct3d9.com().owns(api.first) || directsound.com().owns(api.first) || task_malloc.owns(api.first))
+			if (directsound.com().owns(api.first) || task_malloc.owns(api.first))
 				method_traps.emplace(std::string(api.first), address);
-		direct3d9.com().set_trap_addresses(method_traps);
 		task_malloc.set_trap_addresses(method_traps);
 		directsound.com().set_trap_addresses(std::move(method_traps));
 	}
@@ -1395,7 +1390,6 @@ NativeResult run_native_process_x86(ModuleSet &modules, PEModule &entry,
 		{[&](std::string_view api) { return thread_api.dispatch(api); }},
 		{[&](std::string_view api) { return system_api.dispatch(api); }},
 		{[&](std::string_view api) { return compat.dispatch(api); }},
-		{[&](std::string_view api) { return direct3d9.dispatch(api); }},
 		{[&](std::string_view api) { return directsound.dispatch(api); }},
 		{malloc_dispatch},
 #ifdef RAVEN_VULKAN_THUNK32

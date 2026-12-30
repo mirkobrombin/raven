@@ -1271,6 +1271,14 @@ void register_system_api(ApiRegistry &registry, KernelContext &context)
 			trace_profile_registry_call(call);
 		call.ret(0x80004001U); // E_NOTIMPL
 	});
+	// Direct3D 9 comes from a library beside the program or from the runtime's (DXVK). Without either there is no adapter to draw with, and
+	// a program that hears so draws by itself, as the .NET Framework does.
+	registry.add("Direct3DCreate9", 1, [](ApiCall &call) { call.ret(0); });
+	registry.add("Direct3DCreate9Ex", 2, [](ApiCall &call) {
+		if (call[1])
+			call.store_pointer(call[1], 0);
+		call.ret(0x8876086aU); // D3DERR_NOTAVAILABLE
+	});
 	// Windows 10 Pro (PRODUCT_PROFESSIONAL), whatever version the program asks about.
 	registry.add("GetProductInfo", 5, [](ApiCall &call) {
 		if (!call[4]) {
