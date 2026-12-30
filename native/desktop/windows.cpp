@@ -79,6 +79,7 @@ void NativeWindows::shutdown()
 
 void NativeWindows::remove_host_window(uint64_t handle)
 {
+	hide_guest_popup(handle);
 	if (surface_cleanup) surface_cleanup(handle);
 	if (presentation.remove) presentation.remove(handle);
 	host_windows.erase(handle);
@@ -370,6 +371,7 @@ void NativeWindows::present(uint64_t handle, bool force)
 	dirty_roots.erase(handle);
 	dirty_areas.erase(handle);
 	dirty_whole.erase(handle);
+	if (const auto *window=std::as_const(objects).window(handle); window && window->stand_in) { present_stand_in(handle); return; }
 	// Without a display the frame has nowhere to go and is dropped; the window lives on as on a screen that is switched off.
 	if (!presentation.present) return;
 	// A window without area shows nothing, as on Windows. Office sizes the shadows of its dialogs and menus only through
@@ -468,6 +470,14 @@ void NativeWindows::present(uint64_t handle, bool force)
 	// program placed it: as a popup of the owner's host window, since a host window of its own would be placed by the compositor.
 	const auto owner=host_owner(*window);
 	const auto *owning=owner && owner!=handle ? objects.window(owner) : nullptr;
+	// A popup of a popup shows over the same holder.
+	const auto lent=lent_popups.find(owner);
+	const auto holder=lent==lent_popups.end() ? owner : lent->second.holder;
+	if (owning && holders.contains(holder)) {
+		// Only the owner's process can put a popup where the program wants it on the owner's host window.
+		if (shown_on_owner(*window)) { present_guest_popup(handle,holder,*bitmap,pixels); return; }
+		owning=nullptr;
+	}
 	if (presentation.owned_popup && owning && shown_on_owner(*window)) {
 		try {
 			presentation.owned_popup(handle,owner,window->outer.left-owning->outer.left,window->outer.top-owning->outer.top,bitmap->width,bitmap->height,pixels);
@@ -726,6 +736,7 @@ void NativeWindows::deliver_pending()
 			import_host_selection();
 			continue;
 		}
+		if (guests.contains(event.window)) { guest_event(event); continue; }
 		if (event.window && !popup && (!std::as_const(objects).window(event.window) || !std::as_const(objects).window(event.window)->visible))
 			continue;
 		receive(event);
@@ -767,7 +778,7 @@ uint32_t NativeWindows::foreign_kinds(uint32_t thread)
 	// (answer_foreign_sends, import_foreign_posts). The directory is read again only when it changed.
 	if (const auto stamp=foreign_frames_stamp(); stamp!=waiting_stamp) {
 		waiting_stamp=stamp;
-		foreign_waiting=foreign_messages_waiting([this](uint64_t window) { return std::as_const(objects).window(window)!=nullptr; });
+		foreign_waiting=foreign_messages_waiting([this](uint64_t window) { return own_window(window)!=nullptr; });
 	}
 	uint32_t kinds=0;
 	// A window destroyed since has no thread and concerns none.
@@ -990,6 +1001,7 @@ void NativeWindows::import_foreign_frames()
 			dirty_whole.insert(root);
 		});
 	}
+	import_guest_frames(poll);
 }
 
 void NativeWindows::update_warp_lock(bool warped)
@@ -1030,6 +1042,7 @@ void NativeWindows::show_cursor()
 	}
 	static const bool trace=std::getenv("RAVEN_TRACE_CURSOR")!=nullptr;
 	if (trace) fprintf(stderr,"cursor %llx count %d shape %u\n",(unsigned long long)current_cursor,cursor_count,shape);
+	tell_cursor(shape,picture.get());
 	presentation.cursor(shape,std::move(picture));
 }
 
@@ -1041,6 +1054,7 @@ void NativeWindows::flush_dirty(bool force)
 
 void NativeWindows::present_dirty(bool force)
 {
+	tend_guests();
 	import_foreign_frames();
 	const auto roots=std::move(dirty_roots);
 	const auto areas=std::move(dirty_areas);
@@ -1048,7 +1062,8 @@ void NativeWindows::present_dirty(bool force)
 	dirty_roots.clear();
 	dirty_areas.clear();
 	dirty_whole.clear();
-	if (!presentation.present) return;
+	// Guests are drawn for their holder with a display of their own or without one.
+	if (!presentation.present && holders.empty()) return;
 	struct Presenting {
 		std::optional<DesktopRect> &area;
 		~Presenting() { area.reset(); }
@@ -1071,8 +1086,10 @@ std::chrono::steady_clock::time_point NativeWindows::present_frames()
 
 std::chrono::steady_clock::time_point NativeWindows::foreign_look(std::chrono::steady_clock::time_point limit) const
 {
+	// A holder whose process ended says nothing: whether it is there is looked at now and then.
+	if (!holders.empty()) limit=std::min(limit,guests_checked+std::chrono::milliseconds(500));
 	const bool drawn=std::any_of(foreign_frames.begin(),foreign_frames.end(),[](const auto &frame) { return frame.second!=0; });
-	return drawn ? std::min(limit,foreign_checked+std::chrono::milliseconds(8)) : limit;
+	return drawn || !guests.empty() ? std::min(limit,foreign_checked+std::chrono::milliseconds(8)) : limit;
 }
 
 // The window leaves the desktop: it stops holding the focus and the activation. Releasing a surface alone does not do this, because a
@@ -1287,7 +1304,7 @@ void NativeWindows::post(uint64_t window,uint32_t message,uint64_t wparam,uint64
 			try { post(handle,message,wparam,message==0x1a ? 0 : lparam); } catch (uint32_t) {}
 		return;
 	}
-	if (window && !std::as_const(objects).window(window)) {
+	if (window && !own_window(window)) {
 		if (!foreign_window_size(window)) throw uint32_t(1400);
 		// A message whose parameters point into this process cannot reach another one; Windows answers that it may only be sent.
 		if (points_to_memory(message)) throw uint32_t(1159);
@@ -1305,11 +1322,12 @@ void NativeWindows::import_foreign_posts()
 	const auto stamp=foreign_frames_stamp();
 	if (stamp==posts_stamp) return;
 	posts_stamp=stamp;
-	take_foreign_messages([this](uint64_t window) { return std::as_const(objects).window(window)!=nullptr; },
+	take_foreign_messages([this](uint64_t window) { return own_window(window)!=nullptr; },
 		[this](uint64_t window,uint32_t message,uint64_t wparam,uint64_t lparam,const std::vector<uint8_t> &data) {
 			// The runtime's control panel and file dialog take no orders from other programs, as Windows keeps a program from driving one
 			// that runs with more rights.
 			if (sandbox().trusted()) return;
+			if (guest_question(message)) { take_guest_news(window,wparam,lparam,data); return; }
 			if (messages.size()<10000) queue({window,wparam,unpack_dde(message,lparam,data),message,message_time(),cursor_x,cursor_y});
 		});
 }
@@ -1402,11 +1420,12 @@ void NativeWindows::answer_foreign_sends()
 	const auto stamp=foreign_frames_stamp();
 	if (stamp==sends_stamp) return;
 	sends_stamp=stamp;
-	take_foreign_sends([this](uint64_t window) { return std::as_const(objects).window(window)!=nullptr; },
+	take_foreign_sends([this](uint64_t window) { return own_window(window)!=nullptr; },
 		[this](uint64_t window,uint32_t message,uint64_t wparam,uint64_t lparam,const std::vector<uint8_t> &data,bool answered) -> uint64_t {
 			if (!std::as_const(objects).window(window)) return 0;
 			// A trusted program answers no message other programs send.
 			if (sandbox().trusted()) return 0;
+			if (guest_question(message)) return answer_guest(window,wparam,lparam);
 			// Its sender waits in the other process, which a reply given early reaches with the answer.
 			const auto item=std::make_shared<SentMessage>(SentMessage{window,message,wparam,lparam});
 			item->from=answered ? UINT32_MAX : 0;
@@ -1679,7 +1698,7 @@ void NativeWindows::receive(const DesktopEvent &event)
 	// A key means one of the program's windows still has the keyboard, so a pending leave did not happen after all.
 	if (event.kind==DesktopEventKind::key) focus_leaving=false;
 	else if (event.kind!=DesktopEventKind::keyboard_focus) settle_focus_leave(false);
-	if (menu_event(event)) return;
+	if (menu_event(event) || guest_keyboard(event) || guest_event(event)) return;
 	if (event.kind==DesktopEventKind::message) { post(event.window,event.message,event.wparam,event.lparam); return; }
 	if (event.kind==DesktopEventKind::keymap) { keyboard_map.load(event.keymap); key_translation.reset(); return; }
 	if (event.kind==DesktopEventKind::composition) { receive_composition(event); return; }
@@ -1933,6 +1952,13 @@ uint64_t NativeWindows::host_owner(const DesktopWindow &window) const
 {
 	if (window.owner) return objects.window_root(window.owner);
 	if (window.shown_on) return objects.window_root(window.shown_on);
+	// A page engine gives its drop-down lists and tooltips no owner, but never the keyboard either: they belong to the window its thread
+	// works in, which lies in another process's.
+	if (!holders.empty() && !window.parent && (window.style & 0x80000000U) && (window.style & 0x00c00000U)!=0x00c00000U && (window.ex_style & 0x08000080U)) {
+		for (const auto used : {capture,focus,active})
+			if (const auto root=used ? objects.window_root(used) : 0; root && holders.contains(root)) return root;
+		if (holders.contains(pointer_holder)) return pointer_holder;
+	}
 	// A tool window that is a popup without a caption and has no owner, as Qt makes its tooltips, opens over the window the program
 	// placed it on: the topmost window shown under its top left corner, or else the active window. A compositor that places windows
 	// itself would put it anywhere.
@@ -1971,7 +1997,8 @@ void NativeWindows::release_held_input()
 void NativeWindows::place_pointer(const DesktopEvent &event,uint32_t message,uint32_t buttons,int64_t x,int64_t y)
 {
 	const auto target=capture ? capture : pointer_child(event.window,int32_t(x),int32_t(y));auto *window=objects.window(target);
-	if (!window || !objects.window_visible(target)) return;
+	// The holder's own part is its process's, which kept what is not a guest's.
+	if (!window || window->stand_in || !objects.window_visible(target)) return;
 	track_pointer(target);
 	const bool inset=window->x!=window->outer.left || window->y!=window->outer.top ||
 		int64_t(window->width)!=int64_t(window->outer.right)-window->outer.left ||
@@ -2096,7 +2123,7 @@ uint64_t NativeWindows::retrieve(std::span<const uint64_t> args,bool blocking,
 		deliver_pending();
 		// A message that carries memory takes a block of the guest's heap, which only the turn can call.
 		if (alone && (kinds & 0x8) && foreign_frames_stamp()!=posts_stamp) throw ApiNeedsTurn{};
-		if (kinds & 0x8) import_foreign_posts();
+		if (kinds & 0x8) { import_foreign_posts(); deliver_pending(); }
 		if (alone && (kinds & 0x40) && foreign_frames_stamp()!=sends_stamp) throw ApiNeedsTurn{};
 		if (kinds & 0x40) answer_foreign_sends();
 		// Messages sent from other threads run before anything is retrieved, as they do while a Windows thread pumps its queue.
@@ -2235,7 +2262,8 @@ std::optional<uint64_t> NativeWindows::peek_shared(std::span<const uint64_t> arg
 	const auto stamp=foreign_frames_stamp();
 	// Without a host connection there is nothing to take in; one that cannot tell is polled.
 	if (!me || (presentation.poll && !presentation.quiet) || has_hook(2) || has_hook(3) || has_hook(7) || !pending_events.empty() ||
-		!held_input.empty() || !dirty_roots.empty() || focus_leaving || stamp!=posts_stamp || stamp!=sends_stamp || stamp!=foreign_stamp ||
+		!held_input.empty() || !dirty_roots.empty() || !holders.empty() || !guests.empty() || focus_leaving ||
+		stamp!=posts_stamp || stamp!=sends_stamp || stamp!=foreign_stamp ||
 		sent_for(me) || std::any_of(foreign_frames.begin(),foreign_frames.end(),[](const auto &entry) { return entry.second!=0; }) ||
 		std::any_of(timers.begin(),timers.end(),[&](const Timer &timer) { return (!timer.thread || timer.thread==me) && timer.due<=now; }))
 		return std::nullopt;
@@ -2384,12 +2412,14 @@ uint64_t NativeWindows::send(uint64_t handle, uint32_t message, uint64_t wparam,
 		return 1;
 	}
 	const bool posted=std::exchange(dispatching,false);
-	const auto *window=std::as_const(objects).window(handle);
+	const auto *window=own_window(handle);
 	if (!window) {
 		// A window of another process answers from its own message loop; SendMessage waits as long as the owner lives.
-		if (!foreign_window_size(handle)) throw uint32_t(1400);
+		// The holder of a guest may go before the guest does, which then tells its parent nothing.
+		const bool held=holders.contains(handle);
+		if (!foreign_window_size(handle)) { if (held) return 0; throw uint32_t(1400); }
 		const auto answer=send_foreign(handle,message,wparam,lparam,std::chrono::hours(24*365));
-		if (!answer) throw uint32_t(1400);
+		if (!answer) { if (held) return 0; throw uint32_t(1400); }
 		return *answer;
 	}
 	if (!invoke) throw std::runtime_error("native window callbacks are not connected");
@@ -2448,7 +2478,7 @@ uint64_t NativeWindows::send(uint64_t handle, uint32_t message, uint64_t wparam,
 
 void NativeWindows::notify(uint64_t handle, uint32_t message, uint64_t wparam, uint64_t lparam, uint64_t release)
 {
-	const auto *window=std::as_const(objects).window(handle);
+	const auto *window=own_window(handle);
 	if (!window) {
 		if (release) process.unmap_memory(release);
 		else notify_foreign_message(handle,message,wparam,lparam);
@@ -2499,7 +2529,7 @@ void NativeWindows::activate(uint64_t handle)
 					return record ? record->thread : 0;
 				};
 				const auto previous_thread=thread_of(previous);
-				if (previous && std::as_const(objects).window(previous)) {
+				if (previous && own_window(previous)) {
 					notify(previous,0x86,0,handle);
 					notify(previous,6,0,handle);
 				}
@@ -2528,7 +2558,8 @@ void NativeWindows::activate(uint64_t handle)
 							if (const auto *record=std::as_const(objects).window(top); record && record->thread==thread && !record->message_only)
 								notify(top,0x1c,gaining,gaining ? previous_thread : next_thread);
 					}
-				if (handle) {
+				// A holder is activated by its own process, once it hears that a guest takes the keyboard.
+				if (own_window(handle)) {
 					stack_window(handle,0); notify(handle,0x86,1,previous);
 					// The high word of WM_ACTIVATE tells a minimized window, which DefWindowProc gives no focus.
 					const auto *record=std::as_const(objects).window(handle);
@@ -2548,6 +2579,15 @@ uint64_t NativeWindows::set_focus(uint64_t handle)
 {
 	if (handle!=focus) menu_key=0;
 	if (handle && (!std::as_const(objects).window(handle) || std::as_const(objects).window(handle)->destroying)) throw uint32_t(1400);
+	// The keyboard for a window of another process that holds windows of this one is given there.
+	if (handle && !own_window(handle)) {
+		tell_focus(handle);
+		handle=0;
+	}
+	if (handle && guest_focus) {
+		leave_guest_keyboard();
+		guest_focus=0;
+	}
 	if (handle) activate(handle);
 	const auto previous=focus;
 	if (previous==handle) return previous;
@@ -2560,6 +2600,7 @@ uint64_t NativeWindows::set_focus(uint64_t handle)
 		if (previous && std::as_const(objects).window(previous)) notify(previous,8,handle,0);
 		if (focus==handle) move_input_context(previous,handle);
 		if (handle && focus==handle && std::as_const(objects).window(handle)) notify(handle,7,previous,0);
+		if (handle && focus==handle) tell_focus(handle);
 		--focusing;
 		return previous;
 	} catch (...) { --focusing; throw; }
@@ -2568,7 +2609,7 @@ uint64_t NativeWindows::set_focus(uint64_t handle)
 bool NativeWindows::destroy(uint64_t handle)
 {
 	auto *window=objects.window(handle);
-	if (!window || window->destroying) throw uint32_t(5);
+	if (!window || window->destroying || window->stand_in) throw uint32_t(5);
 	for (const auto owned:objects.window_handles())
 		if (objects.is_child(handle,owned) && std::as_const(objects).window(owned)->destroying) throw uint32_t(120);
 	// HCBT_DESTROYWND comes first and may veto the destruction.
@@ -2577,6 +2618,8 @@ bool NativeWindows::destroy(uint64_t handle)
 	if (!window || window->destroying) throw uint32_t(5);
 	window->destroying=true;window->visible=false;window->style&=~0x10000000U;
 	directory([handle] { withdraw_window(handle); });
+	end_guests(handle);
+	clear_windows.erase(handle);
 	if (embedded.erase(handle) && presentation.embed) presentation.embed(handle,0);
 	// The owner of a closing active window, a dialog's among them, becomes active and takes the keyboard back.
 	if (active==handle) activate(successor(handle));
@@ -2873,6 +2916,8 @@ uint64_t NativeWindows::create(std::span<const uint64_t> args)
 	const bool child=!message_only && (style & 0x40000000U)!=0;
 	const uint64_t owner_handle=message_only ? 0 : args[8];
 	const auto effective_style=message_only ? style & ~0x50000000U : style;
+	// A parent or an owner may be a window of another process, which then holds or shows this one.
+	if (owner_handle) stand_in_for(owner_handle);
 	const auto *parent=child ? objects.window(args[8]) : nullptr;
 	if (child && (!parent || parent->destroying)) throw uint32_t(1400);
 	// An owner of a top-level window must be a top-level window; message-only parents (HWND_MESSAGE) are not modelled.
@@ -3183,7 +3228,8 @@ void NativeWindows::publish_window_record(uint64_t handle,const DesktopWindow *w
 	const auto put=[&](size_t offset,auto value) { std::memcpy(record+offset,&value,sizeof(value)); };
 	uint64_t occupant=0;
 	std::memcpy(&occupant,record,8);
-	if (!window) {
+	// What is asked of a holder goes to its process, never to the guest's own answers.
+	if (!window || window->stand_in) {
 		if (occupant==handle) put(0,uint64_t(0));
 		return;
 	}
@@ -3911,6 +3957,7 @@ bool NativeWindows::dispatch_call(std::string_view name)
 			const auto *window=std::as_const(objects).window(args[0]);
 			DesktopRect bounds{};
 			if (window) bounds=name=="GetClientRect" ? DesktopRect{0,0,window->width,window->height} : window->outer;
+			else if (const auto place=name=="GetWindowRect" ? guest_place(args[0]) : std::nullopt) bounds=*place;
 			else {
 				const auto size=name=="GetClientRect" ? foreign_window_size(args[0]) : std::nullopt;
 				if (!size || size->first>INT32_MAX || size->second>INT32_MAX) throw uint32_t(1400);
@@ -3923,7 +3970,7 @@ bool NativeWindows::dispatch_call(std::string_view name)
 		}
 		else if (name=="DefWindowProcW") result=default_message(args);
 		// The title of another process's window comes from what it published; its procedure is not asked.
-		else if (const auto foreign=(name=="GetWindowTextLengthW" || name=="GetWindowTextW") && !std::as_const(objects).window(args[0]) ?
+		else if (const auto foreign=(name=="GetWindowTextLengthW" || name=="GetWindowTextW") && !own_window(args[0]) ?
 			foreign_window_traits(args[0]) : std::nullopt) {
 			const auto title=from_utf8(foreign->title);
 			if (name=="GetWindowTextLengthW") result=title.size();
@@ -3951,7 +3998,7 @@ bool NativeWindows::dispatch_call(std::string_view name)
 		// A notification does not wait for the receivers, which get it in their queues.
 		else if (name=="SendNotifyMessageW") {
 			if (points_to_memory(uint32_t(args[1])) && !to_every_window(args[0])) throw uint32_t(1159);
-			if (std::as_const(objects).window(args[0])) notify(args[0],uint32_t(args[1]),args[2],args[3]);
+			if (own_window(args[0])) notify(args[0],uint32_t(args[1]),args[2],args[3]);
 			else if (!foreign_window_size(args[0]) || to_every_window(args[0]) || !notify_foreign_message(args[0],uint32_t(args[1]),args[2],args[3]))
 				post(args[0],uint32_t(args[1]),args[2],args[3]);
 			result=1;
@@ -4072,7 +4119,7 @@ bool NativeWindows::dispatch_call(std::string_view name)
 			uint64_t answer=0;
 			if (to_every_window(args[0])) answer=send_to_all(uint32_t(args[1]),args[2],args[3],std::chrono::milliseconds(uint32_t(args[5])));
 			else {
-				if (std::as_const(objects).window(args[0])) answer=send(args[0],uint32_t(args[1]),args[2],args[3]);
+				if (own_window(args[0])) answer=send(args[0],uint32_t(args[1]),args[2],args[3]);
 				else if (!foreign_window_size(args[0])) throw uint32_t(1400);
 				else if (const auto foreign=send_foreign(args[0],uint32_t(args[1]),args[2],args[3],std::chrono::milliseconds(uint32_t(args[5])))) answer=*foreign;
 				// The time ran out: ERROR_TIMEOUT, and nothing is returned.
@@ -4183,7 +4230,8 @@ bool NativeWindows::dispatch_call(std::string_view name)
 			if (std::as_const(objects).window(args[0])) result=objects.window_visible(args[0]);
 			else if (const auto foreign=foreign_window_traits(args[0])) result=foreign->visible;
 		} else if (name=="ShowWindow") {
-			result=show_window(args[0],uint32_t(args[1])==10 ? environment.show_default() : uint32_t(args[1]));
+			if (show_foreign(args[0],uint32_t(args[1]))) result=1;
+			else result=show_window(args[0],uint32_t(args[1])==10 ? environment.show_default() : uint32_t(args[1]));
 		} else if (name=="UpdateWindow") {
 			if (!std::as_const(objects).window(args[0])) throw uint32_t(1400);
 			if (std::as_const(objects).window(args[0])->needs_paint()) send(args[0],0x0f,0,0);
