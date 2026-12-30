@@ -7,6 +7,7 @@
  * braces, and Categories\<category>\<class> names those of each category. */
 #include "mfplat.h"
 #include "mfactivate.h"
+#include "../../nt/raven_media.h"
 
 #define EXPORT __declspec(dllexport)
 #define TRANSFORMS L"MediaFoundation\\Transforms\\"
@@ -391,6 +392,36 @@ static HRESULT find_locals(const search *wanted, transform ***end)
 	return status;
 }
 
+/* Raven's own encoders work where the host has one for them, which is asked once. */
+static BOOL works(REFCLSID id)
+{
+	static const struct {
+		CLSID id;
+		UINT32 format;
+	} encoders[] = {
+		{{0x6ca50344, 0x051a, 0x4ded, {0x97, 0x79, 0xa4, 0x33, 0x05, 0x16, 0x5e, 0x35}}, RAVEN_MEDIA_H264},
+		{{0xf2f84074, 0x8bca, 0x40bd, {0x91, 0x59, 0xe8, 0x80, 0xf6, 0x73, 0xdd, 0x3b}}, RAVEN_MEDIA_H265},
+	};
+	static LONG known[ARRAYSIZE(encoders)];
+	const RavenMediaEncoding how = {0};
+	RavenMediaTrack track = {{TRUE, RAVEN_MEDIA_NV12, 320, 240, 25, 1}, {TRUE, 0, 320, 240, 25, 1}};
+	HANDLE news, media;
+	unsigned index = 0;
+	while (index < ARRAYSIZE(encoders) && !guid_equal(&encoders[index].id, id))
+		++index;
+	if (index == ARRAYSIZE(encoders))
+		return TRUE;
+	if (!known[index] && (news = CreateEventW(NULL, FALSE, FALSE, NULL))) {
+		track.kept.format = encoders[index].format;
+		track.kept.bits_per_second = 1000000;
+		if ((media = RavenMediaEncode(&track, &how, news)))
+			RavenMediaClose(media);
+		InterlockedExchange(&known[index], media ? 1 : -1);
+		CloseHandle(news);
+	}
+	return known[index] > 0;
+}
+
 static void find_registered(const search *wanted, transform ***end)
 {
 	WCHAR path[sizeof CATEGORIES + GUID_TEXT], name[GUID_TEXT];
@@ -405,7 +436,7 @@ static void find_registered(const search *wanted, transform ***end)
 		if (!read_guid(name, &id) || FAILED(read_transform(&id, &each)))
 			continue;
 		each->category = *wanted->category;
-		if (!found(wanted, each)) {
+		if (!found(wanted, each) || !works(&each->id)) {
 			free_transform(each);
 			continue;
 		}
