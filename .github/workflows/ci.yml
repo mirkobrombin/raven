@@ -67,7 +67,7 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: component-*
-          run-id: 52747577340
+          run-id: 52765341957
           github-token: ${{ github.token }}
           path: /opt/ci/archives
           merge-multiple: true
@@ -76,7 +76,7 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: build
-          run-id: 52747577340
+          run-id: 52765341957
           github-token: ${{ github.token }}
           path: /opt/ci
 
@@ -93,7 +93,7 @@ jobs:
         run: |
           curl -fsSL -o /opt/ci/NDP481-x86-x64-AllOS-ENU.exe "https://go.microsoft.com/fwlink/?linkid=2203305"
           export RAVEN_TEST_RUNTIME="${XDG_RUNTIME_DIR}"
-          timeout 1100 python3 scripts/probe-net-ui.py "${BUILD}/native/raven" /opt/ci/NDP481-x86-x64-AllOS-ENU.exe /opt/ci/evidence || true
+          timeout 2400 python3 scripts/probe-net-ui.py "${BUILD}/native/raven" /opt/ci/NDP481-x86-x64-AllOS-ENU.exe /opt/ci/evidence || true
           mkdir -p /opt/ci/evidence/html
           find /opt/ci/net-prefix -name '*Setup_*.html' -exec cp {} /opt/ci/evidence/html/ \; || true
           find /opt/ci/net-prefix/drive_c -maxdepth 2 -newer /opt/ci/NDP481-x86-x64-AllOS-ENU.exe | head -50
