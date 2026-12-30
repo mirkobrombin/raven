@@ -421,3 +421,98 @@ static void seek(engine *self)
 }
 
 /* ---- What the player says ---- */
+
+static void film_ready(engine *self)
+{
+	/* The same film with other streams chosen goes on where it was. */
+	const BOOL again = self->ready != MF_MEDIA_ENGINE_READY_HAVE_NOTHING, starts = !again && self->autoplay && self->paused;
+	EnterCriticalSection(&self->guard);
+	if (!again)
+		self->ready = MF_MEDIA_ENGINE_READY_HAVE_METADATA;
+	if (starts)
+		self->paused = FALSE;
+	LeaveCriticalSection(&self->guard);
+	if (!again) {
+		tell(self, MF_MEDIA_ENGINE_EVENT_DURATIONCHANGE, 0, 0);
+		tell(self, MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA, 0, 0);
+	}
+	if (starts)
+		tell(self, MF_MEDIA_ENGINE_EVENT_PLAY, 0, 0);
+	if (self->rate != 1 && self->rate != 0)
+		IMFPMediaPlayer_SetRate(self->player, (float)self->rate);
+	await(self, self->still, self->paused);
+	if (self->still > 0)
+		move_player(self, self->still);
+	if (self->paused && !self->has_video) {
+		/* Sound alone is not heard before it plays. */
+		self->priming = FALSE;
+		silence(self, FALSE);
+		self->primed = TRUE;
+		arrived(self);
+	} else
+		IMFPMediaPlayer_Play(self->player);
+}
+
+static void film_ended(engine *self)
+{
+	if (self->waiting)
+		arrived(self);
+	if (self->paused) {
+		self->primed = TRUE;
+		return;
+	}
+	if (self->loop) {
+		EnterCriticalSection(&self->guard);
+		self->seeking = TRUE;
+		self->still = 0;
+		LeaveCriticalSection(&self->guard);
+		seek(self);
+		return;
+	}
+	EnterCriticalSection(&self->guard);
+	self->ended = TRUE;
+	self->still = self->length;
+	LeaveCriticalSection(&self->guard);
+	tell(self, MF_MEDIA_ENGINE_EVENT_TIMEUPDATE, 0, 0);
+	tell(self, MF_MEDIA_ENGINE_EVENT_ENDED, 0, 0);
+}
+
+static void hear(engine *self, MFP_EVENT_TYPE type, HRESULT status)
+{
+	if (!self->item)
+		return;
+	if (FAILED(status) && type != MFP_EVENT_TYPE_RATE_SET) {
+		const BOOL opened = self->ready >= MF_MEDIA_ENGINE_READY_HAVE_METADATA;
+		/* A film whose way to the window or the speaker cannot be made is one that cannot be played. */
+		fail(self, opened ? MF_MEDIA_ENGINE_ERR_DECODE : MF_MEDIA_ENGINE_ERR_SRC_NOT_SUPPORTED, status);
+	} else if (type == MFP_EVENT_TYPE_MEDIAITEM_SET)
+		film_ready(self);
+	else if (type == MFP_EVENT_TYPE_PLAYBACK_ENDED)
+		film_ended(self);
+	else if (self->waiting && !self->has_video && (type == MFP_EVENT_TYPE_PLAY || type == MFP_EVENT_TYPE_POSITION_SET))
+		arrived(self);
+}
+
+static HRESULT WINAPI listener_query(IMFPMediaPlayerCallback *face, REFIID iid, void **out)
+{
+	*out = IsEqualIID(iid, &IID_IUnknown) || IsEqualIID(iid, &IID_IMFPMediaPlayerCallback) ? face : NULL;
+	if (!*out)
+		return E_NOINTERFACE;
+	IMFPMediaPlayerCallback_AddRef(face);
+	return S_OK;
+}
+static ULONG WINAPI listener_reference(IMFPMediaPlayerCallback *face)
+{
+	hold_engine(CONTAINING_RECORD(face, engine, listener));
+	return 2;
+}
+static ULONG WINAPI listener_release(IMFPMediaPlayerCallback *face)
+{
+	leave_engine(CONTAINING_RECORD(face, engine, listener));
+	return 1;
+}
+static void WINAPI listener_told(IMFPMediaPlayerCallback *face, MFP_EVENT_HEADER *event)
+{
+	ask(CONTAINING_RECORD(face, engine, listener), DO_HEAR, event->eEventType, 0, (DWORD)event->hrEvent);
+}
+IMFPMediaPlayerCallbackVtbl listener_table = {listener_query, listener_reference, listener_release, listener_told};
