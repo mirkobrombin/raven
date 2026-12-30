@@ -747,3 +747,68 @@ static BOOL neighbourhood_of(struct effect *effect, struct neighbourhood *around
 	}
 	return TRUE;
 }
+
+/* What the effect covers: with a soft border as much more as the pixels it reads lie around, unless it takes the smallest of them. */
+static void neighbourhood_bounds(const struct neighbourhood *around, D2D1_RECT_L *bounds)
+{
+	if (rect_empty(bounds) || around->hard || (around->kind == NEIGHBOURS_MORPHOLOGY && !around->dilate))
+		return;
+	bounds->left = edge_moved(bounds->left, -around->right);
+	bounds->top = edge_moved(bounds->top, -around->bottom);
+	bounds->right = edge_moved(bounds->right, around->left);
+	bounds->bottom = edge_moved(bounds->bottom, around->top);
+}
+
+/* The pixel at a place of a plane; beyond it nothing, or its edge. */
+static const float *plane_pixel(const float *pixels, const D2D1_RECT_L *held, LONG x, LONG y, BOOL hard)
+{
+	static const float none[4];
+	if (x < held->left || x >= held->right || y < held->top || y >= held->bottom) {
+		if (!hard)
+			return none;
+		x = min(max(x, held->left), held->right - 1);
+		y = min(max(y, held->top), held->bottom - 1);
+	}
+	return pixels + ((size_t)(y - held->top) * rect_width(held) + (x - held->left)) * 4;
+}
+
+static void neighbourhood_pixel(const struct neighbourhood *around, const float *pixels, const D2D1_RECT_L *held, LONG x, LONG y, float *out)
+{
+	const float *own = plane_pixel(pixels, held, x, y, around->hard);
+	LONG column, row, tap;
+	int channel;
+	if (around->kind == NEIGHBOURS_LINE) {
+		const LONG reach = float_edge(3 * around->deviation, TRUE);
+		const struct placement straight = {{0}, SAMPLE_LINEAR, around->hard ? D2D1_BORDER_MODE_HARD : D2D1_BORDER_MODE_SOFT, FALSE};
+		float total = 0;
+		for (tap = -reach; tap <= reach; ++tap) {
+			const float weight = around->deviation > 0 ? fexp(-(float)(tap * tap) / (2 * around->deviation * around->deviation)) : 1;
+			float sum[4] = {0, 0, 0, 0};
+			sample_plane(pixels, held, &straight, (float)x + 0.5f + (float)tap * around->across, (float)y + 0.5f + (float)tap * around->down, sum);
+			for (channel = 0; channel < 4; ++channel)
+				out[channel] += sum[channel] * weight;
+			total += weight;
+		}
+		for (channel = 0; channel < 4; ++channel)
+			out[channel] /= total;
+		return;
+	}
+	if (around->kind == NEIGHBOURS_MORPHOLOGY)
+		memcpy(out, own, 4 * sizeof(float));
+	for (row = 0; row < (LONG)around->rows; ++row)
+		for (column = 0; column < (LONG)around->columns; ++column) {
+			const float *in = plane_pixel(pixels, held, x + column - around->left, y + row - around->top, around->hard);
+			for (channel = 0; channel < 4; ++channel)
+				if (around->kind == NEIGHBOURS_MORPHOLOGY)
+					out[channel] = around->dilate ? max(out[channel], in[channel]) : min(out[channel], in[channel]);
+				else
+					out[channel] += in[channel] * around->kernel[(size_t)row * around->columns + column];
+		}
+	for (channel = 0; around->kind == NEIGHBOURS_CONVOLUTION && channel < 4; ++channel) {
+		out[channel] = out[channel] / around->divisor + around->bias;
+		if (channel == 3 && around->keep_alpha)
+			out[channel] = own[3];
+		if (around->clamp)
+			out[channel] = clamp01(out[channel]);
+	}
+}
