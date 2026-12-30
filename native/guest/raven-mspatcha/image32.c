@@ -58,3 +58,97 @@ static void put_32(unsigned char *at, uint32_t value)
 	for (int index = 0; index < 4; index++)
 		at[index] = (unsigned char)(value >> (8 * index));
 }
+
+static int parse(struct image *image, unsigned char *data, size_t size)
+{
+	memset(image, 0, sizeof(*image));
+	image->source = image->target = data;
+	image->size = image->budget = size;
+	if (size < 64 || data[0] != 'M' || data[1] != 'Z')
+		return 0;
+	size_t header = get_32(data + 60);
+	if (header > size || size - header < 24 + 96 || memcmp(data + header, "PE\0\0", 4))
+		return 0;
+	size_t optional_size = get_16(data + header + 20);
+	image->stamp = header + 8;
+	image->optional = header + 24;
+	image->section_count = get_16(data + header + 6);
+	if (optional_size < 96 || optional_size > size - image->optional || get_16(data + image->optional) != 0x10b ||
+	    !image->section_count || image->section_count > sections_limit)
+		return 0;
+	size_t table = image->optional + optional_size;
+	if (image->section_count > (size - table) / 40)
+		return 0;
+	image->base = get_32(data + image->optional + 28);
+	image->image_size = get_32(data + image->optional + 56);
+	uint32_t directories = get_32(data + image->optional + 92);
+	image->directory_count = directories < (optional_size - 96) / 8 ? directories : (unsigned)((optional_size - 96) / 8);
+	for (unsigned index = 0; index < image->section_count; index++) {
+		const unsigned char *entry = data + table + 40 * index;
+		image->sections[index] = (struct section){ get_32(entry + 8), get_32(entry + 12), get_32(entry + 16), get_32(entry + 20),
+			get_32(entry + 36) };
+		if (image->sections[index].raw_size && (image->sections[index].raw > size ||
+			image->sections[index].raw_size > size - image->sections[index].raw))
+			return 0;
+	}
+	return 1;
+}
+
+static const struct section *section_at(const struct image *image, uint32_t rva)
+{
+	for (unsigned index = 0; index < image->section_count; index++)
+		if (rva >= image->sections[index].rva && rva - image->sections[index].rva < image->sections[index].raw_size)
+			return &image->sections[index];
+	return NULL;
+}
+
+/* Where length bytes at an RVA are in the file, or nowhere. */
+static size_t locate(const struct image *image, uint32_t rva, size_t length)
+{
+	const struct section *section = section_at(image, rva);
+	size_t offset = section ? section->raw + (size_t)(rva - section->rva) : rva < image->sections[0].rva ? rva : nowhere;
+	return offset <= image->size && length <= image->size - offset ? offset : nowhere;
+}
+
+/* The file offset of a data directory's contents, or nowhere when the image has none. */
+static size_t directory(const struct image *image, unsigned index, uint32_t *rva, uint32_t *size)
+{
+	if (index >= image->directory_count)
+		return nowhere;
+	const unsigned char *entry = image->source + image->optional + 96 + 8 * index;
+	*rva = get_32(entry);
+	*size = get_32(entry + 4);
+	return *size ? locate(image, *rva, 1) : nowhere;
+}
+
+static int by_value(const void *left, const void *right)
+{
+	uint32_t a = *(const uint32_t *)left, b = *(const uint32_t *)right;
+	return a < b ? -1 : a > b;
+}
+
+/* Lists where the relocation table says the image holds 32-bit addresses. */
+static enum image32_status read_sites(struct image *image)
+{
+	uint32_t rva, size;
+	size_t at = directory(image, directory_relocation, &rva, &size);
+	if (at == nowhere)
+		return image32_done;
+	size_t end = size < image->size - at ? at + size : image->size;
+	image->sites = malloc((end - at) / 2 * sizeof(*image->sites) + 1);
+	if (!image->sites)
+		return image32_no_memory;
+	while (end - at >= 8) {
+		uint32_t page = get_32(image->source + at), block = get_32(image->source + at + 4);
+		if (block < 8 || block > end - at)
+			break;
+		for (size_t entry = at + 8; entry + 2 <= at + block; entry += 2) {
+			unsigned value = get_16(image->source + entry);
+			if (value >> 12 == relocation_highlow)
+				image->sites[image->site_count++] = page + (value & 0xfff);
+		}
+		at += block;
+	}
+	qsort(image->sites, image->site_count, sizeof(image->sites[0]), by_value);
+	return image32_done;
+}
