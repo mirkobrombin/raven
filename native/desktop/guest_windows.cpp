@@ -175,3 +175,101 @@ bool NativeWindows::lend_frame(uint64_t handle, std::shared_ptr<ForeignSurface> 
 	surface->publish_frame();
 	return true;
 }
+
+void NativeWindows::present_stand_in(uint64_t handle)
+{
+	surface_dc(handle);
+	paint_child_frames(handle);
+	paint_scrollbars(handle);
+	const auto found = holders.find(handle);
+	const auto *window = std::as_const(objects).window(handle);
+	const auto *bitmap = window ? objects.bitmap(window->bitmap) : nullptr;
+	if (found == holders.end() || !bitmap)
+		return;
+	lend_frame(handle, found->second.surface, *bitmap, bitmap->pixels(), presenting);
+	tell_places(handle, found->second);
+}
+
+void NativeWindows::present_guest_popup(uint64_t handle, uint64_t holder, const DesktopBitmap &bitmap, std::span<const uint8_t> pixels)
+{
+	const auto place = std::as_const(objects).window(handle)->outer;
+	auto &popup = lent_popups[handle];
+	if (!lend_frame(handle, popup.surface, bitmap, pixels, presenting))
+		return;
+	const bool clear = clear_windows.contains(handle);
+	if (popup.holder == holder && popup.place == place && popup.clear == clear)
+		return;
+	popup.holder = holder;
+	popup.place = place;
+	popup.clear = clear;
+	std::vector<uint8_t> data;
+	pack(data, handle);
+	pack(data, place);
+	pack(data, uint32_t(clear));
+	tell_guest(holder, news_popup, data);
+}
+
+void NativeWindows::hide_guest_popup(uint64_t handle)
+{
+	const auto found = lent_popups.find(handle);
+	if (found == lent_popups.end())
+		return;
+	std::vector<uint8_t> data;
+	pack(data, handle);
+	pack(data, DesktopRect{});
+	pack(data, uint32_t(0));
+	tell_guest(found->second.holder, news_popup, data);
+	lent_popups.erase(found);
+	withdraw_drawing(handle, uint32_t(::getpid()));
+}
+
+void NativeWindows::tell_places(uint64_t handle, Holder &holder)
+{
+	const auto *window = std::as_const(objects).window(handle);
+	std::vector<GuestPlace> places;
+	for (const auto child : objects.child_windows(handle))
+		if (const auto *record = std::as_const(objects).window(child); record->visible && !empty(record->outer))
+			places.push_back({child, moved(record->outer, -window->x, -window->y)});
+	if (places == holder.told)
+		return;
+	std::vector<uint8_t> data;
+	for (const auto &place : places)
+		pack(data, place);
+	tell_guest(handle, news_places, data);
+	holder.told = std::move(places);
+}
+
+// Lays a guest's part of the pixels its process drew over the holder's client area into the frame of the holder's root, inside every
+// window that holds it.
+void NativeWindows::lay_guest(uint64_t holder, const DesktopRect &place, const uint8_t *pixels, uint32_t width, uint32_t height)
+{
+	const auto *window = std::as_const(objects).window(holder);
+	const auto root = objects.window_root(holder);
+	if (!window || !root || !objects.window_visible(holder))
+		return;
+	surface_dc(root);
+	const auto *top = std::as_const(objects).window(root);
+	window = std::as_const(objects).window(holder);
+	const auto *bitmap = top ? objects.bitmap(top->bitmap) : nullptr;
+	if (!window || !bitmap || !bitmap->shared)
+		return;
+	auto area = moved(common(place, {0, 0, int32_t(width), int32_t(height)}), window->x, window->y);
+	for (auto above = holder; above;) {
+		const auto *outer = std::as_const(objects).window(above);
+		area = common(area, client_of(*outer));
+		above = outer->parent;
+	}
+	area = common(area, moved({0, 0, int32_t(bitmap->width), int32_t(bitmap->height)}, top->outer.left, top->outer.top));
+	if (empty(area))
+		return;
+	const size_t stride = size_t(bitmap->width) * 4, columns = size_t(area.right - area.left);
+	auto target = bitmap->shared->data();
+	for (int32_t row = area.top; row < area.bottom; ++row) {
+		auto *line = target + size_t(row - top->outer.top) * stride + size_t(area.left - top->outer.left) * 4;
+		std::memcpy(line, pixels + (size_t(row - window->y) * width + size_t(area.left - window->x)) * 4, columns * 4);
+		for (size_t column = 0; column < columns; ++column)
+			line[column * 4 + 3] = 0xff;
+	}
+	dirty_roots.insert(root);
+	dirty_whole.insert(root);
+}
