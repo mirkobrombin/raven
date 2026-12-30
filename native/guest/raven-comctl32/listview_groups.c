@@ -138,3 +138,79 @@ void groups_release(list_groups *groups)
 	HeapFree(GetProcessHeap(), 0, groups->at);
 	ZeroMemory(groups, sizeof(*groups));
 }
+
+int group_header_height(int font_height, BOOL themed)
+{
+	return label_top + font_height + (themed ? 4 : 12);
+}
+
+RECT group_fold_box(const RECT *area)
+{
+	int middle = (area->top + area->bottom) / 2;
+	RECT box = {area->right - label_left - fold_size, middle - fold_size / 2, area->right - label_left, middle + fold_size / 2 + 1};
+	return box;
+}
+
+static void fill(HDC dc, int left, int top, int right, int bottom, COLORREF color)
+{
+	RECT area = {left, top, right, bottom};
+	HBRUSH brush = CreateSolidBrush(color);
+	FillRect(dc, &area, brush);
+	DeleteObject(brush);
+}
+
+static COLORREF between(COLORREF from, COLORREF to, int part, int whole)
+{
+	return RGB(GetRValue(from) + (GetRValue(to) - GetRValue(from)) * part / whole, GetGValue(from) + (GetGValue(to) - GetGValue(from)) * part / whole,
+		GetBValue(from) + (GetBValue(to) - GetBValue(from)) * part / whole);
+}
+
+/* An arrow head that points down over an open group and right at a folded one. */
+static void draw_fold(HDC dc, const RECT *box, BOOL folded, COLORREF color)
+{
+	for (int step = 0; step < fold_size / 2 + 1; step++) {
+		if (folded)
+			fill(dc, box->left + 2 + step, box->top + step, box->left + 3 + step, box->bottom - step, color);
+		else
+			fill(dc, box->left + step, box->top + 2 + step, box->right - step, box->top + 3 + step, color);
+	}
+}
+
+void group_draw(const list_group *group, HDC dc, const RECT *area, HFONT font, int font_height, BOOL themed, COLORREF back)
+{
+	const COLORREF ink = themed ? RGB(0, 51, 153) : GetSysColor(COLOR_WINDOWTEXT);
+	const WCHAR *text = group->header ? group->header : L"";
+	RECT label = {area->left + label_left, area->top + label_top, area->right - label_left, area->top + label_top + font_height};
+	HFONT bold = NULL;
+	LOGFONTW look;
+	SIZE size;
+
+	/* The classic header is bold; the themed one has the list's own weight. */
+	if (!themed && GetObjectW(font, sizeof(look), &look)) {
+		look.lfWeight = FW_BOLD;
+		bold = CreateFontIndirectW(&look);
+	}
+	HGDIOBJ old = SelectObject(dc, bold ? bold : font);
+	if (group->state & LVGS_COLLAPSIBLE) {
+		const RECT box = group_fold_box(area);
+		draw_fold(dc, &box, (group->state & LVGS_COLLAPSED) != 0, ink);
+		label.right = box.left - rule_gap;
+	}
+	GetTextExtentPoint32W(dc, text, lstrlenW(text), &size);
+	SetTextColor(dc, ink);
+	DrawTextW(dc, text, -1, &label, DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS |
+		(group->align & LVGA_HEADER_CENTER ? DT_CENTER : group->align & LVGA_HEADER_RIGHT ? DT_RIGHT : DT_LEFT));
+	SelectObject(dc, old);
+	if (bold)
+		DeleteObject(bold);
+
+	if (themed) {
+		int middle = (label.top + label.bottom) / 2, start = label.left + size.cx + rule_gap;
+		if (!(group->align & (LVGA_HEADER_CENTER | LVGA_HEADER_RIGHT)) && start < label.right)
+			fill(dc, start, middle, label.right, middle + 1, RGB(178, 193, 224));
+		return;
+	}
+	for (int at = 0; at < fade_length; at += fade_step)
+		fill(dc, area->left + at, label.bottom + rule_gap, area->left + at + fade_step, label.bottom + rule_gap + 1,
+			between(GetSysColor(COLOR_GRADIENTACTIVECAPTION), back, at, fade_length));
+}
