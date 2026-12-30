@@ -85,3 +85,50 @@ static HANDLE sixth_version(void)
 	return made;
 }
 
+/* The group of A, B and C over that of D; the names are the order in which the items came. */
+static int check_rows(void)
+{
+	enum { d, c, b, a, early };
+	add_item(L"Early", 10);
+	if (add_group(-1, 10, L"First") != 0 || add_group(-1, 30, L"Empty") != 1 || add_group(1, 20, L"Second") != 1 || add_group(-1, 20, L"Again") != -1)
+		return 3;
+	add_item(L"A", 10);
+	add_item(L"B", 10);
+	add_item(L"C", 10);
+	add_item(L"D", 20);
+	row = top_of(b) - top_of(a);
+	row = row < 0 ? -row : row;
+	if (tell(LVM_ENABLEGROUPVIEW, TRUE, 0) != 1 || tell(LVM_ENABLEGROUPVIEW, TRUE, 0) || !tell(LVM_ISGROUPVIEWENABLED, 0, 0))
+		return 4;
+	const RECT label = group_area(10, LVGGR_LABEL), over = group_area(10, LVGGR_HEADER);
+	const int font = label.bottom - label.top;
+	header = over.bottom;
+	if (label.left != 10 || label.top != 2 || over.top || (header != font + 6 && header != font + 14))
+		return 5;
+	if (top_of(a) != header || top_of(b) != header + row || top_of(c) != header + 2 * row || top_of(d) != 2 * header + 3 * row + 3)
+		return 6;
+	/* An item that came before its group stays in none: it has no place, and the question for it leaves the point as it was. */
+	POINT at = {77, 88};
+	if (top_of(early) != -1 || !tell(LVM_GETITEMPOSITION, early, (LPARAM)&at) || at.x != 77 || at.y != 88)
+		return 7;
+	const RECT second = group_area(20, LVGGR_GROUP), empty = group_area(30, LVGGR_GROUP);
+	if (second.top != top_of(d) - header || second.bottom != top_of(d) + row + 3 || empty.top != second.bottom || empty.bottom != empty.top + header)
+		return 8;
+	if (tell(LVM_GETNEXTITEM, a, LVNI_BELOW) != b || tell(LVM_GETNEXTITEM, c, LVNI_BELOW) != d || tell(LVM_GETNEXTITEM, d, LVNI_BELOW) != -1)
+		return 9;
+	tell(LVM_SORTITEMSEX, 0, (LPARAM)by_index);
+	return top_of(c) != header || top_of(b) != header + row || top_of(a) != header + 2 * row ? 10 : 0;
+}
+
+/* The line under or beside a name, as the window shows it. */
+static BOOL line_drawn(void)
+{
+	const RECT area = group_area(20, LVGGR_HEADER), label = group_area(20, LVGGR_LABEL);
+	const BOOL themed = area.bottom - label.bottom == 4;
+	UpdateWindow(list);
+	HDC dc = GetDC(list);
+	const COLORREF seen = themed ? GetPixel(dc, area.right - 12, (label.top + label.bottom) / 2) : GetPixel(dc, 0, label.bottom + 5);
+	ReleaseDC(list, dc);
+	return seen == (themed ? RGB(178, 193, 224) : GetSysColor(COLOR_GRADIENTACTIVECAPTION));
+}
+
