@@ -184,7 +184,7 @@ void NativeWindows::menu_render_modern(MenuPopup &popup, const DesktopMenu &menu
 void NativeWindows::menu_open_popup(uint64_t menu_handle, uint64_t parent, int32_t x, int32_t y)
 {
 	const auto *menu = objects.menu(menu_handle);
-	if (!menu || !presentation.popup)
+	if (!menu || (!presentation.popup && !menu_on_holder(parent)))
 		throw uint32_t(120);
 	if (popups.size() >= 8)
 		throw uint32_t(120);
@@ -228,14 +228,15 @@ void NativeWindows::menu_open_popup(uint64_t menu_handle, uint64_t parent, int32
 
 void NativeWindows::menu_show_popup(const MenuPopup &popup)
 {
-	presentation.popup(popup.handle, popup.parent, popup.x, popup.y, uint32_t(popup.width), uint32_t(popup.height), popup.pixels);
+	if (!lend_menu(popup))
+		presentation.popup(popup.handle, popup.parent, popup.x, popup.y, uint32_t(popup.width), uint32_t(popup.height), popup.pixels);
 }
 
 void NativeWindows::menu_drop_popup()
 {
 	const auto handle = popups.back().handle;
 	popups.pop_back();
-	if (presentation.remove)
+	if (!take_back_menu(handle) && presentation.remove)
 		presentation.remove(handle);
 }
 
@@ -415,6 +416,8 @@ void NativeWindows::system_menu_open(uint64_t window, int32_t x, int32_t y)
 // What a thread does over and over while a menu it tracks is open.
 void NativeWindows::serve_menu_loop()
 {
+	import_foreign_posts();
+	answer_foreign_sends();
 	serve_sent();
 	flush_dirty();
 	deliver_pending();
@@ -513,9 +516,10 @@ uint64_t NativeWindows::track_popup_menu(uint64_t menu, uint32_t flags, int32_t 
 	tracked_command = 0;
 	try {
 		menu_open_popup(menu, root, x - top->outer.left, y - top->outer.top);
-		while (!popups.empty()) {
+		// The menu goes with the window it belongs to.
+		while (!popups.empty() && std::as_const(objects).window(window)) {
 			serve_menu_loop();
-			if (!presentation.poll)
+			if (!presentation.poll && lent_menus.empty())
 				break;
 		}
 	} catch (...) {

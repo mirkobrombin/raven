@@ -362,6 +362,14 @@ private:
 	// title; 0 when none.
 	uint64_t foreign_child(uint64_t parent, const std::u16string &class_name, bool titled, const std::u16string &title) const;
 	std::map<uint64_t,uint32_t> foreign_frames;
+	struct MenuPopup {
+		uint64_t handle,menu,parent;
+		int32_t x,y,width,height;
+		std::vector<DesktopRect> items;
+		std::optional<size_t> highlight;
+		std::vector<uint8_t> pixels;
+		uint32_t dpi=96;
+	};
 	// Windows of one process inside, or owned by, a window of another (guest_windows.cpp). In the guest's process: the windows of other
 	// processes that hold its own, with what they were last told, and the popups they show for it.
 	struct GuestPlace {
@@ -373,6 +381,8 @@ private:
 	std::map<uint64_t,Holder> holders;
 	struct LentPopup { std::shared_ptr<ForeignSurface> surface; uint64_t holder=0; DesktopRect place{}; bool clear=false; };
 	std::map<uint64_t,LentPopup> lent_popups;
+	// The drop-down menus of a guest, which the holder shows as it does its popups, and the holder of each.
+	std::map<uint64_t,LentPopup> lent_menus;
 	// The windows whose pixels carry their own alpha, as UpdateLayeredWindow gives them.
 	std::set<uint64_t> clear_windows;
 	// The guests whose holder was destroyed, for their threads to destroy.
@@ -406,6 +416,11 @@ private:
 		std::optional<DesktopRect> part);
 	void present_guest_popup(uint64_t handle,uint64_t holder,const DesktopBitmap &bitmap,std::span<const uint8_t> pixels);
 	void hide_guest_popup(uint64_t handle);
+	// The holder that shows a menu opening on this window or on this menu; 0 where the menu is shown by this process.
+	uint64_t menu_on_holder(uint64_t parent) const;
+	// False for a menu, or the number of one, that no holder shows.
+	bool lend_menu(const MenuPopup &popup);
+	bool take_back_menu(uint64_t handle);
 	void tell_places(uint64_t handle,Holder &holder);
 	void tell_guest(uint64_t window,uint64_t news,const std::vector<uint8_t> &data);
 	void tell_focus(uint64_t handle);
@@ -759,14 +774,6 @@ private:
 	// The caption button under the pointer, which the Windows 11 frame lights up.
 	uint64_t hovered_frame_hit=0,hovered_frame_window=0;
 	void hover_frame(uint64_t window,uint64_t hit);
-	struct MenuPopup {
-		uint64_t handle,menu,parent;
-		int32_t x,y,width,height;
-		std::vector<DesktopRect> items;
-		std::optional<size_t> highlight;
-		std::vector<uint8_t> pixels;
-		uint32_t dpi=96;
-	};
 	// Open drop-downs, outermost first; handles live in their own range so they never collide with window handles.
 	std::vector<MenuPopup> popups;
 	uint64_t next_popup=0x7b000000;

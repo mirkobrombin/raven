@@ -702,7 +702,8 @@ uint32_t NativeWindows::input_thread(const DesktopEvent &event) const
 	for (size_t depth=0;depth<popups.size();++depth) {
 		const auto found=std::find_if(popups.begin(),popups.end(),[&](const MenuPopup &popup) { return popup.handle==window; });
 		if (found==popups.end()) break;
-		window=found->parent;
+		// The window a menu of another process's guest opened on is that process's, but the menu is the guest's.
+		window=holders.contains(found->parent) ? open_menu_window : found->parent;
 	}
 	return owner(window);
 }

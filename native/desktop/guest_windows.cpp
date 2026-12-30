@@ -31,6 +31,8 @@ enum GuestNews : uint64_t {
 	news_typed,
 	// Posted to any window of another process: SetWindowPos and ShowWindow. Sent to one: SetParent, with the new parent.
 	news_place, news_show, news_adopt,
+	// Posted to the holder's window: a drop-down menu of a guest.
+	news_menu,
 };
 
 template<class T> void pack(std::vector<uint8_t> &data, const T &value)
@@ -54,10 +56,21 @@ struct Unpacker {
 	size_t left() const { return data.size() - at; }
 };
 
+// A menu a guest shows, changed or, without a size, closed: its number in the guest's process, the guest, and its place on the surface of
+// `parent`: the holder's client area, a popup of the guest's, or the menu it opens from.
+struct PackedMenu {
+	uint64_t menu = 0, guest = 0, parent = 0;
+	int32_t x = 0, y = 0, width = 0, height = 0;
+};
+
+uint64_t menu_key(uint32_t process_id, uint64_t menu) { return uint64_t(process_id) << 32 | uint32_t(menu); }
+
 struct PackedEvent {
 	uint64_t wparam = 0, lparam = 0;
 	uint32_t kind = 0, message = 0, held = 0, keymap = 0;
 	int32_t x = 0, y = 0;
+	// The menu the event is for, by its number.
+	uint64_t menu = 0;
 };
 
 DesktopRect client_of(const DesktopWindow &window)
@@ -356,6 +369,46 @@ void NativeWindows::take_popup(uint64_t holder, uint32_t process_id, const std::
 	guests[handle] = {holder, process_id, place, true, 0};
 	// Its process learns from here on where the holder is, as it does for a guest inside it.
 	guest_drawings.try_emplace({holder, process_id});
+}
+
+uint64_t NativeWindows::menu_on_holder(uint64_t parent) const
+{
+	if (holders.contains(parent))
+		return parent;
+	if (const auto menu = lent_menus.find(parent); menu != lent_menus.end())
+		return menu->second.holder;
+	const auto popup = lent_popups.find(parent);
+	return popup != lent_popups.end() ? popup->second.holder : 0;
+}
+
+bool NativeWindows::lend_menu(const MenuPopup &popup)
+{
+	const auto holder = menu_on_holder(popup.parent);
+	if (!holder)
+		return false;
+	auto &lent = lent_menus[popup.handle];
+	if (!lend_frame(popup.handle, lent.surface, uint32_t(popup.width), uint32_t(popup.height), popup.pixels, std::nullopt) || lent.holder)
+		return true;
+	lent.holder = holder;
+	const auto guest = guest_of(open_menu_window);
+	std::vector<uint8_t> data;
+	pack(data, PackedMenu{popup.handle, guest ? guest : open_menu_window,
+		lent_menus.contains(popup.parent) ? menu_key(uint32_t(::getpid()), popup.parent) : popup.parent, popup.x, popup.y, popup.width, popup.height});
+	tell_guest(holder, news_menu, data);
+	return true;
+}
+
+bool NativeWindows::take_back_menu(uint64_t handle)
+{
+	const auto found = lent_menus.find(handle);
+	if (found == lent_menus.end())
+		return false;
+	std::vector<uint8_t> data;
+	pack(data, PackedMenu{handle});
+	tell_guest(found->second.holder, news_menu, data);
+	lent_menus.erase(found);
+	withdraw_drawing(handle, uint32_t(::getpid()));
+	return true;
 }
 
 // A guest that is gone holds neither the pointer nor the keyboard.
@@ -662,7 +715,12 @@ void NativeWindows::take_guest_event(uint64_t guest, const std::vector<uint8_t> 
 		event.window = event.lparam ? event.window : 0;
 	else if (event.kind == DesktopEventKind::key || event.kind == DesktopEventKind::modifiers || event.kind == DesktopEventKind::keymap)
 		event.window = 0;
-	else
+	else if (packed.menu) {
+		// The menu may have closed since.
+		if (!lent_menus.contains(packed.menu))
+			return;
+		event.window = packed.menu;
+	} else
 		pointer_holder = holder_of(guest);
 	note_arrival(event);
 	publish_async_keys();
