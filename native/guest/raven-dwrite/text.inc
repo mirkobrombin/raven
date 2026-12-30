@@ -50,6 +50,9 @@ typedef struct {
 	/* Whether each character is underlined or struck through, and what the program gave to draw it with. */
 	BYTE *decorations;
 	IUnknown **effects;
+	/* The font each character is shown with when its own has no glyph for it, or when the program gave the fonts to choose from. */
+	IDWriteFontFace **stand_ins;
+	float *stand_in_scales;
 	DWRITE_FONT_STRETCH stretch;
 	DWRITE_TEXT_ALIGNMENT alignment;
 	DWRITE_PARAGRAPH_ALIGNMENT paragraph;
@@ -160,6 +163,16 @@ static HRESULT STDMETHODCALLTYPE tl_query(IDWriteTextLayout *self, REFIID iid, v
 	return no_interface(iid);
 }
 static ULONG STDMETHODCALLTYPE tl_add_ref(IDWriteTextLayout *self) { return (ULONG)InterlockedIncrement(&LAYOUT_OF(self)->refs); }
+static void drop_stand_ins(TextLayout *layout)
+{
+	UINT32 index;
+	for (index = 0; index < layout->length; ++index) {
+		if (layout->stand_ins[index])
+			IDWriteFontFace_Release(layout->stand_ins[index]);
+		layout->stand_ins[index] = NULL;
+	}
+}
+
 static ULONG STDMETHODCALLTYPE tl_release(IDWriteTextLayout *self)
 {
 	TextLayout *layout = LAYOUT_OF(self);
@@ -181,6 +194,10 @@ static ULONG STDMETHODCALLTYPE tl_release(IDWriteTextLayout *self)
 		for (index = 0; layout->effects && index < layout->length; ++index)
 			if (layout->effects[index])
 				IUnknown_Release(layout->effects[index]);
+		if (layout->stand_ins)
+			drop_stand_ins(layout);
+		FREE(layout->stand_ins);
+		FREE(layout->stand_in_scales);
 		FREE(layout->effects);
 		FREE(layout->decorations);
 		FREE(layout->families);
@@ -378,7 +395,7 @@ static const InlineSpan *span_at(const TextLayout *layout, UINT32 position)
 static BOOL same_settings(const TextLayout *layout, UINT32 one, UINT32 other)
 {
 	return layout->sizes[one] == layout->sizes[other] && layout->weights[one] == layout->weights[other] && layout->styles[one] == layout->styles[other] &&
-		layout->decorations[one] == layout->decorations[other] && layout->effects[one] == layout->effects[other] &&
+		layout->stand_ins[one] == layout->stand_ins[other] && layout->decorations[one] == layout->decorations[other] && layout->effects[one] == layout->effects[other] &&
 		(family_at(layout, one) == family_at(layout, other) || wequal_fold(family_at(layout, one), family_at(layout, other))) &&
 		span_at(layout, one) == span_at(layout, other);
 }
@@ -543,7 +560,11 @@ static BOOL build_run(TextLayout *layout, UINT32 start, UINT32 end, TextRun *run
 	run->start = start;
 	run->length = end - start;
 	run->size = layout->sizes[start];
-	run->face = face_for(family_at(layout, start), (DWRITE_FONT_WEIGHT)layout->weights[start], layout->stretch, (DWRITE_FONT_STYLE)layout->styles[start]);
+	if ((run->face = layout->stand_ins[start])) {
+		IDWriteFontFace_AddRef(run->face);
+		run->size *= layout->stand_in_scales[start];
+	} else
+		run->face = face_for(family_at(layout, start), (DWRITE_FONT_WEIGHT)layout->weights[start], layout->stretch, (DWRITE_FONT_STYLE)layout->styles[start]);
 	if (!run->face)
 		return FALSE;
 	if ((span = span_at(layout, start))) {
@@ -1361,6 +1382,7 @@ static HRESULT STDMETHODCALLTYPE f1_set_fallback(IDWriteTextLayout *self, IDWrit
 	if (layout->fallback)
 		IDWriteFontFallback_Release(layout->fallback);
 	layout->fallback = fallback;
+	layout->dirty = TRUE;
 	return S_OK;
 }
 static HRESULT STDMETHODCALLTYPE f1_get_fallback(IDWriteTextLayout *self, IDWriteFontFallback **fallback)
@@ -1636,8 +1658,10 @@ static TextLayout *make_layout(const WCHAR *text, UINT32 length, const WCHAR *fa
 	layout->families = ALLOC((length + 1) * sizeof(WCHAR *));
 	layout->decorations = ALLOC(length + 1);
 	layout->effects = ALLOC((length + 1) * sizeof(IUnknown *));
+	layout->stand_ins = ALLOC((length + 1) * sizeof(IDWriteFontFace *));
+	layout->stand_in_scales = ALLOC((length + 1) * sizeof(float));
 	if (!layout->text || !layout->family || !layout->locale || !layout->sizes || !layout->weights || !layout->styles || !layout->families || !layout->decorations ||
-		!layout->effects) {
+		!layout->effects || !layout->stand_ins || !layout->stand_in_scales) {
 		tl_release((IDWriteTextLayout *)layout);
 		return NULL;
 	}
