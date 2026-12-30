@@ -409,7 +409,8 @@ struct WaylandPresentation::State {
 #ifdef RAVEN_WAYLAND_VIEWPORTER
 			picture_cursor->shrink(viewporter,density_of(pointer_window));
 #endif
-			picture_cursor->show(pointer,enter_serial,cursor_picture);
+			picture_cursor->show([this](uint32_t serial,wl_surface *surface,int32_t x,int32_t y) { wl_pointer_set_cursor(pointer,serial,surface,x,y); },
+				enter_serial,cursor_picture);
 			return;
 		}
 		if (picture_cursor) picture_cursor->release();

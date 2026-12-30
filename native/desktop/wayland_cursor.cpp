@@ -75,7 +75,7 @@ void WaylandCursor::present(size_t index)
 	const auto &frame = picture->frames[index];
 	// Asking again moves the hot spot, which can differ between the frames.
 	const auto units = [this](uint32_t pixels) { return density == 1 ? int32_t(pixels) : int32_t(std::lround(pixels / density)); };
-	wl_pointer_set_cursor(pointer, serial, surface, units(frame.hotspot_x), units(frame.hotspot_y));
+	attach(serial, surface, units(frame.hotspot_x), units(frame.hotspot_y));
 #ifdef RAVEN_WAYLAND_VIEWPORTER
 	if (viewport)
 		wp_viewport_set_destination(viewport, std::max(units(frame.width), 1), std::max(units(frame.height), 1));
@@ -99,7 +99,7 @@ void WaylandCursor::shrink(wp_viewporter *viewporter, double wanted)
 }
 #endif
 
-void WaylandCursor::show(wl_pointer *shown_on, uint32_t arrival, std::shared_ptr<const CursorPicture> shown)
+void WaylandCursor::show(Attach shown_on, uint32_t arrival, std::shared_ptr<const CursorPicture> shown)
 {
 	const std::lock_guard hold(mutex);
 	if (!surface)
@@ -110,7 +110,7 @@ void WaylandCursor::show(wl_pointer *shown_on, uint32_t arrival, std::shared_ptr
 		make_buffers(*shown);
 		picture = std::move(shown);
 	}
-	pointer = shown_on;
+	attach = std::move(shown_on);
 	serial = arrival;
 	++generation;
 	present(0);
@@ -125,9 +125,9 @@ void WaylandCursor::show(wl_pointer *shown_on, uint32_t arrival, std::shared_ptr
 void WaylandCursor::release()
 {
 	const std::lock_guard hold(mutex);
-	if (!pointer)
+	if (!attach)
 		return;
-	pointer = nullptr;
+	attach = nullptr;
 	++generation;
 	changed.notify_all();
 }
@@ -137,7 +137,7 @@ void WaylandCursor::animate(std::unique_lock<std::mutex> &hold)
 	while (!ending) {
 		const auto moving = generation;
 		const auto gone = [&] { return ending || generation != moving; };
-		if (!pointer || picture->frames.size() < 2) {
+		if (!attach || picture->frames.size() < 2) {
 			changed.wait(hold, gone);
 			continue;
 		}

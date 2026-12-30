@@ -4,6 +4,7 @@
 
 #include <condition_variable>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -12,7 +13,6 @@
 struct wl_buffer;
 struct wl_compositor;
 struct wl_display;
-struct wl_pointer;
 struct wl_shm;
 struct wl_surface;
 struct wp_viewport;
@@ -29,8 +29,10 @@ public:
 	WaylandCursor(const WaylandCursor &) = delete;
 	WaylandCursor &operator=(const WaylandCursor &) = delete;
 
+	// Gives a pointer or a pen the surface that is its cursor, with the serial of its arrival and the hot spot.
+	using Attach = std::function<void(uint32_t serial, wl_surface *surface, int32_t x, int32_t y)>;
 	// Shows a cursor from the pointer's arrival with that serial on; throws std::runtime_error when its buffers cannot be made.
-	void show(wl_pointer *pointer, uint32_t serial, std::shared_ptr<const CursorPicture> picture);
+	void show(Attach attach, uint32_t serial, std::shared_ptr<const CursorPicture> picture);
 #ifdef RAVEN_WAYLAND_VIEWPORTER
 	// How many pixels of the cursors shown from now on are one of the compositor's units.
 	void shrink(wp_viewporter *viewporter, double density);
@@ -52,7 +54,7 @@ private:
 	wl_surface *surface = nullptr;
 	wp_viewport *viewport = nullptr;
 	double density = 1;
-	wl_pointer *pointer = nullptr;
+	Attach attach;
 	uint32_t serial = 0;
 	std::shared_ptr<const CursorPicture> picture;
 	// One for each frame. Their pixels never change, so a frame shows again without waiting for its buffer's release.
