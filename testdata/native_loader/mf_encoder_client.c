@@ -101,8 +101,8 @@ static int find_encoder(void)
 	UINT32 count = 0;
 	CHECK(MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER, &input, &output, &list, &count) == S_OK && count);
 	CHECK(IMFActivate_ActivateObject(list[0], &IID_IMFTransform, (void **)&transform) == S_OK);
-	while (count)
-		IMFActivate_Release(list[--count]);
+	while (count--)
+		IMFActivate_Release(list[count]);
 	CoTaskMemFree(list);
 	return 0;
 }
