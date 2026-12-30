@@ -212,6 +212,8 @@ private:
 	size_t offset = 0;
 };
 
+// Numbers of a CRYPT_INTEGER_BLOB, least significant byte first, are the same when they differ in leading zeros alone.
+bool same_number(std::vector<uint8_t> first, std::vector<uint8_t> second);
 // CRYPT_KEY_PROV_INFO: the container and the provider of a certificate's private key, their type and flags, and which of its keys it is.
 struct KeyProvider {
 	std::u16string container, provider;

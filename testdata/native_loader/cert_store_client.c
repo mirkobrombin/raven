@@ -205,6 +205,33 @@ static void check_given(const CERT_CONTEXT *certificate)
 	CHECK(CertCloseStore(links, 0) && CertCloseStore(store, 0));
 }
 
+/* A signer's serial number keeps the zero byte that a number with its highest bit set is encoded with, and finds the certificate the same. */
+static void check_finding(const CERT_CONTEXT *certificate)
+{
+	BYTE serial[64] = {0};
+	CERT_INFO wanted = {0};
+	CERT_ID named = {CERT_ID_ISSUER_SERIAL_NUMBER};
+	const CERT_CONTEXT *found;
+	HCERTSTORE store = CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, 0, NULL);
+	DWORD at;
+
+	CHECK(CertAddCertificateContextToStore(store, certificate, CERT_STORE_ADD_ALWAYS, NULL));
+	wanted.Issuer = certificate->pCertInfo->Issuer;
+	for (at = 0; at < certificate->pCertInfo->SerialNumber.cbData; ++at)
+		serial[at] = certificate->pCertInfo->SerialNumber.pbData[at];
+	wanted.SerialNumber.cbData = at + 1;
+	wanted.SerialNumber.pbData = serial;
+	CHECK((found = CertFindCertificateInStore(store, X509_ASN_ENCODING, 0, CERT_FIND_SUBJECT_CERT, &wanted, NULL)));
+	CertFreeCertificateContext(found);
+	named.IssuerSerialNumber.Issuer = wanted.Issuer;
+	named.IssuerSerialNumber.SerialNumber = wanted.SerialNumber;
+	CHECK((found = CertFindCertificateInStore(store, X509_ASN_ENCODING, 0, CERT_FIND_CERT_ID, &named, NULL)));
+	CertFreeCertificateContext(found);
+	serial[at] = 1;
+	CHECK(!CertFindCertificateInStore(store, X509_ASN_ENCODING, 0, CERT_FIND_SUBJECT_CERT, &wanted, NULL));
+	CertCloseStore(store, 0);
+}
+
 static void check_saving(const CERT_CONTEXT *certificate, const CRL_CONTEXT *list)
 {
 	static BYTE bytes[16384], element[8192];
@@ -457,6 +484,7 @@ int raven_entry(void)
 	check_adding(certificate, older, newer);
 	check_issuer(certificate, older);
 	check_given(certificate);
+	check_finding(certificate);
 	check_saving(certificate, older);
 	check_system_stores(certificate, older);
 	check_uses(certificate);

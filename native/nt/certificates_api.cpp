@@ -14,6 +14,14 @@
 
 namespace raven {
 
+bool same_number(std::vector<uint8_t> first, std::vector<uint8_t> second)
+{
+	for (auto *number : {&first, &second})
+		while (number->size() > 1 && !number->back())
+			number->pop_back();
+	return first == second;
+}
+
 namespace {
 
 constexpr uint32_t error_invalid_handle = 6, error_invalid_parameter = 87,
@@ -75,15 +83,6 @@ uint64_t find_extension(ApiCall &call, const std::string &name, uint32_t count, 
 			return at;
 	}
 	return 0;
-}
-
-// Numbers of a CRYPT_INTEGER_BLOB, least significant byte first, are the same when they differ in leading zeros alone.
-bool same_number(std::vector<uint8_t> first, std::vector<uint8_t> second)
-{
-	for (auto *number : {&first, &second})
-		while (number->size() > 1 && !number->back())
-			number->pop_back();
-	return first == second;
 }
 
 std::vector<std::string> use_names(const EXTENDED_KEY_USAGE *uses)
