@@ -244,3 +244,75 @@ static HRESULT compressor_convert(converter *self, IMediaSample *sample)
 /* ---- IAMVfwCompressDialogs: the codec's own settings ---- */
 
 static HRESULT codec_ready(const compressor *self) { return !self->codec ? E_UNEXPECTED : self->base.filter.state != State_Stopped ? VFW_E_NOT_STOPPED : S_OK; }
+
+static HRESULT WINAPI dialogs_show(IAMVfwCompressDialogs *self, int which, HWND window)
+{
+	const compressor *const mine = of_dialogs(self);
+	const HRESULT status = codec_ready(mine);
+	if (!mine->codec)
+		return status;
+	switch (which) {
+	case VfwCompressDialog_QueryConfig:
+		return ICQueryConfigure(mine->codec) ? S_OK : S_FALSE;
+	case VfwCompressDialog_QueryAbout:
+		return ICQueryAbout(mine->codec) ? S_OK : S_FALSE;
+	case VfwCompressDialog_Config:
+		return FAILED(status) ? status : ICConfigure(mine->codec, window) == ICERR_OK ? S_OK : E_FAIL;
+	case VfwCompressDialog_About:
+		return ICAbout(mine->codec, window) == ICERR_OK ? S_OK : E_FAIL;
+	default:
+		return E_INVALIDARG;
+	}
+}
+
+/* Without a place for it the state only says how large it is. */
+static HRESULT WINAPI dialogs_state(IAMVfwCompressDialogs *self, void *state, int *size)
+{
+	const compressor *const mine = of_dialogs(self);
+	if (!size)
+		return E_POINTER;
+	if (!mine->codec)
+		return E_UNEXPECTED;
+	const LRESULT done = ICSendMessage(mine->codec, ICM_GETSTATE, (DWORD_PTR)state, state ? *size : 0);
+	if (done < 0)
+		return E_FAIL;
+	if (!state)
+		*size = (int)done;
+	return S_OK;
+}
+
+static HRESULT WINAPI dialogs_set_state(IAMVfwCompressDialogs *self, void *state, int size)
+{
+	const compressor *const mine = of_dialogs(self);
+	const HRESULT status = codec_ready(mine);
+	if (FAILED(status))
+		return status;
+	return ICSendMessage(mine->codec, ICM_SETSTATE, (DWORD_PTR)state, size) > 0 || !state ? S_OK : E_FAIL;
+}
+
+static HRESULT WINAPI dialogs_send(IAMVfwCompressDialogs *self, int message, LONG first, LONG second)
+{
+	const compressor *const mine = of_dialogs(self);
+	return mine->codec ? (HRESULT)ICSendMessage(mine->codec, message, (DWORD_PTR)first, (DWORD_PTR)second) : E_UNEXPECTED;
+}
+
+static IAMVfwCompressDialogsVtbl dialogs_table = {dialogs_query, dialogs_reference, dialogs_release, dialogs_show, dialogs_state, dialogs_set_state, dialogs_send};
+
+/* ---- IAMVideoCompression, on the output pin ---- */
+
+static HRESULT WINAPI settings_set_keys(IAMVideoCompression *self, LONG rate) { return of_settings(self)->key_rate = rate, S_OK; }
+static HRESULT WINAPI settings_keys(IAMVideoCompression *self, LONG *out) { return out ? (*out = of_settings(self)->key_rate, S_OK) : E_POINTER; }
+static HRESULT WINAPI settings_set_between(IAMVideoCompression *self, LONG frames) { return (void)self, (void)frames, E_NOTIMPL; }
+static HRESULT WINAPI settings_between(IAMVideoCompression *self, LONG *out) { return (void)self, out ? E_NOTIMPL : E_POINTER; }
+
+static HRESULT WINAPI settings_set_quality(IAMVideoCompression *self, double quality)
+{
+	if (quality > 1)
+		return E_INVALIDARG;
+	of_settings(self)->quality = quality < 0 ? -1 : quality;
+	return S_OK;
+}
+
+static HRESULT WINAPI settings_quality(IAMVideoCompression *self, double *out) { return out ? (*out = of_settings(self)->quality, S_OK) : E_POINTER; }
+static HRESULT WINAPI settings_set_window(IAMVideoCompression *self, DWORDLONG size) { return (void)self, (void)size, E_NOTIMPL; }
+static HRESULT WINAPI settings_window(IAMVideoCompression *self, DWORDLONG *out) { return (void)self, out ? E_NOTIMPL : E_POINTER; }
