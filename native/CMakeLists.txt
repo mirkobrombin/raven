@@ -11458,6 +11458,29 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         ${wintab_source}/ravenhost32.def ${PROJECT_SOURCE_DIR}/native/nt/raven_tablet.h VERBATIM)
                 add_custom_target(wintab_component ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/wintab32.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/wintab32.dll)
                 set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${CMAKE_CURRENT_BINARY_DIR}/wintab32.dll ${CMAKE_CURRENT_BINARY_DIR}/x86/wintab32.dll)
+                # A pen the host moves over the fixture's window, read through wintab32.dll.
+                add_executable(wintab_test desktop/wintab_test.cpp)
+                target_link_libraries(wintab_test PRIVATE raven_cpu)
+                foreach(width 64 32)
+                    if(width EQUAL 64)
+                        set(wintab_compiler ${RAVEN_MINGW64})
+                        set(wintab_entry raven_entry)
+                        set(wintab_component ${CMAKE_CURRENT_BINARY_DIR}/wintab32.dll)
+                    else()
+                        set(wintab_compiler ${RAVEN_MINGW32})
+                        set(wintab_entry _raven_entry)
+                        set(wintab_component ${CMAKE_CURRENT_BINARY_DIR}/x86/wintab32.dll)
+                    endif()
+                    set(wintab_client ${CMAKE_CURRENT_BINARY_DIR}/wintab-client${width}.exe)
+                    add_custom_command(OUTPUT ${wintab_client}
+                        COMMAND ${wintab_compiler} -O1 -nostdlib -fno-stack-protector -fno-builtin -Wl,--entry,${wintab_entry},--no-insert-timestamp
+                            -o ${wintab_client} ${LOADER_SOURCES}/wintab_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -luser32 -lkernel32 -lgcc
+                        DEPENDS ${LOADER_SOURCES}/wintab_client.c VERBATIM)
+                    add_custom_target(wintab_fixture${width} ALL DEPENDS ${wintab_client} wintab_component)
+                    add_dependencies(wintab_test wintab_fixture${width} raven-bootstrap)
+                    add_test(NAME native_wintab_x${width} COMMAND wintab_test $<TARGET_FILE:raven-bootstrap> ${wintab_client} ${wintab_component})
+                    set_tests_properties(native_wintab_x${width} PROPERTIES TIMEOUT 20)
+                endforeach()
                 # raven-ntdll.dll for each width: the part of the native API that stands on the Win32 one, and the calls of kernel32.dll and
                 # advapi32.dll that go with it.
                 set(ntdll_source ${PROJECT_SOURCE_DIR}/native/guest/raven-ntdll)
