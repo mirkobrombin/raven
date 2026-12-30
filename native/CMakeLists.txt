@@ -12992,6 +12992,16 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         $<TARGET_FILE:raven> ${CMAKE_CURRENT_BINARY_DIR}/screen-metrics.exe monitors ${CMAKE_CURRENT_BINARY_DIR}/x11-monitors
                         $<TARGET_FILE:x11_monitors_tool>)
                     set_tests_properties(native_x11_primary_monitor PROPERTIES TIMEOUT 60)
+                    # A desktop at 175%: a program that knows of the scale draws at it.
+                    set(X11_SCALE_FIXTURE ${CMAKE_CURRENT_BINARY_DIR}/x11-scale.exe)
+                    add_custom_command(OUTPUT ${X11_SCALE_FIXTURE}
+                        COMMAND ${RAVEN_MINGW64} -O2 -nostdlib -fno-builtin -fno-stack-protector -Wl,--entry,raven_entry,--no-insert-timestamp
+                            -DWHOLE_SCREEN -o ${X11_SCALE_FIXTURE} ${LOADER_SOURCES}/resolution_client.c -lgdi32 -luser32 -lkernel32
+                        DEPENDS ${LOADER_SOURCES}/resolution_client.c VERBATIM)
+                    add_custom_target(x11_scale_fixture ALL DEPENDS ${X11_SCALE_FIXTURE})
+                    add_test(NAME native_x11_scale COMMAND ${RAVEN_PIL_PYTHON} ${PROJECT_SOURCE_DIR}/scripts/native-x11-scale.py
+                        $<TARGET_FILE:raven> ${X11_SCALE_FIXTURE} ${CMAKE_CURRENT_BINARY_DIR}/x11-scale $<TARGET_FILE:x11_monitors_tool>)
+                    set_tests_properties(native_x11_scale PROPERTIES TIMEOUT 60)
                     # A window shown inside a window of another program, as a plugin's editor shows in its host's (RavenEmbedWindow).
                     if(RAVEN_DLLTOOL)
                         set(EMBED_FIXTURES ${CMAKE_CURRENT_BINARY_DIR}/embed-fixtures)

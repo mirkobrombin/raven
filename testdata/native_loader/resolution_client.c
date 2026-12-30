@@ -1,7 +1,13 @@
 /* A program that is aware of the scale on a monitor of 1400x700 pixels at 175%. Until it says so it draws for 800x400 pixels at 96 dots
-   per inch. The exit code names the first check that failed. */
+   per inch, or for all of them on a desktop that enlarges nothing (WHOLE_SCREEN). The exit code names the first check that failed. */
 #define _WIN32_WINNT 0x0a00
 #include <windows.h>
+
+#ifdef WHOLE_SCREEN
+enum { PLAIN_WIDTH = 1400, PLAIN_HEIGHT = 700 };
+#else
+enum { PLAIN_WIDTH = 800, PLAIN_HEIGHT = 400 };
+#endif
 
 static BOOL frame_is(HWND window, DWORD style)
 {
@@ -25,7 +31,7 @@ int raven_entry(void)
 	HWND window;
 	HMENU menu;
 	RECT part;
-	if (GetSystemMetrics(SM_CXSCREEN) != 800 || height != 400 || GetDpiForSystem() != 96 || GetDeviceCaps(screen, LOGPIXELSX) != 96 || caption != 26)
+	if (GetSystemMetrics(SM_CXSCREEN) != PLAIN_WIDTH || height != PLAIN_HEIGHT || GetDpiForSystem() != 96 || GetDeviceCaps(screen, LOGPIXELSX) != 96 || caption != 26)
 		return 1;
 	if (!SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_SYSTEM_AWARE))
 		return 2;

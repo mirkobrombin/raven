@@ -1,5 +1,5 @@
 // Lays out monitors on an X server through RandR 1.5, as a desktop with several screens has them, for the X11 tests: each argument is
-// WIDTHxHEIGHT+X+Y, a trailing * marks the primary one. The server forgets monitors when the client that made them leaves, so the tool
+// WIDTHxHEIGHT+X+Y, a trailing * marks the primary one. One with a colon is a line of the desktop's resources instead. The server forgets monitors when the client that made them leaves, so the tool
 // prints "ready" once they are in place and keeps its connection until its standard input closes.
 #include <xcb/xcb.h>
 #include <xcb/xcbext.h>
@@ -50,6 +50,11 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	for (int index = 1; index < argc; ++index) {
+		if (std::strchr(argv[index], ':')) {
+			const auto line = argv[index] + std::string("\n");
+			xcb_change_property(connection, XCB_PROP_MODE_APPEND, screen->root, XCB_ATOM_RESOURCE_MANAGER, XCB_ATOM_STRING, 8, uint32_t(line.size()), line.data());
+			continue;
+		}
 		unsigned width = 0, height = 0;
 		int x = 0, y = 0;
 		if (std::sscanf(argv[index], "%ux%u+%d+%d", &width, &height, &x, &y) != 4) {
@@ -71,6 +76,8 @@ int main(int argc, char **argv)
 			return 1;
 		}
 	}
+	// Its answer tells that the server has taken what came before.
+	std::free(xcb_get_input_focus_reply(connection, xcb_get_input_focus(connection), nullptr));
 	std::printf("ready\n");
 	std::fflush(stdout);
 	while (std::fgetc(stdin) != EOF) {
