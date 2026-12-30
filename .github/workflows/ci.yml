@@ -40,7 +40,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1]
     env:
       SHARD: ${{ matrix.shard }}
       XDG_RUNTIME_DIR: /run/ci-runtime
@@ -98,14 +98,20 @@ jobs:
           wait
           RAVEN_PREFIX=$P timeout 1200 "$R" --run-process --execution=native --timeout-ms=1200000 /opt/ci/setup/NDP481-x86-x64-AllOS-ENU.exe -- /q /norestart > "$E/net.txt" 2>&1; echo "net $?"
           G=/opt/ci/components/graphics; ls $G $G/*
-          [ $SHARD != 1 ] || export RAVEN_D3D_DIRECTORY=$G/dxvk/pe32
-          timeout 1700 python3 scripts/probe-app.py "$R" $P "$E/install" 1200 "/opt/ci/setup/Affinity x64.exe" 40:640:439 || true
+          export RAVEN_D3D_DIRECTORY=$G/dxvk/pe32
+          dnf install -y -q msitools binutils > /dev/null
+          timeout 300 python3 scripts/probe-app.py "$R" $P "$E/install" 30 "/opt/ci/setup/Affinity x64.exe" || true
           tail -c 60000000 "$E/install/out.txt" | gzip > "$E/install/out.gz"; rm "$E/install/out.txt"
-          find $P -ipath '*affinity*' -maxdepth 12 -iname '*.exe' | head; find $P -name '*.log' -newer "$E/net.txt" -size -20M -exec cp {} "$E/install/" \; || true
-          A=$(find $P -ipath '*Program Files*affinity*' -iname 'Affinity.exe' | head -1); echo "program $A"
-          export RAVEN_D3D_DIRECTORY=$G/dxvk/pe64:$G/vkd3d-proton/pe64
-          [ -z "$A" ] || timeout 900 python3 scripts/probe-app.py "$R" $P "$E/app" 420 "$A" || true
-          [ -z "$A" ] || { tail -c 60000000 "$E/app/out.txt" | gzip > "$E/app/out.gz"; rm "$E/app/out.txt"; }
+          M=$(find $P -iname 'Affinity.msi' | head -1); ls -la "$(dirname "$M")"
+          for t in CustomAction InstallExecuteSequence InstallUISequence Property Binary LaunchCondition; do msiinfo export "$M" $t > "$E/$t.txt" || true; done
+          mkdir -p /opt/ci/bin; cut -f1 "$E/Binary.txt" | tr -d '\r' | tail -n +4 | while read -r b; do msiinfo extract "$M" "Binary.$b" > "/opt/ci/bin/$b" || true; done
+          file /opt/ci/bin/* | cut -c1-200
+          for b in /opt/ci/bin/*; do objdump -f "$b" 2>/dev/null | grep -q i386 || continue
+            a=$(objdump -p "$b" | awk '/^ImageBase/{print $2}'); n=$((0x$a + 0x13993)); { echo "== $b $a"; objdump -p "$b" | grep -A400 "DLL Name" ; objdump -d -M intel --start-address=$((n - 400)) --stop-address=$((n + 60)) "$b"; } > "$E/code-$(basename "$b").txt" 2>&1 || true; done
+          S=$P/drive_c/windows/system32/msiexec.exe; W=$(echo "Z:$M" | tr / '\\')
+          export RAVEN_TRACE_X86=2 RAVEN_TRACE_FAULT=1 RAVEN_TRACE_FAIL=1
+          RAVEN_PREFIX=$P timeout 900 "$R" --run-process --execution=native --timeout-ms=900000 "$S" -- /i "$W" /qn '/L*v' 'C:\windows\temp\affinity.log' > "$E/msi.txt" 2>&1; echo "msiexec $?"
+          tail -c 90000000 "$E/msi.txt" | gzip > "$E/msi.gz"; rm "$E/msi.txt"; find $P -iname affinity.log -exec cp {} "$E/" \; || true
           df -h /opt/ci | tail -1
 
       - name: Upload evidence
