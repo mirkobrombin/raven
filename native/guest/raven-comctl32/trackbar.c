@@ -4,6 +4,7 @@
  */
 #include <windows.h>
 #include <commctrl.h>
+#include <shlwapi.h>
 #include <uxtheme.h>
 #include <vssym32.h>
 
@@ -23,6 +24,8 @@
 #define FIRST_REPEAT_MS 500
 #define NEXT_REPEAT_MS 100
 
+HRESULT WINAPI DllGetVersion(DLLVERSIONINFO *info);
+
 enum { DRAG_NONE, DRAG_THUMB, DRAG_PAGE };
 
 typedef struct {
@@ -36,7 +39,8 @@ typedef struct {
 	int tic_count;
 	RECT thumb, channel;
 	int drag, drag_offset, page_step;
-	BOOL unicode, hot;
+	/* Made by the sixth version of the controls, whose wheel goes by larger steps. */
+	BOOL unicode, hot, sixth;
 	HTHEME theme;
 } trackbar_state;
 
@@ -286,6 +290,33 @@ static BOOL key_step(trackbar_state *state, WPARAM key)
 	return TRUE;
 }
 
+/* The wheel moves the thumb and the parent hears of it once, however many notches came. What is left of a notch counts for whichever
+   trackbar gets the next one, but not from one direction of the wheel to the other. */
+static BOOL turn_wheel(trackbar_state *state, UINT message, WPARAM wparam)
+{
+	static UINT direction;
+	static int rest;
+	int notches, step = 1;
+	if ((LOWORD(wparam) & (MK_CONTROL | MK_SHIFT)) || (message == WM_MOUSEHWHEEL && !state->sixth))
+		return FALSE;
+	if (direction != message)
+		rest = 0;
+	direction = message;
+	rest += GET_WHEEL_DELTA_WPARAM(wparam);
+	notches = rest / WHEEL_DELTA;
+	rest %= WHEEL_DELTA;
+	if (state->sixth && ((LONGLONG)state->high - state->low) / 50 > 1)
+		step = (int)(((LONGLONG)state->high - state->low) / 50);
+	/* Down and right lead to the top of the range, except down on a horizontal trackbar that is turned round. */
+	if (message == WM_MOUSEWHEEL && !(state->sixth && !vertical(state) && (style_of(state) & TBS_DOWNISLEFT)))
+		notches = -notches;
+	if (notches) {
+		LONGLONG target = state->position + (LONGLONG)notches * step;
+		move_to(state, (int)(target < state->low ? state->low : target > state->high ? state->high : target), TB_THUMBPOSITION);
+	}
+	return TRUE;
+}
+
 static void draw_channel(trackbar_state *state, HDC dc)
 {
 	RECT area = state->channel;
@@ -408,6 +439,7 @@ static LRESULT CALLBACK trackbar_procedure(HWND window, UINT message, WPARAM wpa
 	switch (message) {
 	case WM_NCCREATE: {
 		const CREATESTRUCTW *create = (const CREATESTRUCTW *)lparam;
+		DLLVERSIONINFO version = {sizeof(version)};
 		state = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*state));
 		if (!state)
 			return FALSE;
@@ -420,6 +452,7 @@ static LRESULT CALLBACK trackbar_procedure(HWND window, UINT message, WPARAM wpa
 		state->frequency = 1;
 		state->thumb_length = DEFAULT_THUMB_LENGTH;
 		state->tip_side = TBTS_TOP;
+		state->sixth = SUCCEEDED(DllGetVersion(&version)) && version.dwMajorVersion >= 6;
 		SetWindowLongPtrW(window, 0, (LONG_PTR)state);
 		return DefWindowProcW(window, message, wparam, lparam);
 	}
@@ -482,6 +515,9 @@ static LRESULT CALLBACK trackbar_procedure(HWND window, UINT message, WPARAM wpa
 	case WM_KEYDOWN:
 		key_step(state, wparam);
 		return 0;
+	case WM_MOUSEWHEEL:
+	case WM_MOUSEHWHEEL:
+		return turn_wheel(state, message, wparam) ? 1 : DefWindowProcW(window, message, wparam, lparam);
 	case WM_LBUTTONDOWN: {
 		POINT point = {(short)LOWORD(lparam), (short)HIWORD(lparam)};
 		int cursor = vertical(state) ? point.y : point.x;
