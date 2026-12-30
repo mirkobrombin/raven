@@ -2,23 +2,24 @@
  * Copyright (c) 2026 Mirko Brombin
  * See LICENSES/MIT.txt.
  */
-/* cl_khr_d3d10_sharing, cl_khr_d3d11_sharing and cl_khr_gl_sharing: buffers and textures of Direct3D and OpenGL that OpenCL reads and writes. A program acquires an object
- * before OpenCL uses it and releases it before the other does, and these are the moments its bytes pass from one to the other: OpenCL works
- * on a buffer or image of its own with the same size and format. The host hands these functions out by name, and calls RavenShareContext
- * and RavenShareForget itself as contexts and objects come and go. */
+/* cl_khr_d3d10_sharing, cl_khr_d3d11_sharing and cl_khr_gl_sharing: buffers and textures of Direct3D and OpenGL that OpenCL reads and
+ * writes. A program acquires an object before OpenCL uses it and releases it before the other library does, and these are the moments its
+ * bytes pass from one to the other: OpenCL works on a buffer or image of its own with the same size and format. The host hands these
+ * functions out by name, and calls RavenShareContext and RavenShareForget itself as contexts and objects come and go. */
 #define INITGUID
 #include "clinterop.h"
 #include <GL/gl.h>
 #include <GL/glext.h>
 
 enum { WRITE, READ };
-/* The errors of the two versions follow each other in the same order. */
+/* A version is that of Direct3D, or this. */
 enum { VERSION_GL = 0 };
+/* The errors of the two versions of Direct3D follow each other in the same order. */
 enum { INVALID_DEVICE, INVALID_RESOURCE, ALREADY_ACQUIRED, NOT_ACQUIRED };
 #define ERROR_OF(version, which) ((version) == 10 ? -1002 - (which) : -1006 - (which))
 enum { MEM_READ_WRITE = 1, MEM_WRITE_ONLY = 2, MEM_READ_ONLY = 4, IMAGE_2D = 0x10f1, IMAGE_3D = 0x10f2, IMAGE_2D_ARRAY = 0x10f3 };
-/* What an event says its command was, for version 10 and for OpenGL; those of 11 come nine later, and that
- * of a release follows each. */
+/* What an event says its command was, for version 10 and for OpenGL; those of 11 come nine later, and that of a
+ * release follows each. */
 enum { COMMAND_ACQUIRE = 0x4017, COMMAND_ACQUIRE_GL = 0x11ff };
 
 typedef struct context {
