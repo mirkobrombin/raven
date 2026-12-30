@@ -78,3 +78,58 @@ static BOOL open_buffer(device *self, object *of, ID3D11Buffer *buffer)
 	about.CPUAccessFlags = D3D11_CPU_ACCESS_READ | D3D11_CPU_ACCESS_WRITE;
 	return SUCCEEDED(ID3D11Device_CreateBuffer(self->eleven, &about, NULL, (ID3D11Buffer **)&of->copy));
 }
+
+/* The program's pointer may be one of Direct3D 10: the object is kept by its interface of 11. */
+static BOOL open_eleven(device *self, object *of)
+{
+	ID3D11Resource *resource;
+	D3D11_RESOURCE_DIMENSION kind;
+	if (FAILED(IUnknown_QueryInterface(of->resource, &IID_ID3D11Resource, (void **)&resource)))
+		return FALSE;
+	IUnknown_Release(of->resource);
+	of->resource = (IUnknown *)resource;
+	ID3D11Resource_GetType(resource, &kind);
+	if (of->type == GL_NONE)
+		return kind == D3D11_RESOURCE_DIMENSION_BUFFER && open_buffer(self, of, (ID3D11Buffer *)resource);
+	return kind == D3D11_RESOURCE_DIMENSION_TEXTURE2D ? open_flat(self, of, (ID3D11Texture2D *)resource) :
+		kind == D3D11_RESOURCE_DIMENSION_TEXTURE3D && open_solid(self, of, (ID3D11Texture3D *)resource);
+}
+
+static void close_eleven(object *of)
+{
+	if (of->copy)
+		IUnknown_Release(of->copy);
+}
+
+static BOOL fetch_eleven(object *of)
+{
+	ID3D11DeviceContext_CopyResource(of->owner->context, copy_of(of), resource_of(of));
+	return TRUE;
+}
+
+static BOOL store_eleven(object *of)
+{
+	ID3D11DeviceContext_CopyResource(of->owner->context, resource_of(of), copy_of(of));
+	/* What reads the resource next may be another device. */
+	ID3D11DeviceContext_Flush(of->owner->context);
+	return TRUE;
+}
+
+static UINT part_of(const object *of, UINT level, UINT slice) { return of->solid ? level : level + slice * of->levels; }
+
+static BOOL map_eleven(object *of, UINT level, UINT slice, BOOL write, rows *out)
+{
+	D3D11_MAPPED_SUBRESOURCE mapped;
+	if (FAILED(ID3D11DeviceContext_Map(of->owner->context, copy_of(of), part_of(of, level, slice), write ? D3D11_MAP_WRITE : D3D11_MAP_READ, 0, &mapped)))
+		return FALSE;
+	out->bits = (BYTE *)mapped.pData + (of->solid ? (SIZE_T)mapped.DepthPitch * slice : 0);
+	out->pitch = mapped.RowPitch;
+	return TRUE;
+}
+
+static void unmap_eleven(object *of, UINT level, UINT slice)
+{
+	ID3D11DeviceContext_Unmap(of->owner->context, copy_of(of), part_of(of, level, slice));
+}
+
+const direct direct_eleven = {open_eleven, close_eleven, fetch_eleven, store_eleven, map_eleven, unmap_eleven};
