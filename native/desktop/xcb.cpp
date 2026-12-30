@@ -1,5 +1,6 @@
 #include "xcb.h"
 #include "xcb_cursor.h"
+#include "xcb_pens.h"
 
 #include <xcb/xcb.h>
 #include <xcb/xcbext.h>
@@ -117,6 +118,10 @@ struct XcbPresentation::State {
 	xcb_timestamp_t last_time=XCB_CURRENT_TIME;
 	bool input_failed=false;
 	const char *input_error="unsupported native input event or input queue exhaustion";
+	XcbPens pens;
+	// Whether a pen is near a window, and when it was last heard of: what the pointer does at that very time is the pen's doing.
+	bool pen_near=false;
+	xcb_timestamp_t pen_time=0;
 	// Raw motion in 1/256 units; the fractions add up across reports.
 	int64_t relative_x=0,relative_y=0;
 	// An input-only window over the rectangle the pointer is kept in while it is held to a window.
@@ -366,6 +371,7 @@ struct XcbPresentation::State {
 		xinput_opcode=extension->major_opcode;
 		struct { xcb_input_event_mask_t head; uint32_t mask; } selection{{XCB_INPUT_DEVICE_ALL_MASTER,1},XCB_INPUT_XI_EVENT_MASK_RAW_MOTION};
 		xcb_input_xi_select_events(connection,screen->root,1,&selection.head);
+		pens.start(connection,screen->root);
 	}
 
 	void connect() {
@@ -533,6 +539,7 @@ struct XcbPresentation::State {
 		// Version 0 of the protocol, mapped (XEMBED_MAPPED).
 		const uint32_t info[]={0,1};
 		property(id,atoms[xembed_info],atoms[xembed_info],32,2,info);
+		pens.watch(id);
 		return id;
 	}
 
@@ -553,6 +560,7 @@ struct XcbPresentation::State {
 		const std::string name=app+'\0'+app+'\0';
 		property(id,atoms[wm_class],atoms[string_type],8,uint32_t(name.size()),name.data());
 		if (popup) property(id,atoms[window_type],atoms[atom_type],32,1,&atoms[window_type_popup]);
+		pens.watch(id);
 		return id;
 	}
 
@@ -832,15 +840,56 @@ struct XcbPresentation::State {
 		return true;
 	}
 
+	// No window manager gives the keyboard to a window inside another program's: a click on it takes it, as on a window of its own.
+	void focus_embedded(xcb_window_t id,xcb_timestamp_t time) {
+		const auto *window=window_of(id);
+		if (!window || !window->embedded) return;
+		xcb_set_input_focus(connection,XCB_INPUT_FOCUS_PARENT,window->id,time);
+		xcb_flush(connection);
+	}
+
+	// What a pen did over a window. The server tells the same again as the pointer's, which pen_did lets pass; the wheel buttons a driver
+	// makes of the pen's own are the pointer's alone.
+	void pen(const xcb_input_button_press_event_t &event) {
+		if (event.event_type!=XCB_INPUT_MOTION && event.detail>3) return;
+		auto now=pens.read(event);
+		const auto handle=handle_of(event.event);
+		if (!now || !handle) return;
+		last_time=pen_time=event.time;
+		pen_near=true;
+		root_x=event.root_x>>16; root_y=event.root_y>>16;
+		if (event.event_type==XCB_INPUT_BUTTON_PRESS && event.detail==1) {
+			if (dismisses(root_x,root_y)) return;
+			focus_embedded(event.event,event.time);
+		}
+		pointer_window=handle;
+		pointer_x=event.event_x>>16; pointer_y=event.event_y>>16;
+		DesktopEvent told{handle,0,0,0,DesktopEventKind::pen,pointer_x,pointer_y};
+		told.pen=std::move(now);
+		queue(std::move(told));
+	}
+
+	// Whether the pointer did this because a pen did. When a mouse did, the pen that was near is away.
+	bool pen_did(xcb_timestamp_t time) {
+		if (!pen_near) return false;
+		if (time==pen_time) return true;
+		pen_leaves();
+		return false;
+	}
+
+	void pen_leaves() {
+		if (!std::exchange(pen_near,false)) return;
+		DesktopEvent gone{0,0,0,0,DesktopEventKind::pen};
+		gone.pen=std::make_shared<PenState>();
+		queue(std::move(gone));
+	}
+
 	void button(const xcb_button_press_event_t &event,bool pressed) {
+		if ((event.detail<4 || event.detail>7) && pen_did(event.time)) return;
 		last_time=event.time;
 		root_x=event.root_x; root_y=event.root_y;
 		if (pressed && dismisses(event.root_x,event.root_y)) return;
-		// No window manager gives the keyboard to a window inside another program's: a click on it takes it, as on a window of its own.
-		if (const auto *window=pressed ? window_of(event.event) : nullptr; window && window->embedded) {
-			xcb_set_input_focus(connection,XCB_INPUT_FOCUS_PARENT,window->id,event.time);
-			xcb_flush(connection);
-		}
+		if (pressed) focus_embedded(event.event,event.time);
 		pointer_window=handle_of(event.event);
 		pointer_x=event.event_x; pointer_y=event.event_y;
 		if (!pointer_window) return;
@@ -854,6 +903,7 @@ struct XcbPresentation::State {
 	}
 
 	void raw_motion(const xcb_input_raw_motion_event_t *event) {
+		if (pens.is_pen(event->sourceid)) return;
 		const auto target=constrained_window ? constrained_window : pointer_window;
 		if (!target) return;
 		const auto *mask=xcb_input_raw_button_press_valuator_mask(event);
@@ -968,9 +1018,19 @@ struct XcbPresentation::State {
 		switch (type) {
 		case XCB_GE_GENERIC: {
 			const auto *event=reinterpret_cast<const xcb_ge_generic_event_t *>(generic);
-			if (xinput_opcode && event->extension==xinput_opcode && event->event_type==XCB_INPUT_RAW_MOTION)
-				raw_motion(reinterpret_cast<const xcb_input_raw_motion_event_t *>(generic));
-			return;
+			if (!xinput_opcode || event->extension!=xinput_opcode) return;
+			switch (event->event_type) {
+			case XCB_INPUT_RAW_MOTION: raw_motion(reinterpret_cast<const xcb_input_raw_motion_event_t *>(generic)); return;
+			case XCB_INPUT_BUTTON_PRESS: case XCB_INPUT_BUTTON_RELEASE: case XCB_INPUT_MOTION:
+				pen(*reinterpret_cast<const xcb_input_button_press_event_t *>(generic));
+				return;
+			case XCB_INPUT_HIERARCHY:
+				pens.find();
+				for (const auto &[handle,window] : windows) pens.watch(window->id);
+				xcb_flush(connection);
+				return;
+			default: return;
+			}
 		}
 		case XCB_EXPOSE: {
 			const auto &event=*reinterpret_cast<const xcb_expose_event_t *>(generic);
@@ -1044,6 +1104,7 @@ struct XcbPresentation::State {
 			return;
 		case XCB_MOTION_NOTIFY: {
 			const auto &event=*reinterpret_cast<const xcb_motion_notify_event_t *>(generic);
+			if (pen_did(event.time)) return;
 			root_x=event.root_x; root_y=event.root_y;
 			const auto *window=window_of(event.event);
 			// Under a popup grab the pointer outside the program's windows is reported to the popup; it is over no window then.
@@ -1058,6 +1119,8 @@ struct XcbPresentation::State {
 			// Crossing into the driver's child window keeps the pointer on the window itself.
 			if (event.mode!=XCB_NOTIFY_MODE_NORMAL || event.detail==XCB_NOTIFY_DETAIL_INFERIOR) return;
 			const auto handle=handle_of(event.event);
+			if (type==XCB_ENTER_NOTIFY && pen_near) return;
+			if (type==XCB_LEAVE_NOTIFY && pointer_window==handle) pen_leaves();
 			if (type==XCB_LEAVE_NOTIFY) { if (pointer_window==handle) { pointer_window=0; pointer_event(DesktopEventKind::pointer_leave); } return; }
 			pointer_window=handle;
 			pointer_x=event.event_x; pointer_y=event.event_y;
@@ -1400,6 +1463,7 @@ DesktopPresentation XcbPresentation::callbacks()
 	result.minimize=[this](uint64_t handle) { state->minimize(handle); };
 	result.transient_for=[this](uint64_t handle,uint64_t owner) { state->transient_for(handle,owner); };
 	result.embed=[this](uint64_t handle,uint64_t host) { state->embed(handle,host); };
+	result.tablets=[this] { return state->pens.names(); };
 	result.limits=[this](uint64_t handle,std::array<int32_t,4> sizes) { state->limit(handle,sizes); };
 	result.resolution=[this](uint32_t awareness) { return state->resolution(awareness); };
 	result.other_screens=[this] { state->connect(); return state->other_screens(); };

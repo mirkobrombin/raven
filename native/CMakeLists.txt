@@ -522,7 +522,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                 raven_on_first_use(xkbcommon_x11 ${RAVEN_XKBCOMMON_X11_LIBRARY} ${XKBCOMMON_X11_INCLUDE_DIRS})
                 target_link_libraries(raven_cpu PUBLIC raven_host_xkbcommon_x11)
                 # The graphics bridges create their surfaces on the same connection, so the definition reaches them too.
-                target_sources(raven_cpu PRIVATE desktop/xcb.cpp desktop/xcb_cursor.cpp)
+                target_sources(raven_cpu PRIVATE desktop/xcb.cpp desktop/xcb_cursor.cpp desktop/xcb_pens.cpp)
                 target_link_libraries(raven_cpu PUBLIC PkgConfig::XCB_CLIENT)
                 target_compile_definitions(raven_cpu PUBLIC RAVEN_XCB=1)
             endif()
