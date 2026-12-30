@@ -70,4 +70,56 @@ std::optional<Order> read_order(const std::string &bytes)
 
 }
 
+int serve_tray(int socket)
+{
+	const auto *const bus = BusLibrary::load();
+	if (!bus)
+		return 1;
+	std::map<uint32_t, std::unique_ptr<TrayItem>> items;
+	uint32_t numbered = 0;
+	const auto obey = [&](Order order) {
+		const auto icon = order.request.icon;
+		const auto found = items.find(icon);
+		if (order.request.kind == TrayAsk::remove) {
+			items.erase(icon);
+		} else if (order.request.kind == TrayAsk::menu && found != items.end()) {
+			found->second->show(std::move(order.entries));
+		} else if (order.request.kind == TrayAsk::show && found != items.end()) {
+			found->second->change(std::move(order.look));
+		} else if (order.request.kind == TrayAsk::show && items.size() < tray_most_icons) {
+			auto item = std::make_unique<TrayItem>(*bus, ++numbered, std::move(order.look), [socket, icon](TrayTold kind, int32_t x, int32_t y, uint32_t entry) {
+				const TrayAnswer answer{kind, icon, x, y, entry};
+				::send(socket, &answer, sizeof answer, MSG_NOSIGNAL | MSG_DONTWAIT);
+			});
+			if (item->connected())
+				items.emplace(icon, std::move(item));
+		}
+	};
+	for (;;) {
+		auto due = TrayItem::Clock::time_point::max();
+		std::vector<pollfd> watched{{socket, POLLIN, 0}};
+		for (const auto &[icon, item] : items) {
+			item->serve();
+			due = std::min(due, item->due());
+			watched.push_back({item->descriptor(), POLLIN, 0});
+		}
+		int patience = -1;
+		if (due != TrayItem::Clock::time_point::max())
+			patience = int(std::max<int64_t>(0, std::chrono::duration_cast<std::chrono::milliseconds>(due - TrayItem::Clock::now()).count() + 1));
+		if (::poll(watched.data(), watched.size(), patience) < 0 && errno != EINTR)
+			return 1;
+		if (!watched.front().revents)
+			continue;
+		std::string bytes(tray_message, '\0');
+		const auto length = ::recv(socket, bytes.data(), bytes.size(), MSG_DONTWAIT);
+		if (length == 0 || (length < 0 && errno != EINTR && errno != EAGAIN))
+			return 0;
+		if (length < 0)
+			continue;
+		bytes.resize(size_t(length));
+		if (auto order = read_order(bytes))
+			obey(std::move(*order));
+	}
+}
+
 }
