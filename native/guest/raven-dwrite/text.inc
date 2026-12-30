@@ -1096,14 +1096,14 @@ static BOOL locate_position(TextLayout *layout, UINT32 position, UINT32 *line_in
 				const TextRun *run = &line->runs[run_index];
 				UINT32 unit;
 				for (unit = 0; unit < run->length; ++unit) {
-					float advance = run->cluster_map[unit] < run->glyph_count ? run->advances[run->cluster_map[unit]] : 0;
-					if (run->start + unit == position) {
+					/* A place inside a cluster is that of the cluster. */
+					if (run->start + cluster_end(run, unit) > position) {
 						*line_index = index;
 						*x = pen;
-						*width = advance;
+						*width = unit_advance(run, unit);
 						return TRUE;
 					}
-					pen += advance;
+					pen += unit_advance(run, unit);
 				}
 			}
 			*line_index = index;
@@ -1143,22 +1143,22 @@ static HRESULT STDMETHODCALLTYPE tl_hit_point(IDWriteTextLayout *self, FLOAT x, 
 	{
 		const TextLine *line = &layout->lines[found];
 		float pen = alignment_offset(layout, line->width);
-		UINT32 run_index, position = line->start;
+		UINT32 run_index;
 		top = line_top(layout, found);
 		for (run_index = 0; run_index < line->run_count; ++run_index) {
 			const TextRun *run = &line->runs[run_index];
 			UINT32 unit;
-			for (unit = 0; unit < run->length; ++unit) {
-				float advance = run->cluster_map[unit] < run->glyph_count ? run->advances[run->cluster_map[unit]] : 0;
-				position = run->start + unit;
+			for (unit = 0; unit < run->length; unit = cluster_end(run, unit)) {
+				const float advance = unit_advance(run, unit);
 				if (x < pen + advance) {
-					metrics->textPosition = position;
-					metrics->length = 1;
+					metrics->textPosition = run->start + unit;
+					metrics->length = cluster_end(run, unit) - unit;
 					metrics->left = pen;
 					metrics->top = top;
 					metrics->width = advance;
 					metrics->height = line->height;
-					metrics->isText = TRUE;
+					metrics->isText = !run->inline_object;
+					metrics->isTrimmed = line->trimmed && metrics->textPosition >= line->cut && metrics->textPosition < line->resumed;
 					*trailing = x >= pen + advance / 2;
 					*inside = x >= pen && y >= top && y < top + line->height;
 					return S_OK;
@@ -1198,24 +1198,34 @@ static HRESULT STDMETHODCALLTYPE tl_hit_position(IDWriteTextLayout *self, UINT32
 static HRESULT STDMETHODCALLTYPE tl_hit_range(IDWriteTextLayout *self, UINT32 position, UINT32 length, FLOAT x, FLOAT y, DWRITE_HIT_TEST_METRICS *metrics, UINT32 max, UINT32 *count)
 {
 	TextLayout *layout = LAYOUT_OF(self);
-	UINT32 line_index = 0, last_line = 0;
-	float left = 0, width = 0, right = 0, last_left = 0, last_width = 0;
-	*count = 1;
-	if (!locate_position(layout, position, &line_index, &left, &width) ||
-		!locate_position(layout, length ? position + length - 1 : position, &last_line, &last_left, &last_width))
-		return E_FAIL;
-	right = last_left + last_width;
-	if (!metrics || !max)
-		return metrics ? E_NOT_SUFFICIENT_BUFFER : S_OK;
-	memset(&metrics[0], 0, sizeof(metrics[0]));
-	metrics[0].textPosition = position;
-	metrics[0].length = length;
-	metrics[0].left = x + left;
-	metrics[0].top = y + line_top(layout, line_index);
-	metrics[0].width = (last_line == line_index ? right : layout->widest) - left;
-	metrics[0].height = layout->lines[line_index].height;
-	metrics[0].isText = TRUE;
-	return S_OK;
+	UINT32 index, end;
+	if (!count)
+		return E_INVALIDARG;
+	relayout(layout);
+	position = min(position, layout->length);
+	end = position + min(length, layout->length - position);
+	*count = 0;
+	/* A box for every line the range is on. An empty range is a caret on the line it is in. */
+	for (index = 0; index < layout->line_count; ++index) {
+		const TextLine *line = &layout->lines[index];
+		const UINT32 past = line->start + line->length + line->newline;
+		const UINT32 from = max(position, line->start), to = min(end, past);
+		if (from < to || (position == end && from == position && (position < past || index + 1 == layout->line_count))) {
+			if (metrics && *count < max) {
+				DWRITE_HIT_TEST_METRICS *box = &metrics[*count];
+				memset(box, 0, sizeof(*box));
+				box->textPosition = from;
+				box->length = to - from;
+				box->left = x + alignment_offset(layout, line->width) + width_between(line, line->start, from);
+				box->top = y + line_top(layout, index);
+				box->width = width_between(line, from, to);
+				box->height = line->height;
+				box->isText = TRUE;
+			}
+			++*count;
+		}
+	}
+	return *count > max ? E_NOT_SUFFICIENT_BUFFER : S_OK;
 }
 
 /* Draws the characters [from, to) of a run through the program's renderer, with the lines under and across them, and moves the pen past them. */
