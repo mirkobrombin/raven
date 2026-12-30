@@ -3,6 +3,20 @@
 #include <windows.h>
 #include <winver.h>
 
+/* Whether a file lies in the system directory, which has another name in the path of a 32-bit program there. */
+static BOOL lies_there(WCHAR *file)
+{
+	WCHAR folder[MAX_PATH];
+	WCHAR *name = file + lstrlenW(file);
+	while (name > file && *name != '\\')
+		--name;
+	*name = 0;
+	const BOOL there = (GetSystemDirectoryW(folder, MAX_PATH) && !lstrcmpiW(file, folder)) ||
+		(GetSystemWow64DirectoryW(folder, MAX_PATH) && !lstrcmpiW(file, folder));
+	*name = '\\';
+	return there;
+}
+
 static int run_there(const WCHAR *self)
 {
 	WCHAR there[MAX_PATH];
@@ -23,16 +37,11 @@ static int run_there(const WCHAR *self)
 
 int raven_entry(void)
 {
-	WCHAR self[MAX_PATH], folder[MAX_PATH];
+	WCHAR self[MAX_PATH];
 	DWORD unused;
-	const DWORD length = GetModuleFileNameW(NULL, self, MAX_PATH), directory = GetSystemDirectoryW(folder, MAX_PATH);
-	if (!length || !directory)
+	if (!GetModuleFileNameW(NULL, self, MAX_PATH))
 		return 1;
-	const WCHAR last = self[directory];
-	self[directory] = 0;
-	const BOOL there = !lstrcmpiW(self, folder);
-	self[directory] = last;
-	if (!there)
+	if (!lies_there(self))
 		return run_there(self);
 	if (!GetFileVersionInfoSizeW(L"kernel32.dll", &unused))
 		return 10;
