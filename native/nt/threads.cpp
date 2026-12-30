@@ -404,8 +404,19 @@ void NativeThreads::thread_main(GuestThread &thread)
 	}
 }
 
+const char *settled_told();
+static std::mutex told_lock;
+static std::map<uint32_t, std::string> paused_told;
+
 void NativeThreads::finish(GuestThread &thread, uint32_t code)
 {
+	char before[600] = {}, users[400] = {};
+	const pid_t diag_task = thread.snapshot.task;
+	const bool diag = &thread != running && GuestEvents::active();
+	if (diag)
+		snprintf(before, sizeof before, "id %u task %d state %d parked %d paused %d loaded %d hosted %d outside %d starting %d held %x host %d stop_read %d", thread.id, diag_task,
+			int(thread.state), thread.parked, thread.paused, thread.loaded, thread.hosted, thread.outside, int(thread.starting.load()), thread.held,
+			int(thread.host_tid), agent::stop_read(diag_task));
 	signaled();
 	// The mutexes the thread holds in the table are abandoned to their waiters, and a wait of its own there, or on shared objects, ends.
 	raven_waits_thread_ended(kernel_waits(), thread.id);
@@ -448,6 +459,21 @@ void NativeThreads::finish(GuestThread &thread, uint32_t code)
 			[[maybe_unused]] const auto sent = ::send(thread.exit_write, &code, sizeof code, MSG_NOSIGNAL);
 			::close(std::exchange(thread.exit_write, -1));
 		}
+	}
+	if (diag) {
+		std::string told;
+		{
+			std::lock_guard lock(told_lock);
+			told = paused_told[thread.id];
+		}
+		if (GuestEvents::active()->told_users(users, sizeof users))
+			fprintf(stderr, "diag: LEAK%s after %s; pause %s\n", users, before, told.c_str());
+		if (diag_task > 0)
+			std::thread([diag_task, text = std::string(before), told] {
+				std::this_thread::sleep_for(std::chrono::milliseconds(700));
+				if (::kill(diag_task, 0) == 0)
+					fprintf(stderr, "diag: SURVIVES %s; pause %s\n", text.c_str(), told.c_str());
+			}).detach();
 	}
 	for (const auto &listener : end_listeners)
 		listener(thread.id);
@@ -1764,6 +1790,8 @@ void NativeThreads::run_job(GuestThread &me, std::unique_lock<std::mutex> &lock)
 	lock.unlock();
 	try {
 		work();
+	} catch (const std::exception &error) {
+		fprintf(stderr, "diag: JOB of %u failed: %s; settled %s\n", me.id, error.what(), settled_told());
 	} catch (...) {
 		// A task that ended meanwhile cannot be worked on; whoever asked sees the thread as it is.
 	}
@@ -1973,6 +2001,10 @@ void NativeThreads::pause_task_of(GuestThread &thread)
 			// A guest that waits in a stub for its call's answer runs, though it goes nowhere: it is stopped where it is.
 			NativeProcess::hold_call(task);
 		thread.paused = true;
+		{
+			std::lock_guard lock(told_lock);
+			paused_told[thread.id] = std::string(settled_told()) + (thread.parked ? " parked" : " not parked");
+		}
 		thread.snapshot.context = NativeProcess::task_context(task);
 	});
 }

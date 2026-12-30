@@ -1465,13 +1465,21 @@ static void leave_listed(pid_t task, uint64_t block)
 		throw std::runtime_error("cannot clear what a native task holds in a guest window");
 }
 
+thread_local char settled_as[400];
+const char *settled_told() { return settled_as; }
+
 void NativeProcess::settle_window(pid_t task)
 {
+	settled_as[0] = 0;
 	if (guest_windows.empty())
 		return;
 	user_regs_struct registers{};
-	if (agent::request(PTRACE_GETREGS, task, nullptr, &registers) != 0)
+	if (agent::request(PTRACE_GETREGS, task, nullptr, &registers) != 0) {
+		snprintf(settled_as, sizeof settled_as, "no registers: %s", strerror(errno));
 		return;
+	}
+	snprintf(settled_as, sizeof settled_as, "rip %llx gate %llx rax %llx orig %llx rsp %llx outside", registers.rip, (unsigned long long)guest_window_gate,
+		registers.rax, registers.orig_rax, registers.rsp);
 	// In the gate the system call is still to be made at its first instruction, and made at its return.
 	uint64_t at = registers.rip;
 	const uint64_t gate = guest_window_gate;
@@ -1488,6 +1496,9 @@ void NativeProcess::settle_window(pid_t task)
 	const bool several = window.gave != 0;
 	const bool unmade = gated ? registers.rip == gate : (offset >= (several ? window.restart : window.opened) && offset <= window.called) ||
 		(several ? offset >= window.left && offset < window.gave : offset == window.left);
+	snprintf(settled_as, sizeof settled_as, "rip %llx gated %d offset %llx made %d unmade %d several %d opened %x saved %x called %x returned %x closed %x left %x "
+		"rax %llx orig %llx r8 %llx", registers.rip, gated, (unsigned long long)offset, made, unmade, several, window.opened, window.saved, window.called,
+		window.returned, window.closed, window.left, registers.rax, registers.orig_rax, registers.r8);
 	if ((gated && offset != window.returned) || (!made && !unmade))
 		return;
 	if (gated)

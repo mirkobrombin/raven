@@ -1,5 +1,8 @@
 #include "guest_events.h"
 
+#include <chrono>
+#include <cstdio>
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -161,6 +164,19 @@ void GuestEvents::stop_tries()
 		std::this_thread::sleep_for(std::chrono::microseconds(200));
 }
 
+uint32_t GuestEvents::told_users(char *into, size_t size) const
+{
+	uint32_t all = 0;
+	size_t at = 0;
+	for (size_t index = 0; index < slots; ++index)
+		if (const uint32_t users = std::atomic_ref(*reinterpret_cast<uint32_t *>(slot(index) + slot_users)).load()) {
+			all += users;
+			if (at < size)
+				at += snprintf(into + at, size - at, " slot %zu users %u", index, users);
+		}
+	return all;
+}
+
 uint64_t GuestEvents::made_by_guest() const
 {
 	return std::atomic_ref(word(made)).load(std::memory_order_relaxed);
@@ -184,8 +200,13 @@ void GuestEvents::wait_unused(size_t index) const
 		return;
 	// A user may be asleep in a wait, which only the alert ends; a wait that begins once it is set ends at once.
 	alerting(true);
+	const auto began = std::chrono::steady_clock::now();
+	bool told = false;
 	for (unsigned round = 0; users.load(std::memory_order_acquire) && !shut_down(); ++round)
-		if (round < 1000)
+		if (round > 1000 && !told && std::chrono::steady_clock::now() - began > std::chrono::seconds(2)) {
+			told = true;
+			fprintf(stderr, "diag: slot %zu waits for %u users\n", index, users.load());
+		} else if (round < 1000)
 			__builtin_ia32_pause();
 		else
 			std::this_thread::yield();

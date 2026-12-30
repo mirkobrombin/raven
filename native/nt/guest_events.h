@@ -75,6 +75,7 @@ public:
 	// The process is going and ends its threads wherever they are: no set of the guest counts any more, and nothing waits for a slot's
 	// users, among whom may be a thread that was ended there.
 	void shut();
+	uint32_t told_users(char *into, size_t size) const;
 	bool shut_down() const { return closing_down.load(std::memory_order_acquire); }
 
 private:
