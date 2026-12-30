@@ -160,3 +160,94 @@ void NativeWindows::receive_pen(const DesktopEvent &event)
 	}
 	release_held_input();
 }
+
+void NativeWindows::place_pen(const DesktopEvent &event, const PenState &before)
+{
+	const auto &now = pen.state;
+	const bool pressed = now.contact && !before.contact, released = before.contact && !now.contact;
+	const auto *source = std::as_const(objects).window(event.window);
+	if (now.in_range && source && source->visible) {
+		pen.x = source->outer.left + now.x;
+		pen.y = source->outer.top + now.y;
+		cursor_x = int32_t(std::floor(pen.x));
+		cursor_y = int32_t(std::floor(pen.y));
+		pointer_away = false;
+		if (!pen.held)
+			aim_pen(event.window, !before.in_range);
+	}
+	if (pressed && pen.over) {
+		pen.held = pen.over;
+		press_with_pen();
+		queue_pen(pointer_down, flag_down, pen.button == right_button ? 3 : 1);
+	} else if (released) {
+		queue_pen(pointer_up, flag_up, pen.button == right_button ? 4 : 2);
+		pen.held = 0;
+	} else if (now.in_range)
+		queue_pen(pointer_update, flag_update, 0);
+	if (!now.in_range) {
+		pen_over(0, false);
+		pointer_away = true;
+		track_pointer(0);
+	}
+}
+
+// Finds the window under the pen, and the part of it.
+void NativeWindows::aim_pen(uint64_t root, bool arrives)
+{
+	const auto x = cursor_x, y = cursor_y;
+	auto target = pointer_child(root, x, y);
+	const auto *window = std::as_const(objects).window(target);
+	if (!window || window->stand_in || !objects.window_visible(target)) {
+		pen_over(0, false);
+		return;
+	}
+	pen_over(target, arrives);
+	const auto &outer = window->outer;
+	const bool framed = window->x != outer.left || window->y != outer.top || int64_t(window->width) != int64_t(outer.right) - outer.left ||
+		int64_t(window->height) != int64_t(outer.bottom) - outer.top;
+	const bool inside = x >= outer.left && y >= outer.top && x < outer.right && y < outer.bottom;
+	pen.hit = framed && inside ? uint16_t(send(target, 0x84, 0, place(x, y))) : 1;
+	if (!pen.hit || !own_window(target))
+		pen_over(0, false);
+}
+
+// The tip coming down on a window makes it the active one, unless the window says otherwise.
+void NativeWindows::press_with_pen()
+{
+	const auto target = pen.over;
+	const auto root = objects.window_root(target);
+	pen.eaten = false;
+	pen.left_to_mouse = false;
+	// PA_NOACTIVATE.
+	if (active != root && send(target, pointer_activate, pen.id | uint64_t(pen.hit) << 16, root) == 3)
+		return;
+	if (own_window(target))
+		pen.eaten = !press_reaches(target, uint16_t(pen.hit), 0x201);
+}
+
+// The default procedure's part: the mouse message that a pen's message stands for.
+bool NativeWindows::pen_makes_mouse(uint32_t message, uint32_t id)
+{
+	const auto found = pen_read.find(environment.thread_id());
+	if (!pen_message(message) || found == pen_read.end() || !found->second || found->second->back().id != (id & 0xffff))
+		return false;
+	const auto sample = found->second->back();
+	const auto root = objects.window_root(sample.target);
+	const auto *window = std::as_const(objects).window(root);
+	const bool down = sample.flags & flag_down, up = sample.flags & flag_up;
+	if (down)
+		pen.left_to_mouse = true;
+	if (pen.eaten || !window || !window->visible)
+		return true;
+	const auto x = int64_t(std::floor(sample.x)) - window->outer.left, y = int64_t(std::floor(sample.y)) - window->outer.top;
+	if (x < INT16_MIN || x > INT16_MAX || y < INT16_MIN || y > INT16_MAX)
+		return true;
+	DesktopEvent mouse{root, 0, 0, made_by_a_pen | (sample.id & 0x7f), DesktopEventKind::pointer_motion, int32_t(x), int32_t(y)};
+	if (down || up) {
+		mouse.kind = DesktopEventKind::pointer_button;
+		mouse.message = sample.button;
+		mouse.wparam = down;
+	}
+	receive(mouse);
+	return true;
+}
