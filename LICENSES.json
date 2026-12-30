@@ -1735,6 +1735,7 @@
         "native/guest/raven-oledb32/numeric.c",
         "native/guest/raven-oledb32/oledb32.def",
         "native/guest/raven-qcap/builder.c",
+        "native/guest/raven-qcap/compressor.c",
         "native/guest/raven-qcap/main.c",
         "native/guest/raven-qcap/mixer.c",
         "native/guest/raven-qcap/qcap.h",
