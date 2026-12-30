@@ -32,6 +32,7 @@
 #define ICON_MARGIN 2
 #define HEADER_ITEM_TOP 3
 #define DEFAULT_COLUMN_WIDTH 10
+#define GROUP_GAP 3
 #define DEFAULT_LIST_WIDTH 128
 #define EMPTY_LIST_WIDTH 8
 #define ICON_LABEL_LINES 2
@@ -647,6 +648,12 @@ static void refresh_metrics(list_state *list)
 	if (list->custom_height > 0)
 		height = list->custom_height;
 	list->item_height = height;
+	if (list->sixth) {
+		HTHEME theme = OpenThemeData(list->window, L"ListView");
+		list->themed = theme != NULL;
+		if (theme)
+			CloseThemeData(theme);
+	}
 }
 
 static void default_spacing(list_state *list)
@@ -711,10 +718,72 @@ static member *sort_members(member *from, member *to, int count)
 	return from;
 }
 
+/* Puts the items of one group in rows from a height on; answers where the rows end. */
+static int place_members(list_state *list, const member *members, int count, int top, int width)
+{
+	const BOOL report = list->view == LV_VIEW_DETAILS, small = list->view == LV_VIEW_SMALLICON;
+	const int cx = max(small ? small_box_width(list) : list->spacing_cx, 1), cy = max(report || small ? list->item_height : list->spacing_cy, 1);
+	const int columns = report ? 1 : max((width - ICON_MARGIN) / cx, 1);
+	int at;
+	for (at = 0; at < count; at++) {
+		item_record *item = list->items[members[at].index];
+		item->under.x = report ? 0 : ICON_MARGIN + at % columns * cx;
+		item->under.y = top + at / columns * cy;
+		item->rank = list->order_count;
+		list->order[list->order_count++] = members[at].index;
+	}
+	if (count && !report)
+		list->grouped_extent.cx = max(list->grouped_extent.cx, ICON_MARGIN + min(count, columns) * cx);
+	return top + (count + columns - 1) / columns * cy;
+}
+
+/* Lays the groups out one under the other: a header and under it the items, in the order they joined. A group with nothing in it
+ * does not show, and neither does an item that is in no group. */
+static void place_groups(list_state *list, const RECT *client)
+{
+	const int header = group_header_height(list->font_height, list->themed);
+	member *members = allocate((2 * list->count + 1) * sizeof(*members)), *sorted;
+	int index, total = 0, first = 0, y = 0;
+
+	release(list->order);
+	list->order = allocate((list->count + 1) * sizeof(int));
+	list->order_count = 0;
+	list->grouped_extent.cx = list->view == LV_VIEW_DETAILS ? total_width(list) : 0;
+	for (index = 0; index < list->count; index++) {
+		const int group = group_index(&list->groups, list->items[index]->group);
+		list->items[index]->rank = -1;
+		if (group >= 0 && members) {
+			const member found = {group, list->items[index]->joined, index};
+			members[total++] = found;
+		}
+	}
+	sorted = sort_members(members, members + list->count, total);
+	for (index = 0; index < list->groups.count && list->order; index++) {
+		list_group *group = &list->groups.at[index];
+		const int start = first;
+		while (first < total && sorted[first].group == index)
+			first++;
+		group->shown = group->state & LVGS_HIDDEN ? 0 : first - start;
+		group->top = group->bottom = y;
+		if (!group->shown)
+			continue;
+		y += group->state & LVGS_NOHEADER ? 0 : header;
+		if (!(group->state & LVGS_COLLAPSED))
+			y = place_members(list, sorted + start, group->shown, y, client->right) + GROUP_GAP;
+		group->bottom = y;
+	}
+	list->grouped_extent.cy = y;
+	release(members);
+}
+
 static void place_items(list_state *list, const RECT *client)
 {
 	int index;
 	BOOL all = (style_of(list) & LVS_AUTOARRANGE) != 0;
+	if (grouped(list)) {
+		place_groups(list, client);
+		return;
+	}
 	if (list->view != LV_VIEW_ICON && list->view != LV_VIEW_SMALLICON)
 		return;
 	if (list->owner_data)
@@ -2360,7 +2429,10 @@ static BOOL sort_items(list_state *list, PFNLVCOMPARE compare, LPARAM data, BOOL
 			list->focus = index;
 		if (list->items[index] == marked)
 			list->mark = index;
+		/* Within their groups the items follow the new order too. */
+		list->items[index]->joined = index;
 	}
+	list->next_join = list->count;
 	release(values);
 	release(scratch);
 	release(ordered);
@@ -4164,6 +4236,7 @@ static LRESULT list_message(list_state *list, HWND window, UINT message, WPARAM 
 		return 0;
 	case WM_SYSCOLORCHANGE:
 	case WM_THEMECHANGED:
+		mark_dirty(list);
 		repaint(list);
 		return 0;
 	case WM_VSCROLL:
