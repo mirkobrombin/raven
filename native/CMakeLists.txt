@@ -11275,6 +11275,17 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         add_test(NAME native_save_film_x${width} COMMAND raven --run-process --execution=native --stdio=inherit --timeout-ms=120000 ${save_film_client})
                         set_tests_properties(native_save_film_x${width} PROPERTIES TIMEOUT 150 ENVIRONMENT RAVEN_AUDIO=null PASS_REGULAR_EXPRESSION "checks passed"
                             FAIL_REGULAR_EXPRESSION "FAIL ")
+                        # Pictures packed by an installed codec into an AVI file longer than its first part.
+                        set(record_film_client ${CMAKE_CURRENT_BINARY_DIR}/record-film-client${width}.exe)
+                        add_custom_command(OUTPUT ${record_film_client}
+                            COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -fno-builtin
+                                -Wl,--entry,$<IF:$<EQUAL:${width},32>,_raven_entry,raven_entry>,--no-insert-timestamp
+                                -o ${record_film_client} ${LOADER_SOURCES}/record_film_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c
+                                -lavifil32 -lole32 -loleaut32 -lstrmiids -luuid -luser32 -lkernel32 -lgcc
+                            DEPENDS ${LOADER_SOURCES}/record_film_client.c ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c VERBATIM)
+                        add_custom_target(record_film_fixture${width} ALL DEPENDS ${record_film_client})
+                        add_test(NAME native_record_film_x${width} COMMAND raven --run-process --execution=native --timeout-ms=120000 ${record_film_client})
+                        set_tests_properties(native_record_film_x${width} PROPERTIES TIMEOUT 150 PASS_REGULAR_EXPRESSION "Native entry returned 0 ")
                         set(xact_client ${CMAKE_CURRENT_BINARY_DIR}/xact-client${width}.exe)
                         add_custom_command(OUTPUT ${xact_client}
                             COMMAND ${RAVEN_MINGW${width}} -O2 -nostdlib -fno-stack-protector -fno-builtin

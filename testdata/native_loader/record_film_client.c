@@ -344,3 +344,46 @@ static int packed_film(BOOL old_index)
 	DeleteFileW(L"recorded.avi");
 	return failed;
 }
+
+/* Twelve pictures of a hundred megabytes, which one part of a file has no room for. */
+static int long_film(void)
+{
+	VIDEOINFOHEADER video;
+	const AM_MEDIA_TYPE type = picture_type(&video, 8192, 4096);
+	AVISTREAMINFOW about = {0};
+	IBaseFilter *filters[2];
+	IAVIStream *film;
+	LONG got = 0;
+	if (!make_file(L"long.avi", TRUE, &filters[0], &filters[1]))
+		return 60;
+	int failed = record(filters, 2, &type, 12);
+	drop(filters, 2);
+	if (!failed)
+		failed = check_parts(L"long.avi", TRUE, TRUE);
+	if (!failed && FAILED(AVIStreamOpenFromFileW(&film, L"long.avi", streamtypeVIDEO, 0, OF_READ, NULL)))
+		failed = 61;
+	else if (!failed) {
+		AVIStreamInfoW(film, &about, sizeof about);
+		/* The last one is in the second part. */
+		if (about.dwLength != 12 || AVIStreamSampleSize(film, 11, &got) || got != (LONG)type.lSampleSize)
+			failed = 62;
+		AVIStreamRelease(film);
+	}
+	DeleteFileW(L"long.avi");
+	return failed;
+}
+
+int raven_entry(void)
+{
+	int failed;
+	if (FAILED(CoInitialize(NULL)))
+		return 100;
+	AVIFileInit();
+	if (!(failed = packed_film(TRUE)) && (failed = packed_film(FALSE)))
+		failed += 100;
+	if (!failed && (failed = long_film()))
+		failed += 200;
+	AVIFileExit();
+	CoUninitialize();
+	return failed;
+}
