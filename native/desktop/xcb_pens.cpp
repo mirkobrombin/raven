@@ -107,7 +107,7 @@ void XcbPens::find()
 		found.state.tablet = tablet_named(name);
 		found.state.tool = found.device;
 		found.state.eraser = named("eraser");
-		found.state.measures = PenState::has_pressure | (found.tilt_x.present && found.tilt_y.present ? PenState::has_tilt : 0);
+		found.state.measures = PenState::has_pressure | (found.tilt_x.present && found.tilt_y.present ? uint32_t(PenState::has_tilt) : 0U);
 		if (const auto before = std::find_if(known.begin(), known.end(), [&](const Pen &item) { return item.device == found.device; });
 			before != known.end()) {
 			found.state.contact = before->state.contact;

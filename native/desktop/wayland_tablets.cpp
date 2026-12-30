@@ -59,9 +59,9 @@ struct WaylandTablets::ToolEvents {
 			value.hardware_serial = [](void *, zwp_tablet_tool_v2 *, uint32_t, uint32_t) {};
 			value.hardware_id_wacom = [](void *, zwp_tablet_tool_v2 *, uint32_t, uint32_t) {};
 			value.capability = [](void *data, zwp_tablet_tool_v2 *, uint32_t capability) {
-				tool(data).state.measures |= capability == ZWP_TABLET_TOOL_V2_CAPABILITY_PRESSURE ? PenState::has_pressure :
-					capability == ZWP_TABLET_TOOL_V2_CAPABILITY_ROTATION ? PenState::has_rotation :
-					capability == ZWP_TABLET_TOOL_V2_CAPABILITY_TILT ? PenState::has_tilt : 0;
+				tool(data).state.measures |= capability == ZWP_TABLET_TOOL_V2_CAPABILITY_PRESSURE ? uint32_t(PenState::has_pressure) :
+					capability == ZWP_TABLET_TOOL_V2_CAPABILITY_ROTATION ? uint32_t(PenState::has_rotation) :
+					capability == ZWP_TABLET_TOOL_V2_CAPABILITY_TILT ? uint32_t(PenState::has_tilt) : 0U;
 			};
 			value.done = [](void *, zwp_tablet_tool_v2 *) {};
 			value.removed = [](void *data, zwp_tablet_tool_v2 *) {
