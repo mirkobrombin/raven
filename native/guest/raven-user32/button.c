@@ -318,7 +318,8 @@ static void draw_label(HWND window, HDC dc, DWORD style, UINT kind, const RECT *
 	}
 	if (placed) {
 		RECT measured = box;
-		DrawTextW(dc, text, -1, &measured, format | DT_CALCRECT);
+		/* Measured with its vertical place, a line's rectangle would reach down from the top of the box. */
+		DrawTextW(dc, text, -1, &measured, (format & ~(DT_VCENTER | DT_BOTTOM)) | DT_CALCRECT);
 		*placed = placed_text(&box, &measured, format);
 	}
 	int mode = SetBkMode(dc, TRANSPARENT);
