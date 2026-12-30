@@ -278,6 +278,7 @@ static int office_helpers(void)
 	FIND(_o_malloc, void *(__cdecl *)(size_t))
 	FIND(strtold, double (__cdecl *)(const char *, char **))
 	FIND(_wgetenv_s, int (__cdecl *)(size_t *, wchar_t *, size_t, const wchar_t *))
+	FIND(__p__wenviron, wchar_t ***(__cdecl *)(void))
 #undef FIND
 	if (hypot(3, 4) != 5 || fmax(1, 2) != 2 || fmax(0.0 / 0.0, 2) != 2) return 2;
 	if (nextafter(1.0, 2.0) != 1.0 + 2.220446049250313e-16 || nextafter(0.0, -1.0) >= 0 || nextafterf(1.0f, 0.0f) >= 1.0f) return 3;
@@ -305,6 +306,8 @@ static int office_helpers(void)
 	if (strtold("2.5", NULL) != 2.5) return 17;
 	size_t length = 0;
 	wchar_t value[8];
+	/* A question with an empty name finds nothing but makes the list of wide variables, which a program with a narrow main starts without. */
+	if (_wgetenv_s(&length, NULL, 0, L"") || length || !*__p__wenviron()) return 19;
 	SetEnvironmentVariableW(L"RAVEN_CRT_WIDE", L"wide");
 	if (_wgetenv_s(&length, value, 8, L"RAVEN_CRT_WIDE") || length != 5 || value[0] != L'w' || _wgetenv_s(&length, value, 3, L"RAVEN_CRT_WIDE") != 34) return 18;
 	void *block = _o_malloc(16);
