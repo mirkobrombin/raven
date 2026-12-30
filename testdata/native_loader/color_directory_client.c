@@ -57,5 +57,16 @@ int raven_entry(void)
 	wanted.dwDeviceClass = 0x6d6e7472;
 	CHECK(11, list_size(0, &wanted, &size) && size > 2 && size <= sizeof names && list(0, &wanted, names, size, &count) && count);
 	CHECK(12, !names[size - 1] && !names[size - 2] && !names[size - 3] && !names[size - 4]);
+	BOOL (WINAPI *const intent_of)(int, DWORD *) = (void *)GetProcAddress(library, "WcsGetDefaultRenderingIntent");
+	HPROFILE (WINAPI *const open)(PROFILE *, PROFILE *, PROFILE *, DWORD, DWORD, DWORD, DWORD) = (void *)GetProcAddress(library, "WcsOpenColorProfileW");
+	DWORD intent = 99;
+	CHECK(13, intent_of && open && intent_of(1, &intent) && intent == INTENT_PERCEPTUAL && !intent_of(2, &intent));
+	/* The default profile, by its bare name, is an ICC one that opens. */
+	size = sizeof color;
+	CHECK(14, default_name(0, 0, 0, 4, 0, size, color));
+	PROFILE standard = {PROFILE_FILENAME, color, (lstrlenW(color) + 1) * sizeof *color};
+	const HPROFILE opened = open(&standard, 0, 0, PROFILE_READ, FILE_SHARE_READ, OPEN_EXISTING, 0);
+	BOOL valid = FALSE;
+	CHECK(15, opened && IsColorProfileValid(opened, &valid) && valid && CloseColorProfile(opened));
 	return 0;
 }

@@ -386,6 +386,10 @@ void register_host_api(ApiRegistry &registry, KernelContext &context)
 	};
 	registry.add("OpenColorProfileW", 4, [open_profile](ApiCall &call) { open_profile(call, true); });
 	registry.add("OpenColorProfileA", 4, [open_profile](ApiCall &call) { open_profile(call, false); });
+	// WcsOpenColorProfile(profile, appearance model, gamut mapping, access, share, creation, flags): the two models go with a colour
+	// device model, and an ICC profile, the kind opened here, has none.
+	registry.add("WcsOpenColorProfileW", 7, [open_profile](ApiCall &call) { open_profile(call, true); });
+	registry.add("WcsOpenColorProfileA", 7, [open_profile](ApiCall &call) { open_profile(call, false); });
 	// The ICC form of a profile, for programs that read no other: those opened here are ICC ones already.
 	registry.add("WcsCreateIccProfile", 2, [&objects](ApiCall &call) {
 		const auto profile = objects.object_as<ColorProfile>(call[0]);

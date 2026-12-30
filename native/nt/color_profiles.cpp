@@ -399,6 +399,16 @@ void register_color_profile_api(ApiRegistry &registry, KernelContext &context)
 	registry.add("WcsEnumColorProfiles", 5, [profiles](ApiCall &call) { profiles.list_into(call); });
 	registry.add("WcsGetDefaultColorProfileSize", 6, [profiles](ApiCall &call) { profiles.default_name(call, true); });
 	registry.add("WcsGetDefaultColorProfile", 7, [profiles](ApiCall &call) { profiles.default_name(call, false); });
+	// WcsGetDefaultRenderingIntent(scope, intent): perceptual until somebody chooses another, which nothing here does.
+	registry.add("WcsGetDefaultRenderingIntent", 2, [](ApiCall &call) {
+		constexpr uint32_t last_scope = 1, perceptual = 0;
+		if (call.u32(0) > last_scope || !call[1]) {
+			call.fail(error_invalid_parameter);
+			return;
+		}
+		call.store<uint32_t>(call[1], perceptual);
+		call.ret(1);
+	});
 	// WcsGetUsePerUserProfiles(device, class, answer): every device takes the system's profiles until its user chooses others.
 	registry.add("WcsGetUsePerUserProfiles", 3, [](ApiCall &call) {
 		constexpr uint32_t monitor = 0x6d6e7472, printer = 0x70727472, scanner = 0x73636e72;
