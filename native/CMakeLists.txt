@@ -10113,7 +10113,17 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
                         COMMAND ${symbols_compiler} ${accprop_flags} -Wl,--entry,${symbols_static_entry} -o ${symbols_folder}/dbgcore.dll ${symbols_source}/dbgcore.def
                         DEPENDS ${symbols_sources} ${symbols_source}/imagehlp.c ${symbols_source}/imagehlp.def ${symbols_source}/dbgcore.def ${symbols_source}/dbghelp.h
                             ${PROJECT_SOURCE_DIR}/native/guest/raven-crt/undecorate.h VERBATIM)
-                    list(APPEND symbols_components ${symbols_folder}/dbghelp.dll ${symbols_folder}/imagehlp.dll ${symbols_folder}/dbgcore.dll)
+                    # dbgeng.dll, the engine debuggers are made with, for programs that look at a process without debugging it.
+                    set(engine_source ${PROJECT_SOURCE_DIR}/native/guest/raven-dbgeng)
+                    set(engine_sources ${engine_source}/engine.c ${engine_source}/client.c ${engine_source}/control.c ${engine_source}/symbols.c
+                        ${engine_source}/data.c ${engine_source}/dbgeng.def)
+                    add_custom_command(OUTPUT ${symbols_folder}/dbgeng.dll
+                        COMMAND ${symbols_compiler} ${accprop_flags} -fno-omit-frame-pointer -Wl,--entry,${symbols_static_entry}
+                            -o ${symbols_folder}/dbgeng.dll ${engine_sources}
+                            ${PROJECT_SOURCE_DIR}/native/guest/raven-dwrite/crt.c -ldbghelp -lntdll -luuid -lkernel32 -lgcc
+                        DEPENDS ${engine_sources} ${engine_source}/dbgeng.h ${symbols_folder}/dbghelp.dll VERBATIM)
+                    list(APPEND symbols_components ${symbols_folder}/dbghelp.dll ${symbols_folder}/imagehlp.dll ${symbols_folder}/dbgcore.dll
+                        ${symbols_folder}/dbgeng.dll)
                 endforeach()
                 add_custom_target(symbols_component ALL DEPENDS ${symbols_components})
                 set_property(GLOBAL APPEND PROPERTY RAVEN_RUNTIME_COMPONENTS ${symbols_components})
