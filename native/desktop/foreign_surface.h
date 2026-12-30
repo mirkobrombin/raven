@@ -67,8 +67,9 @@ void take_foreign_sends(const std::function<bool(uint64_t)> &owned,
 // Pixels of a window shared between the process that draws them and the owner: a header page, then 32-bit rows top down.
 class ForeignSurface {
 public:
-	// Opens (creating or growing when needed) the shared pixels of a window for drawing.
-	static std::shared_ptr<ForeignSurface> open_for_drawing(uint64_t window, uint32_t width, uint32_t height);
+	// Opens (creating or growing when needed) the shared pixels of a window for drawing. A process that shows its own windows inside the
+	// window of another draws them into pixels of its own beside that window's, named by its process id (`drawer`).
+	static std::shared_ptr<ForeignSurface> open_for_drawing(uint64_t window, uint32_t width, uint32_t height, uint32_t drawer = 0);
 	~ForeignSurface();
 	std::shared_ptr<SharedPixels> pixels;
 	uint32_t width = 0, height = 0;
@@ -84,7 +85,9 @@ private:
 
 // Owner side: when another process finished a new frame for the window, hands its pixels (32-bit rows, top down) to `use` and returns
 // true; `seen` remembers the last frame taken.
-bool take_foreign_frame(uint64_t window, uint32_t &seen, const std::function<void(const uint8_t *, uint32_t, uint32_t)> &use);
+bool take_foreign_frame(uint64_t window, uint32_t &seen, const std::function<void(const uint8_t *, uint32_t, uint32_t)> &use, uint32_t drawer = 0);
+// The pixels a process drew beside a window are no longer shown.
+void withdraw_drawing(uint64_t window, uint32_t drawer);
 // Called from a host thread after each change of the windows directory: the scheduler's nudge, so a waiting thread sees a message
 // another process sent at once.
 void set_foreign_nudge(std::function<void()> nudge);

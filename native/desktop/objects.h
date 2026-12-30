@@ -397,6 +397,9 @@ struct DesktopWindow {
 	std::map<std::u16string,uint64_t> properties{};
 	// Horizontal and vertical scroll bars (SB_HORZ, SB_VERT).
 	std::array<DesktopScroll,2> scroll{};
+	// A window of another process, kept here under its own handle because windows of this process lie in it or are owned by it: its place
+	// and size are its own, and what it is asked goes to its process (see guest_windows.cpp).
+	bool stand_in = false;
 };
 
 class DesktopObjects {
@@ -405,7 +408,8 @@ public:
 	DesktopObjects(const DesktopObjects &) = delete;
 	DesktopObjects &operator=(const DesktopObjects &) = delete;
 	using Object = std::variant<DesktopIcon, DesktopBitmap, DesktopDC, DesktopWindow, DesktopFont, DesktopBrush, DesktopMenu, DesktopRegion, DesktopPen, DesktopPalette, DesktopMetafile>;
-	uint64_t add(Object object);
+	// `given` is the handle of another process's window that stands in here (see DesktopWindow::stand_in); every other object gets one.
+	uint64_t add(Object object, uint64_t given = 0);
 	bool erase(uint64_t handle);
 	const DesktopMenu *menu(uint64_t handle) const;
 	DesktopMenu *edit_menu(uint64_t handle);

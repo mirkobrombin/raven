@@ -76,6 +76,11 @@ std::string window_name(uint64_t window)
 	return text;
 }
 
+std::string drawing_name(uint64_t window, uint32_t drawer)
+{
+	return drawer ? window_name(window) + '-' + std::to_string(drawer) : window_name(window);
+}
+
 }
 
 uint64_t window_handle_base()
@@ -470,15 +475,15 @@ std::optional<uint32_t> foreign_window_owner(uint64_t window)
 	return uint32_t(record->owner);
 }
 
-std::shared_ptr<ForeignSurface> ForeignSurface::open_for_drawing(uint64_t window, uint32_t width, uint32_t height)
+std::shared_ptr<ForeignSurface> ForeignSurface::open_for_drawing(uint64_t window, uint32_t width, uint32_t height, uint32_t drawer)
 {
 	if (!width || !height || width > 16384 || height > 16384)
 		return nullptr;
 	// Pixels with no frame yet are made under a name of their own and take the window's name with their first frame: the owner looks at
 	// a window not drawn yet only when the directory changed, and a frame written into pixels already there changes nothing in it.
 	// Every drawer of the window opens the same file under either name, so a swap chain made again before its first frame shares it.
-	const auto path = window_directory() / (window_name(window) + ".pixels");
-	const auto drawing = window_directory() / (window_name(window) + ".drawing");
+	const auto path = window_directory() / (drawing_name(window, drawer) + ".pixels");
+	const auto drawing = window_directory() / (drawing_name(window, drawer) + ".drawing");
 	int file = ::open(path.c_str(), O_RDWR | O_CLOEXEC);
 	bool shown = file >= 0;
 	if (!shown)
@@ -676,9 +681,16 @@ void drain_foreign_frames_descriptor()
 	while (descriptor >= 0 && ::read(descriptor, events, sizeof events) > 0) {}
 }
 
-bool take_foreign_frame(uint64_t window, uint32_t &seen, const std::function<void(const uint8_t *, uint32_t, uint32_t)> &use)
+void withdraw_drawing(uint64_t window, uint32_t drawer)
 {
-	const auto path = window_directory() / (window_name(window) + ".pixels");
+	std::error_code error;
+	std::filesystem::remove(window_directory() / (drawing_name(window, drawer) + ".pixels"), error);
+	std::filesystem::remove(window_directory() / (drawing_name(window, drawer) + ".drawing"), error);
+}
+
+bool take_foreign_frame(uint64_t window, uint32_t &seen, const std::function<void(const uint8_t *, uint32_t, uint32_t)> &use, uint32_t drawer)
+{
+	const auto path = window_directory() / (drawing_name(window, drawer) + ".pixels");
 	const int file = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
 	if (file < 0)
 		return false;

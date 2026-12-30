@@ -224,7 +224,7 @@ uint64_t DesktopObjects::load_menu(const MenuTemplate &definition)
 	return load(load,definition.items,definition.help,0);
 }
 
-uint64_t DesktopObjects::add(Object object)
+uint64_t DesktopObjects::add(Object object, uint64_t given)
 {
 	const TableHold hold(*this, true);
 	if (const auto *record=std::get_if<DesktopWindow>(&object); record && record->parent) {
@@ -256,6 +256,7 @@ uint64_t DesktopObjects::add(Object object)
 			next_window = next_window % 0xfffe + 1;
 			if (!objects.contains(base + next_window)) handle = base + next_window;
 		}
+		if (given) handle = objects.contains(given) ? 0 : given;
 		if (!handle) return 0;
 	} else {
 		handle = next + 1;
