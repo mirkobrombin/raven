@@ -1,0 +1,94 @@
+#include "windows.h"
+
+#include <algorithm>
+#include <utility>
+
+namespace raven {
+
+namespace {
+
+constexpr uint32_t ex_topmost = 8;
+constexpr uint64_t on_top = 0, at_bottom = 1, topmost = UINT64_MAX, not_topmost = UINT64_MAX - 1;
+
+}
+
+bool NativeWindows::owned_by(uint64_t window, uint64_t owner) const
+{
+	const auto *at = std::as_const(objects).window(window);
+	for (unsigned depth = 0; at && at->owner && depth < 64; ++depth) {
+		const auto root = objects.window_root(at->owner);
+		if (root == owner)
+			return true;
+		at = std::as_const(objects).window(root);
+	}
+	return false;
+}
+
+// Puts a top-level window where SetWindowPos asks: on top, at the bottom, below another window, or in or out of the windows that stay
+// above all others. The windows it owns stay above it, and it stays above its owner. The compositor stacks the host windows itself, but
+// WindowFromPoint and GetWindow answer from this order.
+void NativeWindows::stack_window(uint64_t handle, uint64_t after)
+{
+	// HWND_TOPMOST and HWND_NOTOPMOST of a 32-bit program.
+	if (process.mode() == NativeMode::x86 && after >= UINT32_MAX - 1)
+		after |= uint64_t(UINT32_MAX) << 32;
+	const auto stays_above = [this](uint64_t window) {
+		const auto *record = std::as_const(objects).window(window);
+		return record && (record->ex_style & ex_topmost);
+	};
+	auto line = top_level_windows();
+	std::vector<uint64_t> owners, owned;
+	for (const auto window : line) {
+		if (window != handle && owned_by(window, handle))
+			owned.push_back(window);
+		else if (window != handle && owned_by(handle, window))
+			owners.push_back(window);
+	}
+	const bool was = stays_above(handle);
+	const bool below = after != on_top && after != at_bottom && after != topmost && after != not_topmost && after != handle &&
+		std::find(line.begin(), line.end(), after) != line.end();
+	if (after == not_topmost && !was)
+		return;
+	bool is = after == topmost || (was && after != not_topmost && after != at_bottom);
+	if (below) {
+		// Above any of the windows that stay above the others, it is one of them.
+		const auto lowest = std::find_if(line.begin(), line.end(), [&](uint64_t window) { return window != handle && stays_above(window); });
+		is = stays_above(after) && (was || *lowest != after);
+	}
+	// Nothing lies between a window and its owner that stays above all others but such windows.
+	if (after != at_bottom && after != not_topmost && std::any_of(owners.begin(), owners.end(), stays_above))
+		is = true;
+	const auto mark = [&](uint64_t window) {
+		if (auto *record = objects.window(window))
+			record->ex_style = is ? record->ex_style | ex_topmost : record->ex_style & ~ex_topmost;
+	};
+	// What a window owns goes in and out with it; its owners only out.
+	mark(handle);
+	if (is != was || after == topmost)
+		std::for_each(owned.begin(), owned.end(), mark);
+	if (!is && was)
+		std::for_each(owners.begin(), owners.end(), mark);
+	// Without the window, those that stay above all others last.
+	std::erase(line, handle);
+	const auto split = [&] { return std::stable_partition(line.begin(), line.end(), [&](uint64_t window) { return !stays_above(window); }); };
+	const auto first_above = split();
+	auto place = below ? std::find(line.begin(), line.end(), after) : after == at_bottom ? line.begin() : is ? line.end() : first_above;
+	for (const auto owner : owners)
+		place = std::max(place, std::find(line.begin(), line.end(), owner) + 1);
+	const auto at = size_t(place - line.begin());
+	line.insert(place, handle);
+	// The windows it owns that lie below it climb over it, or all of them when it comes to the top.
+	const bool raised = !below && after != at_bottom;
+	std::vector<uint64_t> climbing;
+	for (const auto window : owned)
+		if (raised || std::find(line.begin(), line.begin() + ptrdiff_t(at), window) != line.begin() + ptrdiff_t(at))
+			climbing.push_back(window);
+	for (const auto window : climbing)
+		std::erase(line, window);
+	line.insert(std::find(line.begin(), line.end(), handle) + 1, climbing.begin(), climbing.end());
+	split();
+	for (const auto window : line)
+		objects.restack(window, true);
+}
+
+}
