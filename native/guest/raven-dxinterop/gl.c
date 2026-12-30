@@ -180,3 +180,72 @@ static void upload(const object *of, GLenum target, UINT level, UINT slice, cons
 			glTexSubImage2D(target, level, 0, y, width, step, of->format->format, of->format->type, bits);
 	}
 }
+
+/* A renderbuffer takes its pixels only by drawing: a texture of this moment is copied to it. */
+static BOOL fill_render(const object *of, const rows *from)
+{
+	GLuint frames[2], texture;
+	BOOL done;
+	glGenTextures(1, &texture);
+	gl.make_frames(2, frames);
+	glBindTexture(GL_TEXTURE_2D, texture);
+	glTexImage2D(GL_TEXTURE_2D, 0, of->format->internal, of->width, of->height, 0, of->format->format, of->format->type, NULL);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+	upload(of, GL_TEXTURE_2D, 0, 0, from);
+	gl.bind_frame(GL_READ_FRAMEBUFFER, frames[0]);
+	gl.frame_flat(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+	gl.bind_frame(GL_DRAW_FRAMEBUFFER, frames[1]);
+	gl.frame_render(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, of->name);
+	done = gl.frame_status(GL_READ_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE && gl.frame_status(GL_DRAW_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+	if (done)
+		gl.blit(0, 0, of->width, of->height, 0, 0, of->width, of->height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+	gl.delete_frames(2, frames);
+	glDeleteTextures(1, &texture);
+	return done;
+}
+
+BOOL gl_take(object *of)
+{
+	const direct *const calls = of->owner->calls;
+	state before;
+	rows from;
+	UINT level, slice;
+	BOOL done = TRUE;
+	keep(&before, of->type);
+	if (of->type == GL_NONE)
+		gl.bind_buffer(GL_ARRAY_BUFFER, of->name);
+	else if (of->type != GL_RENDERBUFFER)
+		glBindTexture(of->type, of->name);
+	for (level = 0; done && level < of->levels; ++level)
+		for (slice = 0; done && slice < slices_at(of, level); ++slice) {
+			if (!(done = calls->map(of, level, slice, FALSE, &from)))
+				break;
+			if (of->type == GL_NONE)
+				gl.buffer_part(GL_ARRAY_BUFFER, 0, of->bytes, from.bits);
+			else if (of->type == GL_RENDERBUFFER)
+				done = fill_render(of, &from);
+			else
+				upload(of, face_of(of, slice), level, slice, &from);
+			calls->unmap(of, level, slice);
+		}
+	put_back(&before);
+	return done;
+}
+
+static BOOL download(const object *of, UINT level, UINT slice, const rows *to)
+{
+	const UINT width = at_level(of->width, level), height = at_level(of->height, level);
+	UINT y, step;
+	if (of->type == GL_RENDERBUFFER)
+		gl.frame_render(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, of->name);
+	else if (layered(of))
+		gl.frame_layer(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, of->name, level, slice);
+	else
+		gl.frame_flat(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, face_of(of, slice), of->name, level);
+	if (gl.frame_status(GL_READ_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+		return FALSE;
+	step = together(of, to, GL_PACK_ROW_LENGTH, height);
+	for (y = 0; y < height; y += step)
+		glReadPixels(0, y, width, step, of->format->format, of->format->type, to->bits + (SIZE_T)y * to->pitch);
+	return TRUE;
+}
