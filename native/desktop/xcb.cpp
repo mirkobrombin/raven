@@ -27,6 +27,7 @@
 #include <sys/eventfd.h>
 #include <sys/uio.h>
 #include <unistd.h>
+#include <utility>
 #include <vector>
 
 namespace raven {
@@ -64,6 +65,11 @@ struct XcbPresentation::State {
 		std::array<int32_t,4> screen{0,0,0,0};
 		uint64_t parent=0;
 		bool closed=false, close_posted=false, resized=false, maximized=false, mapped=false, iconic=false, full_screen=false;
+		// Whether the window manager placed the window since its monitor was last looked at, and which one the program was told of.
+		bool placed=false;
+		std::optional<size_t> told;
+		// The corner of the monitor it was asked to fill.
+		std::optional<std::array<int32_t,2>> filled;
 		// A window shown inside a window of another program (see embed), which the window manager never sees.
 		bool embedded=false;
 		uint32_t width=0,height=0,pending_width=0,pending_height=0;
@@ -99,6 +105,8 @@ struct XcbPresentation::State {
 	std::set<uint64_t> maximized;
 	// Windows that cover the screen, which the window manager shows full screen.
 	std::set<uint64_t> full_screens;
+	// The corners on the root of the monitors that windows are to be full screen on.
+	std::map<uint64_t,std::array<int32_t,2>> full_screen_places;
 	// The sizes the user may give a window, as DesktopPresentation::limits says them. They outlive a window that is made anew.
 	std::map<uint64_t,std::array<int32_t,4>> limits;
 	std::vector<DesktopEvent> pending;
@@ -689,10 +697,24 @@ struct XcbPresentation::State {
 		xcb_flush(connection);
 	}
 
+	std::optional<std::array<int32_t,2>> full_screen_place(uint64_t handle) const {
+		const auto place=full_screen_places.find(handle);
+		return place==full_screen_places.end() ? std::nullopt : std::optional(place->second);
+	}
+
 	void full_screen(uint64_t handle,bool wanted) {
 		if (wanted) full_screens.insert(handle); else full_screens.erase(handle);
 		const auto found=windows.find(handle);
-		if (found==windows.end() || found->second->is_popup || found->second->full_screen==wanted) return;
+		if (found==windows.end() || found->second->is_popup) return;
+		const auto place=wanted ? full_screen_place(handle) : std::nullopt;
+		if (found->second->full_screen==wanted && (!wanted || found->second->filled==place)) return;
+		found->second->filled=place;
+		// The window manager shows a window full screen on the monitor it is on.
+		if (place) {
+			if (found->second->full_screen) change_state(*found->second,false,atoms[full_screen_state],0);
+			const uint32_t corner[]={uint32_t((*place)[0]),uint32_t((*place)[1])};
+			xcb_configure_window(connection,found->second->id,XCB_CONFIG_WINDOW_X|XCB_CONFIG_WINDOW_Y,corner);
+		}
 		found->second->full_screen=wanted;
 		change_state(*found->second,wanted,atoms[full_screen_state],0);
 		xcb_flush(connection);
@@ -718,7 +740,9 @@ struct XcbPresentation::State {
 				window->embedded=true;
 				window->id=make_embedded(embedder->second,width,height);
 			} else {
-				window->id=make_window(false,0,0,width,height);
+				if (window->full_screen) window->filled=full_screen_place(handle);
+				const auto corner=window->filled.value_or(std::array{0,0});
+				window->id=make_window(false,corner[0],corner[1],width,height);
 				property(window->id,atoms[wm_protocols],atoms[atom_type],32,1,&atoms[wm_delete_window]);
 				// Raven draws the frame itself, as on Wayland; the window manager adds none.
 				const uint32_t hints[]={2,0,0,0,0};
@@ -936,6 +960,7 @@ struct XcbPresentation::State {
 			const auto &event=*reinterpret_cast<const xcb_configure_notify_event_t *>(generic);
 			auto *window=window_of(event.window);
 			if (!window || window->is_popup || event.window!=event.event) return;
+			window->placed=monitors.size()>1;
 			if (event.width==window->width && event.height==window->height) { window->resized=false; window->pending_width=window->pending_height=0; return; }
 			window->pending_width=event.width; window->pending_height=event.height; window->resized=true;
 			return;
@@ -1217,6 +1242,7 @@ struct XcbPresentation::State {
 	void remove(uint64_t handle) {
 		maximized.erase(handle);
 		full_screens.erase(handle);
+		full_screen_places.erase(handle);
 		if (pointer_window==handle) pointer_window=0;
 		std::erase_if(pending,[&](const DesktopEvent &event) { return event.window==handle; });
 		if (constrained_window==handle) release_constraint();
@@ -1235,12 +1261,29 @@ struct XcbPresentation::State {
 		if (connection) xcb_flush(connection);
 	}
 
+	// The monitor that holds the middle of a window, whose place on the root only the window manager knows; none between monitors.
+	std::optional<size_t> monitor_of(const Window &window) {
+		const Reply middle(xcb_translate_coordinates_reply(connection,xcb_translate_coordinates(connection,window.id,screen->root,
+			int16_t(window.width/2),int16_t(window.height/2)),nullptr));
+		if (!middle) return std::nullopt;
+		for (size_t index=0;index<monitors.size();++index) {
+			const auto &[left,top,right,bottom]=monitors[index];
+			if (middle->dst_x>=left && middle->dst_x<right && middle->dst_y>=top && middle->dst_y<bottom) return index;
+		}
+		return std::nullopt;
+	}
+
 	std::vector<DesktopEvent> poll(std::chrono::milliseconds budget) {
 		std::vector<DesktopEvent> result;
 		if (!connection) { if (budget.count()>0) ::poll(nullptr,0,int(budget.count())); return result; }
 		events(budget);
 		result.swap(pending);
 		for (auto &[handle,window] : windows) {
+			if (std::exchange(window->placed,false) && !window->embedded)
+				if (const auto monitor=monitor_of(*window); monitor && monitor!=window->told) {
+					window->told=monitor;
+					result.push_back({handle,0,0,0,DesktopEventKind::moved,monitors[*monitor][0]-monitors[0][0],monitors[*monitor][1]-monitors[0][1]});
+				}
 			if (window->resized && !window->is_popup) {
 				result.push_back({handle,0,0,0,DesktopEventKind::resize,int32_t(window->pending_width),int32_t(window->pending_height)});
 				window->resized=false;
@@ -1263,7 +1306,7 @@ struct XcbPresentation::State {
 		while (auto *event=xcb_poll_for_queued_event(connection)) { handle(event); std::free(event); }
 		if (!pending.empty() || input_failed || std::any_of(windows.begin(),windows.end(),[](const auto &entry) {
 			const auto &window=*entry.second;
-			return window.resized || (window.closed && !window.close_posted) || window.exposed[2]>window.exposed[0];
+			return window.placed || window.resized || (window.closed && !window.close_posted) || window.exposed[2]>window.exposed[0];
 		})) return false;
 		xcb_flush(connection);
 		pollfd socket{xcb_get_file_descriptor(connection),POLLIN,0};
@@ -1338,6 +1381,9 @@ DesktopPresentation XcbPresentation::callbacks()
 	result.embed=[this](uint64_t handle,uint64_t host) { state->embed(handle,host); };
 	result.limits=[this](uint64_t handle,std::array<int32_t,4> sizes) { state->limit(handle,sizes); };
 	result.other_screens=[this] { state->connect(); return state->other_screens(); };
+	result.full_screen_on=[this](uint64_t handle,int32_t x,int32_t y) {
+		state->full_screen_places[handle]={x+state->monitors[0][0],y+state->monitors[0][1]};
+	};
 	result.full_screen=[this](uint64_t handle,bool wanted) { state->full_screen(handle,wanted); };
 	return result;
 }
