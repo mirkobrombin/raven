@@ -457,6 +457,10 @@ private:
 	void take_guest_news(uint64_t window,uint64_t news,uint64_t sender,const std::vector<uint8_t> &data);
 	void tend_guests();
 	void tend_holders(bool look);
+	// Windows of the calling thread whose holder is gone: they are destroyed as the thread reads its messages, in the turn, since their
+	// procedures hear of it.
+	bool guests_ended() const;
+	void destroy_ended_guests();
 	void focus_guest(uint64_t holder,uint64_t guest);
 	void give_guest_keyboard();
 	void leave_guest_keyboard();

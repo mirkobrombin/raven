@@ -421,6 +421,7 @@ void NativeWindows::serve_menu_loop()
 	serve_sent();
 	flush_dirty();
 	deliver_pending();
+	destroy_ended_guests();
 	const auto me = environment.thread_id();
 	// The loop waits as a thread pumping its queue does: the other threads run meanwhile, and a message one of them sends to
 	// this thread's windows, as one that closes the menu with EndMenu, is answered at once.

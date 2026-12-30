@@ -685,6 +685,7 @@ bool NativeWindows::input_ready()
 	collect_input(std::chrono::milliseconds(0));
 	deliver_pending();
 	serve_sent();
+	destroy_ended_guests();
 	const auto me=environment.thread_id();
 	if (queued_for(me) || quits.contains(me))
 		return true;
@@ -2184,6 +2185,10 @@ uint64_t NativeWindows::retrieve(std::span<const uint64_t> args,bool blocking,
 		// A message that carries memory takes a block of the guest's heap, which only the turn can call.
 		if (alone && (kinds & 0x8) && foreign_frames_stamp()!=posts_stamp) throw ApiNeedsTurn{};
 		if (kinds & 0x8) { import_foreign_posts(); deliver_pending(); }
+		if (guests_ended()) {
+			if (alone) throw ApiNeedsTurn{};
+			destroy_ended_guests();
+		}
 		if (alone && (kinds & 0x40) && foreign_frames_stamp()!=sends_stamp) throw ApiNeedsTurn{};
 		if (kinds & 0x40) answer_foreign_sends();
 		// Messages sent from other threads run before anything is retrieved, as they do while a Windows thread pumps its queue.

@@ -724,14 +724,33 @@ void NativeWindows::tend_holders(bool look)
 		tell_places(handle, holders[handle]);
 		drop_stand_in(handle);
 	}
+	std::erase_if(ended_guests, [&](uint64_t handle) {
+		const auto *window = std::as_const(objects).window(handle);
+		return !window || window->destroying;
+	});
+}
+
+bool NativeWindows::guests_ended() const
+{
+	const auto me = environment.thread_id();
+	return std::any_of(ended_guests.begin(), ended_guests.end(), [&](uint64_t handle) {
+		const auto *window = std::as_const(objects).window(handle);
+		return window && !window->destroying && (!window->thread || window->thread == me);
+	});
+}
+
+void NativeWindows::destroy_ended_guests()
+{
 	const auto me = environment.thread_id();
 	for (const auto handle : std::set<uint64_t>(ended_guests)) {
 		const auto *window = std::as_const(objects).window(handle);
 		if (window && !window->destroying && window->thread && window->thread != me)
 			continue;
 		ended_guests.erase(handle);
-		if (window && !window->destroying)
-			destroy(handle);
+		if (!window || window->destroying)
+			continue;
+		// One that a hook keeps, or that is being destroyed around this call, stays as it is.
+		try { destroy(handle); } catch (uint32_t) {}
 	}
 }
 
