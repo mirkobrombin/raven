@@ -120,7 +120,7 @@ void NativeWindows::register_api(ApiRegistry &registry)
 	for (const bool whole : {false, true})
 		registry.add(whole ? "GetWindowDC" : "GetDC", 1, [this, whole](ApiCall &call) {
 			const auto *window = call[0] ? std::as_const(objects).window(call[0]) : nullptr;
-			if (!window || call[0] == desktop_window() || !window->dc)
+			if (!window || call[0] == desktop_window() || !window->dc || (whole && !presentation.present))
 				return call.decline();
 			DesktopDC device{window->bitmap, window->bitmap, call[0]};
 			device.leased = true;

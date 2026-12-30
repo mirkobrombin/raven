@@ -4241,7 +4241,10 @@ bool NativeWindows::dispatch_call(std::string_view name)
 			if (!std::as_const(objects).window(target)) { result=foreign_dc(target); process.return_api(result); return true; }
 			prepare_surface(target);
 			surface_dc(target);
+			// Without a display no frame is presented, and the window's own is drawn when the program can come to see it.
+			if (name=="GetWindowDC" && !presentation.present) paint_nonclient(target);
 			const auto *window=std::as_const(objects).window(target);
+			if (!window) throw uint32_t(1400);
 			DesktopDC device{window->bitmap,window->bitmap,target}; device.leased=true;
 			objects.configure_window_dc(target,device,name=="GetWindowDC");
 			result=objects.add(device);
