@@ -237,3 +237,76 @@ static const image_format *find_format(DXGI_FORMAT wanted)
 			return &formats[index].compute;
 	return NULL;
 }
+
+/* What a resource is, and a copy of the part of it that is shared, which the processor can reach. */
+static int measure(const context *owner, memory *self, D3D11_RESOURCE_DIMENSION kind, const image_format **format)
+{
+	const UINT reach = D3D11_CPU_ACCESS_READ | D3D11_CPU_ACCESS_WRITE;
+	const int unfit = ERROR_OF(owner->version, INVALID_RESOURCE);
+	D3D11_USAGE usage;
+	HRESULT made;
+	UINT level;
+	self->picture = kind != D3D11_RESOURCE_DIMENSION_BUFFER;
+	if (kind == D3D11_RESOURCE_DIMENSION_BUFFER) {
+		D3D11_BUFFER_DESC about;
+		ID3D11Buffer_GetDesc((ID3D11Buffer *)self->resource, &about);
+		const D3D11_BUFFER_DESC copy = {about.ByteWidth, D3D11_USAGE_STAGING, 0, reach};
+		self->region[0] = about.ByteWidth;
+		if ((usage = about.Usage) == D3D11_USAGE_IMMUTABLE)
+			return unfit;
+		made = ID3D11Device_CreateBuffer(owner->device, &copy, NULL, (ID3D11Buffer **)&self->copy);
+	} else if (kind == D3D11_RESOURCE_DIMENSION_TEXTURE2D) {
+		D3D11_TEXTURE2D_DESC about;
+		ID3D11Texture2D_GetDesc((ID3D11Texture2D *)self->resource, &about);
+		if ((usage = about.Usage) == D3D11_USAGE_IMMUTABLE || about.SampleDesc.Count != 1)
+			return unfit;
+		if (self->part >= about.MipLevels * about.ArraySize)
+			return INVALID_VALUE;
+		if (!(*format = find_format(about.Format)))
+			return INVALID_FORMAT_DESCRIPTOR;
+		level = self->part % about.MipLevels;
+		const D3D11_TEXTURE2D_DESC copy = {max(about.Width >> level, 1), max(about.Height >> level, 1), 1, 1, about.Format, {1, 0}, D3D11_USAGE_STAGING, 0, reach};
+		self->region[0] = copy.Width;
+		self->region[1] = copy.Height;
+		self->region[2] = 1;
+		made = ID3D11Device_CreateTexture2D(owner->device, &copy, NULL, (ID3D11Texture2D **)&self->copy);
+	} else {
+		D3D11_TEXTURE3D_DESC about;
+		ID3D11Texture3D_GetDesc((ID3D11Texture3D *)self->resource, &about);
+		if ((usage = about.Usage) == D3D11_USAGE_IMMUTABLE)
+			return unfit;
+		if (self->part >= about.MipLevels)
+			return INVALID_VALUE;
+		if (!(*format = find_format(about.Format)))
+			return INVALID_FORMAT_DESCRIPTOR;
+		level = self->part;
+		const D3D11_TEXTURE3D_DESC copy = {max(about.Width >> level, 1), max(about.Height >> level, 1), max(about.Depth >> level, 1), 1, about.Format,
+			D3D11_USAGE_STAGING, 0, reach};
+		self->region[0] = copy.Width;
+		self->region[1] = copy.Height;
+		self->region[2] = copy.Depth;
+		made = ID3D11Device_CreateTexture3D(owner->device, &copy, NULL, (ID3D11Texture3D **)&self->copy);
+	}
+	self->dynamic = usage == D3D11_USAGE_DYNAMIC;
+	return SUCCEEDED(made) ? 0 : OUT_OF_RESOURCES;
+}
+
+/* Finds the resource behind the program's pointer, of the kind the function is for and of the context's own device. */
+static int open_resource(const context *owner, memory *self, IUnknown *given, D3D11_RESOURCE_DIMENSION kind)
+{
+	const int unfit = ERROR_OF(owner->version, INVALID_RESOURCE);
+	D3D11_RESOURCE_DIMENSION found;
+	ID3D11Device *device;
+	const memory *other;
+	if (!given || FAILED(IUnknown_QueryInterface(given, &IID_ID3D11Resource, (void **)&self->resource)))
+		return unfit;
+	ID3D11Resource_GetType(self->resource, &found);
+	ID3D11Resource_GetDevice(self->resource, &device);
+	ID3D11Device_Release(device);
+	if (found != kind || device != owner->device)
+		return unfit;
+	for (other = memories; other; other = other->next)
+		if (other->resource == self->resource && other->part == self->part)
+			return unfit;
+	return 0;
+}
