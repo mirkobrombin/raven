@@ -682,7 +682,9 @@ raven_prelude_window_dpi:
 	add r11, rax
 	cmp rcx, qword ptr [r11]
 	jne .Lwindow_dpi_slow
-	mov eax, 0x60
+	mov eax, dword ptr [r10 + 0x764]
+	shr eax, 0x8
+	je .Lwindow_dpi_slow
 	ret
 .Lwindow_dpi_slow:
 	.byte 0xe9
@@ -2370,6 +2372,9 @@ raven_prelude_dpi_set:
 	ja .Ldpi_set_number
 	lea r8, [rip + .Ldpi_set_named]
 	mov ecx, dword ptr [r8 + rax * 4]
+	/* The constant left at zero is for the resolution of the system. */
+	test ecx, ecx
+	cmovz ecx, dword ptr [r10 + 0x764]
 	jmp .Ldpi_set_store
 .Ldpi_set_number:
 	cmp rcx, 0x12
@@ -2378,7 +2383,8 @@ raven_prelude_dpi_set:
 	je .Ldpi_set_store
 	cmp rcx, 0x6010
 	je .Ldpi_set_store
-	cmp rcx, 0x6011
+	mov r8d, dword ptr [r10 + 0x764]
+	cmp rcx, r8
 	je .Ldpi_set_store
 	cmp rcx, 0x40006010
 	je .Ldpi_set_store
@@ -2394,7 +2400,7 @@ raven_prelude_dpi_set:
 	ret
 	.balign 4
 .Ldpi_set_named:
-	.long 0x40006010, 0x22, 0x12, 0x6011, 0x6010
+	.long 0x40006010, 0x22, 0x12, 0, 0x6010
 .Ldpi_set_slow:
 	.byte 0xe9
 	.long 0

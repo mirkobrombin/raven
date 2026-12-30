@@ -112,6 +112,8 @@ public:
 	// The scaling context the program's manifest asks for, before the program runs.
 	void start_process_context(std::optional<uint32_t> asked);
 	static constexpr size_t process_context_at = 0x760;
+	// After it, the context of a program aware of the system's resolution, which holds that resolution.
+	static constexpr size_t system_context_at = 0x764;
 	// The desktop's tray, which draws the menus the program opens for its icons there.
 	void set_tray(TrayLink link) { tray = std::move(link); }
 	// The picture of an icon, made smaller when a side has more pixels than `largest`.
@@ -257,7 +259,10 @@ public:
 	void shutdown();
 
 private:
-	void refresh_screen();
+	// Takes in the screens the host has; `redraw` where something else about them changed.
+	void refresh_screen(bool redraw=false);
+	// Draws at the resolution the awareness of the process asks for.
+	void take_resolution();
 	// The host moved a window to the monitor whose corner is given.
 	void follow_monitor(uint64_t window,int32_t x,int32_t y);
 	std::vector<DesktopRect> other_screens() const;

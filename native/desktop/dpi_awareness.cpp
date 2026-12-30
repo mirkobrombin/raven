@@ -11,13 +11,13 @@ namespace raven {
 
 namespace dpi_context {
 
-std::optional<uint32_t> named(uint64_t given)
+std::optional<uint32_t> named(uint64_t given, uint32_t system_dpi)
 {
 	const auto high = uint32_t(given >> 32);
 	auto context = uint32_t(given);
 	if (high && high != UINT32_MAX)
 		return std::nullopt;
-	static constexpr std::array<uint32_t, 5> constants{unaware, system_aware, per_monitor, per_monitor_second, unaware_drawn_scaled};
+	const std::array<uint32_t, 5> constants{unaware, at_resolution(system_dpi), per_monitor, per_monitor_second, unaware_drawn_scaled};
 	if (int32_t(context) >= -5 && int32_t(context) <= -1)
 		return constants[size_t(-1 - int32_t(context))];
 	const uint32_t plain = context & ~of_process;
@@ -36,7 +36,7 @@ uint32_t resolution(uint32_t context)
 	return awareness(context) == 2 ? 0 : context >> 8 & 0x1ff;
 }
 
-bool usable(uint32_t context) { return awareness(context) != 1 || resolution(context) == system_resolution; }
+bool usable(uint32_t context, uint32_t system_dpi) { return awareness(context) != 1 || resolution(context) == system_dpi; }
 
 // The text of an element of a manifest, in small letters and without blanks around it.
 static std::string element(std::string_view manifest, std::string_view name)
@@ -114,8 +114,22 @@ uint32_t NativeWindows::current_context() const
 
 void NativeWindows::publish_process_context()
 {
-	if (screen_block)
-		__atomic_store_n(reinterpret_cast<uint32_t *>(screen_block + process_context_at), process_context, __ATOMIC_RELEASE);
+	const auto system = dpi_context::at_resolution(objects.nonclient_metrics().dpi);
+	if (dpi_context::awareness(process_context) == 1)
+		process_context = system;
+	if (!screen_block)
+		return;
+	__atomic_store_n(reinterpret_cast<uint32_t *>(screen_block + system_context_at), system, __ATOMIC_RELEASE);
+	__atomic_store_n(reinterpret_cast<uint32_t *>(screen_block + process_context_at), process_context, __ATOMIC_RELEASE);
+}
+
+void NativeWindows::take_resolution()
+{
+	const bool aware = dpi_context::awareness(process_context) != 0;
+	const bool changed = objects.set_resolution(presentation.resolution ? presentation.resolution(aware) : 96);
+	publish_process_context();
+	if (changed)
+		refresh_screen(true);
 }
 
 void NativeWindows::start_process_context(std::optional<uint32_t> asked)
@@ -124,7 +138,7 @@ void NativeWindows::start_process_context(std::optional<uint32_t> asked)
 		process_context = *asked;
 		process_context_chosen = true;
 	}
-	publish_process_context();
+	take_resolution();
 }
 
 bool NativeWindows::choose_process_context(uint32_t context)
@@ -133,7 +147,7 @@ bool NativeWindows::choose_process_context(uint32_t context)
 		return false;
 	process_context = context;
 	process_context_chosen = true;
-	publish_process_context();
+	take_resolution();
 	return true;
 }
 
@@ -155,9 +169,9 @@ NativeWindows::ContextScope::~ContextScope()
 
 void NativeWindows::register_dpi_awareness(ApiRegistry &registry)
 {
-	const auto given = [](ApiCall &call, size_t index) {
+	const auto given = [this](ApiCall &call, size_t index) {
 		// A 32-bit program's constants are negative in its own words.
-		const auto context = dpi_context::named(call.pointer_width() == 4 ? uint64_t(call.u32(index)) : call[index]);
+		const auto context = dpi_context::named(call.pointer_width() == 4 ? uint64_t(call.u32(index)) : call[index], objects.nonclient_metrics().dpi);
 		if (!context)
 			call.set_last_error(87);
 		return context;
@@ -178,7 +192,7 @@ void NativeWindows::register_dpi_awareness(ApiRegistry &registry)
 	registry.add("GetThreadDpiAwarenessContext", 0, [this](ApiCall &call) { call.ret(current_context()); });
 	registry.add("SetThreadDpiAwarenessContext", 1, [=, this](ApiCall &call) {
 		const auto context = given(call, 0);
-		if (!context || (!(*context & dpi_context::of_process) && !dpi_context::usable(*context))) {
+		if (!context || (!(*context & dpi_context::of_process) && !dpi_context::usable(*context, objects.nonclient_metrics().dpi))) {
 			call.fail(87);
 			return;
 		}
@@ -217,7 +231,7 @@ void NativeWindows::register_dpi_awareness(ApiRegistry &registry)
 		const auto context = given(call, 0);
 		if (!context)
 			call.fail(87);
-		else if (!dpi_context::usable(*context) || !choose_process_context(*context))
+		else if (!dpi_context::usable(*context, objects.nonclient_metrics().dpi) || !choose_process_context(*context))
 			call.fail(5);
 		else
 			call.ret(1);
@@ -250,7 +264,7 @@ void NativeWindows::register_dpi_awareness(ApiRegistry &registry)
 		if (!call[0])
 			call.fail(87);
 		else if (std::as_const(objects).window(call[0]) || foreign_window_size(call[0]))
-			call.ret(dpi_context::system_resolution);
+			call.ret(objects.nonclient_metrics().dpi);
 		else
 			call.fail(1400);
 	});

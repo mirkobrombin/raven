@@ -98,6 +98,7 @@ void NativeWindows::set_call(std::function<NativeResult(uint64_t,std::span<const
 void NativeWindows::set_presentation(DesktopPresentation backend)
 {
 	presentation=std::move(backend);
+	take_resolution();
 	refresh_screen();
 	if (presentation.poll) {
 		auto poll=presentation.poll;
@@ -148,14 +149,14 @@ bool NativeWindows::other_screens_changed() const
 		[](const DesktopRect &area,const DesktopMonitor &known) { return area==known.area; });
 }
 
-void NativeWindows::refresh_screen()
+void NativeWindows::refresh_screen(bool redraw)
 {
 	if (!presentation.screen_size && !screen_before) return;
 	const auto size=chosen_mode ? std::optional(std::pair{chosen_mode->width,chosen_mode->height}) : std::optional(own_screen());
 	if (!size) return;
 	const bool resized=objects.set_screen_size(size->first,size->second);
 	const bool moved=other_screens_changed() && objects.set_other_monitors(other_screens());
-	if (!resized && !moved) return;
+	if (!resized && !moved && !redraw) return;
 	if (system_table) set_system_table(system_table);
 	if (auto *window=objects.window(desktop)) {
 		window->outer={0,0,size->first,size->second};
