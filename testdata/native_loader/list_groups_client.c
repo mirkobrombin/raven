@@ -132,3 +132,63 @@ static BOOL line_drawn(void)
 	return seen == (themed ? RGB(178, 193, 224) : GetSysColor(COLOR_GRADIENTACTIVECAPTION));
 }
 
+int raven_entry(void)
+{
+	INITCOMMONCONTROLSEX classes = {sizeof classes, ICC_LISTVIEW_CLASSES};
+	WNDCLASSW type = {0};
+	ULONG_PTR cookie;
+	InitCommonControlsEx(&classes);
+	type.lpfnWndProc = DefWindowProcW;
+	type.lpszClassName = L"GroupPanel";
+	RegisterClassW(&type);
+	HWND panel = CreateWindowExW(0, L"GroupPanel", L"groups", WS_POPUP | WS_VISIBLE, 0, 0, 300, 300, NULL, NULL, NULL, NULL);
+
+	/* The fifth version of the controls knows nothing of groups. */
+	if (!make_list(panel) || add_group(-1, 10, L"First") || tell(LVM_GETGROUPCOUNT, 0, 0) || tell(LVM_ISGROUPVIEWENABLED, 0, 0))
+		return 1;
+	DestroyWindow(list);
+	if (!ActivateActCtx(sixth_version(), &cookie) || !InitCommonControlsEx(&classes) || !make_list(panel))
+		return 2;
+	const int failed = check_rows();
+	if (failed)
+		return failed;
+
+	WCHAR name[16] = {0};
+	LVGROUP asked = {sizeof(asked), LVGF_HEADER | LVGF_ITEMS | LVGF_GROUPID};
+	asked.pszHeader = name;
+	asked.cchHeader = 16;
+	if (tell(LVM_GETGROUPINFO, 10, (LPARAM)&asked) != 10 || lstrcmpW(name, L"First") || asked.cItems != 3 || tell(LVM_GETGROUPINFO, 11, (LPARAM)&asked) != -1)
+		return 11;
+	if (!tell(LVM_GETGROUPINFOBYINDEX, 1, (LPARAM)&asked) || asked.iGroupId != 20 || lstrcmpW(name, L"Second") || tell(LVM_GETGROUPCOUNT, 0, 0) != 3)
+		return 12;
+	if (!line_drawn())
+		return 13;
+
+	/* Folded, a group is its header alone; its arrow opens it again. */
+	if (!set_state(10, LVGS_COLLAPSED | LVGS_COLLAPSIBLE, LVGS_COLLAPSED | LVGS_COLLAPSIBLE) || top_of(0) != 2 * header || top_of(1) != -1)
+		return 14;
+	const RECT folded = group_area(10, LVGGR_HEADER);
+	const LPARAM arrow = MAKELPARAM(folded.right - 14, folded.bottom / 2);
+	tell(WM_LBUTTONDOWN, MK_LBUTTON, arrow);
+	tell(WM_LBUTTONUP, 0, arrow);
+	if (top_of(1) != header || tell(LVM_GETGROUPSTATE, 10, LVGS_COLLAPSED))
+		return 15;
+
+	/* Among icons the items go in rows under the header, and the list view proper has no groups. */
+	POINT first, next;
+	tell(LVM_SETVIEW, LV_VIEW_ICON, 0);
+	if (!tell(LVM_GETITEMPOSITION, 1, (LPARAM)&first) || !tell(LVM_GETITEMPOSITION, 2, (LPARAM)&next) || first.y != header || next.y != header || next.x <= first.x)
+		return 16;
+	if (top_of(4) != -1 || top_of(0) <= header)
+		return 17;
+	tell(LVM_SETVIEW, LV_VIEW_LIST, 0);
+	if (top_of(4) < 0)
+		return 18;
+	tell(LVM_SETVIEW, LV_VIEW_DETAILS, 0);
+	if (tell(LVM_REMOVEGROUP, 20, 0) != 1 || tell(LVM_HASGROUP, 20, 0) || top_of(0) != -1 || top_of(1) != header)
+		return 19;
+	if (tell(LVM_ENABLEGROUPVIEW, FALSE, 0) != 1 || top_of(4) != 4 * row)
+		return 20;
+	DestroyWindow(panel);
+	return 0;
+}
