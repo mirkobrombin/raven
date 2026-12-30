@@ -354,3 +354,71 @@ static void move_branches(struct image *image, const struct section *section)
 		at += opcode + 3;
 	}
 }
+
+/* The relocation table written again in the order of the new addresses, over what follows it in its section when it grew. */
+static enum image32_status rebuild_relocations(struct image *image)
+{
+	uint32_t rva, size;
+	size_t at = directory(image, directory_relocation, &rva, &size);
+	const struct section *section = at == nowhere ? NULL : section_at(image, rva);
+	if (!section)
+		return image32_done;
+	for (size_t index = 0; index < image->site_count; index++)
+		image->sites[index] = moved(image, image->sites[index]);
+	qsort(image->sites, image->site_count, sizeof(image->sites[0]), by_value);
+	/* At worst every site is alone in its page: a header of eight bytes, the entry and its padding. */
+	unsigned char *table = calloc(image->site_count + 1, 12);
+	if (!table)
+		return image32_no_memory;
+	size_t used = 0;
+	for (size_t index = 0; index < image->site_count;) {
+		uint32_t page = image->sites[index] >> 12;
+		unsigned char *block = table + used;
+		size_t length = 8;
+		for (; index < image->site_count && image->sites[index] >> 12 == page; index++, length += 2) {
+			unsigned entry = relocation_highlow << 12 | (image->sites[index] & 0xfff);
+			block[length] = (unsigned char)entry;
+			block[length + 1] = (unsigned char)(entry >> 8);
+		}
+		length = (length + 3) & ~(size_t)3;
+		put_32(block, page << 12);
+		put_32(block + 4, (uint32_t)length);
+		used += length;
+	}
+	size_t room = section->raw + (size_t)section->raw_size - at;
+	if (size > used)
+		memset(image->target + at, 0, size < room ? size : room);
+	memcpy(image->target + at, table, used < room ? used : room);
+	free(table);
+	return image32_done;
+}
+
+enum image32_status image32_rewrite(unsigned char *data, size_t size, const struct image32_rift *rifts, size_t count)
+{
+	struct image image;
+	if (!parse(&image, data, size))
+		return image32_foreign;
+	unsigned char *source = malloc(size);
+	if (!source)
+		return image32_no_memory;
+	memcpy(source, data, size);
+	image.source = source;
+	image.rifts = rifts;
+	image.rift_count = count;
+	enum image32_status status = read_sites(&image);
+	if (status == image32_done) {
+		uint32_t root, length;
+		move_addresses(&image);
+		move_imports(&image);
+		move_exports(&image);
+		if (directory(&image, directory_resource, &root, &length) != nowhere)
+			move_resources(&image, root, 0, 0);
+		for (unsigned index = 0; index < image.section_count; index++)
+			if (image.sections[index].raw_size && (image.sections[index].flags & section_executable))
+				move_branches(&image, &image.sections[index]);
+		status = rebuild_relocations(&image);
+	}
+	free(image.sites);
+	free(source);
+	return status;
+}
