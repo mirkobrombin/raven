@@ -1816,6 +1816,13 @@ static HRESULT STDMETHODCALLTYPE factory_ellipsis_sign(IDWriteFactory2 *self, ID
 		FREE(sign);
 		return result;
 	}
+	/* The sign starts where it is drawn, however the text it shortens is aligned. */
+	{
+		const DWRITE_TRIMMING none = {DWRITE_TRIMMING_GRANULARITY_NONE, 0, 0};
+		IDWriteTextLayout_SetTextAlignment(sign->layout, DWRITE_TEXT_ALIGNMENT_LEADING);
+		IDWriteTextLayout_SetParagraphAlignment(sign->layout, DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+		IDWriteTextLayout_SetTrimming(sign->layout, &none, NULL);
+	}
 	sign->vtbl = &sign_vtbl;
 	sign->refs = 1;
 	*out = (IDWriteInlineObject *)sign;

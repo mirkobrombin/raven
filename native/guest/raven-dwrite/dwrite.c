@@ -4155,7 +4155,7 @@ static HRESULT STDMETHODCALLTYPE fallback_map(IDWriteFontFallback *self, IDWrite
 	const WCHAR *text = NULL;
 	UINT32 available = 0, units, codepoint, covered = 0, index;
 	FamilyEntry *chosen = NULL;
-	FontEntry *entry = NULL;
+	FontEntry *entry = NULL, *wanted = NULL;
 	FamilyEntry *base = base_name ? find_family(base_name) : NULL;
 	ensure_system();
 	*mapped_font = NULL;
@@ -4167,10 +4167,10 @@ static HRESULT STDMETHODCALLTYPE fallback_map(IDWriteFontFallback *self, IDWrite
 		available = length;
 	codepoint = next_codepoint(text, available, &units);
 	if (base) {
-		FontEntry *candidate = best_match(base, weight, stretch, style);
-		if (candidate && entry_has(candidate, codepoint)) {
+		wanted = best_match(base, weight, stretch, style);
+		if (wanted && entry_has(wanted, codepoint)) {
 			chosen = base;
-			entry = candidate;
+			entry = wanted;
 		}
 	}
 	for (index = 0; !entry && index < sizeof(fallback_order) / sizeof(fallback_order[0]); ++index) {
@@ -4186,11 +4186,11 @@ static HRESULT STDMETHODCALLTYPE fallback_map(IDWriteFontFallback *self, IDWrite
 		*mapped_length = units;
 		return S_OK;
 	}
-	/* The mapped run goes on while the next characters are in the same font. */
+	/* The mapped run goes on while the next characters are in the same font, and ends where the family asked for has them again. */
 	covered = units;
 	while (covered < available) {
 		UINT32 step, next = next_codepoint(text + covered, available - covered, &step);
-		if (!entry_has(entry, next))
+		if (!entry_has(entry, next) || (wanted && wanted != entry && entry_has(wanted, next)))
 			break;
 		covered += step;
 	}
