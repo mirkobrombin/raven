@@ -1232,6 +1232,9 @@ void NativeThreads::detach_current()
 
 void NativeThreads::terminate(const std::shared_ptr<GuestThread> &thread, uint32_t code)
 {
+	// Finishing a thread twice can give the runtime to a host thread that has already exited.
+	if (thread->state == GuestThread::State::done)
+		return;
 	// A thread ended from outside, even by itself, runs no destructors and tells no library.
 	if (thread.get() == running)
 		throw ThreadExit{code};
