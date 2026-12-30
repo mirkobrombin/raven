@@ -9,6 +9,16 @@
 /* The dialog manager, from Microsoft's documentation of dialog boxes and of the DLGTEMPLATE and DLGTEMPLATEEX formats. What the manager keeps for a dialog sits
  * in a property, because the window's extra bytes belong to DWLP_MSGRESULT, DWLP_DLGPROC and DWLP_USER. */
 
+/* The part of the scaling functions that headers of an earlier Windows leave out. */
+UINT WINAPI GetDpiForSystem(void);
+UINT WINAPI GetDpiForWindow(HWND window);
+HANDLE WINAPI GetWindowDpiAwarenessContext(HWND window);
+BOOL WINAPI AreDpiAwarenessContextsEqual(HANDLE one, HANDLE other);
+BOOL WINAPI AdjustWindowRectExForDpi(RECT *rect, DWORD style, BOOL menu, DWORD ex_style, UINT dpi);
+UINT WINAPI GetDialogDpiChangeBehavior(HWND dialog);
+UINT WINAPI GetDialogControlDpiChangeBehavior(HWND control);
+enum { DPI_CHANGED = 0x02e0, KEEP_ALL = 1, KEEP_SIZE = 2, KEEP_CONTROLS = 4, KEEP_FONT = 1, KEEP_PLACE = 2 };
+
 static const WCHAR state_property[] = L"RavenDialogState";
 
 typedef struct {
@@ -18,6 +28,8 @@ typedef struct {
 	HWND saved_focus;
 	UINT default_id;
 	int base_x, base_y;
+	/* The resolution the font and the controls are sized for. */
+	UINT dpi;
 	/* A DLGPROC taking ANSI messages, from the A creation functions. */
 	BOOL ansi;
 	BOOL ended;
@@ -34,6 +46,46 @@ BOOL dialog_kind(HWND window, BOOL *narrow)
 	const dialog_state *state = state_of(window);
 	*narrow = state && state->ansi;
 	return state != NULL;
+}
+
+/* A dialog of the second version of the per monitor awareness grows and shrinks with the resolution: its controls and its font, unless the
+ * program asked to do that itself. */
+static BOOL grows(HWND dialog)
+{
+	return !(GetWindowLongW(dialog, GWL_STYLE) & WS_CHILD) && AreDpiAwarenessContextsEqual(GetWindowDpiAwarenessContext(dialog), (HANDLE)(LONG_PTR)-4);
+}
+
+static void scale_controls(HWND dialog, dialog_state *state, UINT dpi)
+{
+	const UINT before = state->dpi;
+	LOGFONTW face;
+	HFONT previous = state->font, font = NULL;
+	if (previous && GetObjectW(previous, sizeof(face), &face)) {
+		face.lfHeight = MulDiv(face.lfHeight, dpi, before);
+		font = CreateFontIndirectW(&face);
+	}
+	for (HWND child = GetWindow(dialog, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT)) {
+		const UINT kept = GetDialogControlDpiChangeBehavior(child);
+		if (font && !(kept & KEEP_FONT) && (HFONT)SendMessageW(child, WM_GETFONT, 0, 0) == previous)
+			SendMessageW(child, WM_SETFONT, (WPARAM)font, FALSE);
+		if (kept & KEEP_PLACE)
+			continue;
+		RECT area;
+		GetWindowRect(child, &area);
+		MapWindowPoints(NULL, dialog, (POINT *)&area, 2);
+		SetWindowPos(child, NULL, MulDiv(area.left, dpi, before), MulDiv(area.top, dpi, before), MulDiv(area.right - area.left, dpi, before),
+			MulDiv(area.bottom - area.top, dpi, before), SWP_NOZORDER | SWP_NOACTIVATE);
+	}
+	if (font) {
+		if (state->font_owned)
+			DeleteObject(previous);
+		state->font = font;
+		state->font_owned = TRUE;
+	}
+	state->base_x = MulDiv(state->base_x, dpi, before);
+	state->base_y = MulDiv(state->base_y, dpi, before);
+	state->dpi = dpi;
+	InvalidateRect(dialog, NULL, TRUE);
 }
 
 /* The base units of a font, the measure the documentation of MapDialogRect gives: the alphabet's mean width and the font's height. */
@@ -256,6 +308,7 @@ static HWND create_dialog(HINSTANCE instance, const void *resource, HWND owner, 
 	if (!state)
 		return NULL;
 	state->ansi = ansi;
+	state->dpi = GetDpiForSystem();
 	if (style & DS_SETFONT) {
 		int points = (short)*cursor++, weight = FW_DONTCARE;
 		BOOL italic = FALSE;
@@ -351,6 +404,14 @@ static HWND create_dialog(HINSTANCE instance, const void *resource, HWND owner, 
 	if (!create_children(window, instance, cursor, count, extended, state, style)) {
 		DestroyWindow(window);
 		return NULL;
+	}
+	/* On a monitor of another resolution than the system's the dialog begins at that. */
+	const UINT dpi = GetDpiForWindow(window);
+	if (dpi != state->dpi && grows(window)) {
+		RECT whole = {0, 0, MulDiv(cx, MulDiv(state->base_x, dpi, state->dpi), 4), MulDiv(cy, MulDiv(state->base_y, dpi, state->dpi), 8)};
+		scale_controls(window, state, dpi);
+		AdjustWindowRectExForDpi(&whole, create_style, menu != NULL, ex_style, dpi);
+		SetWindowPos(window, NULL, 0, 0, whole.right - whole.left, whole.bottom - whole.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
 	}
 
 	/* The documentation of WM_INITDIALOG: wparam is the control to get the focus, and the procedure returns whether the system sets it. */
@@ -959,6 +1020,16 @@ static LRESULT default_behavior(HWND window, dialog_state *state, UINT message, 
 		focus_control(window, next);
 		return 0;
 	}
+	case DPI_CHANGED:
+		if (state && grows(window)) {
+			const UINT kept = GetDialogDpiChangeBehavior(window);
+			const RECT *place = (const RECT *)lparam;
+			if (!(kept & (KEEP_ALL | KEEP_CONTROLS)))
+				scale_controls(window, state, LOWORD(wparam));
+			if (!(kept & (KEEP_ALL | KEEP_SIZE)))
+				SetWindowPos(window, NULL, place->left, place->top, place->right - place->left, place->bottom - place->top, SWP_NOZORDER | SWP_NOACTIVATE);
+		}
+		return 0;
 	case WM_SETFONT:
 		if (state) {
 			if (state->font_owned && state->font != (HFONT)wparam)

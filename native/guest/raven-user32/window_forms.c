@@ -329,7 +329,7 @@ HWND WINAPI CreateMDIWindowA(LPCSTR class_name, LPCSTR title, DWORD style, int x
 	return (HWND)SendMessageA(client, WM_MDICREATE, 0, (LPARAM)&request);
 }
 
-/* Every display has one scale, so no dialog changes with it; what a program asks for is kept and read back. */
+/* What a dialog and its controls leave to the program when their resolution changes (see dialog.c). */
 static const WCHAR dialog_behavior[] = L"RavenDialogDpiBehavior", control_behavior[] = L"RavenControlDpiBehavior";
 
 static BOOL change_behavior(HWND window, const WCHAR *name, UINT mask, UINT values)
