@@ -118,7 +118,7 @@ void NativeWindows::publish_process_context()
 {
 	const auto system = dpi_context::at_resolution(objects.nonclient_metrics().dpi);
 	if (dpi_context::awareness(process_context) == 1)
-		process_context = system;
+		process_context = (process_context & dpi_context::of_process) | system;
 	if (!screen_block)
 		return;
 	__atomic_store_n(reinterpret_cast<uint32_t *>(screen_block + system_context_at), system, __ATOMIC_RELEASE);
