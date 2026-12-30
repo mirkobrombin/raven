@@ -2745,18 +2745,7 @@ uint64_t NativeWindows::default_message(std::span<const uint64_t> args)
 		}
 		if ((uint32_t(args[2]) & 0xfff0U)==0xf100U && window->menu) {
 			// SC_KEYMENU: Alt plus a menu bar mnemonic opens that menu.
-			if (const auto *bar=objects.menu(window->menu)) {
-				const auto fold=[](uint64_t c) { return c>='A' && c<='Z' ? c+32 : c; };
-				const auto wanted=fold(args[3]);
-				for (size_t index=0;index<bar->items.size();++index) {
-					const auto &text=bar->items[index].text;
-					for (size_t at=0;at+1<text.size();++at)
-						if (text[at]==u'&' && text[at+1]!=u'&') {
-							if (fold(text[at+1])==wanted) { menu_open_bar(args[0],index); return 0; }
-							break;
-						}
-				}
-			}
+			if (const auto index=menu_bar_mnemonic(args[0],uint32_t(args[3]))) menu_open_bar(args[0],*index);
 			return 0;
 		}
 		// SC_CLOSE becomes WM_CLOSE; the other system commands need window state transitions that are not modeled.

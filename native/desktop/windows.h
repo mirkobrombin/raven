@@ -580,6 +580,7 @@ private:
 	void menu_right();
 	void menu_left();
 	void menu_letter(size_t level,uint32_t letter);
+	std::optional<size_t> menu_bar_mnemonic(uint64_t window,uint32_t letter) const;
 	void menu_open_bar(uint64_t window,size_t index);
 	void menu_open_popup(uint64_t menu,uint64_t parent,int32_t x,int32_t y);
 	void menu_render(MenuPopup &popup);

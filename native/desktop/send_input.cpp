@@ -99,7 +99,10 @@ void NativeWindows::type_key(uint32_t vk, uint32_t scan, uint32_t flags)
 	publish_async_keys();
 	if (key.scan && key.scan < 0x80 && !(flags & key_unicode))
 		direct_input_change(RAVEN_INPUT_KEY, key.scan | (key.extended ? 0x80U : 0), pressed ? 0x80 : 0);
-	if (focus && std::as_const(objects).window(focus) && objects.window_visible(focus) && messages.size() < 10000)
+	// An open menu takes the keys, wherever they come from.
+	if (menu_active() && pressed)
+		menu_typed(key);
+	else if (!menu_active() && focus && std::as_const(objects).window(focus) && objects.window_visible(focus) && messages.size() < 10000)
 		deliver_key(key, pressed, previous);
 }
 

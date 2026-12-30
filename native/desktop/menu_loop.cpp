@@ -223,6 +223,24 @@ void NativeWindows::menu_close()
 	open_menu_window = 0;
 }
 
+// The item of a window's menu bar that has a letter for its mnemonic.
+std::optional<size_t> NativeWindows::menu_bar_mnemonic(uint64_t window, uint32_t letter) const
+{
+	const auto fold = [](uint32_t c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; };
+	const auto *owner = objects.window(window);
+	const auto *bar = owner ? objects.menu(owner->menu) : nullptr;
+	for (size_t index = 0; bar && index < bar->items.size(); ++index) {
+		const auto &text = bar->items[index].text;
+		for (size_t at = 0; at + 1 < text.size(); ++at)
+			if (text[at] == u'&' && text[at + 1] != u'&') {
+				if (fold(text[at + 1]) == fold(letter))
+					return index;
+				break;
+			}
+	}
+	return std::nullopt;
+}
+
 void NativeWindows::menu_open_bar(uint64_t window, size_t index)
 {
 	auto *owner = objects.window(window);
@@ -629,6 +647,7 @@ bool NativeWindows::menu_event(const DesktopEvent &event)
 void NativeWindows::menu_render(MenuPopup &) {}
 void NativeWindows::menu_open_popup(uint64_t, uint64_t, int32_t, int32_t) { throw uint32_t(120); }
 void NativeWindows::menu_close() {}
+std::optional<size_t> NativeWindows::menu_bar_mnemonic(uint64_t, uint32_t) const { return std::nullopt; }
 void NativeWindows::menu_open_bar(uint64_t, size_t) {}
 void NativeWindows::menu_highlight(size_t, std::optional<size_t>) {}
 void NativeWindows::menu_select(size_t, size_t) {}
