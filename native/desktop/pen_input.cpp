@@ -144,6 +144,7 @@ void NativeWindows::receive_pen(const DesktopEvent &event)
 	if (now.in_range && !before.in_range)
 		pen.id = pen.id >= 0xfffe ? 2 : pen.id + 1;
 	++pen.frame;
+	pen_packet(event, before);
 	if ((menu_active() || !pen.held) && pen_as_mouse(event, now.contact != before.contact)) {
 		pen.held = 0;
 		pen_over(0, false);

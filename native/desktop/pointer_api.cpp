@@ -189,6 +189,7 @@ void NativeWindows::register_pointer_api(ApiRegistry &registry)
 		});
 	register_pen_api(registry);
 	register_tablet_api(registry);
+	register_wintab_api(registry);
 	for (const auto &[name, words] : Names{{"GetTouchInputInfo", 4}, {"CloseTouchInputHandle", 1}, {"GetGestureInfo", 2},
 			{"GetGestureExtraArgs", 3}, {"CloseGestureInfoHandle", 1}})
 		registry.add(name, words, [](ApiCall &call) { call.fail(error_invalid_handle); });

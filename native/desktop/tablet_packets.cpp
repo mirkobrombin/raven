@@ -90,3 +90,54 @@ void NativeWindows::pen_packet(const DesktopEvent &event, const PenState &before
 	if (on->flags & RAVEN_TABLET_MESSAGES)
 		tell(*on, packet_message, sample.serial, on->id);
 }
+
+void NativeWindows::register_wintab_api(ApiRegistry &registry)
+{
+	registry.add("RavenTabletName", 2, [this](ApiCall &call) {
+		auto left = call.u32(0);
+		for (const auto &name : presentation.tablets ? presentation.tablets() : std::vector<std::string>()) {
+			if (name.empty() || left--)
+				continue;
+			std::vector<uint8_t> bytes(RAVEN_TABLET_NAME * 2, 0);
+			const auto wide = from_utf8(name).substr(0, RAVEN_TABLET_NAME - 1);
+			std::memcpy(bytes.data(), wide.data(), wide.size() * 2);
+			call.write(call[1], bytes);
+			call.ret(1);
+			return;
+		}
+		call.ret(0);
+	});
+	registry.add("RavenTabletWatch", 4, [this](ApiCall &call) {
+		const auto id = call.u32(0), flags = call.u32(3);
+		auto at = std::find_if(tablet_contexts.begin(), tablet_contexts.end(), [id](const auto &context) { return context.id == id; });
+		TabletContext context{id};
+		const bool known = at != tablet_contexts.end();
+		if (known)
+			context = *at;
+		context.window = call[1];
+		context.base = call.u32(2);
+		context.flags = flags;
+		if (!flags) {
+			if (known)
+				tablet_contexts.erase(at);
+			std::erase_if(tablet_samples, [id](const auto &item) { return item.first == id; });
+		} else if (known && !(flags & (RAVEN_TABLET_TOP | RAVEN_TABLET_BOTTOM)))
+			*at = context;
+		else {
+			if (known)
+				tablet_contexts.erase(at);
+			tablet_contexts.insert(flags & RAVEN_TABLET_BOTTOM ? tablet_contexts.end() : tablet_contexts.begin(), context);
+		}
+		call.ret(1);
+	});
+	registry.add("RavenTabletRead", 4, [this](ApiCall &call) {
+		const auto id = call.u32(0), after = call.u32(1), room = call.u32(3);
+		uint32_t count = 0;
+		for (auto item = tablet_samples.begin(); item != tablet_samples.end() && count < room; ++item)
+			if (item->first == id && item->second.serial > after)
+				call.store<RavenTabletSample>(call[2] + uint64_t(count++) * sizeof(RavenTabletSample), item->second);
+		call.ret(count);
+	});
+}
+
+}
