@@ -825,7 +825,10 @@ static void refresh_list_width(list_state *list)
 static void view_extent(list_state *list, SIZE *size)
 {
 	size->cx = size->cy = 0;
-	if (list->view == LV_VIEW_DETAILS) {
+	if (grouped(list)) {
+		*size = list->grouped_extent;
+	}
+	else if (list->view == LV_VIEW_DETAILS) {
 		size->cx = total_width(list);
 		size->cy = list->count * list->item_height;
 	}
@@ -851,7 +854,15 @@ static void view_extent(list_state *list, SIZE *size)
 static void clamp_scroll(list_state *list, const RECT *client)
 {
 	int height = client->bottom - client->top, width = client->right - client->left;
-	if (list->view == LV_VIEW_DETAILS) {
+	if (grouped(list)) {
+		const int across = list->view == LV_VIEW_DETAILS ? list->scroll_x : list->origin.x, held = max(min(across, list->grouped_extent.cx - width), 0);
+		list->origin.y = max(min(list->origin.y, list->grouped_extent.cy - (height - header_height(list))), 0);
+		if (list->view == LV_VIEW_DETAILS)
+			list->scroll_x = held;
+		else
+			list->origin.x = held;
+	}
+	else if (list->view == LV_VIEW_DETAILS) {
 		int visible = (height - header_height(list)) / (list->item_height > 0 ? list->item_height : 1);
 		int top_limit = list->count - (visible > 0 ? visible : 1);
 		int x_limit = total_width(list) - width;
@@ -887,6 +898,11 @@ static void refresh_scrollbars(list_state *list, const RECT *client)
 		info.nMax = list->count - 1;
 		info.nPage = rows > 0 ? rows : 1;
 		info.nPos = list->scroll_row;
+		if (grouped(list)) {
+			info.nMax = extent.cy - 1;
+			info.nPage = max(height - header_height(list), 0);
+			info.nPos = list->origin.y;
+		}
 		SetScrollInfo(list->window, SB_VERT, &info, TRUE);
 		info.nMax = extent.cx - 1;
 		info.nPage = width > 0 ? width : 0;
@@ -969,7 +985,20 @@ static void ensure_layout(list_state *list)
 
 static int report_row_top(list_state *list, int index)
 {
+	if (grouped(list))
+		return header_height(list) + list->items[index]->under.y - list->origin.y;
 	return header_height(list) + (index - list->scroll_row) * list->item_height;
+}
+
+/* The corner of an item in the two icon views. */
+static POINT corner_of(const list_state *list, int index)
+{
+	POINT corner = {0, 0};
+	if (!list->owner_data)
+		corner = grouped(list) ? list->items[index]->under : list->items[index]->at;
+	corner.x -= list->origin.x;
+	corner.y -= list->origin.y;
+	return corner;
 }
 
 static void set_rect_empty_at(RECT *area, int x, int y)
@@ -985,6 +1014,10 @@ static void compute_rects(list_state *list, int index, int indent, item_rects *r
 		indent = 0;
 		if (!list->owner_data && list->items[index]->indent != I_INDENTCALLBACK)
 			indent = list->items[index]->indent;
+	}
+	if (!shows(list, index)) {
+		ZeroMemory(rects, sizeof(*rects));
+		return;
 	}
 
 	if (list->view == LV_VIEW_DETAILS) {
@@ -1014,9 +1047,8 @@ static void compute_rects(list_state *list, int index, int indent, item_rects *r
 			limit = x + list->list_width;
 		}
 		else {
-			const item_record *item = list->owner_data ? NULL : list->items[index];
-			x = (item ? item->at.x : 0) - list->origin.x;
-			y = (item ? item->at.y : 0) - list->origin.y;
+			x = corner_of(list, index).x;
+			y = corner_of(list, index).y;
 			limit = x + small_box_width(list);
 		}
 		SetRect(&rects->state_icon, x, y, x + list->state_cx, y + list->item_height);
@@ -1030,9 +1062,7 @@ static void compute_rects(list_state *list, int index, int indent, item_rects *r
 		SetRect(&rects->select, rects->icon.left, y, rects->label.right, y + list->item_height);
 	}
 	else {
-		const item_record *item = list->owner_data ? NULL : list->items[index];
-		int x = (item ? item->at.x : 0) - list->origin.x;
-		int y = (item ? item->at.y : 0) - list->origin.y;
+		int x = corner_of(list, index).x, y = corner_of(list, index).y;
 		int box = list->spacing_cx > list->normal_cx ? list->spacing_cx : list->normal_cx;
 		int icon_left = x + (box - list->normal_cx) / 2;
 		int icon_bottom = y + list->normal_cy + ICON_MARGIN;
@@ -1307,7 +1337,15 @@ static BOOL scroll_view(list_state *list, int dx, int dy)
 	RECT client;
 	ensure_layout(list);
 	GetClientRect(list->window, &client);
-	if (list->view == LV_VIEW_DETAILS) {
+	if (grouped(list)) {
+		if (list->view == LV_VIEW_DETAILS)
+			list->scroll_x += dx;
+		else
+			list->origin.x += dx;
+		list->origin.y += dy;
+		clamp_scroll(list, &client);
+	}
+	else if (list->view == LV_VIEW_DETAILS) {
 		if (dy && list->item_height > 0)
 			list->scroll_row += dy > 0 ? (dy + list->item_height - 1) / list->item_height : -((-dy + list->item_height - 1) / list->item_height);
 		list->scroll_x += dx;
@@ -1335,7 +1373,7 @@ static BOOL item_is_visible(list_state *list, int index)
 	compute_rects(list, index, -1, &rects);
 	GetClientRect(list->window, &client);
 	client.top += header_height(list);
-	return IntersectRect(&common, &client, &rects.bounds);
+	return shows(list, index) && IntersectRect(&common, &client, &rects.bounds);
 }
 
 static BOOL ensure_visible(list_state *list, int index, BOOL partial)
@@ -1347,8 +1385,10 @@ static BOOL ensure_visible(list_state *list, int index, BOOL partial)
 	compute_rects(list, index, -1, &rects);
 	GetClientRect(list->window, &client);
 	client.top += header_height(list);
+	if (!shows(list, index))
+		return FALSE;
 
-	if (list->view == LV_VIEW_DETAILS) {
+	if (list->view == LV_VIEW_DETAILS && !grouped(list)) {
 		int visible = (client.bottom - client.top) / (list->item_height > 0 ? list->item_height : 1);
 		if (partial && item_is_visible(list, index))
 			return TRUE;
@@ -1374,7 +1414,10 @@ static BOOL ensure_visible(list_state *list, int index, BOOL partial)
 		BOOL moved = FALSE;
 		if (partial && item_is_visible(list, index))
 			return TRUE;
-		if (rects.bounds.left < client.left) {
+		if (list->view == LV_VIEW_DETAILS) {
+			/* Rows are as wide as the columns: only the height counts. */
+		}
+		else if (rects.bounds.left < client.left) {
 			list->origin.x += rects.bounds.left - client.left;
 			moved = TRUE;
 		}
@@ -1410,7 +1453,7 @@ static void scroll_message(list_state *list, int bar, WORD code)
 		return;
 	position = info.nPos;
 	page = info.nPage > 0 ? (int)info.nPage : 1;
-	line = list->view == LV_VIEW_DETAILS && vertical ? 1 : list->view == LV_VIEW_LIST ? 1 : 16;
+	line = grouped(list) && vertical ? list->item_height : (list->view == LV_VIEW_DETAILS && vertical) || list->view == LV_VIEW_LIST ? 1 : 16;
 	switch (code) {
 	case SB_LINEUP: position -= line; break;
 	case SB_LINEDOWN: position += line; break;
@@ -1430,7 +1473,9 @@ static void scroll_message(list_state *list, int bar, WORD code)
 		return;
 	note_scroll(list, LVN_BEGINSCROLL, 0, 0);
 	if (list->view == LV_VIEW_DETAILS) {
-		if (vertical)
+		if (vertical && grouped(list))
+			list->origin.y = position;
+		else if (vertical)
 			list->scroll_row = position;
 		else
 			list->scroll_x = position;
