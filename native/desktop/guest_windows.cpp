@@ -84,3 +84,94 @@ const DesktopWindow *NativeWindows::own_window(uint64_t handle) const
 	const auto *window = std::as_const(objects).window(handle);
 	return window && !window->stand_in ? window : nullptr;
 }
+
+// The top-level window a window lies in, which is another process's for a guest.
+uint64_t NativeWindows::outer_root(uint64_t handle) const
+{
+	auto root = objects.window_root(handle);
+	if (own_window(root))
+		return root;
+	for (unsigned depth = 0; depth < 64 && root; ++depth) {
+		const auto traits = foreign_window_traits(root);
+		if (!traits || !traits->parent)
+			break;
+		root = traits->parent;
+	}
+	return root;
+}
+
+bool NativeWindows::inside_window(uint64_t parent, uint64_t handle) const
+{
+	for (unsigned depth = 0; depth < 64 && handle; ++depth) {
+		const auto *window = own_window(handle);
+		const auto traits = window ? std::nullopt : foreign_window_traits(handle);
+		handle = window ? window->parent : traits ? traits->parent : 0;
+		if (handle && handle == parent)
+			return true;
+	}
+	return false;
+}
+
+void NativeWindows::tell_guest(uint64_t window, uint64_t news, const std::vector<uint8_t> &data)
+{
+	post_foreign_message(window, guest_message, news, uint64_t(::getpid()), data);
+}
+
+bool NativeWindows::stand_in_for(uint64_t handle)
+{
+	if (const auto *known = std::as_const(objects).window(handle))
+		return !known->destroying;
+	const auto size = foreign_window_size(handle);
+	const auto traits = foreign_window_traits(handle);
+	if (!size || !traits)
+		return false;
+	// A holder that does not answer in time says where it is once it reads its messages.
+	const auto corner = send_foreign(handle, guest_message, news_enter, uint64_t(::getpid()), std::chrono::seconds(1)).value_or(0);
+	if (const auto *known = std::as_const(objects).window(handle))
+		return !known->destroying;
+	DesktopWindow record{0, 0, {}, int32_t(uint32_t(corner)), int32_t(uint32_t(corner >> 32)), int32_t(size->first), int32_t(size->second)};
+	record.stand_in = true;
+	record.linked = false;
+	record.painted = record.presented = true;
+	record.visible = traits->visible;
+	record.style = traits->style;
+	record.ex_style = traits->ex_style;
+	record.thread = environment.thread_id();
+	record.dpi_context = context_of_new_window();
+	if (!objects.add(std::move(record), handle))
+		return false;
+	holders[handle] = {};
+	return true;
+}
+
+void NativeWindows::drop_stand_in(uint64_t handle)
+{
+	if (capture == handle)
+		capture = 0;
+	release_surface(handle);
+	erase_window(handle);
+	holders.erase(handle);
+	withdraw_drawing(handle, uint32_t(::getpid()));
+}
+
+// Copies the part of a window's frame that changed into the pixels the holder reads; a surface made anew takes the whole.
+bool NativeWindows::lend_frame(uint64_t handle, std::shared_ptr<ForeignSurface> &surface, const DesktopBitmap &bitmap,
+	std::span<const uint8_t> pixels, std::optional<DesktopRect> part)
+{
+	const DesktopRect whole{0, 0, int32_t(bitmap.width), int32_t(bitmap.height)};
+	if (!surface || surface->width != bitmap.width || surface->height != bitmap.height) {
+		surface = ForeignSurface::open_for_drawing(handle, bitmap.width, bitmap.height, uint32_t(::getpid()));
+		part.reset();
+	}
+	if (!surface)
+		return false;
+	const auto area = part ? common(*part, whole) : whole;
+	const size_t stride = size_t(bitmap.width) * 4;
+	auto target = surface->pixels->data();
+	for (int32_t row = area.top; row < area.bottom && area.left < area.right; ++row) {
+		const size_t at = size_t(row) * stride + size_t(area.left) * 4;
+		std::memcpy(target + at, pixels.data() + at, size_t(area.right - area.left) * 4);
+	}
+	surface->publish_frame();
+	return true;
+}
