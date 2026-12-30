@@ -1935,14 +1935,18 @@ int NativeThreads::park(pid_t task, std::chrono::steady_clock::time_point limit,
 			std::lock_guard lock(gate);
 			return me.paused;
 		};
-		if (status == -4 ? process.serve_alone(served) : process.serve_stopped_alone(task, status, served, suspended)) {
-			// A suspension that came while the call was served stopped the guest: the thread goes on with that stop.
+		const bool answered = status == -4 ? process.serve_alone(served) : process.serve_stopped_alone(task, status, served, suspended);
+		{
+			// A suspension that came while the call was served, as in a wait beside the turn, stopped the guest: the thread goes on with that
+			// stop. A call not answered is still in the block, where the guest is found waiting for it once it runs again.
 			std::lock_guard lock(gate);
-			if (me.held == -2)
-				continue;
-			status = std::exchange(me.held, -2);
-			break;
+			if (me.held != -2) {
+				status = std::exchange(me.held, -2);
+				break;
+			}
 		}
+		if (answered)
+			continue;
 		if (status != -3)
 			break;
 		std::unique_lock lock(gate);
