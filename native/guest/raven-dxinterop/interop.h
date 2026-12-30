@@ -57,6 +57,8 @@ struct object {
 	GLuint name;
 	const pixel_format *format;
 	UINT width, height, slices, levels, bytes;
+	/* The level and the face of a cube the object begins at, where it is not all of its texture. */
+	UINT first, face;
 	/* The slices lie in one resource of Direct3D, or are resources of their own. */
 	BOOL solid, locked;
 };
@@ -65,5 +67,7 @@ extern const direct direct_nine, direct_eleven;
 
 BOOL gl_ready(void);
 BOOL gl_make(const object *of);
+/* Finds the size of an object the program made itself, and the internal format of a picture. */
+BOOL gl_measure(object *of, GLint *internal);
 BOOL gl_take(object *of);
 BOOL gl_give(object *of);

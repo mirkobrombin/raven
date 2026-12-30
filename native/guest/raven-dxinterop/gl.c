@@ -23,16 +23,24 @@ static struct {
 	PFNGLBLITFRAMEBUFFERPROC blit;
 	PFNGLBINDRENDERBUFFERPROC bind_render;
 	PFNGLRENDERBUFFERSTORAGEPROC render_storage;
+	PFNGLISBUFFERPROC is_buffer;
+	PFNGLGETBUFFERPARAMETERIVPROC ask_buffer;
+	PFNGLISRENDERBUFFERPROC is_render;
+	PFNGLGETRENDERBUFFERPARAMETERIVPROC ask_render;
 } gl;
 
 BOOL gl_ready(void)
 {
 	static const char *const names[] = {"glBindBuffer", "glBufferData", "glBufferSubData", "glGetBufferSubData", "glTexImage3D", "glTexSubImage3D",
 		"glGenFramebuffers", "glDeleteFramebuffers", "glBindFramebuffer", "glCheckFramebufferStatus", "glFramebufferTexture2D",
-		"glFramebufferTextureLayer", "glFramebufferRenderbuffer", "glBlitFramebuffer", "glBindRenderbuffer", "glRenderbufferStorage"};
+		"glFramebufferTextureLayer", "glFramebufferRenderbuffer", "glBlitFramebuffer", "glBindRenderbuffer", "glRenderbufferStorage",
+		"glIsBuffer", "glGetBufferParameteriv", "glIsRenderbuffer", "glGetRenderbufferParameteriv"};
 	PROC *const calls = (PROC *)&gl;
 	UINT index;
 	C_ASSERT(sizeof gl == sizeof names);
+	/* The runtime has one address for a function, whatever the context. */
+	if (calls[ARRAYSIZE(names) - 1])
+		return TRUE;
 	for (index = 0; index < ARRAYSIZE(names); ++index)
 		if (!(calls[index] = wglGetProcAddress(names[index])))
 			return FALSE;
@@ -110,7 +118,7 @@ static void put_back(const state *before)
 
 static UINT at_level(UINT size, UINT level) { return max(size >> level, 1); }
 static UINT slices_at(const object *of, UINT level) { return of->solid ? at_level(of->slices, level) : of->slices; }
-static GLenum face_of(const object *of, UINT slice) { return of->type == GL_TEXTURE_CUBE_MAP ? GL_TEXTURE_CUBE_MAP_POSITIVE_X + slice : of->type; }
+static GLenum face_of(const object *of, UINT slice) { return of->type == GL_TEXTURE_CUBE_MAP ? GL_TEXTURE_CUBE_MAP_POSITIVE_X + of->face + slice : of->type; }
 static BOOL layered(const object *of) { return of->type == GL_TEXTURE_3D || of->type == GL_TEXTURE_2D_ARRAY; }
 
 /* Whether the kind of texture the program asked for can be this resource. */
@@ -159,6 +167,54 @@ BOOL gl_make(const object *of)
 	return glGetError() == GL_NO_ERROR;
 }
 
+static BOOL measure_picture(object *of, GLint *internal)
+{
+	const GLenum face = face_of(of, 0);
+	GLint size[3] = {0}, border = 0;
+	glBindTexture(of->type, of->name);
+	glGetTexLevelParameteriv(face, of->first, GL_TEXTURE_WIDTH, &size[0]);
+	glGetTexLevelParameteriv(face, of->first, GL_TEXTURE_HEIGHT, &size[1]);
+	glGetTexLevelParameteriv(face, of->first, GL_TEXTURE_DEPTH, &size[2]);
+	glGetTexLevelParameteriv(face, of->first, GL_TEXTURE_INTERNAL_FORMAT, internal);
+	glGetTexLevelParameteriv(face, of->first, GL_TEXTURE_BORDER, &border);
+	of->width = (UINT)size[0];
+	of->height = (UINT)size[1];
+	of->slices = layered(of) ? (UINT)size[2] : 1;
+	of->solid = of->type == GL_TEXTURE_3D;
+	return size[0] && size[1] && of->slices && !border;
+}
+
+BOOL gl_measure(object *of, GLint *internal)
+{
+	GLint size[2] = {0};
+	state before;
+	BOOL there;
+	while (glGetError() != GL_NO_ERROR)
+		;
+	of->levels = of->slices = 1;
+	keep(&before, of->type);
+	if (of->type == GL_NONE) {
+		if ((there = gl.is_buffer(of->name))) {
+			gl.bind_buffer(GL_ARRAY_BUFFER, of->name);
+			gl.ask_buffer(GL_ARRAY_BUFFER, GL_BUFFER_SIZE, size);
+			there = (of->bytes = (UINT)size[0]) != 0;
+		}
+	} else if (of->type == GL_RENDERBUFFER) {
+		if ((there = gl.is_render(of->name))) {
+			gl.bind_render(GL_RENDERBUFFER, of->name);
+			gl.ask_render(GL_RENDERBUFFER, GL_RENDERBUFFER_WIDTH, &size[0]);
+			gl.ask_render(GL_RENDERBUFFER, GL_RENDERBUFFER_HEIGHT, &size[1]);
+			gl.ask_render(GL_RENDERBUFFER, GL_RENDERBUFFER_INTERNAL_FORMAT, internal);
+			of->width = (UINT)size[0];
+			of->height = (UINT)size[1];
+			there = size[0] && size[1];
+		}
+	} else
+		there = glIsTexture(of->name) && measure_picture(of, internal);
+	put_back(&before);
+	return glGetError() == GL_NO_ERROR && there;
+}
+
 /* How many rows one call can take: all of them where the distance between two is a number of pixels, or else each alone. */
 static UINT together(const object *of, const rows *from, GLenum length, UINT height)
 {
@@ -175,9 +231,9 @@ static void upload(const object *of, GLenum target, UINT level, UINT slice, cons
 	for (y = 0; y < height; y += step) {
 		const BYTE *const bits = from->bits + (SIZE_T)y * from->pitch;
 		if (layered(of))
-			gl.part_solid(target, level, 0, y, slice, width, step, 1, of->format->format, of->format->type, bits);
+			gl.part_solid(target, of->first + level, 0, y, slice, width, step, 1, of->format->format, of->format->type, bits);
 		else
-			glTexSubImage2D(target, level, 0, y, width, step, of->format->format, of->format->type, bits);
+			glTexSubImage2D(target, of->first + level, 0, y, width, step, of->format->format, of->format->type, bits);
 	}
 }
 
@@ -239,9 +295,9 @@ static BOOL download(const object *of, UINT level, UINT slice, const rows *to)
 	if (of->type == GL_RENDERBUFFER)
 		gl.frame_render(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, of->name);
 	else if (layered(of))
-		gl.frame_layer(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, of->name, level, slice);
+		gl.frame_layer(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, of->name, of->first + level, slice);
 	else
-		gl.frame_flat(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, face_of(of, slice), of->name, level);
+		gl.frame_flat(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, face_of(of, slice), of->name, of->first + level);
 	if (gl.frame_status(GL_READ_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
 		return FALSE;
 	step = together(of, to, GL_PACK_ROW_LENGTH, height);
