@@ -148,6 +148,70 @@ std::optional<MediaTrack> track_of(const RavenMediaTrack &wanted)
 	return MediaTrack{*caps, change + (kept.video ? " ! videoconvert ! " : " ! audioconvert ! ") + *encoder};
 }
 
+// The step between two whole numbers an encoder counts quality in, where the best is the lowest: 100 is close to what comes in, 70 is good.
+uint32_t step_of(uint32_t quality) { return 51 - std::min(quality, 100U) * 41 / 100; }
+
+const char *preset_of(uint32_t care) { return care <= 33 ? "veryfast" : care <= 66 ? "faster" : "medium"; }
+
+std::optional<std::string> h264_profile(uint32_t profile)
+{
+	switch (profile) {
+	case 66: case 256: return "constrained-baseline";
+	case 0: case 77: return "main";
+	case 100: return "high";
+	case 257: return "constrained-high";
+	default: return std::nullopt;
+	}
+}
+
+std::optional<std::string> h264_samples(uint32_t bits_per_second, const RavenMediaEncoding &how)
+{
+	const auto profile = h264_profile(how.profile);
+	const bool quality = how.mode == RAVEN_MEDIA_BY_QUALITY;
+	const std::string step = std::to_string(step_of(how.quality));
+	std::string chain;
+	if (gst_has_element("x264enc")) {
+		chain = std::string("x264enc speed-preset=") + preset_of(how.care);
+		chain += quality ? " pass=qual quantizer=" + step : " bitrate=" + std::to_string(std::max(bits_per_second / 1000, 1U));
+		chain += how.between ? " bframes=" + std::to_string(std::min(how.between, 16U)) : "";
+		chain += how.distance ? " key-int-max=" + std::to_string(how.distance) : "";
+		chain += how.at_once ? " tune=zerolatency" : "";
+	} else if (gst_has_element("openh264enc")) {
+		// It has no pictures that need a later one.
+		chain = "openh264enc" + (quality ? " rate-control=off qp-min=" + step + " qp-max=" + step : " bitrate=" + std::to_string(bits_per_second));
+		chain += how.distance ? " gop-size=" + std::to_string(how.distance) : "";
+	}
+	return chain.empty() || !profile ? std::nullopt : std::optional(chain + " ! video/x-h264,stream-format=byte-stream,alignment=au,profile=" + *profile);
+}
+
+std::optional<std::string> h265_samples(uint32_t bits_per_second, const RavenMediaEncoding &how)
+{
+	// The one profile of eight bits.
+	if (how.profile > 1 || !gst_has_element("x265enc"))
+		return std::nullopt;
+	std::string chain = std::string("x265enc speed-preset=") + preset_of(how.care) + " option-string=\"bframes=" + std::to_string(std::min(how.between, 16U));
+	chain += (how.mode == RAVEN_MEDIA_BY_QUALITY ? ":crf=" + std::to_string(step_of(how.quality)) : std::string()) + "\"";
+	chain += how.mode == RAVEN_MEDIA_BY_QUALITY ? "" : " bitrate=" + std::to_string(std::max(bits_per_second / 1000, 1U));
+	chain += how.distance ? " key-int-max=" + std::to_string(how.distance) : "";
+	chain += how.at_once ? " tune=zerolatency" : "";
+	return chain + " ! video/x-h265,stream-format=byte-stream,alignment=au";
+}
+
+// A stream of encoded pictures without a file around it.
+std::optional<MediaTrack> samples_track(const RavenMediaTrack &wanted, const RavenMediaEncoding &how)
+{
+	const auto &given = wanted.given, &kept = wanted.kept;
+	const auto caps = given_caps(given);
+	if (!caps || !raw(given.format) || !given.video || !kept.video)
+		return std::nullopt;
+	const auto encoder = kept.format == RAVEN_MEDIA_H264 ? h264_samples(kept.bits_per_second, how) :
+		kept.format == RAVEN_MEDIA_H265 ? h265_samples(kept.bits_per_second, how) : std::nullopt;
+	if (!encoder)
+		return std::nullopt;
+	return MediaTrack{*caps, "videoconvert ! videoscale ! video/x-raw,format=(string){I420,NV12},width=" +
+		std::to_string(kept.width ? kept.width : given.width) + ",height=" + std::to_string(kept.height ? kept.height : given.height) + " ! " + *encoder};
+}
+
 // The element that makes the file; none when the host has none that does.
 std::optional<std::string> element_of(uint32_t file)
 {
